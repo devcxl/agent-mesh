@@ -13,6 +13,7 @@
 | [docs/architecture/node.md](docs/architecture/node.md) | 设备执行节点 `agent-node` 设计 |
 | [docs/architecture/desktop.md](docs/architecture/desktop.md) | 桌面端 `agent-desktop`（MyGo）与看板 UI |
 | [docs/architecture/builtin-tools.md](docs/architecture/builtin-tools.md) | 内置工具目录、默认授权与执行模型 |
+| [docs/architecture/tag-classification.md](docs/architecture/tag-classification.md) | 标签自动分类：TypeSafe / OpenCode Console / Gemini 接入与映射 |
 | [docs/architecture/runtime-flows.md](docs/architecture/runtime-flows.md) | 核心运行时闭环（含看板任务与标签分类） |
 | [docs/architecture/tech-stack.md](docs/architecture/tech-stack.md) | Go 技术栈选型与 Monorepo 结构 |
 | [docs/database/schema.md](docs/database/schema.md) | 27 张表数据库设计说明 |

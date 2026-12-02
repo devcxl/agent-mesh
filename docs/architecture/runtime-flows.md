@@ -127,7 +127,7 @@ sequenceDiagram
 sequenceDiagram
     participant Hub as agent-hub
     participant W as tagging worker
-    participant TS as TypeSafe System One
+    participant TS as TypeSafe / OpenCode SystemOne
     participant LLM as Gemini / OpenCode
     participant DB as PostgreSQL
 
@@ -153,6 +153,8 @@ sequenceDiagram
 - **幂等与去重**：`input_hash` 基于任务内容与标签词表版本计算，重复事件可跳过；
 - **阈值**：`min_confidence` 以下保留为建议；`auto_apply=false` 时全部进入桌面端待确认；
 - **预算**：分类调用计入 `tag_classification_runs.token_usage`，按工作空间策略限额。
+
+**默认后端（OpenCode Console System One）**：`POST https://opencode.ai/inference/systemone/v1/systemone`，`Authorization: Bearer <OPENCODE_API_KEY>`，`model=jev-1.13-free`；`state` 为任务标题+描述，`questions` 为每个标签一个 `noul`。完整映射、fallback 与限流见 [标签自动分类](tag-classification.md)。
 
 ## 7. 横切：流式输出与落盘节流
 

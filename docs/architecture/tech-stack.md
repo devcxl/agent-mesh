@@ -22,6 +22,7 @@
 - **为什么不用 `go-git`**：`go-git` 对 `git worktree`、`sparse-checkout`、临时索引 `GIT_INDEX_FILE` 与 `write-tree` 的组合支持不完整，大仓库性能也明显落后。Checkpoint 与跨机 Patch 的实现强依赖这些原语，因此统一封装系统 `git`。
 - **为什么 Hub 用内核态 WireGuard**：Hub 承担全部跨设备转发，用户态转发会带来可观的内存拷贝与 GC 抖动；内核 `wg0` 原生三层转发几乎不占 CPU。
 - **为什么 Node 保留两种模式**：主力机需要宿主机网络栈可见 `10.66.0.0/16`（浏览器预览、SSH）；容器/受限环境无法改路由，只能用 netstack 进程内方案。
+- **分类器适配**：`internal/llm/classify/systemone` 同时对接 TypeSafe 官方 API 与 OpenCode Console 的 System One 端点（wire-compatible）；`jev-1.13-free` 作为开发默认，付费 Jev / Gemini Decision 作为生产 fallback；OpenCode Chat 与 Gemini 走 `llm_structured` 适配器。
 - **为什么桌面端选 MyGo**：原生 UI 无 webview，启动与内存开销低；看板拖拽、虚拟化列表、Code editor / Diff viewer、Markdown 流式渲染都是内置控件；纯 Go 无 cgo，单仓库共享类型与协议。取舍详见 [ADR-0008](../adr/0008-mygo-desktop-framework.md)。
 - **Go 工具链**：MyGo 要求 Go 1.27.3+，Monorepo 的 `go.mod` 统一到该版本（`agent-hub` / `agent-node` 同样受益于新版运行时）。
 - **为什么用 ConnectRPC**：节点间需要双向流式 gRPC；Web/移动端/桌面端希望直接 HTTPS + JSON/SSE 而不额外搭 gRPC-Gateway。

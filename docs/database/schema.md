@@ -121,7 +121,8 @@ erDiagram
 
 - `provider_type` 覆盖 `anthropic` / `openai_compatible` / `google` / `ollama` / `bedrock` / `typesafe` / `opencode`；
 - `CHECK`：`base_url` 与 `device_endpoint_id` 至少填一个——本地 Ollama/vLLM 通过内网端点接入时无需硬编码 IP；
-- `secret_id` 可为 NULL（本地无鉴权推理）；TypeSafe / Gemini / OpenCode 的 API Key 统一存 `secrets`。
+- `secret_id` 可为 NULL（本地无鉴权推理）；TypeSafe / Gemini / OpenCode 的 API Key 统一存 `secrets`；
+- OpenCode Console 的 System One 端点 `https://opencode.ai/inference/systemone/v1/systemone` 与 TypeSafe 协议一致，`provider_type='opencode'`；默认开发模型 `jev-1.13-free`（限时免费），付费备选 `jev-1.13` / `jev-1.14` / `gemini-decision-1`；System One 提供方的 `base_url` 保存完整端点，适配器不再拼接路径。
 
 **`models`**
 

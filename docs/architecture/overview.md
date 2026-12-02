@@ -10,7 +10,7 @@ agent-mesh 是一套**多端协同 AI Coding Agent 工作台**：
 - 支持跨设备多 AI 委派（笔记本规划 → GPU 主机执行编译/推理）；
 - 高危工具调用可挂起，推送到手机/桌面端完成人工审批；
 - 长期记忆按工作空间隔离，支持向量 + 全文混合检索；
-- 工作空间拥有标签词表，每个任务支持多标签；标签可由 TypeSafe System One / Gemini / OpenCode 自动分类。
+- 工作空间拥有标签词表，每个任务支持多标签；标签可由 TypeSafe System One / OpenCode Console / Gemini 自动分类。
 
 ## 2. 架构原则
 

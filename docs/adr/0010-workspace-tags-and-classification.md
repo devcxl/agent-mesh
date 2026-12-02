@@ -58,3 +58,16 @@ V1 早期用 `tasks.labels TEXT[]` 保存自由文本标签，评审发现无法
 | 用 embedding 聚类自动发现标签 | 结果不稳定，难以解释，冷启动差 |
 | 只用规则（关键词匹配） | 覆盖不了语义分类，维护成本高 |
 | 分类结果直接写死标签 | 无法回滚、无法区分人工与自动来源 |
+
+## 补充：OpenCode Console System One（2026-12-03）
+
+OpenCode 控制台提供与 TypeSafe wire-compatible 的 System One 端点：
+
+- **端点**：`https://opencode.ai/inference/systemone/v1/systemone`
+- **认证**：`Authorization: Bearer <OpenCode Console API Key>`（存入 `secrets`）
+- **可用模型**：`jev-1.13-free`（限时免费，运行 Jev 1.13）、`jev-1.13` / `jev-1.14`（输入约 $0.042/1M）、`gemini-decision-1`（约 $0.10/1M）、`gpt-6-luna-decision`
+- **适配方式**：`provider_type='opencode'` + `classifier_kind='typesafe_systemone'`；协议与 TypeSafe 官方一致，仅 `base_url` 与凭证不同。
+
+因此把 OpenCode Console 作为 V1 默认分类后端：开发环境用 `jev-1.13-free`，生产使用付费 Jev 模型并配置 `gemini-decision-1` 作为 fallback。免费模型为限时提供，第三方客户端可用性以 OpenCode 控制台条款为准。
+
+该补充不改变本 ADR 的决策，仅固化具体接入方式。
