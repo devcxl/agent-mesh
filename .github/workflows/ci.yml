@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # 注意：job id 就是分支保护规则引用的状态检查名称（context），
+  # 不要在这里加 name:，否则会覆盖 context，ruleset 将永远等不到该检查。
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # TODO: 未探测到构建系统（无 pom.xml / build.gradle* / package.json /
+      # pyproject.toml / requirements.txt / setup.py / go.mod / Cargo.toml）。
+      # 补齐脚手架后，在此按实际技术栈加入安装、构建、测试步骤，
+      # 并使用官方 setup action 的 cache 参数缓存依赖（如 actions/setup-node 的 cache: npm）。
+      - name: Placeholder (no build system detected)
+        run: |
+          echo "::warning::No build system detected; CI currently performs no build or test."
