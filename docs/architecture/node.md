@@ -87,6 +87,7 @@ PrepareContext → CallLLM → ParseBlocks → GuardPolicy
 - **ParseBlocks**：流式解析 `thinking` / `text` / `tool_use` 块，边推送给客户端边节流落盘；
 - **GuardPolicy**：执行 `policy` 判定，需要审批时创建 `tool_approvals` 并挂起会话；
 - **预算**：每轮结束回写 `messages.cost_usd` 并累加 `sessions.spent_usd`，触达 `max_budget_usd` 立即停机；
+- **任务联动**：会话携带 `task_id` 时，在开始 / 等待审批 / 终态节点回报 Hub，由 Hub 更新看板卡片与 `task_events`；
 - **防失控**：`max_steps` 限制循环步数；工具输出超过 32KB 自动截断，全文上传附件，仅将头尾摘要与 `attachment_id` 放入模型上下文。
 
 ### 2.6 `toolhost` — 工具与 MCP 宿主

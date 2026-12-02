@@ -41,6 +41,7 @@
 
 - 基于 ConnectRPC 一套 `.proto` 同时服务节点（gRPC over WireGuard）与 Web/移动端（HTTPS/JSON/SSE）；
 - 按 `session_id` 维护进程内 Pub/Sub 频道，将节点上报的流式 BlockDelta 实时扇出给所有在线客户端；
+- 提供任务看板 API（`task_boards` / `task_columns` / `tasks` / `task_events`）并按 `workspace_id` 扇出看板增量事件；
 - **写入节流**：流式期间在内存聚合 Block 内容，每 500ms~1s 批量落盘一次，仅在 Block 结束、状态切换（streaming → completed/failed/aborted）或异常中断时强制刷盘（见 ADR-0007）；
 - 维护 `messages.cost_usd` / `sessions.spent_usd` 的累加（幂等：按 message 粒度一次性结算）。
 
@@ -59,6 +60,7 @@
   - `call_chain`（祖先 session 链）无环，禁止 A → B → A；
   - 父会话 `spent_usd` 与子任务 `budget_limit_usd` 均未超限；
   - 目标设备存在健康（`healthy`）的 `agent_runtime` 端点；
+- 负责任务会话编排：原子认领 `tasks.active_session_id`、会话终态释放、写入 `task_events`，并按 `task_boards.automation` 自动流转列（WIP 上限硬校验）；
 - 负责**取消传播**：用户在任何端点击停止，沿 `call_chain` 向目标节点与全部活跃子会话下发取消信号，节点侧按进程组终止子进程。
 
 ### 3.6 `storage` — 对象存储代理

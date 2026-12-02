@@ -5,9 +5,10 @@
 agent-mesh 是一套**多端协同 AI Coding Agent 工作台**：
 
 - 同一工作空间（项目）可在多台设备、多个交互端之间协同；
+- 每个工作空间一个**任务看板**（Backlog → Ready → Active → Review → Done），卡片可一键拉起 Agent 会话；
 - 编码会话强绑定 Git Worktree，支持「对话 + 代码」联合时光机回滚；
 - 支持跨设备多 AI 委派（笔记本规划 → GPU 主机执行编译/推理）；
-- 高危工具调用可挂起，推送到手机端完成人工审批；
+- 高危工具调用可挂起，推送到手机/桌面端完成人工审批；
 - 长期记忆按工作空间隔离，支持向量 + 全文混合检索。
 
 ## 2. 架构原则
@@ -17,6 +18,7 @@ agent-mesh 是一套**多端协同 AI Coding Agent 工作台**：
 3. **执行不裸奔**：本地命令默认在 OS 沙箱内执行；审批下沉到参数级规则（命令前缀白名单、高危正则、路径边界），而非工具名粒度。
 4. **大文件旁路**：附件、超长工具日志、Checkpoint Diff 由 Hub 签发预签名 URL，端侧直传/直拉对象存储，不占用 Hub 中继带宽。
 5. **状态可重建**：Hub 进程完全无状态，全部状态在 PostgreSQL；节点崩溃由 Worktree 租约锁 + Fencing Token 自愈。
+6. **任务驱动**：看板卡片是会话入口，任务、Worktree、会话、Checkpoint 形成闭环；桌面端以看板为主界面。
 
 ## 3. 拓扑
 
@@ -25,6 +27,7 @@ flowchart TB
     subgraph Clients["交互端（无状态轻客户端）"]
         CLI["agent-cli"]
         WEB["Web / Mobile"]
+        DESK["Desktop · MyGo 原生 UI"]
     end
 
     subgraph Hub["公网 Hub · agent-hub（10.66.0.1）"]
@@ -47,6 +50,8 @@ flowchart TB
 
     CLI -->|"HTTPS / WSS"| GW
     WEB -->|"HTTPS + 系统推送"| GW
+    DESK -->|"HTTPS / SSE"| GW
+    DESK -.->|"loopback ConnectRPC"| NA
     NA <-->|"WireGuard 隧道"| WG
     NB <-->|"WireGuard 隧道"| WG
     NA <-->|"A2A（经 Hub 内核转发）"| NB
@@ -61,19 +66,20 @@ flowchart TB
 | 平面 | 路径 | 承载内容 | 安全边界 |
 |---|---|---|---|
 | 内网控制与 A2A | 节点 ↔ Hub `10.66.0.1:7443`，节点 ↔ 节点经 Hub 转发 | 心跳、任务下发、流式 BlockDelta、跨机委派 gRPC、MCP、本地 Ollama 调用 | WireGuard 加密隧道 + `endpoint_token` 二次鉴权 + nftables 默认拒绝 |
-| 外部接入 | 公网 `443/TCP` | 一次性入网注册、移动端/Web JWT 鉴权网关、SSE 流、审批推送回执 | 仅暴露两个受限入口；强制 TLS；审批推送走 APNs/FCM |
+| 外部接入 | 公网 `443/TCP` | 一次性入网注册、移动端/Web/桌面端 JWT 鉴权网关、SSE 流、审批推送回执 | 仅暴露两个受限入口；强制 TLS；审批推送走 APNs/FCM/桌面系统通知 |
 | 大体积数据 | 端侧 ↔ 对象存储（预签名 URL） | 用户附件、工具大输出、Checkpoint Diff、跨机 Git Patch | 短时效 URL、按对象 ACL 隔离、`sha256` 内容去重 |
 
-移动端**不强绑 WireGuard**：审批与查看对话走公网 HTTPS + 系统推送，规避 iOS/Android 后台冻结 UDP 隧道的问题；只有需要执行/常驻的节点才维持隧道。
+移动端**不强绑 WireGuard**：审批与查看对话走公网 HTTPS + 系统推送，规避 iOS/Android 后台冻结 UDP 隧道的问题；桌面端与本地 `agent-node` 通过 loopback RPC 协作，同样不依赖隧道存活。
 
 ## 5. 角色与职责
 
 | 角色 | 部署位置 | 职责 |
 |---|---|---|
-| `agent-hub` | 公网 VPS（单台 2C4G 起步） | 唯一的元数据与状态写入口；WireGuard 组网与 ACL；审批状态机；委派编排与预算熔断；记忆提炼；对象存储预签名 |
+| `agent-hub` | 公网 VPS（单台 2C4G 起步） | 唯一的元数据与状态写入口；WireGuard 组网与 ACL；审批状态机；委派编排与预算熔断；任务看板 CRUD 与自动流转；记忆提炼；对象存储预签名 |
 | `agent-node` | 每台电脑 / GPU 主机 / 服务器 | 本地 Agent 执行循环；Worktree 租约与 Git 快照；工具与 MCP 宿主；沙箱执行；A2A 服务端；WireGuard 双模接入 |
+| `agent-desktop` | 与本地 `agent-node` 同机的桌面设备 | MyGo 原生 UI：任务看板、会话与 Diff 审阅、审批收件箱；监督本地 node 进程；托盘与系统通知 |
 | `agent-cli` | 任意终端 | 入网邀请（`invite`）、吊销（`revoke`）、运维与调试 |
-| Web / Mobile | 浏览器 / 手机 | 只读/轻交互：会话查看、流式订阅、审批决策 |
+| Web / Mobile | 浏览器 / 手机 | 只读/轻交互：会话查看、流式订阅、审批决策、看板浏览 |
 
 ## 6. 关键决策索引
 
@@ -86,6 +92,8 @@ flowchart TB
 | [ADR-0005](../adr/0005-sandboxed-tool-execution.md) | 工具默认沙箱执行 + 参数级审批策略 |
 | [ADR-0006](../adr/0006-object-storage-direct-transfer.md) | 大文件走对象存储预签名直传，不经 Hub 中继 |
 | [ADR-0007](../adr/0007-stream-persistence-throttling.md) | 流式输出内存聚合 + 500ms~1s 节流落盘 |
+| [ADR-0008](../adr/0008-mygo-desktop-framework.md) | 桌面端采用 MyGo 原生 UI |
+| [ADR-0009](../adr/0009-task-board-per-workspace.md) | 每工作空间一个任务看板，任务与会话联动 |
 
 ## 7. V1 明确不做（非目标）
 
@@ -93,4 +101,5 @@ flowchart TB
 - 离线多主写入与 CRDT 合并（节点离线时只读缓存，写操作必须回到 Hub）；
 - 定时任务调度（原方案 `scheduled_jobs` / `job_runs` 延后到 V2）；
 - 离线信箱 `mesh_messages`（V1 依赖内网直连 + 系统推送，Hub 只记录连接状态）；
-- 跨公网的点对点直连（所有跨设备流量经 Hub 转发）。
+- 跨公网的点对点直连（所有跨设备流量经 Hub 转发）；
+- 移动端原生 App（V1 以 Web + 系统推送覆盖，MyGo 的 iOS/Android 支持后续评估）。

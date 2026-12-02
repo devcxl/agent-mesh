@@ -94,7 +94,34 @@ sequenceDiagram
 3. 组装 Prompt 时严格保持静态前缀不变：`workspace.system_prompt → agent.system_prompt → tools 定义 → summary`，动态消息追加在末尾；
 4. 该顺序使 Anthropic / OpenAI / Gemini 的 Prompt Cache 命中率最大化，显著降低长程编码成本。
 
-## 5. 横切：流式输出与落盘节流
+## 5. 看板任务驱动会话（Task → Session）
+
+```mermaid
+sequenceDiagram
+    participant U as 用户（桌面看板）
+    participant Hub as agent-hub
+    participant N as agent-node
+
+    U->>Hub: 拖拽卡片 / 点击 Run with Agent
+    Hub->>Hub: 校验 WIP、任务未归档、active_session_id 为空
+    Hub->>Hub: 事务创建 session(task_id) + 认领 active_session_id
+    Hub-->>N: 派发执行（内网 RPC）
+    N->>Hub: 流式 BlockDelta / 状态回报
+    Hub-->>U: board 事件（SSE）: session_started / 列变更
+    N->>Hub: 会话终态（completed / failed / aborted）
+    Hub->>Hub: 清空 active_session_id + 写 task_events + 按 automation 流转
+    Hub-->>U: board 事件: moved / session_completed
+```
+
+规则：
+
+- **原子认领**：`UPDATE tasks SET active_session_id = ... WHERE ... AND active_session_id IS NULL`，不使用基于会话状态的部分唯一索引（避免崩溃死锁，见 ADR-0003 / ADR-0009）；
+- **WIP 校验**：Hub 在移动/启动事务中硬校验目标列 `wip_limit`，超限拒绝并返回原因；
+- **历史保留**：`sessions.task_id` 保留每次执行历史，`tasks.active_session_id` 只指向当前执行者；
+- **自动流转**：`task_boards.automation` 控制「开始 → active 列」「完成 → review 列」「失败 → ready 列」等策略；
+- **活动审计**：每次流转写入 `task_events`，桌面端按时间线回放。
+
+## 6. 横切：流式输出与落盘节流
 
 LLM 流式输出每秒可达数十个 Chunk，若逐 Token 写库会迅速打爆 PostgreSQL WAL：
 

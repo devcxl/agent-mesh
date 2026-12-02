@@ -1,16 +1,17 @@
 # 数据库设计（PostgreSQL 16+ / pgvector）
 
-> 唯一事实来源：[sql/migrations/00001_init.sql](../../sql/migrations/00001_init.sql)。本文与 DDL 冲突时以 DDL 为准。
+> 唯一事实来源：`sql/migrations/00001_init.sql`（19 张基础表）与 `sql/migrations/00002_task_board.sql`（4 张看板表）。本文与 DDL 冲突时以 DDL 为准。
 
 ## 1. 总览
 
-共 **19 张核心表**，按职责划分为六层：
+共 **23 张核心表**，按职责划分为七层：
 
 | 层 | 表 | 作用 |
 |---|---|---|
 | 网络与安全 | `secrets`、`devices`、`enrollment_tokens`、`device_endpoints` | 凭证加密、设备与星型 WireGuard 节点、一次性入网、内网服务注册 |
 | 模型目录 | `model_providers`、`models` | 云端/本地推理供应商与模型能力、计价 |
 | 项目与能力 | `workspaces`、`worktrees`、`tools`、`agents`、`agent_tools` | 项目边界、Git 工作树（含租约锁）、工具注册、智能体角色与授权 |
+| 任务看板 | `task_boards`、`task_columns`、`tasks`、`task_events` | 每工作空间一个看板、可配置列与 WIP、任务卡片、活动审计 |
 | 对话与产物 | `sessions`、`messages`、`message_blocks`、`attachments`、`tool_approvals` | 会话树、消息分支树、原子块、二进制附件、人工审批状态机 |
 | 时光机与协作 | `checkpoints`、`agent_delegations` | 对话-代码联合快照、跨设备多 AI 委派（含防环与预算） |
 | 长期记忆 | `memories` | 语义向量 + 全文混合检索，记忆迭代覆盖 |
@@ -19,6 +20,11 @@
 
 ```mermaid
 erDiagram
+    workspaces ||--|| task_boards : "默认看板"
+    task_boards ||--o{ task_columns : "列配置"
+    task_columns ||--o{ tasks : "卡片"
+    tasks ||--o{ task_events : "活动日志"
+    tasks ||--o{ sessions : "执行会话"
     workspaces ||--o{ worktrees : "拥有"
     workspaces ||--o{ tools : "注册"
     workspaces ||--o{ agents : "配置"
@@ -43,11 +49,12 @@ erDiagram
 
 核心链路：
 
-- 工作空间是数据隔离边界，拥有会话、记忆与工具；
+- 工作空间是数据隔离边界，拥有**唯一任务看板**、会话、记忆与工具；
+- 看板列可配置并支持拖拽排序（`position`）与 WIP 上限；卡片可指定执行 Agent 与 Worktree；
+- 任务执行经 `sessions.task_id` 关联（保留历史），`tasks.active_session_id` 指向当前执行会话，流转写入 `task_events`；
 - 设备既可作为会话发起端，也可作为 Worktree / 工具 / 内网端点的宿主；
 - 会话绑定 Worktree 后，消息中的工具调用以 `worktree.local_path` 为 CWD；
-- 消息与消息块一对多，按 `seq_index` 还原流式渲染顺序；
-- 工具块经 `tool_call_id` 配对 `tool_use` / `tool_result`；
+- 消息与消息块一对多，按 `seq_index` 还原流式渲染顺序；工具块经 `tool_call_id` 配对调用与结果；
 - 记忆可溯源到具体消息，支持被新记忆 `superseded_by_id` 覆盖。
 
 ## 3. 关键设计决策（表级）
@@ -64,6 +71,8 @@ erDiagram
 | 跨机脏代码同步原语 | `agent_delegations.git_sync_ref` / `git_patch_attachment_id` |
 | 记忆迭代覆盖 | `memories.superseded_by_id` / `confidence` |
 | 流式计费不扫 JSONB | `messages.cost_usd` 独立列 + 局部索引 |
+| 每工作空间 1:1 任务看板 | `task_boards.workspace_id UNIQUE` |
+| 任务-会话联动与历史审计 | `sessions.task_id`（历史）+ `tasks.active_session_id`（当前）+ `task_events` |
 
 ## 4. 各表要点
 
@@ -112,7 +121,8 @@ erDiagram
 
 - `repo_url` / `default_branch` / `git_secret_id` 作为 Worktree 创建的默认配置源；
 - `system_prompt` 等价于项目级 CLAUDE.md / AGENTS.md；
-- `status` 软删除（`active` / `archived` / `deleted`）。
+- `status` 软删除（`active` / `archived` / `deleted`）；
+- 创建工作空间时由应用层在同一事务内初始化默认看板与列模板。
 
 **`worktrees`** — Git 工作树
 
@@ -140,11 +150,40 @@ erDiagram
 - `approval_policy`：`auto` / `rule_based` / `require_approval` / `deny`；
 - `policy_rules` 示例：`{"allow_cmd_prefixes":["git status","go test"],"deny_patterns":["rm -rf","--force"],"allowed_paths":["."]}`。
 
-### 4.4 对话与产物层
+### 4.4 任务看板层
+
+**`task_boards`** — 任务看板
+
+- `workspace_id UNIQUE`：V1 每个工作空间恰好一个看板（后续放宽需迁移）；
+- `automation JSONB` 保存自动流转策略，例如：
+  `{"auto_start_on_ready":false,"auto_move_on_session_start":true,"auto_move_on_session_complete":true,"completion_column":"review","failure_column":"ready"}`；
+- 默认列模板（Backlog / Ready / In Progress / Review / Done）由应用层在创建工作空间时事务初始化。
+
+**`task_columns`** — 看板列
+
+- `category`：`backlog` / `ready` / `active` / `review` / `done`；
+- `position NUMERIC(20,10)` 支持拖拽中点插入；`wip_limit` 为空表示不限；
+- `is_default` 由部分唯一索引保证每板仅一个默认列。
+
+**`tasks`** — 任务卡片
+
+- `priority`：`P0`~`P3`；`position` 决定列内排序；`labels TEXT[]`；
+- `assignee_agent_id` / `worktree_id` 指定执行角色与目录；
+- `active_session_id` 指向当前执行会话；`sessions.task_id` 保留历史（一个任务可多次执行）；
+- `archived_at` 软归档；`created_by_device_id` 记录来源设备；`metadata` 存扩展字段。
+
+**`task_events`** — 活动时间线（Append-only）
+
+- `event_type` 覆盖创建、更新、移动、指派、会话开始 / 等待审批 / 完成 / 失败、归档；
+- `from_column_id` / `to_column_id` 记录流转；`payload` 存补充信息；
+- 用于桌面端时间线回放与审计，不参与业务状态判定。
+
+### 4.5 对话与产物层
 
 **`sessions`** — 会话（含子会话树）
 
 - `worktree_id` 可空：纯聊天会话为 NULL，编码会话指向具体 Worktree；
+- `task_id` 可空：由看板任务拉起的会话填写，保留执行历史；
 - `parent_session_id` 支持 Sub-Agent 子会话溯源；
 - `status` 含 `waiting_approval`，配合审批状态机挂起；
 - `summary` + `compacted_up_to_message_id` 实现精确的上下文压缩水位线；
@@ -175,7 +214,7 @@ erDiagram
 - `arguments_snapshot` 冻结审批时的参数；`modified_arguments` 保存「修改后批准」的最终入参；
 - 决策 SQL 以 `status = 'pending' AND expires_at > now()` 为条件，返回空行即表示已被其他端处理。
 
-### 4.5 时光机与协作层
+### 4.6 时光机与协作层
 
 **`checkpoints`** — 对话-代码联合快照
 
@@ -190,7 +229,7 @@ erDiagram
 - `git_sync_ref` / `git_patch_attachment_id` 解决跨机脏代码同步；
 - `status`：`pending` / `dispatched` / `running` / `waiting_approval` / `completed` / `failed` / `timed_out` / `cancelled`。
 
-### 4.6 长期记忆层
+### 4.7 长期记忆层
 
 **`memories`**
 
@@ -208,12 +247,19 @@ erDiagram
 | `idx_device_endpoints_discovery (service_type, health_status)` | 委派选址 |
 | `idx_worktrees_workspace_device` | 项目内工作树列表 |
 | `idx_worktrees_lease_expiry (lease_expires_at) WHERE lease_session_id IS NOT NULL` | 过期租约扫描 |
+| `idx_task_columns_board_position` | 看板列排序 |
+| `idx_task_columns_default`（部分唯一） | 每板仅一个默认列 |
+| `idx_tasks_column_position (column_id, position) WHERE archived_at IS NULL` | 列内卡片排序（拖拽） |
+| `idx_tasks_board_updated` | 看板卡片增量刷新 |
+| `idx_tasks_active_session` | 运行中任务查询 |
+| `idx_sessions_task` | 任务执行历史 |
+| `idx_task_events_task_created` | 卡片活动时间线 |
 | `idx_sessions_workspace_updated (workspace_id, updated_at DESC)` | 工作空间会话列表 |
 | `idx_messages_session_created (session_id, created_at ASC)` | 消息回放 |
 | `idx_messages_created_cost (created_at DESC) WHERE cost_usd > 0` | 账单聚合 |
 | `idx_message_blocks_tool_call (tool_call_id) WHERE ...` | 工具调用配对 |
 | `idx_attachments_sha256` | 内容去重 |
-| `idx_tool_approvals_pending (created_at DESC) WHERE status='pending'` | 手机端待审批聚合 |
+| `idx_tool_approvals_pending (created_at DESC) WHERE status='pending'` | 手机/桌面端待审批聚合 |
 | `idx_checkpoints_session_created` | 时光机列表 |
 | `idx_delegations_target_active` | 目标设备活跃委派 |
 | `idx_memories_active_scope (workspace_id, memory_type) WHERE superseded_by_id IS NULL` | 有效记忆过滤 |
@@ -275,6 +321,18 @@ WHERE d.wg_ip IS NOT NULL
   AND d.status <> 'revoked';
 ```
 
+### 6.4 任务原子认领（看板拉起的执行会话）
+
+```sql
+-- name: ClaimTaskSession :one
+UPDATE tasks
+SET active_session_id = sqlc.arg(session_id)
+WHERE id = sqlc.arg(task_id)
+  AND active_session_id IS NULL
+  AND archived_at IS NULL
+RETURNING id;
+```
+
 ## 7. 删除与归档语义
 
 | 关系 | 策略 |
@@ -284,12 +342,15 @@ WHERE d.wg_ip IS NOT NULL
 | `model_providers → models` | `ON DELETE CASCADE`（供应商删除即失效目录） |
 | `agents → agent_tools`、`tools → agent_tools` | `ON DELETE CASCADE`（授权随之失效） |
 | `workspaces → worktrees / sessions / tools / agents / memories / attachments` | `ON DELETE CASCADE`（项目物理删除时整域清理） |
+| `workspaces → task_boards → task_columns → tasks → task_events` | `ON DELETE CASCADE`（看板随项目删除） |
+| `task_columns → tasks.column_id` | `ON DELETE RESTRICT`（删列前必须先迁移卡片） |
+| `sessions.task_id`、`tasks.active_session_id` | `ON DELETE SET NULL`（不破坏另一侧历史） |
 | `sessions → checkpoints / agent_delegations` | `ON DELETE CASCADE`（会话删除则快照与委派不可用） |
 | `memories.source_session_id / source_message_id` | `ON DELETE SET NULL`（保留记忆，弱化溯源） |
 | `sessions.worktree_id`、`checkpoints.worktree_id` | `ON DELETE SET NULL`（Worktree 清理不破坏历史） |
 | `workspaces / sessions / worktrees` | 业务上用 `status` 软删除，避免误删破坏审计；物理 DELETE 需显式运维操作 |
 
-## 8. Schema 演进记录（22 表 → 19 表）
+## 8. Schema 演进记录（22 表 → 19 表 → 23 表）
 
 | 变更 | 原因 |
 |---|---|
@@ -304,6 +365,7 @@ WHERE d.wg_ip IS NOT NULL
 | `checkpoints` 新增 `git_ref_name` | 树对象免疫 `git gc` |
 | `memories` 新增 `superseded_by_id`、`confidence`、`last_accessed_at` | 记忆迭代与检索加权 |
 | `messages` 新增 `cost_usd` | 账单聚合不再扫 JSONB |
+| 新增 `task_boards` / `task_columns` / `tasks` / `task_events`（00002），`sessions` 新增 `task_id` | 每工作空间看板与任务-会话联动 |
 
 ## 9. 待定事项
 
@@ -311,3 +373,6 @@ WHERE d.wg_ip IS NOT NULL
 - **中文全文检索**：`pg_trgm` 对中文按三字组切分效果一般，可按需评估 `zhparser` 或 `pg_bigm`；向量检索仍为主路径。
 - **UUID 生成位置**：应用层 `google/uuid`（UUIDv7）生成，数据库 `gen_random_uuid()` 仅兜底。
 - **软删除策略**：当前物理删除为运维级操作；若后续启用 `workspaces` 软删除，需审查 `ON DELETE CASCADE` 的误删风险。
+- **默认列模板**：Backlog / Ready / In Progress / Review / Done 由应用层在创建 workspace 时事务初始化，DDL 不内置种子数据。
+- **WIP 校验位置**：Hub 端硬校验（已采纳），桌面端做即时提示；如需临时超限必须在 UI 二次确认并记录 `task_events`。
+- **多看板支持**：V1 通过 `task_boards.workspace_id UNIQUE` 限制单看板；后续放宽需新增迁移并调整桌面端导航。

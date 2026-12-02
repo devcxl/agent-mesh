@@ -1,0 +1,161 @@
+# 桌面端：agent-desktop（MyGo）
+
+## 1. 定位
+
+`agent-desktop` 是基于 **MyGo**（`github.com/egoist/mygo`，v0.11.x）构建的原生桌面工作台，承担四类高频操作：
+
+- **任务看板**：每个工作空间一个看板，拖拽卡片驱动任务流转；
+- **会话工作区**：流式消息、思考链、工具调用与代码 Diff 审阅；
+- **审批收件箱**：桌面通知 + 托盘角标，手机不在身边时也可处理高危操作；
+- **本地执行监督**：拉起并守护同机 `agent-node` 进程，展示其健康状态。
+
+桌面端与 Web/Mobile 共用同一套 ConnectRPC 协议，Hub 仍是唯一写入口。
+
+## 2. 选型：为什么是 MyGo + 原生 UI
+
+| 需求 | MyGo 对应能力 |
+|---|---|
+| 看板列/卡片拖拽排序 | `ui` 包原生拖放（drag and drop、rows reordered by dragging） |
+| 大量卡片与会话列表 | 虚拟化 List / Table / Tree（只构建可见项） |
+| 代码与 Diff 审阅 | 内置 Code editor 与 Diff viewer（大文件、多光标、折叠） |
+| 流式 Markdown 回复 | 内置 Markdown 控件（支持流式渲染） |
+| 系统集成 | 托盘、通知、全局快捷键、深链接、文件关联、系统机密存储 |
+| 启动与内存 | 原生 UI 无 webview，窗口即开；演示应用约 7MB 二进制 / 44MB 内存 |
+| 跨平台 | 纯 Go 无 cgo，任意机器交叉编译 macOS / Windows / Linux |
+| 可测试性 | View 可在无窗口环境下按单元测试运行 |
+
+结论：**主窗口采用 MyGo 原生 UI**（`ui` 包），不引入 Web 前端栈；如未来需要嵌入复杂第三方网页，可单独开 WebView 窗口，两种窗口可在同一 App 内混用。
+
+## 3. 进程模型
+
+```mermaid
+flowchart LR
+    subgraph Desktop["agent-desktop（MyGo App）"]
+        UI["ui.View 页面状态机"]
+        SVC["应用服务层<br/>kanban / sessions / approvals"]
+        CACHE[("本地只读缓存<br/>SQLite")]
+    end
+
+    subgraph LocalNode["agent-node（同机守护进程）"]
+        RT["runtime / toolhost / gitops"]
+        WG["wgclient"]
+    end
+
+    Hub["agent-hub<br/>HTTPS + SSE"]
+
+    UI <--> SVC
+    SVC <--> CACHE
+    SVC <-->|"loopback ConnectRPC<br/>会话流 / Worktree / 执行"| RT
+    SVC <-->|"HTTPS ConnectRPC + SSE<br/>看板 / 审批 / 历史"| Hub
+    RT <-->|"WireGuard 内网"| Hub
+    WG --- Hub
+```
+
+- 桌面端**不直接读写文件系统、不直接执行命令**，全部经本地 `agent-node` 的 loopback RPC；
+- `agent-desktop` 负责监督本地 node：启动、健康检查、版本握手、异常重启提示；
+- 单实例运行（MyGo 单实例 API），通过 `agentmesh://workspace/<id>/task/<id>` 深链接聚焦对应看板卡片；
+- 托盘常驻 + 系统通知：审批待办、会话完成、node 掉线。
+
+## 4. 内部结构
+
+```text
+cmd/agent-desktop/            # MyGo 入口：App 生命周期、窗口、菜单、tray、deep link
+internal/desktop/
+├── app/                      # 窗口管理、单实例、托盘、通知、快捷键
+├── views/                    # MyGo ui.View 页面（状态驱动，每帧重建）
+├── kanban/                   # 看板本地状态机：拖拽、乐观更新、事件对账
+├── sessions/                 # 会话列表与流式 Block 渲染
+├── approvals/                # 审批收件箱与决策幂等调用
+├── cache/                    # 只读 SQLite（MyGo SQLite 插件 / modernc.org/sqlite）
+├── nodeclient/               # 本地 node loopback RPC 客户端
+└── hubclient/                # Hub HTTPS / SSE 客户端（复用 proto 生成代码）
+```
+
+约定：
+
+- `views` 只读应用状态、只调用服务层，不直接发 RPC；
+- `kanban` / `sessions` / `approvals` 各自维护独立状态机，避免跨域共享可变状态；
+- 所有 RPC 带超时与 `context.Context`；流式订阅断线自动退避重连（有上限）。
+
+## 5. 界面结构
+
+```text
+┌────────────────────────────────────────────────────────────┐
+│ 工作空间切换（Sidebar）                                      │
+│  ├─ 工作空间 A  ▸ 看板 / 会话 / 审批 / 设置                  │
+│  └─ 工作空间 B                                              │
+├────────────────────────────────────────────────────────────┤
+│ 主视图（Tabs）                                              │
+│  [看板]  Backlog │ Ready │ In Progress │ Review │ Done       │
+│          ┌─────┐   ┌─────┐   ┌─────┐   ...                  │
+│          │卡片 │   │卡片 │   │卡片 │                        │
+│          └─────┘   └─────┘   └─────┘                        │
+│  [会话]  流式文本 / thinking / 工具块 / Diff 审阅            │
+│  [审批]  待审批队列（跨工作空间聚合）                        │
+│  [设置]  模型、Agent 角色、工具策略、设备与网络               │
+└────────────────────────────────────────────────────────────┘
+```
+
+看板交互：
+
+- 列头展示 `WIP 上限` 与当前计数，超限时拖拽落点标红并阻止；
+- 卡片拖拽跨列/列内排序 → 计算目标 `position`（相邻卡片中点）→ 乐观更新 → Hub 确认或回滚；
+- 卡片右键/命令面板：`Run with Agent`、`Assign`、`Open Session`、`Archive`；
+- 卡片详情抽屉：描述、优先级、标签、指派 Agent、Worktree、关联会话历史、Checkpoint、活动时间线（`task_events`）；
+- `Run` 后卡片自动进入 `active` 列（受看板 automation 配置控制），会话终态后自动流转到 `review` / `done` 或回退 `ready`。
+
+会话视图：
+
+- 按 `seq_index` 顺序渲染文本 / thinking / tool_use / tool_result / attachment 块；
+- 工具块展示审批状态（pending / approved / modified_approved / rejected），可直接跳转审批；
+- 支持从 Checkpoint 一键回滚代码并截断消息分支（需二次确认）。
+
+## 6. 数据流与离线策略
+
+- **Hub-first**：看板与任务的写操作全部经 Hub；SSE 订阅 `workspace/{id}/board` 与 `session/{id}` 频道；
+- **乐观更新**：拖拽先本地生效，Hub 事件到达后对账，失败则回滚并提示；
+- **冲突处理**：任务移动带版本号（`updated_at` + 服务端条件更新），并发拖拽以服务端最终状态为准；
+- **离线只读**：缓存最近看板、会话与审批快照，断网时可浏览但不能写入（与 ADR-0002 一致）；
+- **本地 node 状态**：健康、WireGuard 握手、当前租约直接来自 loopback RPC。
+
+## 7. MyGo 能力映射
+
+| 界面/功能 | MyGo 能力 |
+|---|---|
+| 看板拖拽排序 | `ui` 原生 drag & drop、行重排 |
+| 看板卡片虚拟化 | 虚拟化 List / Grid |
+| 会话消息列表 | 虚拟化 List + Markdown 流式渲染 |
+| 代码与 Diff | Code editor、Diff viewer |
+| 审批通知 | `mygo.Dialog` / 系统通知 / 托盘角标 |
+| 深链接 | Deep links（`agentmesh://`） |
+| 凭证存储 | 系统 secrets（Keychain / Credential Manager / libsecret） |
+| 命令面板 | `ui/command` 命令面板 |
+| 主题与无障碍 | 跟随系统主题、屏幕阅读器支持 |
+| UI 测试 | View 无窗口单测（`go test`） |
+
+## 8. 打包与发布
+
+```bash
+# 开发
+go tool mygo dev
+
+# 构建（单平台）
+go tool mygo build
+
+# 多平台
+go tool mygo build -platform darwin/universal,windows/amd64,linux/amd64
+```
+
+- macOS：`.app` + `.dmg`（签名/公证需 macOS 构建机）；
+- Windows：`.exe` + 安装器；原生 UI 无需 WebView2；
+- Linux：可执行文件 + `install.sh` + `.deb` / `.rpm`；原生 UI 仅依赖 GTK 3；
+- 自动更新：MyGo 签名增量更新（GitHub Releases / S3 / 自建更新服务）；
+- CI：macOS / Windows / Linux 矩阵构建；发布 tag 后生成 draft release 并上传产物。
+
+## 9. 约束与风险
+
+- **工具链版本**：MyGo 要求 Go 1.27.3+，整个 Monorepo `go.mod` 统一到该版本；
+- **框架成熟度**：MyGo v0.11.x 仍在快速演进，锁定版本并在 `internal/desktop/platform` 封装适配层，降低 API 变更影响；
+- **Linux 依赖**：GTK 3 为原生 UI 必需；WebKitGTK 仅在使用 WebView 窗口时需要；
+- **平台限制**：不支持 32 位 Windows/Linux；移动端不在 V1 范围（MyGo 的 iOS/Android 支持留作后续）；
+- **内存基线**：原生 UI 应用约 44MB 起步（macOS 实测），看板大列建议启用虚拟化与分页加载。
