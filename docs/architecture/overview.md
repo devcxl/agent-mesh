@@ -9,7 +9,8 @@ agent-mesh 是一套**多端协同 AI Coding Agent 工作台**：
 - 编码会话强绑定 Git Worktree，支持「对话 + 代码」联合时光机回滚；
 - 支持跨设备多 AI 委派（笔记本规划 → GPU 主机执行编译/推理）；
 - 高危工具调用可挂起，推送到手机/桌面端完成人工审批；
-- 长期记忆按工作空间隔离，支持向量 + 全文混合检索。
+- 长期记忆按工作空间隔离，支持向量 + 全文混合检索；
+- 工作空间拥有标签词表，每个任务支持多标签；标签可由 TypeSafe System One / Gemini / OpenCode 自动分类。
 
 ## 2. 架构原则
 
@@ -19,6 +20,7 @@ agent-mesh 是一套**多端协同 AI Coding Agent 工作台**：
 4. **大文件旁路**：附件、超长工具日志、Checkpoint Diff 由 Hub 签发预签名 URL，端侧直传/直拉对象存储，不占用 Hub 中继带宽。
 5. **状态可重建**：Hub 进程完全无状态，全部状态在 PostgreSQL；节点崩溃由 Worktree 租约锁 + Fencing Token 自愈。
 6. **任务驱动**：看板卡片是会话入口，任务、Worktree、会话、Checkpoint 形成闭环；桌面端以看板为主界面。
+7. **工具化控制面**：默认向 Agent 提供任务、标签、Worktree、Agent 等内置工具；权限与审批统一由 `agent_tools` 收敛，Hub 为策略执行点。
 
 ## 3. 拓扑
 
@@ -94,6 +96,8 @@ flowchart TB
 | [ADR-0007](../adr/0007-stream-persistence-throttling.md) | 流式输出内存聚合 + 500ms~1s 节流落盘 |
 | [ADR-0008](../adr/0008-mygo-desktop-framework.md) | 桌面端采用 MyGo 原生 UI |
 | [ADR-0009](../adr/0009-task-board-per-workspace.md) | 每工作空间一个任务看板，任务与会话联动 |
+| [ADR-0010](../adr/0010-workspace-tags-and-classification.md) | 工作空间级标签 + 多标签自动分类（TypeSafe / Gemini / OpenCode） |
+| [ADR-0011](../adr/0011-builtin-control-plane-tools.md) | 面向 Agent 的内置控制面工具与权限模型 |
 
 ## 7. V1 明确不做（非目标）
 

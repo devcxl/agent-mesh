@@ -1,6 +1,6 @@
 # agent-mesh 设计文档
 
-本目录是多端协同 AI Coding Agent 工作台的完整设计文档集，与 `sql/migrations/` 下的 DDL 严格对齐（当前迁移：00001_init、00002_task_board）。
+本目录是多端协同 AI Coding Agent 工作台的完整设计文档集，与 `sql/migrations/` 下的 DDL 严格对齐（当前迁移：00001_init、00002_task_board、00003_tags_and_builtin_tools）。
 
 ## 阅读顺序
 
@@ -9,11 +9,12 @@
 | 1 | [architecture/overview.md](architecture/overview.md) | 先读：拓扑、三平面、角色与设计原则 |
 | 2 | [architecture/hub.md](architecture/hub.md) | 中心控制面 `agent-hub` 的模块与部署基线 |
 | 3 | [architecture/node.md](architecture/node.md) | 设备执行节点 `agent-node` 的模块与安全隔离 |
-| 4 | [architecture/desktop.md](architecture/desktop.md) | 桌面端 `agent-desktop`（MyGo）与看板 UI |
-| 5 | [architecture/runtime-flows.md](architecture/runtime-flows.md) | 入网、审批回滚、跨机委派、看板任务、上下文压缩 |
-| 6 | [database/schema.md](database/schema.md) | 23 张表设计、索引、关键 SQL 与演进记录 |
-| 7 | [architecture/tech-stack.md](architecture/tech-stack.md) | Go 技术栈选型与 Monorepo 目录 |
-| 8 | [adr/](adr/) | 关键架构决策记录（ADR-0001 ~ 0009） |
+| 4 | [architecture/desktop.md](architecture/desktop.md) | 桌面端 `agent-desktop`（MyGo）与看板/标签 UI |
+| 5 | [architecture/builtin-tools.md](architecture/builtin-tools.md) | 内置工具目录、默认授权与执行模型 |
+| 6 | [architecture/runtime-flows.md](architecture/runtime-flows.md) | 入网、审批回滚、跨机委派、看板任务、标签分类、上下文压缩 |
+| 7 | [database/schema.md](database/schema.md) | 27 张表设计、索引、关键 SQL 与演进记录 |
+| 8 | [architecture/tech-stack.md](architecture/tech-stack.md) | Go 技术栈选型与 Monorepo 目录 |
+| 9 | [adr/](adr/) | 关键架构决策记录（ADR-0001 ~ 0011） |
 
 ## 文档约定
 
@@ -24,4 +25,4 @@
 
 ## 设计阶段
 
-当前处于设计阶段（V1 范围），已明确砍掉自研 P2P 组网、离线多主同步、定时任务调度与离线信箱等重成本特性，取舍理由见各 ADR。任务看板与 MyGo 桌面端为 V1 新增核心特性。
+当前处于设计阶段（V1 范围），已明确砍掉自研 P2P 组网、离线多主同步、定时任务调度与离线信箱等重成本特性，取舍理由见各 ADR。任务看板、MyGo 桌面端、工作空间标签与自动分类、内置控制面工具为 V1 新增核心特性。

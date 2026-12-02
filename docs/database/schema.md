@@ -1,17 +1,18 @@
 # 数据库设计（PostgreSQL 16+ / pgvector）
 
-> 唯一事实来源：`sql/migrations/00001_init.sql`（19 张基础表）与 `sql/migrations/00002_task_board.sql`（4 张看板表）。本文与 DDL 冲突时以 DDL 为准。
+> 唯一事实来源：`sql/migrations/00001_init.sql`、`00002_task_board.sql`、`00003_tags_and_builtin_tools.sql`。本文与 DDL 冲突时以 DDL 为准。
 
 ## 1. 总览
 
-共 **23 张核心表**，按职责划分为七层：
+共 **27 张核心表**，按职责划分为八层：
 
 | 层 | 表 | 作用 |
 |---|---|---|
 | 网络与安全 | `secrets`、`devices`、`enrollment_tokens`、`device_endpoints` | 凭证加密、设备与星型 WireGuard 节点、一次性入网、内网服务注册 |
-| 模型目录 | `model_providers`、`models` | 云端/本地推理供应商与模型能力、计价 |
-| 项目与能力 | `workspaces`、`worktrees`、`tools`、`agents`、`agent_tools` | 项目边界、Git 工作树（含租约锁）、工具注册、智能体角色与授权 |
+| 模型目录 | `model_providers`、`models` | 云端/本地推理供应商（含 TypeSafe/OpenCode）与模型能力、计价 |
+| 项目与能力 | `workspaces`、`worktrees`、`tools`、`agents`、`agent_tools` | 项目边界、Git 工作树（含租约锁）、工具注册（含内置工具）、智能体角色与授权 |
 | 任务看板 | `task_boards`、`task_columns`、`tasks`、`task_events` | 每工作空间一个看板、可配置列与 WIP、任务卡片、活动审计 |
+| 标签与分类 | `task_tags`、`task_tag_links`、`tag_classification_policies`、`tag_classification_runs` | 工作空间标签词表、任务多标签关联、自动分类策略与执行审计 |
 | 对话与产物 | `sessions`、`messages`、`message_blocks`、`attachments`、`tool_approvals` | 会话树、消息分支树、原子块、二进制附件、人工审批状态机 |
 | 时光机与协作 | `checkpoints`、`agent_delegations` | 对话-代码联合快照、跨设备多 AI 委派（含防环与预算） |
 | 长期记忆 | `memories` | 语义向量 + 全文混合检索，记忆迭代覆盖 |
@@ -21,9 +22,16 @@
 ```mermaid
 erDiagram
     workspaces ||--|| task_boards : "默认看板"
+    workspaces ||--o{ task_tags : "标签词表"
+    workspaces ||--|| tag_classification_policies : "分类策略"
     task_boards ||--o{ task_columns : "列配置"
     task_columns ||--o{ tasks : "卡片"
     tasks ||--o{ task_events : "活动日志"
+    tasks ||--o{ task_tag_links : "打标"
+    task_tags ||--o{ task_tag_links : "被引用"
+    tag_classification_policies ||--o{ tag_classification_runs : "执行记录"
+    tasks ||--o{ tag_classification_runs : "被分类"
+    tag_classification_runs ||--o{ task_tag_links : "产出"
     tasks ||--o{ sessions : "执行会话"
     workspaces ||--o{ worktrees : "拥有"
     workspaces ||--o{ tools : "注册"
@@ -49,12 +57,13 @@ erDiagram
 
 核心链路：
 
-- 工作空间是数据隔离边界，拥有**唯一任务看板**、会话、记忆与工具；
+- 工作空间是数据隔离边界，拥有唯一任务看板、标签词表、分类策略、会话、记忆与工具；
 - 看板列可配置并支持拖拽排序（`position`）与 WIP 上限；卡片可指定执行 Agent 与 Worktree；
+- 任务支持**多标签**：标签定义在 `task_tags`，关联在 `task_tag_links`；
+- 自动分类由 `tag_classification_policies` 配置，执行记录写入 `tag_classification_runs`，结果按阈值落为 `task_tag_links(source='classifier')`；
 - 任务执行经 `sessions.task_id` 关联（保留历史），`tasks.active_session_id` 指向当前执行会话，流转写入 `task_events`；
+- 内置工具在 `tools` 注册（`execution_target` 区分 Hub / Node / Endpoint），经 `agent_tools` 授权给 Agent；
 - 设备既可作为会话发起端，也可作为 Worktree / 工具 / 内网端点的宿主；
-- 会话绑定 Worktree 后，消息中的工具调用以 `worktree.local_path` 为 CWD；
-- 消息与消息块一对多，按 `seq_index` 还原流式渲染顺序；工具块经 `tool_call_id` 配对调用与结果；
 - 记忆可溯源到具体消息，支持被新记忆 `superseded_by_id` 覆盖。
 
 ## 3. 关键设计决策（表级）
@@ -73,6 +82,9 @@ erDiagram
 | 流式计费不扫 JSONB | `messages.cost_usd` 独立列 + 局部索引 |
 | 每工作空间 1:1 任务看板 | `task_boards.workspace_id UNIQUE` |
 | 任务-会话联动与历史审计 | `sessions.task_id`（历史）+ `tasks.active_session_id`（当前）+ `task_events` |
+| 工作空间标签词表 + 任务多标签 | `task_tags (workspace_id, name)` + `task_tag_links (task_id, tag_id)` |
+| 标签自动分类可插拔且可审计 | `task_tags.description` 作为 criteria；`tag_classification_policies` + `tag_classification_runs` |
+| 内置控制面工具与执行目标 | `tools.execution_target` / `tools.builtin_key` |
 
 ## 4. 各表要点
 
@@ -107,13 +119,14 @@ erDiagram
 
 **`model_providers`**
 
+- `provider_type` 覆盖 `anthropic` / `openai_compatible` / `google` / `ollama` / `bedrock` / `typesafe` / `opencode`；
 - `CHECK`：`base_url` 与 `device_endpoint_id` 至少填一个——本地 Ollama/vLLM 通过内网端点接入时无需硬编码 IP；
-- `secret_id` 可为 NULL（本地无鉴权推理）。
+- `secret_id` 可为 NULL（本地无鉴权推理）；TypeSafe / Gemini / OpenCode 的 API Key 统一存 `secrets`。
 
 **`models`**
 
 - `UNIQUE (provider_id, model_code)`；
-- `context_window` / `max_output_tokens` 驱动压缩阈值；`capabilities` 标注 vision/tools/reasoning/prompt_cache；`pricing_per_1m` 用于费用熔断。
+- `context_window` / `max_output_tokens` 驱动压缩阈值；`capabilities` 标注 vision/tools/reasoning/prompt_cache 与分类能力；`pricing_per_1m` 用于费用熔断。
 
 ### 4.3 项目与能力层
 
@@ -122,7 +135,7 @@ erDiagram
 - `repo_url` / `default_branch` / `git_secret_id` 作为 Worktree 创建的默认配置源；
 - `system_prompt` 等价于项目级 CLAUDE.md / AGENTS.md；
 - `status` 软删除（`active` / `archived` / `deleted`）；
-- 创建工作空间时由应用层在同一事务内初始化默认看板与列模板。
+- 创建工作空间时由应用层在同一事务内初始化默认看板、列模板、标签词表与分类策略。
 
 **`worktrees`** — Git 工作树
 
@@ -131,12 +144,14 @@ erDiagram
 - 租约字段：`lease_session_id` + `lease_device_id` + `lease_expires_at` + `fencing_token`；
 - `status`：`creating` / `active` / `merged` / `pruned` / `deleted`，`pruned` 保留历史审计。
 
-**`tools`** — 工具注册表
+**`tools`** — 工具注册表（内置 / MCP / HTTP / 本地 CLI）
 
 - 全局（`workspace_id IS NULL`）与工作空间级并存，`UNIQUE NULLS NOT DISTINCT (workspace_id, name)`；
+- `tool_type`：`builtin` / `mcp` / `http_api` / `local_cli`；
+- `execution_target`：`hub`（控制面域服务）/ `node`（本地执行）/ `endpoint`（MCP/HTTP 端点）；
+- `builtin_key` 唯一（部分索引），代码注册表据此幂等 upsert 与默认授权；
 - `risk_level`（`safe` / `moderate` / `high`）决定默认审批路径；
-- `device_endpoint_id`：远端 MCP / local_cli 通过内网端点调用；
-- `secret_id`：工具鉴权凭证统一引用 `secrets`。
+- `device_endpoint_id`：远端 MCP / local_cli 通过内网端点调用；`secret_id` 统一引用凭证。
 
 **`agents`** — 智能体角色
 
@@ -167,18 +182,48 @@ erDiagram
 
 **`tasks`** — 任务卡片
 
-- `priority`：`P0`~`P3`；`position` 决定列内排序；`labels TEXT[]`；
+- `priority`：`P0`~`P3`；`position` 决定列内排序；
+- 标签通过 `task_tag_links` 关联（不再使用 `tasks.labels`）；
 - `assignee_agent_id` / `worktree_id` 指定执行角色与目录；
 - `active_session_id` 指向当前执行会话；`sessions.task_id` 保留历史（一个任务可多次执行）；
 - `archived_at` 软归档；`created_by_device_id` 记录来源设备；`metadata` 存扩展字段。
 
 **`task_events`** — 活动时间线（Append-only）
 
-- `event_type` 覆盖创建、更新、移动、指派、会话开始 / 等待审批 / 完成 / 失败、归档；
+- `event_type` 覆盖创建、更新、移动、指派、会话开始 / 等待审批 / 完成 / 失败、归档，以及 `tag_added` / `tag_removed` / `classification_applied`；
 - `from_column_id` / `to_column_id` 记录流转；`payload` 存补充信息；
 - 用于桌面端时间线回放与审计，不参与业务状态判定。
 
-### 4.5 对话与产物层
+### 4.5 标签与分类层
+
+**`task_tags`** — 工作空间标签词表
+
+- `UNIQUE (workspace_id, name)`；`description` 直接作为分类器的判定标准（必须可区分）；
+- `color` 为 `#RRGGBB`（CHECK 约束）；`parent_tag_id` 支持分组；
+- `is_archived` 归档而不物理删除，避免历史 `task_tag_links` 断裂。
+
+**`task_tag_links`** — 任务多标签关联
+
+- 复合主键 `(task_id, tag_id)`；`source`：`user` / `agent` / `classifier`；
+- `confidence`（0~1，人工与 Agent 可为 NULL）；`classifier_run_id` 溯源到分类执行；`reason` 保存判定理由；
+- 同一任务可有任意多个标签；应用层校验标签与任务同属一个工作空间。
+
+**`tag_classification_policies`** — 分类策略（V1 每工作空间一条）
+
+- `classifier_kind`：`typesafe_systemone` / `llm_structured`；
+- `strategy`：`per_tag_noul`（每个标签一个 noul 问题，多标签）、`single_choice`（选一个主标签）、`json_multi_label`（LLM 结构化输出多标签）；
+- `model_id` 复用 `models`（TypeSafe Jev 或 Gemini/OpenCode 模型）；
+- `prompt_template` / `output_schema` / `trigger_events`；
+- `min_confidence` / `max_tags` / `auto_apply` / `allow_new_tag_suggestions`。
+
+**`tag_classification_runs`** — 分类执行记录（队列 + 审计）
+
+- 状态：`queued` / `running` / `succeeded` / `failed` / `skipped`；
+- `input_hash` 用于事件去重与幂等；`suggestions JSONB` 保存结构化建议（含 confidence / reason / proposed_name）；
+- `applied_tag_ids UUID[]` 记录最终落库的标签；
+- `model_id` / `token_usage` / `latency_ms` / `error` 用于可观测与成本核算。
+
+### 4.6 对话与产物层
 
 **`sessions`** — 会话（含子会话树）
 
@@ -214,7 +259,7 @@ erDiagram
 - `arguments_snapshot` 冻结审批时的参数；`modified_arguments` 保存「修改后批准」的最终入参；
 - 决策 SQL 以 `status = 'pending' AND expires_at > now()` 为条件，返回空行即表示已被其他端处理。
 
-### 4.6 时光机与协作层
+### 4.7 时光机与协作层
 
 **`checkpoints`** — 对话-代码联合快照
 
@@ -229,7 +274,7 @@ erDiagram
 - `git_sync_ref` / `git_patch_attachment_id` 解决跨机脏代码同步；
 - `status`：`pending` / `dispatched` / `running` / `waiting_approval` / `completed` / `failed` / `timed_out` / `cancelled`。
 
-### 4.7 长期记忆层
+### 4.8 长期记忆层
 
 **`memories`**
 
@@ -252,6 +297,12 @@ erDiagram
 | `idx_tasks_column_position (column_id, position) WHERE archived_at IS NULL` | 列内卡片排序（拖拽） |
 | `idx_tasks_board_updated` | 看板卡片增量刷新 |
 | `idx_tasks_active_session` | 运行中任务查询 |
+| `idx_task_tags_workspace (workspace_id, name) WHERE is_archived = false` | 标签词表查询/筛选 |
+| `idx_task_tag_links_tag (tag_id)` | 按标签筛选任务 |
+| `idx_tag_classification_runs_queue (created_at) WHERE status = 'queued'` | 分类队列领取 |
+| `idx_tag_classification_runs_task` / `_policy` | 任务/策略的执行历史 |
+| `idx_tools_builtin_key`（部分唯一） | 内置工具幂等 upsert |
+| `idx_tools_execution_target` | 工具按执行目标过滤 |
 | `idx_sessions_task` | 任务执行历史 |
 | `idx_task_events_task_created` | 卡片活动时间线 |
 | `idx_sessions_workspace_updated (workspace_id, updated_at DESC)` | 工作空间会话列表 |
@@ -333,6 +384,22 @@ WHERE id = sqlc.arg(task_id)
 RETURNING id;
 ```
 
+### 6.5 分类队列领取（多 worker 不重复）
+
+```sql
+-- name: ClaimQueuedClassificationRuns :many
+UPDATE tag_classification_runs
+SET status = 'running'
+WHERE id IN (
+    SELECT id FROM tag_classification_runs
+    WHERE status = 'queued'
+    ORDER BY created_at
+    FOR UPDATE SKIP LOCKED
+    LIMIT sqlc.arg(batch_size)
+)
+RETURNING *;
+```
+
 ## 7. 删除与归档语义
 
 | 关系 | 策略 |
@@ -344,13 +411,16 @@ RETURNING id;
 | `workspaces → worktrees / sessions / tools / agents / memories / attachments` | `ON DELETE CASCADE`（项目物理删除时整域清理） |
 | `workspaces → task_boards → task_columns → tasks → task_events` | `ON DELETE CASCADE`（看板随项目删除） |
 | `task_columns → tasks.column_id` | `ON DELETE RESTRICT`（删列前必须先迁移卡片） |
+| `workspaces → task_tags → task_tag_links` | `ON DELETE CASCADE`（标签随项目删除，关联随之清理） |
+| `workspaces → tag_classification_policies → tag_classification_runs` | `ON DELETE CASCADE`（策略删除清空执行记录） |
+| `tag_classification_runs → task_tag_links.classifier_run_id` | `ON DELETE SET NULL`（保留人工/Agent 标签，弱化溯源） |
 | `sessions.task_id`、`tasks.active_session_id` | `ON DELETE SET NULL`（不破坏另一侧历史） |
 | `sessions → checkpoints / agent_delegations` | `ON DELETE CASCADE`（会话删除则快照与委派不可用） |
 | `memories.source_session_id / source_message_id` | `ON DELETE SET NULL`（保留记忆，弱化溯源） |
 | `sessions.worktree_id`、`checkpoints.worktree_id` | `ON DELETE SET NULL`（Worktree 清理不破坏历史） |
 | `workspaces / sessions / worktrees` | 业务上用 `status` 软删除，避免误删破坏审计；物理 DELETE 需显式运维操作 |
 
-## 8. Schema 演进记录（22 表 → 19 表 → 23 表）
+## 8. Schema 演进记录（22 表 → 19 表 → 23 表 → 27 表）
 
 | 变更 | 原因 |
 |---|---|
@@ -366,6 +436,9 @@ RETURNING id;
 | `memories` 新增 `superseded_by_id`、`confidence`、`last_accessed_at` | 记忆迭代与检索加权 |
 | `messages` 新增 `cost_usd` | 账单聚合不再扫 JSONB |
 | 新增 `task_boards` / `task_columns` / `tasks` / `task_events`（00002），`sessions` 新增 `task_id` | 每工作空间看板与任务-会话联动 |
+| 新增 `task_tags` / `task_tag_links`，删除 `tasks.labels`（00003） | 工作空间标签词表与多标签关联 |
+| 新增 `tag_classification_policies` / `tag_classification_runs`（00003） | 可插拔自动分类与执行审计 |
+| `tools` 新增 `execution_target` / `builtin_key`，`model_providers` 扩展 `typesafe` / `opencode`（00003） | 内置控制面工具与分类后端 |
 
 ## 9. 待定事项
 
@@ -375,4 +448,7 @@ RETURNING id;
 - **软删除策略**：当前物理删除为运维级操作；若后续启用 `workspaces` 软删除，需审查 `ON DELETE CASCADE` 的误删风险。
 - **默认列模板**：Backlog / Ready / In Progress / Review / Done 由应用层在创建 workspace 时事务初始化，DDL 不内置种子数据。
 - **WIP 校验位置**：Hub 端硬校验（已采纳），桌面端做即时提示；如需临时超限必须在 UI 二次确认并记录 `task_events`。
-- **多看板支持**：V1 通过 `task_boards.workspace_id UNIQUE` 限制单看板；后续放宽需新增迁移并调整桌面端导航。
+- **标签词表治理**：`task_tags.description` 是分类质量的关键；建议提供词表健康检查（重名语义、描述过短、长期未使用）。
+- **分类评测**：以人工标注样本定期评估 TypeSafe / Gemini / OpenCode 的一致率与置信度校准，阈值按业务调优。
+- **标签数量上限**：TypeSafe `per_tag_noul` 受单请求问题数限制，标签较多时需分批请求或切换 `single_choice`。
+- **内置工具默认矩阵**：随产品迭代维护；新增高危工具必须先落到 `agent_tools` 的显式授权，禁止默认开启。

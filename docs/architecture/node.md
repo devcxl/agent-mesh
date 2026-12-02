@@ -92,7 +92,9 @@ PrepareContext → CallLLM → ParseBlocks → GuardPolicy
 
 ### 2.6 `toolhost` — 工具与 MCP 宿主
 
-- 管理内置工具（Shell、文件读写、搜索）与本地 MCP Server 子进程（stdio / SSE）；
+- 管理内置工具与本地 MCP Server 子进程（stdio / SSE）；
+- 对 `execution_target = 'hub'` 的内置工具（如 `task_create`、`agent_create`），经 `builtin/execute` RPC 转发到 Hub，节点本地不直接写控制面数据库；
+- 工具调用前完成 `input_schema` 校验与本地 `agent_tools.policy_rules` 判定，Hub 侧再做授权与审批复核（双重策略）；
 - 任务取消时按**进程组（PGID）**清理全部子进程，杜绝僵尸进程长期占用 Worktree；
 - 大输出溢出到 `attachments`（阈值 32KB），数据库与 Token 预算双保护。
 

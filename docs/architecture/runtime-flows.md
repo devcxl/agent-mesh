@@ -121,7 +121,40 @@ sequenceDiagram
 - **自动流转**：`task_boards.automation` 控制「开始 → active 列」「完成 → review 列」「失败 → ready 列」等策略；
 - **活动审计**：每次流转写入 `task_events`，桌面端按时间线回放。
 
-## 6. 横切：流式输出与落盘节流
+## 6. 标签自动分类（异步）
+
+```mermaid
+sequenceDiagram
+    participant Hub as agent-hub
+    participant W as tagging worker
+    participant TS as TypeSafe System One
+    participant LLM as Gemini / OpenCode
+    participant DB as PostgreSQL
+
+    Hub->>DB: 任务创建/更新 → 入队 tag_classification_runs (queued)
+    W->>DB: FOR UPDATE SKIP LOCKED 领取 queued run
+    W->>W: 组装 state（标题/描述/看板列）+ 标签 criteria
+    alt classifier_kind = typesafe_systemone
+        W->>TS: POST /v1/systemone（每标签一个 noul 或单个 choice）
+        TS-->>W: 类型化 answers（noul 概率 / choice + confidence）
+    else classifier_kind = llm_structured
+        W->>LLM: JSON Schema 结构化输出（多标签建议）
+        LLM-->>W: 校验后的 JSON
+    end
+    W->>W: 过滤 min_confidence / max_tags，auto_apply 判定
+    W->>DB: 写 suggestions + applied_tag_ids + task_tag_links(source=classifier)
+    W->>DB: task_events(classification_applied)
+```
+
+规则：
+
+- **多标签**：TypeSafe 用「每个标签一个 `noul` 问题」一次请求完成；`single_choice` 仅用于选主标签；
+- **类型安全**：所有分类器输出先映射为 `TagSuggestion` 并做 Schema 校验，失败重试后标记 `failed`，绝不写入未校验结果；
+- **幂等与去重**：`input_hash` 基于任务内容与标签词表版本计算，重复事件可跳过；
+- **阈值**：`min_confidence` 以下保留为建议；`auto_apply=false` 时全部进入桌面端待确认；
+- **预算**：分类调用计入 `tag_classification_runs.token_usage`，按工作空间策略限额。
+
+## 7. 横切：流式输出与落盘节流
 
 LLM 流式输出每秒可达数十个 Chunk，若逐 Token 写库会迅速打爆 PostgreSQL WAL：
 

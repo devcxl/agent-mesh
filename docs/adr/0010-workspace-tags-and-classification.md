@@ -1,0 +1,60 @@
+# ADR-0010: 工作空间级标签 + 多标签自动分类
+
+- 状态：已采纳
+- 日期：2026-12-03
+- 关联：[数据库设计](../database/schema.md)、[桌面端设计](../architecture/desktop.md)、[内置工具](0011-builtin-control-plane-tools.md)
+
+## 背景
+
+V1 早期用 `tasks.labels TEXT[]` 保存自由文本标签，评审发现无法支撑真实使用：
+
+- 标签不是工作空间级词汇表，同一概念会出现多种写法，无法复用与统计；
+- 无法记录来源（人工 / Agent / 分类器）、置信度与判定理由；
+- 无法自动分类：Agent 每创建一个任务都要求用户手动打标；
+- 标签描述无法作为分类器的判定标准，分类结果不可审计。
+
+同时，主流分类 API 已能提供**类型化决策结果**：
+
+- **TypeSafe System One**（`POST /v1/systemone`）：一次请求可包含多个具名问题，题型包括 `noul`（0–1 概率的是/否判断）、`choice`（从 1–255 个选项选一个，返回 confidence 与 probabilities）、`score`（有序等级评分）；无流式输出；
+- **Gemini API**：原生结构化输出（JSON Schema）；
+- **OpenCode Go**：通过 OpenCode Go SDK 调用模型路由，配合 JSON Schema 约束输出。
+
+## 决策
+
+1. **标签是工作空间级实体**：新增 `task_tags`，字段含 `name`、`description`（直接作为分类器 criteria）、`color`、`parent_tag_id`、`is_archived`；`UNIQUE (workspace_id, name)`。
+2. **任务多标签**：新增 `task_tag_links (task_id, tag_id)` 多对多关联，记录 `source`（user / agent / classifier）、`confidence`、`classifier_run_id`、`assigned_by_agent_id`、`reason`；删除 `tasks.labels`，避免双写。
+3. **分类策略按工作空间配置**：`tag_classification_policies`（V1 每工作空间一条），字段含：
+   - `classifier_kind`：`typesafe_systemone` / `llm_structured`；
+   - `strategy`：`per_tag_noul`（每个标签一个是/否问题，天然多标签）、`single_choice`（只选一个主标签）、`json_multi_label`（LLM 结构化输出多标签）；
+   - `model_id`：复用 `model_providers` + `models`；供应商类型扩展 `typesafe`、`opencode`；
+   - `prompt_template`、`output_schema`、`trigger_events`、`min_confidence`、`max_tags`、`auto_apply`、`allow_new_tag_suggestions`。
+4. **Provider 抽象**：统一 `TagClassifier` 接口，结果映射为类型化 `TagSuggestion`（tag_id、confidence、reason）并在落库前做 JSON Schema 校验；TypeSafe 的 `noul`/`choice` 与 Gemini/OpenCode 的 JSON 输出都收敛到同一结构。
+5. **异步执行与审计**：任务创建/更新触发 `tag_classification_runs`（queued），Hub 后台 worker 用 `FOR UPDATE SKIP LOCKED` 领取；记录模型、token、延迟、原始 suggestions、applied_tag_ids；低置信度结果保留为建议，不落 `task_tag_links`。
+6. **自动应用**：仅当 `auto_apply = true` 且 `confidence >= min_confidence`、标签数不超过 `max_tags` 时写入；否则在桌面端卡片详情中展示"待确认"建议。
+7. **新标签建议**：`allow_new_tag_suggestions` 打开时，分类器可返回 `proposed_name`，但只作为草稿，必须人工确认后才创建 `task_tags`（`tag_create` 工具默认 require_approval）。
+
+## 后果
+
+**正向**
+
+- 标签成为可治理、可统计、可复用的工作空间资产；
+- 多标签分类一次请求即可完成（TypeSafe 对多个 `noul` 问题几乎不增加响应时间）；
+- 来源、置信度、模型与理由全程可审计；
+- 分类后端可插拔，不被单一供应商锁定。
+
+**代价**
+
+- 新增 4 张表与后台分类 worker；
+- 标签词表质量直接决定分类质量，需要治理（描述必须可区分）；
+- 分类有延迟与成本，需为每个工作空间配置预算与阈值；
+- TypeSafe 的置信度是校准信号而非正确率保证，低置信度必须留人工复核；
+- 标签数量多时 `per_tag_noul` 请求的 questions 会变多（上限受 API 约束，需要分批）。
+
+## 备选方案
+
+| 方案 | 否决原因 |
+|---|---|
+| 保留 `tasks.labels TEXT[]` | 无词汇表、无审计、无法自动分类 |
+| 用 embedding 聚类自动发现标签 | 结果不稳定，难以解释，冷启动差 |
+| 只用规则（关键词匹配） | 覆盖不了语义分类，维护成本高 |
+| 分类结果直接写死标签 | 无法回滚、无法区分人工与自动来源 |

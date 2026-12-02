@@ -64,6 +64,7 @@ internal/desktop/
 ├── app/                      # 窗口管理、单实例、托盘、通知、快捷键
 ├── views/                    # MyGo ui.View 页面（状态驱动，每帧重建）
 ├── kanban/                   # 看板本地状态机：拖拽、乐观更新、事件对账
+├── tags/                     # 标签词表管理、筛选与分类建议确认
 ├── sessions/                 # 会话列表与流式 Block 渲染
 ├── approvals/                # 审批收件箱与决策幂等调用
 ├── cache/                    # 只读 SQLite（MyGo SQLite 插件 / modernc.org/sqlite）
@@ -101,8 +102,15 @@ internal/desktop/
 - 列头展示 `WIP 上限` 与当前计数，超限时拖拽落点标红并阻止；
 - 卡片拖拽跨列/列内排序 → 计算目标 `position`（相邻卡片中点）→ 乐观更新 → Hub 确认或回滚；
 - 卡片右键/命令面板：`Run with Agent`、`Assign`、`Open Session`、`Archive`；
-- 卡片详情抽屉：描述、优先级、标签、指派 Agent、Worktree、关联会话历史、Checkpoint、活动时间线（`task_events`）；
+- 卡片详情抽屉：描述、优先级、多标签、指派 Agent、Worktree、关联会话历史、Checkpoint、活动时间线（`task_events`）；
 - `Run` 后卡片自动进入 `active` 列（受看板 automation 配置控制），会话终态后自动流转到 `review` / `done` 或回退 `ready`。
+
+标签与自动分类：
+
+- 看板顶部提供标签筛选栏与「未打标」视图；卡片显示标签 chips（颜色来自 `task_tags.color`）；
+- 卡片详情展示标签来源与置信度（user / agent / classifier），分类器建议以「待确认」样式呈现，可一键接受或忽略；
+- 工作空间设置内管理标签词表（名称、描述、颜色、父标签、归档）；`description` 直接作为自动分类的判定标准；
+- 分类策略配置：分类后端（TypeSafe System One / Gemini / OpenCode）、模型、策略（per-tag noul / single choice / JSON multi-label）、置信度阈值、最大标签数与自动应用开关。
 
 会话视图：
 

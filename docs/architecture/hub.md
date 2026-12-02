@@ -20,7 +20,7 @@
 
 业务 API 默认只监听 WireGuard 内网地址，公网仅两个受限入口。
 
-## 3. 内部模块（7 个包）
+## 3. 内部模块（9 个包）
 
 ### 3.1 `wgrelay` — WireGuard 与防火墙控制器
 
@@ -74,6 +74,21 @@
 - 消费「会话完成/空闲」事件，异步调用轻量模型提炼事实/偏好，生成 embedding 写入 `memories`；
 - 写入前先做 HNSW 相似检索：若与旧记忆结论冲突，插入新记录并把旧记录 `superseded_by_id` 指向新记录，保留审计链；
 - 检索时融合向量余弦距离与 `pg_trgm` 关键词匹配，过滤条件必须包含 `superseded_by_id IS NULL` 与作用域（`workspace_id` / `agent_id`）。
+
+### 3.8 `tagging` — 标签自动分类器
+
+- 消费任务创建/更新事件，按 `tag_classification_policies` 选择分类后端（TypeSafe System One / Gemini / OpenCode）；
+- TypeSafe 策略：每个标签一个 `noul` 问题（多标签概率），或单个 `choice` 问题选主标签；
+- LLM 策略：JSON Schema 结构化输出，落库前做类型校验；
+- 异步 worker 用 `FOR UPDATE SKIP LOCKED` 领取 `tag_classification_runs`，记录模型、token、延迟与建议；
+- 按 `min_confidence` / `max_tags` / `auto_apply` 决定写入 `task_tag_links` 或保留建议。
+
+### 3.9 `builtin` — 内置工具目录与 Hub 执行器
+
+- 代码维护内置工具目录（`builtin_key`、`input_schema`、`execution_config`），启动时幂等 upsert 到 `tools`；
+- 执行 `execution_target = 'hub'` 的控制面工具（任务/标签/Agent/会话/Checkpoint 元数据）；
+- 强制校验 `agent_tools` 授权、审批状态与会话作用域；拒绝任何跨工作空间参数；
+- `agent_create` 只允许授予调用者已有工具的子集，禁止创建全局 Agent 或提权。
 
 ## 4. 状态与自愈
 

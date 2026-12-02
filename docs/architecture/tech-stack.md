@@ -38,7 +38,8 @@ agent-mesh/
 ├── proto/
 │   ├── enrollment/v1/         # 公网入网注册协议
 │   ├── hub/v1/                # 会话流、审批、Lease、Checkpoint、预签名存储
-│   ├── task/v1/               # 任务看板 CRUD、拖拽排位、看板事件
+│   ├── task/v1/               # 任务看板 CRUD、标签、自动分类、拖拽排位、看板事件
+│   ├── tool/v1/               # 内置工具执行（builtin/execute）
 │   └── a2a/v1/                # 节点间内网多 AI 委派与健康检查
 ├── sql/
 │   ├── migrations/            # goose DDL 迁移（00001_init、00002_task_board）
@@ -52,7 +53,9 @@ agent-mesh/
 │   │   ├── approval/          # 审批状态机 + 移动端推送
 │   │   ├── orchestrator/      # 预算熔断 + 委派防环 + 任务会话编排
 │   │   ├── storage/           # S3/R2 预签名签发
-│   │   └── memory/            # 记忆提炼、覆盖与混合检索
+│   │   ├── memory/            # 记忆提炼、覆盖与混合检索
+│   │   ├── tagging/           # 标签自动分类 worker（TypeSafe / Gemini / OpenCode）
+│   │   └── builtin/           # 内置工具目录、Hub 执行器与授权校验
 │   ├── node/
 │   │   ├── wgclient/          # TUN / netstack 双模 + DNS 重解析
 │   │   ├── lease/             # 租约续期与 Fencing 守卫
@@ -71,7 +74,9 @@ agent-mesh/
 │   │   ├── cache/             # 只读 SQLite 缓存
 │   │   ├── nodeclient/        # 本地 node loopback RPC
 │   │   └── hubclient/         # Hub HTTPS / SSE 客户端
-│   ├── llm/                   # Anthropic / OpenAI / Gemini / Ollama 统一适配
+│   ├── llm/
+│   │   ├── chat/              # Anthropic / OpenAI / Gemini / Ollama 对话适配
+│   │   └── classify/          # TypeSafe System One / Gemini / OpenCode 标签分类器
 │   └── protocol/              # 共享领域事件与 Block 流式状态机
 └── deploy/
     ├── hub-systemd/           # Hub systemd 单元、sysctl（ip_forward/BBR/MTU）
