@@ -1,0 +1,37 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # TODO: 未探测到构建系统（无 pom.xml / build.gradle* / package.json /
+      # pyproject.toml / requirements.txt / setup.py / go.mod / Cargo.toml）。
+      # 补齐后在此加入安装依赖、运行测试、构建产物步骤，并缓存依赖。
+      # 产物路径确定后，追加到下方 gh release create 的参数中。
+      - name: Placeholder (no build system detected)
+        run: |
+          echo "::warning::No build system detected; release will publish an empty draft."
+
+      # 版本号来源：无。按约定直接使用 tag 本身，不引入额外版本文件，
+      # 因此此处不做 tag 与包版本的一致性校验。
+      # 一旦 pom.xml/package.json/pyproject.toml 提供版本号，应在此校验
+      # "v<version>" == "$GITHUB_REF_NAME"，不一致则失败。
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --generate-notes
