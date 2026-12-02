@@ -60,3 +60,13 @@ RETURNING fencing_token, lease_expires_at;
 | 部分唯一索引（静态互斥） | 崩溃即永久死锁，无超时恢复 |
 | 节点本地文件锁（flock） | 跨设备不可见，Hub 侧无法裁决 |
 | 分布式锁服务（Redis/etcd） | 引入额外基础设施，PostgreSQL 条件更新已足够 |
+
+## 状态变更（2026-12-03）：权威 SQL 迁移至 00006 数据库函数
+
+ADR-0003 的决策继续有效（Lease + Fencing Token + 60s TTL / 20s 续期），但正文「核心 SQL」示例仅保留为设计背景，**不再是权威实现**，且示例中的 `CASE WHEN lease_session_id = $1 THEN fencing_token ELSE fencing_token + 1 END` 无法区分「有效续期」与「过期后同会话重获」，会漏掉过期重获的 token 递增。自 `sql/migrations/00006_execution_lifecycle.sql` 起，运行时权威 SQL 为：
+
+- `worktree_lease_acquire`：只接受空闲或已过期租约；任何新 epoch（含过期后同会话重获）递增 `fencing_token`；有效租约内必须走续期；
+- `worktree_lease_renew`：只接受仍持有未过期租约的 session + 宿主设备 + 匹配 CAS token；过期必须重获换 epoch；
+- `session_execution_finish`：终态成功时原子释放匹配的租约（token 匹配才释放，释放不清零 token）。
+
+补充约束：租约只能由 Worktree 宿主设备、且与该 Worktree 绑定的会话持有；`sessions.execution_fencing_token` 持久化当前 epoch。数据库只裁决状态与 token，不物理阻止磁盘写入；节点必须在写入前校验本地 token，续期/校验失败即自我熔断。完整契约见 [执行生命周期](../database/execution-lifecycle.md)。

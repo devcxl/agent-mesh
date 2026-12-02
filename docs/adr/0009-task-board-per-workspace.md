@@ -58,3 +58,13 @@ RETURNING id;
 | 看板状态仅存 JSONB | 无法索引、无法做 WIP 校验与活动审计 |
 | 每工作空间多看板 | V1 复杂度不必要，唯一约束可后续放宽 |
 | 任务直接内嵌在会话标题 | 无法支持规划阶段（尚无会话的卡片） |
+
+## 状态变更（2026-12-03）：任务执行生命周期迁移至 00006
+
+ADR-0009 的看板模型与「原子认领、会话终态释放、事件审计」决策继续有效；正文中的示例 `UPDATE tasks ... WHERE active_session_id IS NULL` 仅保留为设计背景，任务/会话联动的权威 SQL 已迁移到 `sql/migrations/00006_execution_lifecycle.sql`：
+
+- `session_execution_claim`：锁 session 后原子认领 task，校验同工作空间、未归档、`active_session_id` 为空，写入 `sessions.task_id`（先于 `tasks.active_session_id`，满足 00005 复合 FK）、执行开始/期限/设备与 `task_events(session_started)`；
+- `session_execution_finish`：CAS 终态；只在 `tasks.active_session_id` 仍等于回报会话时清空并写 `task_events`，同时按匹配 token 释放 Worktree 租约；可携带执行 epoch，旧代回报不会终止新代；重复回报返回 `already_terminal`；
+- `execution_lifecycle_converge`：Hub 重启/周期巡检按持久化 `sessions.execution_deadline_at` 收敛过期执行，清理孤儿 `active_session_id` 与终态悬挂租约。
+
+会话状态新增 `failed` / `aborted` 终态并禁止复活；一个任务的历史仍由 `sessions.task_id` 保留，新 run 必须使用新 session。完整契约见 [执行生命周期](../database/execution-lifecycle.md)。
