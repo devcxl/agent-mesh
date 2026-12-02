@@ -43,7 +43,7 @@ agent-mesh/
 │   ├── tool/v1/               # 内置工具执行（builtin/execute）
 │   └── a2a/v1/                # 节点间内网多 AI 委派与健康检查
 ├── sql/
-│   ├── migrations/            # goose DDL 迁移（00001_init、00002_task_board）
+│   ├── migrations/            # goose 版本化迁移（Schema、数据回填、数据库操作契约）
 │   └── queries/               # sqlc 查询（Lease 抢占、审批幂等、混合检索、看板排序）
 ├── internal/
 │   ├── db/                    # sqlc 自动生成的数据访问层
@@ -108,6 +108,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/agent-node
 约定：
 
 - 配置一律走环境变量或配置文件，密钥只经 `vault` / KMS 与系统 secrets，不进仓库与日志；
+- 已有数据库先按[数据库升级说明](../database/migrations.md)核验版本并演练恢复，不对业务库直接重放历史 SQL；
 - `sqlc` 查询命名统一为 `-- name: <Method> :one|:many|:exec`，与 Go 方法一一对应；
 - Proto 变更遵循向后兼容（新增字段 optional，不复用 tag）；
 - 所有 RPC 带 `context.Context` 超时；禁止无界重试与异常吞噬；

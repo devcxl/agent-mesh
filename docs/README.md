@@ -1,6 +1,6 @@
 # agent-mesh 设计文档
 
-本目录是多端协同 AI Coding Agent 工作台的完整设计文档集，与 `sql/migrations/` 下的 DDL 严格对齐（当前迁移：00001_init、00002_task_board、00003_tags_and_builtin_tools）。
+本目录描述多端协同 AI Coding Agent 工作台的设计。数据库契约以 [`sql/migrations/`](../sql/migrations/) 按版本顺序执行后的结果为准；部署前阅读[数据库升级说明](database/migrations.md)。
 
 ## 阅读顺序
 
