@@ -1,0 +1,26 @@
+# agent-mesh 设计文档
+
+本目录是多端协同 AI Coding Agent 工作台的完整设计文档集，与 `sql/migrations/` 下的 DDL 严格对齐。
+
+## 阅读顺序
+
+| # | 文档 | 说明 |
+|---|---|---|
+| 1 | [architecture/overview.md](architecture/overview.md) | 先读：拓扑、三平面、角色与设计原则 |
+| 2 | [architecture/hub.md](architecture/hub.md) | 中心控制面 `agent-hub` 的模块与部署基线 |
+| 3 | [architecture/node.md](architecture/node.md) | 设备执行节点 `agent-node` 的模块与安全隔离 |
+| 4 | [architecture/runtime-flows.md](architecture/runtime-flows.md) | 入网、审批回滚、跨机委派、上下文压缩四条链路 |
+| 5 | [database/schema.md](database/schema.md) | 19 张表设计、索引、关键 SQL 与演进记录 |
+| 6 | [architecture/tech-stack.md](architecture/tech-stack.md) | Go 技术栈选型与 Monorepo 目录 |
+| 7 | [adr/](adr/) | 关键架构决策记录（按编号阅读） |
+
+## 文档约定
+
+- 正文使用中文；表名、字段名、协议名等标识符保持英文，与 DDL 一致。
+- 架构图使用 Mermaid，GitHub 原生渲染。
+- ADR 一经采纳只允许追加「状态变更」，不允许重写历史结论；推翻旧决策时新增 ADR 并回链。
+- 数据库设计的唯一事实来源是 [sql/migrations/00001_init.sql](../sql/migrations/00001_init.sql)，文档与 DDL 冲突时以 DDL 为准并修正文档。
+
+## 设计阶段
+
+当前处于设计阶段（V1 范围），已明确砍掉自研 P2P 组网、离线多主同步、定时任务调度与离线信箱等重成本特性，取舍理由见各 ADR。

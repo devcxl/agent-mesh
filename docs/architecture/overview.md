@@ -1,0 +1,96 @@
+# 系统架构总览
+
+## 1. 定位与目标
+
+agent-mesh 是一套**多端协同 AI Coding Agent 工作台**：
+
+- 同一工作空间（项目）可在多台设备、多个交互端之间协同；
+- 编码会话强绑定 Git Worktree，支持「对话 + 代码」联合时光机回滚；
+- 支持跨设备多 AI 委派（笔记本规划 → GPU 主机执行编译/推理）；
+- 高危工具调用可挂起，推送到手机端完成人工审批；
+- 长期记忆按工作空间隔离，支持向量 + 全文混合检索。
+
+## 2. 架构原则
+
+1. **Hub-first 单写中心**：中心控制面是唯一写入口；V1 不支持离线多主写入，节点侧仅做只读缓存与断网容错。
+2. **网络极简**：放弃自研 P2P 打洞 / STUN / DERP，改用 WireGuard 星型中继（Hub-and-Spoke），所有节点只与 Hub 建立一条隧道。
+3. **执行不裸奔**：本地命令默认在 OS 沙箱内执行；审批下沉到参数级规则（命令前缀白名单、高危正则、路径边界），而非工具名粒度。
+4. **大文件旁路**：附件、超长工具日志、Checkpoint Diff 由 Hub 签发预签名 URL，端侧直传/直拉对象存储，不占用 Hub 中继带宽。
+5. **状态可重建**：Hub 进程完全无状态，全部状态在 PostgreSQL；节点崩溃由 Worktree 租约锁 + Fencing Token 自愈。
+
+## 3. 拓扑
+
+```mermaid
+flowchart TB
+    subgraph Clients["交互端（无状态轻客户端）"]
+        CLI["agent-cli"]
+        WEB["Web / Mobile"]
+    end
+
+    subgraph Hub["公网 Hub · agent-hub（10.66.0.1）"]
+        GW["gateway<br/>ConnectRPC / HTTPS / SSE"]
+        WG["wg0 星型中继<br/>443/UDP · 内核 WireGuard"]
+        FW["nftables ACL<br/>默认拒绝 + 角色规则"]
+        MODS["wgrelay · vault · approval<br/>orchestrator · storage · memory"]
+    end
+
+    DB[("PostgreSQL 16<br/>+ pgvector")]
+    S3[("对象存储<br/>S3 / R2 / MinIO")]
+
+    subgraph NodeA["MacBook · 10.66.0.2"]
+        NA["agent-node<br/>runtime / toolhost / a2a"]
+    end
+
+    subgraph NodeB["Linux GPU 主机 · 10.66.0.3"]
+        NB["agent-node<br/>runtime / Ollama / sandbox"]
+    end
+
+    CLI -->|"HTTPS / WSS"| GW
+    WEB -->|"HTTPS + 系统推送"| GW
+    NA <-->|"WireGuard 隧道"| WG
+    NB <-->|"WireGuard 隧道"| WG
+    NA <-->|"A2A（经 Hub 内核转发）"| NB
+    Hub --- DB
+    Hub -->|"预签名 URL"| S3
+    NodeA -->|"直传 / 直拉"| S3
+    NodeB -->|"直传 / 直拉"| S3
+```
+
+## 4. 三条流量平面
+
+| 平面 | 路径 | 承载内容 | 安全边界 |
+|---|---|---|---|
+| 内网控制与 A2A | 节点 ↔ Hub `10.66.0.1:7443`，节点 ↔ 节点经 Hub 转发 | 心跳、任务下发、流式 BlockDelta、跨机委派 gRPC、MCP、本地 Ollama 调用 | WireGuard 加密隧道 + `endpoint_token` 二次鉴权 + nftables 默认拒绝 |
+| 外部接入 | 公网 `443/TCP` | 一次性入网注册、移动端/Web JWT 鉴权网关、SSE 流、审批推送回执 | 仅暴露两个受限入口；强制 TLS；审批推送走 APNs/FCM |
+| 大体积数据 | 端侧 ↔ 对象存储（预签名 URL） | 用户附件、工具大输出、Checkpoint Diff、跨机 Git Patch | 短时效 URL、按对象 ACL 隔离、`sha256` 内容去重 |
+
+移动端**不强绑 WireGuard**：审批与查看对话走公网 HTTPS + 系统推送，规避 iOS/Android 后台冻结 UDP 隧道的问题；只有需要执行/常驻的节点才维持隧道。
+
+## 5. 角色与职责
+
+| 角色 | 部署位置 | 职责 |
+|---|---|---|
+| `agent-hub` | 公网 VPS（单台 2C4G 起步） | 唯一的元数据与状态写入口；WireGuard 组网与 ACL；审批状态机；委派编排与预算熔断；记忆提炼；对象存储预签名 |
+| `agent-node` | 每台电脑 / GPU 主机 / 服务器 | 本地 Agent 执行循环；Worktree 租约与 Git 快照；工具与 MCP 宿主；沙箱执行；A2A 服务端；WireGuard 双模接入 |
+| `agent-cli` | 任意终端 | 入网邀请（`invite`）、吊销（`revoke`）、运维与调试 |
+| Web / Mobile | 浏览器 / 手机 | 只读/轻交互：会话查看、流式订阅、审批决策 |
+
+## 6. 关键决策索引
+
+| ADR | 决策 |
+|---|---|
+| [ADR-0001](../adr/0001-wireguard-star-relay.md) | WireGuard 星型中继取代自研 P2P 组网 |
+| [ADR-0002](../adr/0002-hub-first-single-writer.md) | Hub-first 单写中心，V1 不做离线多主同步 |
+| [ADR-0003](../adr/0003-worktree-lease-fencing.md) | Worktree 租约锁 + Fencing Token 取代静态互斥索引 |
+| [ADR-0004](../adr/0004-checkpoint-git-ref-anchor.md) | Checkpoint 用自定义 Git Ref 锚定，免疫 `git gc` |
+| [ADR-0005](../adr/0005-sandboxed-tool-execution.md) | 工具默认沙箱执行 + 参数级审批策略 |
+| [ADR-0006](../adr/0006-object-storage-direct-transfer.md) | 大文件走对象存储预签名直传，不经 Hub 中继 |
+| [ADR-0007](../adr/0007-stream-persistence-throttling.md) | 流式输出内存聚合 + 500ms~1s 节流落盘 |
+
+## 7. V1 明确不做（非目标）
+
+- 自研 NAT 穿透 / STUN / ICE / DERP 中继池；
+- 离线多主写入与 CRDT 合并（节点离线时只读缓存，写操作必须回到 Hub）；
+- 定时任务调度（原方案 `scheduled_jobs` / `job_runs` 延后到 V2）；
+- 离线信箱 `mesh_messages`（V1 依赖内网直连 + 系统推送，Hub 只记录连接状态）；
+- 跨公网的点对点直连（所有跨设备流量经 Hub 转发）。

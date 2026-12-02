@@ -1,0 +1,90 @@
+# Go 技术栈与 Monorepo
+
+## 1. 选型总表
+
+| 职责领域 | 组件 | 选型理由 |
+|---|---|---|
+| 数据库访问 | `pgx/v5` + `sqlc` + `goose` + `pgvector-go` | 零反射强类型代码生成；原生映射 `INET/CIDR`（`netip.Addr`）、`JSONB`、`NUMERIC` 与 `pgvector.Vector` |
+| 主键生成 | `google/uuid`（UUIDv7） | 时间单调递增，避免 B-Tree 索引页分裂，天然支持按 ID 粗排序；DB 侧 `gen_random_uuid()` 仅兜底 |
+| RPC 与流式通信 | `connectrpc.com/connect`（Protobuf） | 一套 `.proto` 同时支撑节点间 gRPC（WireGuard 内网双向流）与浏览器/移动端 HTTPS/JSON/SSE |
+| WireGuard（Hub） | `wgctrl-go` + 内核 `wg0` | Hub 数据面交给 Linux 内核：零拷贝、不吃 Go GC，`CAP_NET_ADMIN` 即可热增删 Peer |
+| WireGuard（Node） | `wireguard-go` + `gvisor/pkg/tcpip`（netstack） | 纯 Go 免 Root 嵌入式虚拟网卡；主力机可切换系统 TUN 模式 |
+| 防火墙 ACL | `google/nftables` | Hub 默认拒绝 + 按 `acl_role` 动态下发 FORWARD 规则 |
+| 对象存储 | `aws-sdk-go-v2/service/s3` | 统一对接 S3 / Cloudflare R2 / MinIO，签发 Presigned URL |
+| Git 操作 | **系统 `git`**（`os/exec.CommandContext`） | 显式调用宿主机 git，规避 Go 库对 worktree / sparse-checkout / `write-tree` 支持不完整的问题 |
+| 执行隔离 | macOS `sandbox-exec`（Seatbelt）/ Linux `bubblewrap` / Docker | 与语言无关的 OS 级沙箱，覆盖第三方 MCP 与任意命令 |
+| 并发与生命周期 | `errgroup` + `context.Context` | 管理 Sub-Agent 扇出、超时取消、信号停机与跨节点取消传播 |
+| 可观测性 | `log/slog` + OpenTelemetry | 结构化日志 + 全链路 Trace（用户提问 → 主 Agent → 内网 RPC → 子 Agent → 工具） |
+
+## 2. 关键依赖说明
+
+- **为什么不用 `go-git`**：`go-git` 对 `git worktree`、`sparse-checkout`、临时索引 `GIT_INDEX_FILE` 与 `write-tree` 的组合支持不完整，大仓库性能也明显落后。Checkpoint 与跨机 Patch 的实现强依赖这些原语，因此统一封装系统 `git`。
+- **为什么 Hub 用内核态 WireGuard**：Hub 承担全部跨设备转发，用户态转发会带来可观的内存拷贝与 GC 抖动；内核 `wg0` 原生三层转发几乎不占 CPU。
+- **为什么 Node 保留两种模式**：主力机需要宿主机网络栈可见 `10.66.0.0/16`（浏览器预览、SSH）；容器/受限环境无法改路由，只能用 netstack 进程内方案。
+- **为什么用 ConnectRPC**：节点间需要双向流式 gRPC；Web/移动端希望直接 HTTPS + JSON/SSE 而不额外搭 gRPC-Gateway。
+
+## 3. Monorepo 目录结构
+
+```text
+agent-mesh/
+├── cmd/
+│   ├── agent-hub/             # 公网控制面 + WireGuard 控制器
+│   ├── agent-node/            # 各设备执行守护进程
+│   └── agent-cli/             # 运维（invite/revoke）与终端交互
+├── proto/
+│   ├── enrollment/v1/         # 公网入网注册协议
+│   ├── hub/v1/                # 会话流、审批、Lease、Checkpoint、预签名存储
+│   └── a2a/v1/                # 节点间内网多 AI 委派与健康检查
+├── sql/
+│   ├── migrations/            # goose DDL 迁移（当前 00001_init.sql）
+│   └── queries/               # sqlc 查询（Lease 抢占、审批幂等、混合检索等）
+├── internal/
+│   ├── db/                    # sqlc 自动生成的数据访问层
+│   ├── hub/
+│   │   ├── wgrelay/           # wgctrl-go 热管理 + nftables ACL + IPAM
+│   │   ├── vault/             # AES-256-GCM 凭证库
+│   │   ├── gateway/           # ConnectRPC 双平面 + 流式节流落盘
+│   │   ├── approval/          # 审批状态机 + 移动端推送
+│   │   ├── orchestrator/      # 预算熔断 + 委派防环校验
+│   │   ├── storage/           # S3/R2 预签名签发
+│   │   └── memory/            # 记忆提炼、覆盖与混合检索
+│   ├── node/
+│   │   ├── wgclient/          # TUN / netstack 双模 + DNS 重解析
+│   │   ├── lease/             # 租约续期与 Fencing 守卫
+│   │   ├── gitops/            # write-tree + update-ref 快照 + 脏代码同步
+│   │   ├── policy/            # agent_tools.policy_rules 参数级规则引擎
+│   │   ├── sandbox/           # Seatbelt / bwrap / Docker
+│   │   ├── runtime/           # Agent 状态机、压缩水位、预算
+│   │   ├── toolhost/          # 内置工具 + MCP 宿主 + 进程组清理
+│   │   └── a2a/               # 内网委托服务端与能力上报
+│   ├── llm/                   # Anthropic / OpenAI / Gemini / Ollama 统一适配
+│   └── protocol/              # 共享领域事件与 Block 流式状态机
+└── deploy/
+    ├── hub-systemd/           # Hub systemd 单元、sysctl（ip_forward/BBR/MTU）
+    └── node-install/          # macOS launchd / Linux systemd 安装脚本
+```
+
+## 4. 构建与开发
+
+```bash
+# 生成数据库访问层
+sqlc generate
+
+# 应用迁移
+goose -dir sql/migrations postgres "$DATABASE_URL" up
+
+# 构建三个二进制
+go build -o bin/agent-hub  ./cmd/agent-hub
+go build -o bin/agent-node ./cmd/agent-node
+go build -o bin/agent-cli  ./cmd/agent-cli
+
+# 跨平台编译（Linux / macOS，关闭 CGO）
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/agent-node
+```
+
+约定：
+
+- 配置一律走环境变量或配置文件，密钥只经 `vault` / KMS，不进仓库与日志；
+- `sqlc` 查询命名统一为 `-- name: <Method> :one|:many|:exec`，与 Go 方法一一对应；
+- Proto 变更遵循向后兼容（新增字段 optional，不复用 tag）；
+- 所有 RPC 带 `context.Context` 超时；禁止无界重试与异常吞噬。

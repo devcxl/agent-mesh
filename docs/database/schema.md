@@ -1,0 +1,313 @@
+# 数据库设计（PostgreSQL 16+ / pgvector）
+
+> 唯一事实来源：[sql/migrations/00001_init.sql](../../sql/migrations/00001_init.sql)。本文与 DDL 冲突时以 DDL 为准。
+
+## 1. 总览
+
+共 **19 张核心表**，按职责划分为六层：
+
+| 层 | 表 | 作用 |
+|---|---|---|
+| 网络与安全 | `secrets`、`devices`、`enrollment_tokens`、`device_endpoints` | 凭证加密、设备与星型 WireGuard 节点、一次性入网、内网服务注册 |
+| 模型目录 | `model_providers`、`models` | 云端/本地推理供应商与模型能力、计价 |
+| 项目与能力 | `workspaces`、`worktrees`、`tools`、`agents`、`agent_tools` | 项目边界、Git 工作树（含租约锁）、工具注册、智能体角色与授权 |
+| 对话与产物 | `sessions`、`messages`、`message_blocks`、`attachments`、`tool_approvals` | 会话树、消息分支树、原子块、二进制附件、人工审批状态机 |
+| 时光机与协作 | `checkpoints`、`agent_delegations` | 对话-代码联合快照、跨设备多 AI 委派（含防环与预算） |
+| 长期记忆 | `memories` | 语义向量 + 全文混合检索，记忆迭代覆盖 |
+
+## 2. 核心实体关系
+
+```mermaid
+erDiagram
+    workspaces ||--o{ worktrees : "拥有"
+    workspaces ||--o{ tools : "注册"
+    workspaces ||--o{ agents : "配置"
+    workspaces ||--o{ memories : "沉淀"
+    devices ||--o{ worktrees : "承载"
+    devices ||--o{ device_endpoints : "暴露"
+    devices ||--o{ enrollment_tokens : "签发/使用"
+    model_providers ||--o{ models : "提供"
+    agents }o--|| models : "默认模型"
+    agents ||--o{ agent_tools : "授权"
+    tools ||--o{ agent_tools : "被授权"
+    sessions }o--|| workspaces : "归属"
+    sessions }o--o| worktrees : "绑定"
+    sessions ||--o{ messages : "消息流"
+    messages ||--o{ message_blocks : "原子块"
+    message_blocks ||--o| tool_approvals : "待审批"
+    sessions ||--o{ checkpoints : "时光机"
+    sessions ||--o{ agent_delegations : "发起委派"
+    agent_delegations }o--o| sessions : "子会话"
+    memories }o--o| messages : "溯源"
+```
+
+核心链路：
+
+- 工作空间是数据隔离边界，拥有会话、记忆与工具；
+- 设备既可作为会话发起端，也可作为 Worktree / 工具 / 内网端点的宿主；
+- 会话绑定 Worktree 后，消息中的工具调用以 `worktree.local_path` 为 CWD；
+- 消息与消息块一对多，按 `seq_index` 还原流式渲染顺序；
+- 工具块经 `tool_call_id` 配对 `tool_use` / `tool_result`；
+- 记忆可溯源到具体消息，支持被新记忆 `superseded_by_id` 覆盖。
+
+## 3. 关键设计决策（表级）
+
+| 决策 | 落点 |
+|---|---|
+| 星型 WireGuard 字段合并进 `devices`，不再单独建 `wg_networks` / `wg_peers` | `devices.wg_ip` / `wg_public_key` / `acl_role` / `wg_last_handshake_at` |
+| 租约锁替代静态互斥索引，防节点崩溃死锁 | `worktrees.lease_session_id` / `lease_expires_at` / `fencing_token` |
+| 对话-代码联合快照，树对象用自定义 ref 锚定 | `checkpoints.git_ref_name` |
+| 审批独立状态机，脱离消息 JSONB | `tool_approvals`（`message_block_id` 唯一） |
+| 上下文压缩精确水位线 | `sessions.compacted_up_to_message_id` |
+| 费用熔断双字段 | `sessions.max_budget_usd` / `spent_usd`；`agent_delegations.budget_limit_usd` |
+| 委派防死循环 | `agent_delegations.delegation_depth` / `call_chain`（UUID[]） |
+| 跨机脏代码同步原语 | `agent_delegations.git_sync_ref` / `git_patch_attachment_id` |
+| 记忆迭代覆盖 | `memories.superseded_by_id` / `confidence` |
+| 流式计费不扫 JSONB | `messages.cost_usd` 独立列 + 局部索引 |
+
+## 4. 各表要点
+
+### 4.1 网络与安全层
+
+**`secrets`** — 加密凭证库（AES-256-GCM）
+
+- `encrypted_value BYTEA` + `iv_nonce BYTEA` + `key_version` 支持主密钥轮换；
+- `secret_type` 覆盖 `api_key`、`oauth_token`、`git_token`、`ssh_key`、`wg_preshared_key`、`endpoint_token`、`env_var`；
+- `UNIQUE NULLS NOT DISTINCT (workspace_id, name)`：全局凭证与工作空间凭证互不冲突；
+- 对 `workspaces` 的外键在建表后补齐（避免循环依赖）。
+
+**`devices`** — 设备 + WireGuard 节点（合并原 `devices` 与 `wg_peers`）
+
+- `CHECK` 约束保证 `wg_ip` 与 `wg_public_key` 同时为空或同时存在；入网节点必须为 `/32`、落在 `10.66.0.0/16`、且不能占用 Hub 的 `10.66.0.1`；
+- `acl_role`：`owner_device` / `worker_node` / `mobile_client` / `readonly_client`，驱动 nftables 互通策略；
+- Web/手机端可以不进内网：`wg_ip` 与 `wg_public_key` 同时为 NULL；
+- `wg_last_handshake_at` 由 Hub 每 30 秒批量刷新。
+
+**`enrollment_tokens`** — 一次性入网令牌
+
+- 只存 `token_hash`（SHA-256），不存明文；默认 10 分钟过期、单次使用；
+- 解决「新设备尚未入网时如何安全注册公钥」的鸡生蛋问题。
+
+**`device_endpoints`** — 内网服务注册表
+
+- `service_type`：`agent_runtime`（A2A）、`mcp_server`、`local_llm`、`shell_daemon`；
+- `UNIQUE (device_id, port, base_path)`；`health_status` 支持服务发现时过滤不可达节点；
+- `auth_secret_id` 提供二次鉴权，防内网横向越权。
+
+### 4.2 模型目录层
+
+**`model_providers`**
+
+- `CHECK`：`base_url` 与 `device_endpoint_id` 至少填一个——本地 Ollama/vLLM 通过内网端点接入时无需硬编码 IP；
+- `secret_id` 可为 NULL（本地无鉴权推理）。
+
+**`models`**
+
+- `UNIQUE (provider_id, model_code)`；
+- `context_window` / `max_output_tokens` 驱动压缩阈值；`capabilities` 标注 vision/tools/reasoning/prompt_cache；`pricing_per_1m` 用于费用熔断。
+
+### 4.3 项目与能力层
+
+**`workspaces`** — 项目隔离边界
+
+- `repo_url` / `default_branch` / `git_secret_id` 作为 Worktree 创建的默认配置源；
+- `system_prompt` 等价于项目级 CLAUDE.md / AGENTS.md；
+- `status` 软删除（`active` / `archived` / `deleted`）。
+
+**`worktrees`** — Git 工作树
+
+- `UNIQUE (device_id, local_path)`：同一路径只能属于一台设备，多设备克隆互不冲突；
+- `is_main` 标记仓库主目录，禁止随会话自动清理；
+- 租约字段：`lease_session_id` + `lease_device_id` + `lease_expires_at` + `fencing_token`；
+- `status`：`creating` / `active` / `merged` / `pruned` / `deleted`，`pruned` 保留历史审计。
+
+**`tools`** — 工具注册表
+
+- 全局（`workspace_id IS NULL`）与工作空间级并存，`UNIQUE NULLS NOT DISTINCT (workspace_id, name)`；
+- `risk_level`（`safe` / `moderate` / `high`）决定默认审批路径；
+- `device_endpoint_id`：远端 MCP / local_cli 通过内网端点调用；
+- `secret_id`：工具鉴权凭证统一引用 `secrets`。
+
+**`agents`** — 智能体角色
+
+- `model_id` 用 `ON DELETE RESTRICT`，防止删除模型时静默破坏角色；
+- `max_steps`（1~200）防工具循环死锁；`default_budget_usd` 作为会话默认预算；
+- `memory_policy` 控制记忆读写作用域。
+
+**`agent_tools`** — 角色-工具授权（多对多）
+
+- 复合主键 `(agent_id, tool_id)`；
+- `approval_policy`：`auto` / `rule_based` / `require_approval` / `deny`；
+- `policy_rules` 示例：`{"allow_cmd_prefixes":["git status","go test"],"deny_patterns":["rm -rf","--force"],"allowed_paths":["."]}`。
+
+### 4.4 对话与产物层
+
+**`sessions`** — 会话（含子会话树）
+
+- `worktree_id` 可空：纯聊天会话为 NULL，编码会话指向具体 Worktree；
+- `parent_session_id` 支持 Sub-Agent 子会话溯源；
+- `status` 含 `waiting_approval`，配合审批状态机挂起；
+- `summary` + `compacted_up_to_message_id` 实现精确的上下文压缩水位线；
+- `max_budget_usd` / `spent_usd` 实现会话级费用熔断。
+
+**`messages`** — 消息
+
+- `parent_id` 自引用支持对话分支（重新生成、编辑重发）；
+- `token_usage JSONB` 记录 input/output/cache_read；`cost_usd` 独立列用于账单聚合；
+- `model_id` 记录实际生成模型快照。
+
+**`attachments`** — 附件与产物
+
+- `kind`：`user_upload`、`agent_artifact`、`tool_output`、`checkpoint_diff`、`git_patch`；
+- `sha256` 建索引，支持内容寻址去重与多端校验；
+- `storage_backend`：`local` / `s3` / `r2` / `minio`；`expires_at` 到期回收。
+
+**`message_blocks`** — 消息原子块
+
+- `UNIQUE (message_id, seq_index)` 保证顺序唯一；
+- `block_type`：`text`、`thinking`、`tool_use`、`tool_result`、`attachment`；
+- `tool_call_id` 用于配对调用与结果；大输出通过 `attachment_id` 外置。
+
+**`tool_approvals`** — 人工审批状态机
+
+- `message_block_id UNIQUE`：一个工具块最多一条审批，天然幂等；
+- 状态：`pending` / `approved` / `modified_approved` / `rejected` / `expired` / `cancelled`；
+- `arguments_snapshot` 冻结审批时的参数；`modified_arguments` 保存「修改后批准」的最终入参；
+- 决策 SQL 以 `status = 'pending' AND expires_at > now()` 为条件，返回空行即表示已被其他端处理。
+
+### 4.5 时光机与协作层
+
+**`checkpoints`** — 对话-代码联合快照
+
+- `git_head_sha` 记录 HEAD；`git_tree_sha` 为 `git write-tree` 生成的树对象（含未提交变更）；
+- `git_ref_name`（如 `refs/agent-checkpoints/<id>`）锚定树对象，避免 `git gc` 回收；
+- `agent_state` 保存可恢复的 Agent 内部状态（计划、待办、环境变量快照）。
+
+**`agent_delegations`** — 跨设备多 AI 委派
+
+- `delegation_depth` 1~5；`call_chain UUID[]` 祖先会话链，防 A → B → A；
+- `budget_limit_usd` / `spent_usd` 子任务预算；
+- `git_sync_ref` / `git_patch_attachment_id` 解决跨机脏代码同步；
+- `status`：`pending` / `dispatched` / `running` / `waiting_approval` / `completed` / `failed` / `timed_out` / `cancelled`。
+
+### 4.6 长期记忆层
+
+**`memories`**
+
+- `embedding VECTOR(1536)`（维度随 Embedding 模型调整）；
+- `memory_type`：`fact` / `preference` / `episodic` / `procedural`；
+- `importance`（1~10）+ `confidence`（0~1）+ `last_accessed_at` 支撑检索加权与衰减；
+- `superseded_by_id` 指向取代它的新记忆；查询必须过滤 `superseded_by_id IS NULL`；
+- 溯源：`source_session_id` / `source_message_id` 均为 `ON DELETE SET NULL`，避免删会话破坏审计。
+
+## 5. 索引策略
+
+| 索引 | 目的 |
+|---|---|
+| `idx_devices_active_wg (wg_ip) WHERE ...` | Hub 启动恢复/健康巡检 |
+| `idx_device_endpoints_discovery (service_type, health_status)` | 委派选址 |
+| `idx_worktrees_workspace_device` | 项目内工作树列表 |
+| `idx_worktrees_lease_expiry (lease_expires_at) WHERE lease_session_id IS NOT NULL` | 过期租约扫描 |
+| `idx_sessions_workspace_updated (workspace_id, updated_at DESC)` | 工作空间会话列表 |
+| `idx_messages_session_created (session_id, created_at ASC)` | 消息回放 |
+| `idx_messages_created_cost (created_at DESC) WHERE cost_usd > 0` | 账单聚合 |
+| `idx_message_blocks_tool_call (tool_call_id) WHERE ...` | 工具调用配对 |
+| `idx_attachments_sha256` | 内容去重 |
+| `idx_tool_approvals_pending (created_at DESC) WHERE status='pending'` | 手机端待审批聚合 |
+| `idx_checkpoints_session_created` | 时光机列表 |
+| `idx_delegations_target_active` | 目标设备活跃委派 |
+| `idx_memories_active_scope (workspace_id, memory_type) WHERE superseded_by_id IS NULL` | 有效记忆过滤 |
+| `idx_memories_embedding_hnsw`（HNSW，`vector_cosine_ops`，部分索引） | 语义检索 |
+| `idx_memories_content_trgm`（GIN `gin_trgm_ops`，部分索引） | 关键词/模糊检索 |
+
+## 6. 关键运行时 SQL
+
+### 6.1 原子抢占/续期 Worktree Lease
+
+节点每 20 秒续期；任何写入前校验 `fencing_token`。
+
+```sql
+-- name: AcquireOrRenewWorktreeLease :one
+UPDATE worktrees
+SET lease_session_id = sqlc.arg(session_id),
+    lease_device_id  = sqlc.arg(device_id),
+    lease_expires_at = now() + interval '60 seconds',
+    fencing_token    = CASE
+                           WHEN lease_session_id = sqlc.arg(session_id) THEN fencing_token
+                           ELSE fencing_token + 1
+                       END
+WHERE id = sqlc.arg(worktree_id)
+  AND status = 'active'
+  AND (
+      lease_session_id IS NULL
+      OR lease_expires_at < now()
+      OR lease_session_id = sqlc.arg(session_id)
+  )
+RETURNING fencing_token, lease_expires_at;
+```
+
+### 6.2 审批决策幂等更新
+
+```sql
+-- name: ResolveToolApproval :one
+UPDATE tool_approvals
+SET status               = sqlc.arg(status),
+    modified_arguments   = sqlc.narg(modified_arguments),
+    decision_note        = sqlc.narg(decision_note),
+    decided_by_device_id = sqlc.arg(decided_by_device_id),
+    decided_at           = now()
+WHERE id = sqlc.arg(id)
+  AND status = 'pending'
+  AND expires_at > now()
+RETURNING *;
+```
+
+### 6.3 Hub 启动恢复 WireGuard Peer 列表
+
+```sql
+-- name: ListActiveWireGuardPeers :many
+SELECT d.id, d.name, d.acl_role, d.wg_ip, d.wg_public_key,
+       s.encrypted_value AS psk_ciphertext, s.iv_nonce AS psk_nonce, s.key_version
+FROM devices d
+LEFT JOIN secrets s ON s.id = d.wg_psk_secret_id
+WHERE d.wg_ip IS NOT NULL
+  AND d.wg_public_key IS NOT NULL
+  AND d.status <> 'revoked';
+```
+
+## 7. 删除与归档语义
+
+| 关系 | 策略 |
+|---|---|
+| `messages → message_blocks` | `ON DELETE CASCADE`（块随消息原子删除） |
+| `message_blocks → tool_approvals` | `ON DELETE CASCADE`（审批依附于块） |
+| `model_providers → models` | `ON DELETE CASCADE`（供应商删除即失效目录） |
+| `agents → agent_tools`、`tools → agent_tools` | `ON DELETE CASCADE`（授权随之失效） |
+| `workspaces → worktrees / sessions / tools / agents / memories / attachments` | `ON DELETE CASCADE`（项目物理删除时整域清理） |
+| `sessions → checkpoints / agent_delegations` | `ON DELETE CASCADE`（会话删除则快照与委派不可用） |
+| `memories.source_session_id / source_message_id` | `ON DELETE SET NULL`（保留记忆，弱化溯源） |
+| `sessions.worktree_id`、`checkpoints.worktree_id` | `ON DELETE SET NULL`（Worktree 清理不破坏历史） |
+| `workspaces / sessions / worktrees` | 业务上用 `status` 软删除，避免误删破坏审计；物理 DELETE 需显式运维操作 |
+
+## 8. Schema 演进记录（22 表 → 19 表）
+
+| 变更 | 原因 |
+|---|---|
+| 删除 `wg_networks`、`wg_peers`，字段合并进 `devices` | 星型中继只需要单 Peer + Hub 分发，无需网段拓扑广播 |
+| 删除 `mesh_messages` | V1 不做离线信箱；内网直连 + 系统推送已覆盖 |
+| 删除 `scheduled_jobs`、`job_runs` | 定时调度延后到 V2，避免首版范围失控 |
+| 新增 `enrollment_tokens` | 解决未入网设备的安全注册问题 |
+| 新增 `tool_approvals` | 审批从 JSONB 中独立为可查询状态机 |
+| `worktrees` 新增 Lease / Fencing 字段 | 进程崩溃不再永久死锁目录 |
+| `sessions` 新增 `parent_session_id`、预算字段、压缩水位线 | Sub-Agent、费用熔断、精确上下文压缩 |
+| `agent_delegations` 新增深度、`call_chain`、预算、Git 同步字段 | 防环、防烧钱、跨机代码一致性 |
+| `checkpoints` 新增 `git_ref_name` | 树对象免疫 `git gc` |
+| `memories` 新增 `superseded_by_id`、`confidence`、`last_accessed_at` | 记忆迭代与检索加权 |
+| `messages` 新增 `cost_usd` | 账单聚合不再扫 JSONB |
+
+## 9. 待定事项
+
+- **Embedding 维度**：`VECTOR(1536)` 需与实际模型绑定；更换维度时建议新增列或独立表并双写过渡。
+- **中文全文检索**：`pg_trgm` 对中文按三字组切分效果一般，可按需评估 `zhparser` 或 `pg_bigm`；向量检索仍为主路径。
+- **UUID 生成位置**：应用层 `google/uuid`（UUIDv7）生成，数据库 `gen_random_uuid()` 仅兜底。
+- **软删除策略**：当前物理删除为运维级操作；若后续启用 `workspaces` 软删除，需审查 `ON DELETE CASCADE` 的误删风险。

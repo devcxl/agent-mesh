@@ -1,0 +1,106 @@
+# 四条核心运行时闭环
+
+本文描述系统最关键的四条端到端链路，覆盖入网、安全编码、跨机协作与长上下文成本控制。
+
+## 1. 新设备零配置入网与 Hub 自愈
+
+```mermaid
+sequenceDiagram
+    participant U as 用户（已有设备）
+    participant Hub as agent-hub
+    participant N as 新设备 agent-node
+    participant WG as WireGuard wg0
+
+    U->>Hub: agent-cli node invite --role worker_node
+    Hub->>Hub: 写入 enrollment_tokens（SHA-256 哈希，10 分钟有效）
+    Hub-->>U: 返回一次性 join 命令
+    N->>N: 本地生成 Curve25519 密钥对（私钥永不上传）
+    N->>Hub: HTTPS 提交 public_key + device 信息 + token
+    Hub->>Hub: 校验 token → 事务分配 10.66.x.y → 写入 devices
+    Hub->>WG: wgctrl-go 热添加 Peer + 刷新 nftables
+    Hub-->>N: 返回 hub_public_key / hub_endpoint / assigned_ip / mesh_cidr
+    N->>WG: 拉起隧道并完成握手
+    N->>Hub: 经 10.66.0.1:7443 建立 ConnectRPC 长连接
+```
+
+Hub 自愈流程：
+
+1. 数据库定时 WAL 归档 / 每小时快照到异地对象存储；
+2. Hub 私钥与 Vault KEK 离线加密备份；
+3. VPS 故障后新机恢复数据库、拉起二进制、切域名 A 记录；
+4. `wgrelay` 启动时重放全量 Peer 与 ACL，节点 DNS 重解析器 30 秒内自动重连。
+
+## 2. 安全编码：审批挂起与代码时光机
+
+```mermaid
+sequenceDiagram
+    participant M as 模型
+    participant N as agent-node
+    participant Hub as agent-hub
+    participant P as 手机端
+
+    N->>N: 抢占 Worktree Lease（60s，fencing_token+1）
+    N->>N: git write-tree + update-ref 生成 Checkpoint
+    M-->>N: tool_use: bash("rm -rf dist")
+    N->>N: policy 判定命中高危规则
+    N->>Hub: 创建 tool_approvals（pending，expires_at=+10min）
+    Hub->>Hub: 会话置为 waiting_approval
+    Hub->>P: APNs/FCM 推送审批卡片
+    P->>Hub: 点击「修改参数后批准」
+    Hub->>Hub: 条件更新（status='pending' 才生效，幂等）
+    Hub-->>N: 经内网长连接唤醒
+    N->>N: 沙箱内执行修改后的命令
+    N->>N: 写 tool_result 块，继续推理
+```
+
+回滚：用户选定历史 Checkpoint → 截断消息分支到对应 `message_id` → `git read-tree --reset -u <tree_sha>` 精准还原本地代码。
+
+关键点：
+
+- 审批是**独立状态机**（`tool_approvals`），不是塞在消息 JSONB 里，手机端可一屏聚合所有设备的待审批项；
+- 决策更新带幂等条件，重复点击/多端并发只有一次生效；
+- Checkpoint 的树对象有自定义 ref 锚定，不会被 `git gc` 静默回收（ADR-0004）。
+
+## 3. 跨设备多 AI 委派（含脏代码同步与熔断）
+
+场景：MacBook 主 Agent 规划任务 → 委派 Linux GPU 主机上的子 Agent 跑编译/推理/测试。
+
+```mermaid
+sequenceDiagram
+    participant A as MacBook 主 Agent
+    participant Hub as agent-hub orchestrator
+    participant B as Linux GPU 节点
+
+    A->>Hub: delegate_to_agent（目标角色/设备）
+    Hub->>Hub: 校验 depth≤5、call_chain 无环、预算充足
+    A->>A: 本地有未提交改动 → 打包 Patch 上传对象存储
+    A->>B: 经 Hub 转发 WireGuard 内网 gRPC（10.66.0.3:7443）
+    B->>B: 拉取 Patch → 隔离 Worktree 还原现场
+    B->>B: 拉起 child_session 执行，实时回传进度
+    B-->>A: 完成后写回 output_payload + 产出附件
+```
+
+规则：
+
+- **防死循环**：`agent_delegations.delegation_depth` 上限 5；`call_chain` 记录祖先会话链并检测环；
+- **预算熔断**：父会话 `spent_usd` + 子任务 `budget_limit_usd` 双重校验，超限直接拒绝派发；
+- **取消传播**：任一端点击停止 → Hub 沿 `call_chain` 级联下发 `cancel_signal` → 目标节点按进程组终止子进程；
+- **代码一致性**：委派前必须同步未提交变更（Patch 附件或 `refs/agent-sync/<delegation_id>` 临时引用），禁止只传 `branch_name`/`base_commit_sha`。
+
+## 4. 上下文滚动压缩与 Prompt Cache 对齐
+
+1. 会话历史 Token 接近模型 `context_window`（阈值如 75%）时触发压缩；
+2. 把 `compacted_up_to_message_id` 之后、最近 N 轮之前的消息压缩为新 `summary`，并前移水位线 ID（精确记录摘要覆盖到哪条消息，避免重放时重复或遗漏）；
+3. 组装 Prompt 时严格保持静态前缀不变：`workspace.system_prompt → agent.system_prompt → tools 定义 → summary`，动态消息追加在末尾；
+4. 该顺序使 Anthropic / OpenAI / Gemini 的 Prompt Cache 命中率最大化，显著降低长程编码成本。
+
+## 5. 横切：流式输出与落盘节流
+
+LLM 流式输出每秒可达数十个 Chunk，若逐 Token 写库会迅速打爆 PostgreSQL WAL：
+
+- `gateway`（Hub 侧）在内存按 `(message_id, seq_index)` 聚合 Block 内容；
+- 每 500ms~1s 批量 UPDATE 一次；
+- 仅在 Block 结束、会话状态切换或异常中断时强制刷盘；
+- 客户端流式体验不受影响（推送与落盘解耦）。
+
+详见 [ADR-0007](../adr/0007-stream-persistence-throttling.md)。
