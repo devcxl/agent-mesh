@@ -12,20 +12,113 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  GOOSE_VERSION: v3.30.2
+  PGHOST: 127.0.0.1
+  PGPORT: "5432"
+  PGUSER: agent_mesh
+  PGPASSWORD: agent_mesh
+  PGDATABASE: agent_mesh_ci
+  DATABASE_URL: postgres://agent_mesh@127.0.0.1:5432/agent_mesh_ci?sslmode=disable
+
 jobs:
   # 注意：job id 就是分支保护规则引用的状态检查名称（context），
   # 不要在这里加 name:，否则会覆盖 context，ruleset 将永远等不到该检查。
   ci:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    services:
+      postgres:
+        # PostgreSQL 16 + pgvector，迁移中的 vector / hnsw 索引依赖该扩展。
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_USER: agent_mesh
+          POSTGRES_PASSWORD: agent_mesh
+          POSTGRES_DB: agent_mesh_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agent_mesh -d agent_mesh_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # TODO: 未探测到构建系统（无 pom.xml / build.gradle* / package.json /
-      # pyproject.toml / requirements.txt / setup.py / go.mod / Cargo.toml）。
-      # 补齐脚手架后，在此按实际技术栈加入安装、构建、测试步骤，
-      # 并使用官方 setup action 的 cache 参数缓存依赖（如 actions/setup-node 的 cache: npm）。
-      - name: Placeholder (no build system detected)
+      - name: Set up Go for goose
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: false
+
+      - name: Install goose
         run: |
-          echo "::warning::No build system detected; CI currently performs no build or test."
+          go install github.com/pressly/goose/v3/cmd/goose@${GOOSE_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Verify toolchain and pgvector availability
+        run: |
+          goose --version
+          psql --version
+          pg_isready -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE"
+          pgvector_version=$(psql -X -Atqc \
+            "SELECT default_version FROM pg_available_extensions WHERE name = 'vector'")
+          test -n "$pgvector_version"
+          echo "pgvector available: $pgvector_version"
+
+      - name: Apply all migrations with goose (fresh database)
+        run: |
+          goose -dir sql/migrations postgres "$DATABASE_URL" up
+          goose -dir sql/migrations postgres "$DATABASE_URL" status
+          goose -dir sql/migrations postgres "$DATABASE_URL" version
+          psql -X -v ON_ERROR_STOP=1 -c \
+            "SELECT extversion FROM pg_extension WHERE extname = 'vector';"
+
+      - name: Verify goose Down / Up round-trip on empty database
+        run: |
+          goose -dir sql/migrations postgres "$DATABASE_URL" down-to 0
+          goose -dir sql/migrations postgres "$DATABASE_URL" status
+          goose -dir sql/migrations postgres "$DATABASE_URL" up
+          goose -dir sql/migrations postgres "$DATABASE_URL" status
+
+      # 迁移升级测试使用独立的一次性数据库（脚本为每个场景新建随机命名的库，
+      # 只清理本次创建的库，不使用 FORCE/kill），覆盖 00003 labels 无损回填、
+      # 长标签显式失败、00003 回滚、00005 脏数据回滚与 00004 RESTRICT。
+      # 必需夹具 tests/db/upgrade_v3_seed.sql / upgrade_v3_verify.sql 会在
+      # up-to 3 后 seed、继续升级、再 verify，验证 v3 数据跨后续迁移不丢失。
+      # 禁止把该脚本指向生产数据库。
+      - name: Run migration upgrade tests (disposable databases)
+        run: bash tests/db/migrations/run.sh
+
+      # 通用 schema 契约测试为必需项：全部迁移完成后逐个执行；每个文件独立
+      # psql 进程，使用 ON_ERROR_STOP=1，任一断言失败即让 job 失败。
+      - name: Run schema contract tests (tests/db/check_*.sql)
+        run: |
+          shopt -s nullglob
+          required_check_files=(
+            tests/db/check_execution.sql
+            tests/db/check_queue.sql
+            tests/db/check_scope.sql
+          )
+          for required_check in "${required_check_files[@]}"; do
+            if [[ ! -f "$required_check" ]]; then
+              echo "::error::required schema check $required_check is missing"
+              exit 1
+            fi
+          done
+          check_files=(tests/db/check_*.sql)
+          if (( ${#check_files[@]} == 0 )); then
+            echo "::error::tests/db/check_*.sql is required but no file was found"
+            exit 1
+          fi
+          for check_file in "${check_files[@]}"; do
+            echo "::group::psql -f ${check_file}"
+            psql -X -v ON_ERROR_STOP=1 -f "$check_file"
+            echo "::endgroup::"
+          done
+
+      - name: Final goose status
+        if: always()
+        run: goose -dir sql/migrations postgres "$DATABASE_URL" status || true
