@@ -4,6 +4,8 @@
 -- Depends on 00001_init.sql (workspaces, devices, agents, worktrees, sessions).
 -- ============================================================================
 
+-- +goose Up
+
 -- 20. 任务看板（V1 每工作空间恰好一个）
 CREATE TABLE task_boards (
     id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -122,6 +124,7 @@ CREATE INDEX idx_task_events_task_created
 -- updated_at 触发器（复用 00001 的 set_updated_at）
 -- ============================================================================
 
+-- +goose StatementBegin
 DO $$
 DECLARE
     t TEXT;
@@ -134,3 +137,21 @@ BEGIN
         );
     END LOOP;
 END $$;
+-- +goose StatementEnd
+
+-- +goose Down
+
+DROP TABLE IF EXISTS task_events;
+
+-- 先解除 sessions -> tasks 的反向外键，再删任务表。
+ALTER TABLE IF EXISTS sessions
+    DROP CONSTRAINT IF EXISTS fk_sessions_task;
+ALTER TABLE IF EXISTS tasks
+    DROP CONSTRAINT IF EXISTS fk_tasks_active_session;
+
+DROP TABLE IF EXISTS tasks;
+DROP TABLE IF EXISTS task_columns;
+DROP TABLE IF EXISTS task_boards;
+
+ALTER TABLE IF EXISTS sessions
+    DROP COLUMN IF EXISTS task_id;
