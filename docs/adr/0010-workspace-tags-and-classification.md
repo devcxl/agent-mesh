@@ -71,3 +71,19 @@ OpenCode 控制台提供与 TypeSafe wire-compatible 的 System One 端点：
 因此把 OpenCode Console 作为 V1 默认分类后端：开发环境用 `jev-1.13-free`，生产使用付费 Jev 模型并配置 `gemini-decision-1` 作为 fallback。免费模型为限时提供，第三方客户端可用性以 OpenCode 控制台条款为准。
 
 该补充不改变本 ADR 的决策，仅固化具体接入方式。
+
+## 补充：队列幂等与故障恢复（00007，2026-12-03）
+
+状态：已采纳（补充，不改变上文决策）。
+
+**背景**：00003 只有 `input_hash` 与 `SKIP LOCKED` 领取，缺少唯一逻辑键、租约、领取代次与 CAS 结算；多实例/崩溃/超时会造成重复分类、永久 `running`，或结果与链接/事件不一致。
+
+**补充决策**：
+
+1. **永久 v1 逻辑键**：`(task_id, input_hash)` 在 `input_hash_version = 1` 上唯一，不以状态作为键。同一输入无论成功、失败、跳过都只有一条 v1 run；失败后重复事件不能新建 run 绕过 `max_attempts`。旧终态 hash（`version IS NULL`）保留且不参与约束；新行默认 `version=1`，约束禁止 `queued/running` 使用 NULL 版本绕过唯一键。
+2. **hash v1**：覆盖任务实际内容列、策略整行 hash（不复制原始 `prompt_template/output_schema/metadata`）与词表 hash；使用 PostgreSQL 内置 `sha256(convert_to(...,'UTF8'))`，不依赖 `pgcrypto`。时间戳、位置、当前标签关联不参与，避免无意义重跑与反馈环。
+3. **原子领取与有界恢复**：单条 `FOR UPDATE SKIP LOCKED` 领取，生成 `claim_token`/租约/`attempt_count`。租约过期且未达上限回 `queued`，达到上限终态 `failed`；不自动续命，不删除行。
+4. **CAS 完成与 stale 拒绝**：完成必须匹配 token 且租约未过期；完成前重算当前 hash，任务修改/归档、策略禁用/修改、词表变化时标记 `skipped(stale_input)`，不按旧 `auto_apply` 写标签。`applied_tag_ids` 必须在 `suggestions` 中有相同 tag 的实际 suggestion，confidence 取自 suggestion；链接、run 结果与 `classification_applied` 事件在同一事务，`applied_tag_ids` 只记录本次新插入的链接。
+5. **历史升级**：旧 `queued`/`running` 原行置 `skipped(legacy_queue_requires_reentry)`，不伪装 v1、不自动重领；下一次事件按当前内容生成新 v1 run。终态缺失 `finished_at` 用 `created_at` 回填，全程不 DELETE。
+
+**后果**：同一 v1 输入失败后不会自动重试，只能通过修改任务/策略/词表产生新 hash；旧 active 历史需显式重新入队。stale 被 `skipped` 的同 hash 输入同样不会自动重跑，恢复原内容/策略后也需改变输入或由运维处理历史行。Hub 必须部署配套 worker，升级窗口暂停旧 worker。详见[分类队列](../database/classification-queue.md)与[标签分类 §9](../architecture/tag-classification.md#9-队列幂等领取与故障恢复00007)。

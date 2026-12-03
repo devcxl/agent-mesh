@@ -179,13 +179,13 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
 
 ## 5. 执行管线
 
-1. **事件入队**：`task.created` / `task.updated` 触发 `tag_classification_runs(status='queued')`；`input_hash = sha256(标题 + 描述 + 标签词表版本)` 去重；
-2. **领取**：worker 用 `FOR UPDATE SKIP LOCKED` 批量领取，避免多实例重复；
-3. **组装 state**：标题 + 描述 + 看板列 + 已有标签；**先做敏感信息脱敏**（API Key、Token、私钥正则）；
-4. **调用分类器**：超时（默认 8s）+ 有界重试（最多 3 次，指数退避 + 抖动）+ 熔断；
+1. **事件入队**：`task.created` / `task.updated` 调用 `enqueue_tag_classification_run(task_id, trigger_event)`；逻辑键为 `(task_id, input_hash)`，`input_hash` 覆盖任务实际内容列、策略配置摘要与词表摘要（见 §9.1）；
+2. **领取**：worker 调用 `claim_tag_classification_runs(worker_id, batch_size, lease_seconds)`，内部用 `FOR UPDATE SKIP LOCKED` 原子领取，每次领取生成新的 `claim_token` 并递增 `attempt_count`；
+3. **组装 state**：标题 + 描述 + 看板列，以及当前词表的判定标准；已有任务标签不作为分类输入（不参与 v1 hash）。**先做敏感信息脱敏**（API Key、Token、私钥正则）；
+4. **调用分类器**：超时（默认 8s）+ 单次领取内的有界重试（最多 3 次，指数退避 + 抖动）+ 熔断；
 5. **校验**：类型化 `TagSuggestion` 校验；失败重试后标记 `failed`，绝不写入未校验结果；
-6. **阈值与落库**：`min_confidence` / `max_tags` / `auto_apply`；写入 `task_tag_links(source='classifier', confidence, classifier_run_id, reason)` 与 `task_events(classification_applied)`；
-7. **审计**：`suggestions`、`applied_tag_ids`、`model_id`、`token_usage`、`latency_ms` 全量落 `tag_classification_runs`。
+6. **阈值与落库**：`min_confidence` / `max_tags` / `auto_apply`；调用 `complete_tag_classification_run(run_id, claim_token, suggestions, applied_tag_ids, ...)` 做 CAS 结算，同一事务写入 `task_tag_links(source='classifier', confidence, classifier_run_id, reason)` 与 `task_events(classification_applied)`；
+7. **审计**：`suggestions`、`applied_tag_ids`、`input_snapshot`、`model_id`、`token_usage`、`latency_ms`、`attempt_count` / `error_code` 全量落 `tag_classification_runs`。
 
 ## 6. Fallback、限流与成本
 
@@ -197,14 +197,137 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
 
 ## 7. 安全与隐私
 
-- 发送给第三方分类器的内容仅限任务标题/描述与标签词表，**不发送**代码、凭证、附件、会话全文；
+- 发送给第三方分类器的内容仅限任务标题/描述、看板列语义与标签词表，**不发送**代码、凭证、附件、会话全文，也不把策略的 `prompt_template` / `output_schema` / `metadata` 原样传给供应商；
 - 调用前做密钥模式脱敏；工作空间可关闭外部分类（`is_enabled=false`），改用本地规则或纯人工标签；
 - 优先选择零留存供应商；免费模型的隐私条款可能不同（如部分免费模型会收集反馈数据），需在 UI 明示；
-- 分类结果与原始输入保留审计，但按工作空间的数据保留策略定期清理 `tag_classification_runs.suggestions`。
+- 分类结果与原始输入保留审计，但按工作空间的数据保留策略定期清理 `tag_classification_runs.suggestions` 与 `input_snapshot`（二者都可能含任务文本）。
 
 ## 8. 评测与调优
 
 - 用人工标注样本评估各后端的一致率；**置信度是校准信号，不是正确率保证**；
 - 阈值按标签分别调优（不同标签的语义边界差异很大）；
 - 桌面端保留"待确认建议"入口，低置信度结果必须人工复核；
-- 标签 `description` 是分类质量的核心资产，词表变更应触发 `input_hash` 版本更新与重新分类。
+- 标签 `description` 是分类质量的核心资产；词表变更会改变 `input_hash` 并触发重新分类，只有 hash 算法本身变更才提升 `input_hash_version`。
+
+## 9. 队列幂等、领取与故障恢复（00007）
+
+实现见 `sql/migrations/00007_classification_queue.sql`，表/函数/不变量见[分类队列](../database/classification-queue.md)。
+
+### 9.1 逻辑键与 hash v1
+
+- **永久逻辑键**：`(task_id, input_hash)`，唯一索引
+  `uq_tag_classification_runs_v1_input` 的条件是 `input_hash_version = 1`，不按状态过滤。
+  同一任务、同一内容/策略/词表快照无论成功、失败还是跳过，都只能存在一条 v1 run；
+  同一输入最终失败后，重复事件只会返回该失败行，不能借新 run 突破 `max_attempts`。
+- **旧历史**：`input_hash_version IS NULL`，不参与 v1 唯一键，不重新计算，也不会被伪装成 v1。
+  新列默认值为 `1`；约束同时要求 `queued/running` 行必须有非空版本，禁止直接 SQL 插入空版本 active 行绕过唯一键。
+- **hash 覆盖**：`input_hash = lower(hex(sha256(convert_to(input_snapshot::text, 'UTF8'))))`，使用 PostgreSQL 内置 `sha256`，不依赖 `pgcrypto`。`input_snapshot` 由
+  `tag_classification_input_snapshot(task_id, policy_id)` 生成：
+  - `task`：`title`、`description`、`priority`、看板列 `id/name/category`、`archived` 以及 `task_id/workspace_id`；
+  - `policy`：策略整行的 **hash**（去掉 `created_at/updated_at`）加完成写库所需的标量
+    `classifier_kind/strategy/model_id/min_confidence/max_tags/auto_apply/allow_new_tag_suggestions`；
+  - `vocabulary_hash`：工作空间内未归档 `task_tags` 的 `id/name/description/parent_tag_id` 摘要；
+  - `schema = "tag-classification-input.v1"`。
+- **不存原始策略 metadata**：`prompt_template`、`output_schema`、`metadata` 只进入 `policy` hash，
+  不复制到 `input_snapshot`，也不由队列层原样发送给外部供应商。任务 title/description 是
+  分类输入，会保存在快照中；按数据保留策略清理。
+- **不参与 hash**：`updated_at`、`position`、`active_session_id`、当前 `task_tag_links`、模型 token/延迟。
+  这样避免无关改动与“分类写标签 → 再分类”反馈环；若未来改变语义，必须发布 `input_hash_version = 2`。
+
+### 9.2 入队
+
+`enqueue_tag_classification_run(task_id, trigger_event, max_attempts DEFAULT 3)`：
+
+1. 一次查询校验任务未归档、策略启用且事件在 `trigger_events` 中；
+2. 基于冻结快照计算 `input_hash`；
+3. 单条 `INSERT ... ON CONFLICT (task_id, input_hash) WHERE input_hash_version = 1
+   DO UPDATE SET input_hash_version = EXCLUDED.input_hash_version RETURNING id`；
+4. 冲突时 `DO UPDATE` 只用于返回已有 id，不重置 status / attempt_count / claim 字段。
+
+因此不需要 advisory lock，也不需要先查 active 再查 succeeded。返回值的 status 由调用方读取：
+
+| 已有 v1 行状态 | 重复事件结果 |
+|---|---|
+| `queued` / `running` | 返回同一 run，不重复领取 |
+| `succeeded` | 返回同一 run，不重复调用模型 |
+| `failed` / `skipped` | 返回同一 run；同一输入不得重新入队 |
+
+任务归档、策略禁用、事件未订阅时不插入并返回 `NULL`。
+
+### 9.3 领取、租约与最终失败
+
+```sql
+SELECT * FROM claim_tag_classification_runs('hub-worker-1', 10, 300);
+```
+
+- 单条 `UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED)` 原子领取；
+  每次领取 `attempt_count + 1`、生成新 `claim_token`、写 `claimed_by/claimed_at/claim_expires_at`。
+- 默认租约 300 秒；分类调用应远短于租约，因此 V1 不实现独立 heartbeat/renew。
+  超时或崩溃的 run 由过期回收处理，而非原地续命。
+- `reap_tag_classification_claims(limit)`（`claim` 每次先调用）：
+  - 租约过期且 `attempt_count < max_attempts` → `queued`，`error_code = 'claim_expired_requeued'`；
+  - 租约过期且 `attempt_count >= max_attempts` → `failed`，`error_code = 'max_attempts_exhausted'`，
+    清空 claim 并写 `finished_at`；行保留，不删除。
+- `attempt_count` 是领取次数；`max_attempts` 默认 3、硬上限 20。终态失败不会再被自动领取。
+
+### 9.4 CAS 结算与 stale 输入
+
+`complete_tag_classification_run(run_id, claim_token, suggestions, applied_tag_ids, model_id, latency_ms, token_usage)`：
+
+1. **stale 检查**：先对 `tasks` 与 `tag_classification_policies` 取 `FOR SHARE`，重新计算
+   `tag_classification_input_hash(task_id, policy_id)`；与 run 快照 hash 不一致时把 run CAS 为
+   `skipped`（`error_code = 'stale_input'`），不写任何链接或事件。
+   任务在运行中被修改/归档、策略被禁用/修改、词表变化都属于 stale；不会按旧 `auto_apply` 盲写。
+2. **阈值校验**：使用 `input_snapshot` 冻结的 `auto_apply / min_confidence / max_tags`；
+   `auto_apply = false` 时 `applied_tag_ids` 必须为空，建议仍保存 `suggestions` 供人工确认。
+3. **标签来源校验**：每个 applied id 必须在 `suggestions` 中有相同 `tag_id` 的实际 suggestion，
+   且该 suggestion 的 confidence 在阈值内；标签必须存在、未归档且同 workspace。
+    **调用方不能自带/覆盖 confidence**，链接从 suggestion 取 confidence；事件记录实际新增的标签 ID 集合。
+4. **CAS 写结果**：`status='running' AND claim_token=:token AND claim_expires_at >
+   clock_timestamp()`，并在 WHERE 中再次校验当前 hash 未变化；失败返回 `out_completed = false`。
+5. **链接**：从 `suggestions` 中选出 applied ids，插入 `task_tag_links(source='classifier')`，
+   `ON CONFLICT (task_id, tag_id) DO NOTHING` 保留人工/Agent/旧 run 链接；
+   run 的 `applied_tag_ids` 只记录本次新插入的 links。
+6. **事件**：仅当有新链接时写 `task_events(classification_applied)`，payload 的
+   `run_id/applied_tag_ids/applied_count` 与 run 完全一致；任一步失败整体回滚。
+
+失败路径 `fail_tag_classification_run(run_id, token, error_code, error, retry)`：
+`retry=true` 且 `attempt_count < max_attempts` 时回 `queued`；否则 `failed`。参数/token/租约不匹配时不写状态。
+
+### 9.5 状态机
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued: enqueue
+    queued --> running: claim (attempt+1)
+    running --> queued: lease expired / retryable fail
+    running --> failed: max attempts / non-retryable fail
+    running --> succeeded: CAS complete (fresh input)
+    running --> skipped: stale input
+    queued --> skipped: pre-00007 legacy migration
+    succeeded --> succeeded: enqueue same v1 hash
+    failed --> failed: enqueue same v1 hash (no new run)
+```
+
+### 9.6 历史数据升级（00007 Up）
+
+升级前按[数据库升级说明](../database/migrations.md)暂停分类 worker；旧 worker 没有 claim token，不能与新版协议混用。
+
+- **旧 `queued` / `running`**：全部保留并置为 `skipped`，`error_code = 'legacy_queue_requires_reentry'`；
+  旧行没有 v1 快照，不回填、不伪装 v1，也不自动重领。
+- **重新入队**：下一次业务事件按当前内容/策略/词表生成 v1 hash；由于旧行 `input_hash_version IS NULL`，
+  新 v1 行不会与旧历史冲突。旧 skipped 行继续保留审计。
+- **旧终态缺少 `finished_at`**：用 `created_at` 回填，保持原始顺序。
+- **版本约束**：迁移先保留旧终态 `input_hash_version IS NULL`，随后给新行设默认值 `1`，
+  并禁止 `queued/running` 使用 NULL 版本；直接 SQL 插入 active 行无法绕过 v1 唯一键。
+- **重复历史**：00003 已有的重复成功/失败行不删除；v1 唯一约束只覆盖新契约。
+- 升级不清空 `suggestions`；旧活跃记录的错误字段会写入需重新入队的迁移原因，旧终态错误保持不变。
+
+### 9.7 运行与观测
+
+- `batch_size` 1–20（上限 100）；`lease_seconds` 300，必须大于“模型调用 + 本地处理”的最坏时间。
+- 定时任务每 30–60 秒调用 `reap_tag_classification_claims`；`claim` 内已调用一次。
+- 监控 `queued` 积压、`running` 且 `claim_expires_at < clock_timestamp()`、
+  `stale_input` / `max_attempts_exhausted` 增速、`applied_tag_ids` 与链接/事件不一致。
+- 同一 v1 输入失败后只能靠修改任务/策略/词表产生新 hash 后重新分类；旧历史需显式重新入队。永久键也意味着 stale 后恢复原内容/策略不会自动重跑，需要修改输入或显式处理历史行。
+- `input_snapshot` 含任务文本，`suggestions` 含模型结果，二者都应按保留策略清理。
