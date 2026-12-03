@@ -43,7 +43,7 @@
 - 按 `session_id` 维护进程内 Pub/Sub 频道，将节点上报的流式 BlockDelta 实时扇出给所有在线客户端；
 - 提供任务看板 API（`task_boards` / `task_columns` / `tasks` / `task_events`）并按 `workspace_id` 扇出看板增量事件；
 - **写入节流**：流式期间在内存聚合 Block 内容，每 500ms~1s 批量落盘一次，仅在 Block 结束、状态切换（streaming → completed/failed/aborted）或异常中断时强制刷盘（见 ADR-0007）；
-- 维护 `messages.cost_usd` / `sessions.spent_usd` 的累加（幂等：按 message 粒度一次性结算）。
+- 按消息 ID 一次性结算；消息费用与会话累计使用六位小数美元，结算与累计在同一事务，避免每条小额费用先舍入为零。金额在 RPC 和 Go 中也不得先转为二进制浮点。
 
 ### 3.4 `approval` — 审批状态机与推送引擎
 
@@ -60,7 +60,8 @@
   - `call_chain`（祖先 session 链）无环，禁止 A → B → A；
   - 父会话 `spent_usd` 与子任务 `budget_limit_usd` 均未超限；
   - 目标设备存在健康（`healthy`）的 `agent_runtime` 端点；
-- 负责任务会话编排：原子认领 `tasks.active_session_id`、会话终态释放、写入 `task_events`，并按 `task_boards.automation` 自动流转列（WIP 上限硬校验）；
+- 通过[执行生命周期契约](../database/execution-lifecycle.md)认领任务，持久化执行期限；完成、失败、中止或超时对账均按当前会话 ID 释放任务并写事件。启动时和运行中分批处理超期认领，不用「Hub 刚重启」作为终止健康会话的依据；
+- 看板自动移动仍由 Hub 执行。所有移动入口应在事务内先锁定目标列，再计算 WIP 并写卡片；涉及多列时统一锁顺序。先在事务外读数量不能保证并发下的上限；
 - 负责**取消传播**：用户在任何端点击停止，沿 `call_chain` 向目标节点与全部活跃子会话下发取消信号，节点侧按进程组终止子进程。
 
 ### 3.6 `storage` — 对象存储代理
@@ -80,8 +81,8 @@
 - 消费任务创建/更新事件，按 `tag_classification_policies` 选择分类后端（TypeSafe System One / Gemini / OpenCode）；
 - TypeSafe 策略：每个标签一个 `noul` 问题（多标签概率），或单个 `choice` 问题选主标签；
 - LLM 策略：JSON Schema 结构化输出，落库前做类型校验；
-- 异步 worker 用 `FOR UPDATE SKIP LOCKED` 领取 `tag_classification_runs`，记录模型、token、延迟与建议；
-- 按 `min_confidence` / `max_tags` / `auto_apply` 决定写入 `task_tag_links` 或保留建议。
+- 同一逻辑输入只入队一次。worker 短事务领取并提交，再调用外部模型；过期领取可有界重试。外部模型请求不保证恰好一次；
+- 应用建议时必须验证仍持有本轮领取权，并在同一事务内处理终态、标签关联和事件。旧 worker 的迟到结果不能覆盖新结果。见[分类执行管线](tag-classification.md#5-执行管线)。
 
 ### 3.9 `builtin` — 内置工具目录与 Hub 执行器
 

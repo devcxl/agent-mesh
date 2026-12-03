@@ -1,6 +1,8 @@
 # 数据库设计（PostgreSQL 16+ / pgvector）
 
-> 唯一事实来源：`sql/migrations/00001_init.sql`、`00002_task_board.sql`、`00003_tags_and_builtin_tools.sql`。本文与 DDL 冲突时以 DDL 为准。
+> 唯一事实来源：[按版本顺序应用的 goose 迁移](../../sql/migrations/)。本文描述最新版本，不是逐条重放的建库脚本。带数据升级见[数据库升级说明](migrations.md)。
+
+三个写入契约：[归属约束与仍需 Hub 校验的关系](scope-integrity.md)、[租约、任务终态与结算](execution-lifecycle.md)、[分类队列领取与回收](classification-queue.md)。
 
 ## 1. 总览
 
@@ -207,7 +209,7 @@ erDiagram
 
 - 复合主键 `(task_id, tag_id)`；`source`：`user` / `agent` / `classifier`；
 - `confidence`（0~1，人工与 Agent 可为 NULL）；`classifier_run_id` 溯源到分类执行；`reason` 保存判定理由；
-- 同一任务可有任意多个标签；应用层校验标签与任务同属一个工作空间。
+- 同一任务可有多个标签；数据库拒绝跨工作空间的任务—标签关联。Hub 仍需验证调用者是否有权读写该工作空间；外键不是授权。
 
 **`tag_classification_policies`** — 分类策略（V1 每工作空间一条）
 
@@ -220,7 +222,7 @@ erDiagram
 **`tag_classification_runs`** — 分类执行记录（队列 + 审计）
 
 - 状态：`queued` / `running` / `succeeded` / `failed` / `skipped`；
-- `input_hash` 用于事件去重与幂等；`suggestions JSONB` 保存结构化建议（含 confidence / reason / proposed_name）；
+- `input_hash` 标识实际分类输入（含看板列、策略和词表内容或版本），与任务和策略共同标识一次逻辑请求；`suggestions JSONB` 保存结构化建议；
 - `applied_tag_ids UUID[]` 记录最终落库的标签；
 - `model_id` / `token_usage` / `latency_ms` / `error` 用于可观测与成本核算。
 
@@ -320,29 +322,9 @@ erDiagram
 
 ## 6. 关键运行时 SQL
 
-### 6.1 原子抢占/续期 Worktree Lease
+### 6.1 Worktree 租约
 
-节点每 20 秒续期；任何写入前校验 `fencing_token`。
-
-```sql
--- name: AcquireOrRenewWorktreeLease :one
-UPDATE worktrees
-SET lease_session_id = sqlc.arg(session_id),
-    lease_device_id  = sqlc.arg(device_id),
-    lease_expires_at = now() + interval '60 seconds',
-    fencing_token    = CASE
-                           WHEN lease_session_id = sqlc.arg(session_id) THEN fencing_token
-                           ELSE fencing_token + 1
-                       END
-WHERE id = sqlc.arg(worktree_id)
-  AND status = 'active'
-  AND (
-      lease_session_id IS NULL
-      OR lease_expires_at < now()
-      OR lease_session_id = sqlc.arg(session_id)
-  )
-RETURNING fencing_token, lease_expires_at;
-```
+获取和续期是不同操作。过期后即使原会话重新获取，也必须产生新 token；续期必须提交当前 token，不能只凭会话 ID 续期。权威 SQL 见 [00006](../../sql/migrations/00006_execution_lifecycle.sql)，调用约束见[执行生命周期](execution-lifecycle.md)。
 
 ### 6.2 审批决策幂等更新
 
@@ -373,33 +355,13 @@ WHERE d.wg_ip IS NOT NULL
   AND d.status <> 'revoked';
 ```
 
-### 6.4 任务原子认领（看板拉起的执行会话）
+### 6.4 任务执行与消息结算
 
-```sql
--- name: ClaimTaskSession :one
-UPDATE tasks
-SET active_session_id = sqlc.arg(session_id)
-WHERE id = sqlc.arg(task_id)
-  AND active_session_id IS NULL
-  AND archived_at IS NULL
-RETURNING id;
-```
+不要独立更新 `active_session_id` 或直接累加 `spent_usd`。任务的认领、心跳、终态与超时回收，以及一条消息的一次性结算，都走[执行生命周期](execution-lifecycle.md)所列事务契约；不可把外部 RPC 放在持锁事务内。
 
-### 6.5 分类队列领取（多 worker 不重复）
+### 6.5 分类队列
 
-```sql
--- name: ClaimQueuedClassificationRuns :many
-UPDATE tag_classification_runs
-SET status = 'running'
-WHERE id IN (
-    SELECT id FROM tag_classification_runs
-    WHERE status = 'queued'
-    ORDER BY created_at
-    FOR UPDATE SKIP LOCKED
-    LIMIT sqlc.arg(batch_size)
-)
-RETURNING *;
-```
+`SKIP LOCKED` 只避免两个 worker 同时抢一行，不能代替入队幂等、超时回收和完成时的领取校验。当前契约见 [00007](../../sql/migrations/00007_classification_queue.sql) 和[执行管线](../architecture/tag-classification.md#5-执行管线)。
 
 ## 7. 删除与归档语义
 
@@ -408,6 +370,7 @@ RETURNING *;
 | `messages → message_blocks` | `ON DELETE CASCADE`（块随消息原子删除） |
 | `message_blocks → tool_approvals` | `ON DELETE CASCADE`（审批依附于块） |
 | `model_providers → models` | `ON DELETE CASCADE`（供应商删除即失效目录） |
+| `device_endpoints → model_providers` | `ON DELETE RESTRICT`：先将使用该端点的供应商改绑；有备用 `base_url` 时可先显式解除端点绑定。停用供应商并不会解除外键。 |
 | `agents → agent_tools`、`tools → agent_tools` | `ON DELETE CASCADE`（授权随之失效） |
 | `workspaces → worktrees / sessions / tools / agents / memories / attachments` | `ON DELETE CASCADE`（项目物理删除时整域清理） |
 | `workspaces → task_boards → task_columns → tasks → task_events` | `ON DELETE CASCADE`（看板随项目删除） |
@@ -440,6 +403,10 @@ RETURNING *;
 | 新增 `task_tags` / `task_tag_links`，删除 `tasks.labels`（00003） | 工作空间标签词表与多标签关联 |
 | 新增 `tag_classification_policies` / `tag_classification_runs`（00003） | 可插拔自动分类与执行审计 |
 | `tools` 新增 `execution_target` / `builtin_key`，`model_providers` 扩展 `typesafe` / `opencode`（00003） | 内置控制面工具与分类后端 |
+| [00004](../../sql/migrations/00004_provider_endpoint.sql) 明确端点删除为 `RESTRICT` | 不让设备退役隐式改变模型供应商的调用目标 |
+| [00005](../../sql/migrations/00005_scope_integrity.sql) 校验关联归属 | 引用的实体必须同时符合看板、工作空间或会话边界，而不只是两个 ID 各自存在 |
+| [00006](../../sql/migrations/00006_execution_lifecycle.sql) 修订租约、任务终态、执行期限与结算 | 同一会话过期重获时拒绝旧 token，任务可对账释放，小额回报不逐次舍入 |
+| [00007](../../sql/migrations/00007_classification_queue.sql) 增加分类幂等键和领取期限 | 重复事件不重复入队，worker 崩溃可恢复，迟到的完成回报不能二次写入 |
 
 ## 9. 待定事项
 

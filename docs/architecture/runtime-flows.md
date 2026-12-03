@@ -61,6 +61,13 @@ sequenceDiagram
 - 决策更新带幂等条件，重复点击/多端并发只有一次生效；
 - Checkpoint 的树对象有自定义 ref 锚定，不会被 `git gc` 静默回收（ADR-0004）。
 
+Worktree 租约的权威实现是数据库函数（00006，见 [执行生命周期](../database/execution-lifecycle.md)）：
+
+- 节点带 CAS token 调用 `worktree_lease_acquire`（仅空闲/过期）与 `worktree_lease_renew`（仅未过期 holder）；有效续期不递增 token，**租约过期或易主后重获必定递增**；
+- 续期必须同时匹配 holder、Worktree 宿主设备、token 与期限；过期租约只能重获换 epoch，不能原地续期；
+- 节点在每次文件写入 / Shell / Git 提交前用本地 token 校验；数据库只裁决租约状态，不物理阻止磁盘写入，续期失败即 `context.CancelFunc` 自我熔断；
+- 终态回报由 `session_execution_finish`（可携带 epoch）原子完成「终态 + 匹配租约释放 + 匹配任务释放 + `task_events`」，重复/旧代回报不产生副作用。
+
 ## 3. 跨设备多 AI 委派（含脏代码同步与熔断）
 
 场景：MacBook 主 Agent 规划任务 → 委派 Linux GPU 主机上的子 Agent 跑编译/推理/测试。
@@ -115,11 +122,14 @@ sequenceDiagram
 
 规则：
 
-- **原子认领**：`UPDATE tasks SET active_session_id = ... WHERE ... AND active_session_id IS NULL`，不使用基于会话状态的部分唯一索引（避免崩溃死锁，见 ADR-0003 / ADR-0009）；
+- **原子认领**：权威 SQL 为 `session_execution_claim(task, session, device, timeout)`（00006）：锁 session 后条件认领 `tasks.active_session_id`，同一 session 重复认领幂等，不使用基于会话状态的部分唯一索引（避免崩溃死锁，见 ADR-0003 / ADR-0009）；
 - **WIP 校验**：Hub 在移动/启动事务中硬校验目标列 `wip_limit`，超限拒绝并返回原因；
 - **历史保留**：`sessions.task_id` 保留每次执行历史，`tasks.active_session_id` 只指向当前执行者；
-- **自动流转**：`task_boards.automation` 控制「开始 → active 列」「完成 → review 列」「失败 → ready 列」等策略；
-- **活动审计**：每次流转写入 `task_events`，桌面端按时间线回放。
+- **持久化执行期限**：认领时写入 `sessions.execution_deadline_at`；节点心跳 / 租约续期向后推。期限已过的心跳被拒绝，不会复活旧 run；
+- **终态原子释放**：`session_execution_finish(session, completed|failed|aborted, reason, device, epoch)` 在一次调用内完成状态 CAS、匹配租约释放、**仅当 `active_session_id` 仍等于回报会话时**清空任务认领并写 `task_events`。旧 run 的迟到/重复回报返回 `already_terminal` 或 `stale_fencing_token`，不会释放或终止新 run；
+- **重启收敛**：Hub 启动及周期巡检调用 `execution_lifecycle_converge`，按持久化期限将过期执行置为 `failed`，并清理孤儿 `active_session_id` 与终态悬挂租约；
+- **自动流转**：`task_boards.automation` 控制「开始 → active 列」「完成 → review 列」「失败 → ready 列」等策略；数据库函数只做状态/事件，列移动由 Hub 业务事务完成；
+- **活动审计**：每次流转写入 `task_events`，桌面端按时间线回放；会话终态字段保留在 `sessions`。
 
 ## 6. 标签自动分类（异步）
 
@@ -131,8 +141,8 @@ sequenceDiagram
     participant LLM as Gemini / OpenCode
     participant DB as PostgreSQL
 
-    Hub->>DB: 任务创建/更新 → 入队 tag_classification_runs (queued)
-    W->>DB: FOR UPDATE SKIP LOCKED 领取 queued run
+    Hub->>DB: 任务变更 → 按任务与分类输入幂等入队
+    W->>DB: 短事务领取 run，取得本次 token 与到期时间
     W->>W: 组装 state（标题/描述/看板列）+ 标签 criteria
     alt classifier_kind = typesafe_systemone
         W->>TS: POST /v1/systemone（每标签一个 noul 或单个 choice）
@@ -142,15 +152,14 @@ sequenceDiagram
         LLM-->>W: 校验后的 JSON
     end
     W->>W: 过滤 min_confidence / max_tags，auto_apply 判定
-    W->>DB: 写 suggestions + applied_tag_ids + task_tag_links(source=classifier)
-    W->>DB: task_events(classification_applied)
+    W->>DB: 按 token 与期限提交；结果、实际新增的标签及事件同事务写入
 ```
 
 规则：
 
 - **多标签**：TypeSafe 用「每个标签一个 `noul` 问题」一次请求完成；`single_choice` 仅用于选主标签；
 - **类型安全**：所有分类器输出先映射为 `TagSuggestion` 并做 Schema 校验，失败重试后标记 `failed`，绝不写入未校验结果；
-- **幂等与去重**：`input_hash` 基于任务内容与标签词表版本计算，重复事件可跳过；
+- **幂等与恢复**：输入摘要包含任务内容、所在列、分类策略及可用词表；重复事件不应创建同一逻辑请求。领取超时后可有界重试，失去领取权的旧 worker 不得写入结果。外部模型请求可能重复，不能据此承诺供应商只计费一次；
 - **阈值**：`min_confidence` 以下保留为建议；`auto_apply=false` 时全部进入桌面端待确认；
 - **预算**：分类调用计入 `tag_classification_runs.token_usage`，按工作空间策略限额。
 
@@ -163,6 +172,7 @@ LLM 流式输出每秒可达数十个 Chunk，若逐 Token 写库会迅速打爆
 - `gateway`（Hub 侧）在内存按 `(message_id, seq_index)` 聚合 Block 内容；
 - 每 500ms~1s 批量 UPDATE 一次；
 - 仅在 Block 结束、会话状态切换或异常中断时强制刷盘；
-- 客户端流式体验不受影响（推送与落盘解耦）。
+- 客户端流式体验不受影响（推送与落盘解耦）；
+- 消息终态后按 `message_id` 调用 `message_cost_settle` 结算一次：金额固定 6 位小数，`messages.settled_at` CAS 保证重试/重放不重复计费。
 
 详见 [ADR-0007](../adr/0007-stream-persistence-throttling.md)。

@@ -18,7 +18,7 @@
 | [docs/architecture/tech-stack.md](docs/architecture/tech-stack.md) | Go 技术栈选型与 Monorepo 结构 |
 | [docs/database/schema.md](docs/database/schema.md) | 27 张表数据库设计说明 |
 | [docs/adr/](docs/adr/) | 关键架构决策记录（ADR-0001 ~ 0011） |
-| [sql/migrations/](sql/migrations/) | 迁移脚本：00001_init、00002_task_board、00003_tags_and_builtin_tools |
+| [sql/migrations/](sql/migrations/) · [数据库升级说明](docs/database/migrations.md) | goose 迁移、带数据升级注意事项与故障恢复 |
 
 ## 技术基线
 

@@ -37,11 +37,13 @@ internal/node/
 
 ### 2.2 `lease` — Worktree 租约与 Fencing 守卫
 
-- 会话接管某目录前，原子抢占 `worktrees` 的 60 秒 Lease（`lease_session_id` / `lease_expires_at`），并获取递增的 `fencing_token`；
-- 后台每 20 秒续期一次；任何文件写入、Shell 执行、Git 提交前，必须校验本地持有的 fencing token 与最新续期结果一致；
-- 续期失败（网络中断、被其他会话抢占）立即触发当前任务的 `context.CancelFunc` 自我熔断，杜绝脑裂写坏代码；
-- 节点崩溃后，租约在 60 秒内自动过期，其他会话可重新抢占（`fencing_token` 自增）；
-- 对应 SQL 见 [数据库设计 §6](../database/schema.md#6-关键运行时-sql)。
+- 会话接管目录前调用 `worktree_lease_acquire` 原子抢占 60 秒 Lease；只允许空闲/过期租约，首次获取与过期重获都带 CAS token，重获必定递增 `fencing_token`；
+- 有效租约内只能调用 `worktree_lease_renew` 续期，必须同时携带 holder、Worktree 宿主设备、token 与未过期期限；续期同时推进会话的 `execution_deadline_at`；
+- 节点在每次文件写入、Shell、Git 提交前用本地缓存的最近 token 校验；数据库层只裁决租约状态与 token，不物理阻止磁盘写入，节点必须自我保护；
+- 续期失败（网络中断、期限已过、被其他会话抢占）立即触发当前任务的 `context.CancelFunc` 自我熔断，杜绝脑裂写坏代码；
+- 节点正常结束或回报取消时调用 `session_execution_finish`，已持租约的会话必须携带当前执行 epoch；数据库在同一事务内写终态、释放匹配租约和任务、追加 `task_events`；
+- 节点崩溃后租约在 60 秒内过期，其他会话可重获（新 epoch）；Hub 重启后由 `execution_lifecycle_converge` 收敛过期执行；
+- 权威 SQL 见 [执行生命周期](../database/execution-lifecycle.md)。
 
 ### 2.3 `gitops` — 快照、回滚与脏代码同步
 
@@ -86,8 +88,8 @@ PrepareContext → CallLLM → ParseBlocks → GuardPolicy
 - **CallLLM**：统一 `LLMProvider` 接口适配 Anthropic / OpenAI / Gemini，以及经 WireGuard 内网访问的远程 Ollama / vLLM；
 - **ParseBlocks**：流式解析 `thinking` / `text` / `tool_use` 块，边推送给客户端边节流落盘；
 - **GuardPolicy**：执行 `policy` 判定，需要审批时创建 `tool_approvals` 并挂起会话；
-- **预算**：每轮结束回写 `messages.cost_usd` 并累加 `sessions.spent_usd`，触达 `max_budget_usd` 立即停机；
-- **任务联动**：会话携带 `task_id` 时，在开始 / 等待审批 / 终态节点回报 Hub，由 Hub 更新看板卡片与 `task_events`；
+- **预算与结算**：每轮结束以 6 位小数回写 `messages.cost_usd`；消息终态后经 Hub 调用 `message_cost_settle(message_id, expected_cost)`，以 `messages.settled_at` CAS 幂等结算，重试不重复计费；触达 `max_budget_usd` 立即停机；
+- **任务联动**：会话携带 `task_id` 时，经 `session_execution_claim` 原子认领；执行中通过 `session_execution_heartbeat`（或租约续期）推进持久化期限；开始 / 等待审批 / 终态回报 Hub；终态必须走 `session_execution_finish`（携带执行 epoch），由 Hub 在同一事务释放任务并写 `task_events`。旧 run 的重复/迟到回报不会释放或终止新 run；
 - **防失控**：`max_steps` 限制循环步数；工具输出超过 32KB 自动截断，全文上传附件，仅将头尾摘要与 `attachment_id` 放入模型上下文。
 
 ### 2.6 `toolhost` — 工具与 MCP 宿主

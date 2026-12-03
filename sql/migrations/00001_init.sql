@@ -1,13 +1,12 @@
--- ============================================================================
 -- Multi-Device AI Coding Agent Schema (PostgreSQL 16+ & pgvector)
 -- Topology: Public Hub (Control Plane + Star WireGuard Relay 10.66.0.1/16)
 -- Note: 推荐在 Go 应用层生成 UUIDv7 写入主键，DB 默认 gen_random_uuid() 兜底
--- ============================================================================
 
+-- +goose Up
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
-
 -- 通用 updated_at 自动维护触发器
+-- +goose StatementBegin
 CREATE OR REPLACE FUNCTION set_updated_at()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -15,11 +14,9 @@ BEGIN
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+-- +goose StatementEnd
 
--- ============================================================================
 -- 一、安全凭证、设备与星型 WireGuard 中继层
--- ============================================================================
-
 -- 1. 加密凭证库（应用层 AES-256-GCM 加密，绝不明文存密钥）
 CREATE TABLE secrets (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -37,7 +34,6 @@ CREATE TABLE secrets (
     updated_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
     UNIQUE NULLS NOT DISTINCT (workspace_id, name)
 );
-
 -- 2. 设备与星型 WireGuard 节点（合并原 devices + wg_peers）
 -- Web/手机端可不走 WireGuard（wg_ip 与 wg_public_key 同为 NULL）；
 -- 凡是入网节点必须同时具备网段内 /32 主机 IP 与公钥，且私钥永不离开端侧。
@@ -56,7 +52,6 @@ CREATE TABLE devices (
     wg_public_key        VARCHAR(64) UNIQUE,
     wg_psk_secret_id     UUID REFERENCES secrets(id) ON DELETE SET NULL,
     wg_last_handshake_at TIMESTAMPTZ,
-
     os_info              JSONB        NOT NULL DEFAULT '{}',
     capabilities         JSONB        NOT NULL DEFAULT '{}', -- {"shell":true,"git":true,"gpu":true}
     status               VARCHAR(32)  NOT NULL DEFAULT 'offline' CHECK (status IN (
@@ -65,7 +60,6 @@ CREATE TABLE devices (
     last_seen_at         TIMESTAMPTZ,
     created_at           TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at           TIMESTAMPTZ  NOT NULL DEFAULT now(),
-
     CONSTRAINT chk_devices_wg_config CHECK (
         (wg_ip IS NULL AND wg_public_key IS NULL)
         OR (
@@ -77,7 +71,6 @@ CREATE TABLE devices (
         )
     )
 );
-
 -- 3. 一次性设备入网令牌（用于新设备零手工配置注册 WireGuard 公钥）
 CREATE TABLE enrollment_tokens (
     id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -92,7 +85,6 @@ CREATE TABLE enrollment_tokens (
     used_at              TIMESTAMPTZ,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
 -- 4. 设备在内网 IP 上暴露的服务端点（A2A / MCP / 本地 Ollama 等）
 CREATE TABLE device_endpoints (
     id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -116,10 +108,7 @@ CREATE TABLE device_endpoints (
     UNIQUE (device_id, port, base_path)
 );
 
--- ============================================================================
 -- 二、模型供应商与目录层
--- ============================================================================
-
 -- 5. 模型供应商（云端 API 或内网 GPU 节点上的 Ollama/vLLM）
 CREATE TABLE model_providers (
     id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -136,7 +125,6 @@ CREATE TABLE model_providers (
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT chk_provider_target CHECK (base_url IS NOT NULL OR device_endpoint_id IS NOT NULL)
 );
-
 -- 6. 模型目录与计价
 CREATE TABLE models (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -153,10 +141,7 @@ CREATE TABLE models (
     UNIQUE (provider_id, model_code)
 );
 
--- ============================================================================
 -- 三、工作空间、Worktree（含租约锁）、工具与智能体层
--- ============================================================================
-
 -- 7. 工作空间 / 项目
 CREATE TABLE workspaces (
     id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -173,12 +158,10 @@ CREATE TABLE workspaces (
     created_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
-
 -- 补齐 secrets -> workspaces 外键
 ALTER TABLE secrets
     ADD CONSTRAINT fk_secrets_workspace
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE;
-
 -- 8. Git 工作树（带 Lease 租约锁 + Fencing Token，防止节点崩溃死锁）
 CREATE TABLE worktrees (
     id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -198,13 +181,11 @@ CREATE TABLE worktrees (
     lease_device_id  UUID REFERENCES devices(id) ON DELETE SET NULL,
     lease_expires_at TIMESTAMPTZ,
     fencing_token    BIGINT       NOT NULL DEFAULT 0,
-
     metadata         JSONB        NOT NULL DEFAULT '{}',
     created_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
     UNIQUE (device_id, local_path)
 );
-
 -- 9. 工具注册表
 CREATE TABLE tools (
     id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -226,7 +207,6 @@ CREATE TABLE tools (
     updated_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
     UNIQUE NULLS NOT DISTINCT (workspace_id, name)
 );
-
 -- 10. 智能体角色配置
 CREATE TABLE agents (
     id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -246,7 +226,6 @@ CREATE TABLE agents (
     updated_at         TIMESTAMPTZ    NOT NULL DEFAULT now(),
     UNIQUE NULLS NOT DISTINCT (workspace_id, name)
 );
-
 -- 11. Agent-工具授权与细粒度参数规则（防止 bash 类万能工具越权）
 CREATE TABLE agent_tools (
     agent_id        UUID        NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
@@ -259,10 +238,7 @@ CREATE TABLE agent_tools (
     PRIMARY KEY (agent_id, tool_id)
 );
 
--- ============================================================================
 -- 四、会话、消息流、产物与人工审批层
--- ============================================================================
-
 -- 12. 会话（含上下文压缩水位线与预算熔断）
 CREATE TABLE sessions (
     id                         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -285,12 +261,10 @@ CREATE TABLE sessions (
     created_at                 TIMESTAMPTZ    NOT NULL DEFAULT now(),
     updated_at                 TIMESTAMPTZ    NOT NULL DEFAULT now()
 );
-
 -- 补齐 worktrees -> sessions 租约外键
 ALTER TABLE worktrees
     ADD CONSTRAINT fk_worktrees_lease_session
     FOREIGN KEY (lease_session_id) REFERENCES sessions(id) ON DELETE SET NULL;
-
 -- 13. 消息（支持树状分支与直接账单聚合）
 CREATE TABLE messages (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -306,12 +280,10 @@ CREATE TABLE messages (
     cost_usd    NUMERIC(10, 6) NOT NULL DEFAULT 0.000000 CHECK (cost_usd >= 0),
     created_at  TIMESTAMPTZ    NOT NULL DEFAULT now()
 );
-
 -- 补齐 sessions 压缩水位线外键
 ALTER TABLE sessions
     ADD CONSTRAINT fk_sessions_compacted_message
     FOREIGN KEY (compacted_up_to_message_id) REFERENCES messages(id) ON DELETE SET NULL;
-
 -- 14. 附件与大体积产物（存对象存储 S3/R2/MinIO，不占 WireGuard 隧道带宽）
 CREATE TABLE attachments (
     id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -333,7 +305,6 @@ CREATE TABLE attachments (
     expires_at            TIMESTAMPTZ,
     created_at            TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
-
 -- 15. 消息块（解耦文本、思考链、工具调用与附件）
 CREATE TABLE message_blocks (
     id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -350,7 +321,6 @@ CREATE TABLE message_blocks (
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (message_id, seq_index)
 );
-
 -- 16. 独立人工审批状态机（支持手机端一屏聚合所有设备待审批请求与幂等防重）
 CREATE TABLE tool_approvals (
     id                     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -372,10 +342,7 @@ CREATE TABLE tool_approvals (
     decided_at             TIMESTAMPTZ
 );
 
--- ============================================================================
 -- 五、代码时光机、跨设备多 AI 协作与长期记忆层
--- ============================================================================
-
 -- 17. 对话-代码联合快照（使用自定义 Git Ref 锚定树对象，免疫 git gc）
 CREATE TABLE checkpoints (
     id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -391,7 +358,6 @@ CREATE TABLE checkpoints (
     agent_state          JSONB        NOT NULL DEFAULT '{}',
     created_at           TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
-
 -- 18. 跨设备多 AI 任务委派（含深度上限、防环检测、代码同步引用与子预算）
 CREATE TABLE agent_delegations (
     id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -426,7 +392,6 @@ CREATE TABLE agent_delegations (
     completed_at            TIMESTAMPTZ,
     created_at              TIMESTAMPTZ    NOT NULL DEFAULT now()
 );
-
 -- 19. 长期记忆（支持语义向量 + 模糊全文混合检索 + 记忆迭代取代）
 CREATE TABLE memories (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -449,40 +414,32 @@ CREATE TABLE memories (
     updated_at        TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
 
--- ============================================================================
 -- 六、核心索引
--- ============================================================================
-
 -- WireGuard 与端点发现
 CREATE INDEX idx_devices_active_wg
     ON devices (wg_ip) WHERE wg_ip IS NOT NULL AND status <> 'revoked';
 CREATE INDEX idx_device_endpoints_discovery
     ON device_endpoints (service_type, health_status);
-
 -- Worktree 查询与租约过期扫描
 CREATE INDEX idx_worktrees_workspace_device ON worktrees (workspace_id, device_id);
 CREATE INDEX idx_worktrees_lease_expiry
     ON worktrees (lease_expires_at) WHERE lease_session_id IS NOT NULL;
-
 -- 会话、消息与账单聚合
 CREATE INDEX idx_sessions_workspace_updated ON sessions (workspace_id, updated_at DESC);
 CREATE INDEX idx_messages_session_created   ON messages (session_id, created_at ASC);
 CREATE INDEX idx_messages_created_cost      ON messages (created_at DESC) WHERE cost_usd > 0;
 CREATE INDEX idx_message_blocks_tool_call   ON message_blocks (tool_call_id) WHERE tool_call_id IS NOT NULL;
 CREATE INDEX idx_attachments_sha256         ON attachments (sha256);
-
 -- 审批待办队列（手机端秒查所有待审批项）
 CREATE INDEX idx_tool_approvals_pending
     ON tool_approvals (created_at DESC) WHERE status = 'pending';
 CREATE INDEX idx_tool_approvals_session ON tool_approvals (session_id);
-
 -- Checkpoint 与跨机委托
 CREATE INDEX idx_checkpoints_session_created ON checkpoints (session_id, created_at DESC);
 CREATE INDEX idx_delegations_parent_session  ON agent_delegations (parent_session_id);
 CREATE INDEX idx_delegations_target_active
     ON agent_delegations (target_device_id, status)
     WHERE status IN ('pending', 'dispatched', 'running', 'waiting_approval');
-
 -- 记忆混合检索（仅索引未被覆盖的有效记忆；查询时必须带 WHERE superseded_by_id IS NULL）
 CREATE INDEX idx_memories_active_scope
     ON memories (workspace_id, memory_type) WHERE superseded_by_id IS NULL;
@@ -493,10 +450,8 @@ CREATE INDEX idx_memories_content_trgm
     ON memories USING gin (content gin_trgm_ops)
     WHERE superseded_by_id IS NULL;
 
--- ============================================================================
 -- 七、自动维护 updated_at 触发器绑定
--- ============================================================================
-
+-- +goose StatementBegin
 DO $$
 DECLARE
     t TEXT;
@@ -512,3 +467,34 @@ BEGIN
         );
     END LOOP;
 END $$;
+-- +goose StatementEnd
+-- +goose Down
+-- 回滚会删除全部业务表；pgvector / pg_trgm 扩展保留，避免影响同库其他使用方。
+DROP TABLE IF EXISTS memories;
+DROP TABLE IF EXISTS agent_delegations;
+DROP TABLE IF EXISTS checkpoints;
+DROP TABLE IF EXISTS tool_approvals;
+DROP TABLE IF EXISTS message_blocks;
+DROP TABLE IF EXISTS attachments;
+ALTER TABLE IF EXISTS sessions
+    DROP CONSTRAINT IF EXISTS fk_sessions_compacted_message;
+DROP TABLE IF EXISTS messages;
+ALTER TABLE IF EXISTS worktrees
+    DROP CONSTRAINT IF EXISTS fk_worktrees_lease_session;
+DROP TABLE IF EXISTS sessions;
+DROP TABLE IF EXISTS worktrees;
+DROP TABLE IF EXISTS agent_tools;
+DROP TABLE IF EXISTS agents;
+DROP TABLE IF EXISTS tools;
+-- models / model_providers 必须先于 device_endpoints 删除：
+-- model_providers.device_endpoint_id 仍引用 device_endpoints。
+DROP TABLE IF EXISTS models;
+DROP TABLE IF EXISTS model_providers;
+DROP TABLE IF EXISTS device_endpoints;
+DROP TABLE IF EXISTS enrollment_tokens;
+DROP TABLE IF EXISTS devices;
+ALTER TABLE IF EXISTS secrets
+    DROP CONSTRAINT IF EXISTS fk_secrets_workspace;
+DROP TABLE IF EXISTS workspaces;
+DROP TABLE IF EXISTS secrets;
+DROP FUNCTION IF EXISTS set_updated_at();
