@@ -1,0 +1,322 @@
+syntax = "proto3";
+
+package auth.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/devcxl/agent-mesh/gen/proto/auth/v1;authv1";
+
+service AuthService {
+  rpc LoginLocal(LoginLocalRequest) returns (LoginLocalResponse);
+  rpc LoginOIDC(LoginOIDCRequest) returns (LoginOIDCResponse);
+  rpc RefreshToken(RefreshTokenRequest) returns (RefreshTokenResponse);
+  rpc Logout(LogoutRequest) returns (LogoutResponse);
+  rpc GetMe(GetMeRequest) returns (GetMeResponse);
+  rpc CreateWorkspace(CreateWorkspaceRequest) returns (CreateWorkspaceResponse);
+  rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
+  rpc ManageWorkspaceMember(ManageWorkspaceMemberRequest) returns (ManageWorkspaceMemberResponse);
+  rpc ManageDeviceWorkspace(ManageDeviceWorkspaceRequest) returns (ManageDeviceWorkspaceResponse);
+}
+
+service NotificationChannelService {
+  rpc CreateNotificationChannel(CreateNotificationChannelRequest) returns (CreateNotificationChannelResponse);
+  rpc ListNotificationChannels(ListNotificationChannelsRequest) returns (ListNotificationChannelsResponse);
+  rpc DeleteNotificationChannel(DeleteNotificationChannelRequest) returns (DeleteNotificationChannelResponse);
+  rpc TestNotificationChannel(TestNotificationChannelRequest) returns (TestNotificationChannelResponse);
+}
+
+enum SystemRole {
+  SYSTEM_ROLE_UNSPECIFIED = 0;
+  SYSTEM_ROLE_OWNER = 1;
+  SYSTEM_ROLE_ADMIN = 2;
+  SYSTEM_ROLE_MEMBER = 3;
+}
+
+enum UserStatus {
+  USER_STATUS_UNSPECIFIED = 0;
+  USER_STATUS_ACTIVE = 1;
+  USER_STATUS_DISABLED = 2;
+}
+
+enum AuthProvider {
+  AUTH_PROVIDER_UNSPECIFIED = 0;
+  AUTH_PROVIDER_LOCAL = 1;
+  AUTH_PROVIDER_OIDC = 2;
+  AUTH_PROVIDER_PASSKEY = 3;
+}
+
+enum WorkspaceRole {
+  WORKSPACE_ROLE_UNSPECIFIED = 0;
+  WORKSPACE_ROLE_OWNER = 1;
+  WORKSPACE_ROLE_ADMIN = 2;
+  WORKSPACE_ROLE_MEMBER = 3;
+  WORKSPACE_ROLE_VIEWER = 4;
+}
+
+enum WorkspaceMode {
+  WORKSPACE_MODE_UNSPECIFIED = 0;
+  WORKSPACE_MODE_PERSONAL = 1;
+  WORKSPACE_MODE_TEAM = 2;
+}
+
+enum WorkspaceStatus {
+  WORKSPACE_STATUS_UNSPECIFIED = 0;
+  WORKSPACE_STATUS_ACTIVE = 1;
+  WORKSPACE_STATUS_ARCHIVED = 2;
+  WORKSPACE_STATUS_DELETED = 3;
+}
+
+enum DeviceAccessMode {
+  DEVICE_ACCESS_MODE_UNSPECIFIED = 0;
+  DEVICE_ACCESS_MODE_EXECUTE = 1;
+  DEVICE_ACCESS_MODE_READ_ONLY = 2;
+}
+
+enum MembershipAction {
+  MEMBERSHIP_ACTION_UNSPECIFIED = 0;
+  MEMBERSHIP_ACTION_UPSERT = 1;
+  MEMBERSHIP_ACTION_REMOVE = 2;
+}
+
+enum NotificationChannelType {
+  NOTIFICATION_CHANNEL_TYPE_UNSPECIFIED = 0;
+  NOTIFICATION_CHANNEL_TYPE_WEB_PUSH = 1;
+  NOTIFICATION_CHANNEL_TYPE_WEBHOOK = 2;
+  NOTIFICATION_CHANNEL_TYPE_NTFY = 3;
+  NOTIFICATION_CHANNEL_TYPE_BARK = 4;
+  NOTIFICATION_CHANNEL_TYPE_TELEGRAM = 5;
+  NOTIFICATION_CHANNEL_TYPE_SLACK = 6;
+  NOTIFICATION_CHANNEL_TYPE_FEISHU = 7;
+  NOTIFICATION_CHANNEL_TYPE_WECOM = 8;
+  NOTIFICATION_CHANNEL_TYPE_EMAIL = 9;
+}
+
+message User {
+  string id = 1;
+  string email = 2;
+  string display_name = 3;
+  SystemRole system_role = 4;
+  UserStatus status = 5;
+  AuthProvider auth_provider = 6;
+  int32 token_version = 7;
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message Workspace {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string repo_url = 4;
+  string default_branch = 5;
+  string git_secret_id = 6;
+  string system_prompt = 7;
+  string settings_json = 8;
+  WorkspaceStatus status = 9;
+  string owner_user_id = 10;
+  WorkspaceMode workspace_mode = 11;
+  int64 tag_vocab_version = 12;
+  // Fixed-point USD string with 6 decimal places (e.g. "100.000000"). Empty if unset.
+  string monthly_budget_usd = 13;
+  google.protobuf.Timestamp budget_period_start = 14;
+  // Fixed-point USD string with 6 decimal places (e.g. "12.345678").
+  string budget_period_spent_usd = 15;
+  int32 max_concurrent_sessions = 16;
+  google.protobuf.Timestamp created_at = 17;
+  google.protobuf.Timestamp updated_at = 18;
+}
+
+message WorkspaceMembership {
+  string workspace_id = 1;
+  string user_id = 2;
+  WorkspaceRole role = 3;
+  string user_email = 4;
+  string user_display_name = 5;
+  google.protobuf.Timestamp created_at = 6;
+}
+
+message DeviceWorkspace {
+  string device_id = 1;
+  string workspace_id = 2;
+  DeviceAccessMode access_mode = 3;
+  string granted_by_user_id = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+message NotificationChannel {
+  string id = 1;
+  string user_id = 2;
+  string workspace_id = 3;
+  string device_id = 4;
+  NotificationChannelType channel_type = 5;
+  string name = 6;
+  string config_json = 7;
+  string secret_id = 8;
+  bool is_enabled = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+}
+
+message LoginLocalRequest {
+  string email = 1;
+  string password = 2;
+  string device_id = 3;
+  string device_fingerprint = 4;
+}
+
+message LoginLocalResponse {
+  string access_token = 1;
+  string refresh_token = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  User user = 4;
+}
+
+message LoginOIDCRequest {
+  string provider = 1;
+  string id_token = 2;
+  string authorization_code = 3;
+  string redirect_uri = 4;
+  string device_id = 5;
+  string device_fingerprint = 6;
+}
+
+message LoginOIDCResponse {
+  string access_token = 1;
+  string refresh_token = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  User user = 4;
+}
+
+message RefreshTokenRequest {
+  string refresh_token = 1;
+  string device_id = 2;
+}
+
+message RefreshTokenResponse {
+  string access_token = 1;
+  string refresh_token = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  User user = 4;
+}
+
+message LogoutRequest {
+  string refresh_token = 1;
+  bool revoke_all_family = 2;
+}
+
+message LogoutResponse {
+  bool revoked = 1;
+  google.protobuf.Timestamp revoked_at = 2;
+}
+
+message GetMeRequest {}
+
+message GetMeResponse {
+  User user = 1;
+  repeated WorkspaceMembership memberships = 2;
+  string current_device_id = 3;
+}
+
+message CreateWorkspaceRequest {
+  string name = 1;
+  string description = 2;
+  string repo_url = 3;
+  string default_branch = 4;
+  string git_secret_id = 5;
+  string system_prompt = 6;
+  string settings_json = 7;
+  WorkspaceMode workspace_mode = 8;
+  // Fixed-point USD string with 6 decimal places. Empty for unlimited.
+  string monthly_budget_usd = 9;
+  int32 max_concurrent_sessions = 10;
+  string idempotency_key = 11;
+}
+
+message CreateWorkspaceResponse {
+  Workspace workspace = 1;
+}
+
+message ListWorkspacesRequest {
+  bool include_archived = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+}
+
+message ListWorkspacesResponse {
+  repeated Workspace workspaces = 1;
+  string next_page_token = 2;
+}
+
+message ManageWorkspaceMemberRequest {
+  string workspace_id = 1;
+  string user_id = 2;
+  string email = 3;
+  WorkspaceRole role = 4;
+  MembershipAction action = 5;
+  string idempotency_key = 6;
+}
+
+message ManageWorkspaceMemberResponse {
+  WorkspaceMembership membership = 1;
+  bool removed = 2;
+}
+
+message ManageDeviceWorkspaceRequest {
+  string workspace_id = 1;
+  string device_id = 2;
+  DeviceAccessMode access_mode = 3;
+  MembershipAction action = 4;
+  string idempotency_key = 5;
+}
+
+message ManageDeviceWorkspaceResponse {
+  DeviceWorkspace device_workspace = 1;
+  bool removed = 2;
+}
+
+message CreateNotificationChannelRequest {
+  // Optional workspace scope; empty creates a user-global channel.
+  string workspace_id = 1;
+  string device_id = 2;
+  NotificationChannelType channel_type = 3;
+  string name = 4;
+  string config_json = 5;
+  string secret_id = 6;
+  // Write-only secret material encrypted via Vault on Hub; never returned.
+  string secret_plaintext = 7;
+  bool is_enabled = 8;
+  string idempotency_key = 9;
+}
+
+message CreateNotificationChannelResponse {
+  NotificationChannel channel = 1;
+}
+
+message ListNotificationChannelsRequest {
+  string workspace_id = 1;
+}
+
+message ListNotificationChannelsResponse {
+  repeated NotificationChannel channels = 1;
+}
+
+message DeleteNotificationChannelRequest {
+  string channel_id = 1;
+  string idempotency_key = 2;
+}
+
+message DeleteNotificationChannelResponse {
+  bool deleted = 1;
+}
+
+message TestNotificationChannelRequest {
+  string channel_id = 1;
+  string title = 2;
+  string body = 3;
+}
+
+message TestNotificationChannelResponse {
+  bool delivered = 1;
+  string error_message = 2;
+  google.protobuf.Timestamp tested_at = 3;
+}

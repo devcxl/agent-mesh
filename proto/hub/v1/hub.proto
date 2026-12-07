@@ -1,0 +1,882 @@
+syntax = "proto3";
+
+package hub.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/devcxl/agent-mesh/gen/proto/hub/v1;hubv1";
+
+service HubControlService {
+  rpc AcquireWorktreeLease(AcquireWorktreeLeaseRequest) returns (AcquireWorktreeLeaseResponse);
+  rpc RenewWorktreeLease(RenewWorktreeLeaseRequest) returns (RenewWorktreeLeaseResponse);
+  rpc SessionClaim(SessionClaimRequest) returns (SessionClaimResponse);
+  rpc SessionHeartbeat(SessionHeartbeatRequest) returns (SessionHeartbeatResponse);
+  rpc SessionFinish(SessionFinishRequest) returns (SessionFinishResponse);
+  rpc ReportDeviceEndpoints(ReportDeviceEndpointsRequest) returns (ReportDeviceEndpointsResponse);
+  rpc StreamChat(stream StreamChatRequest) returns (stream StreamChatResponse);
+  rpc PushMessageBlocks(PushMessageBlocksRequest) returns (PushMessageBlocksResponse);
+  rpc SubscribeSessionStream(SubscribeSessionStreamRequest) returns (stream SubscribeSessionStreamResponse);
+}
+
+service VaultService {
+  rpc CreateSecret(CreateSecretRequest) returns (CreateSecretResponse);
+  rpc DeleteSecret(DeleteSecretRequest) returns (DeleteSecretResponse);
+  rpc ListSecretsMetadata(ListSecretsMetadataRequest) returns (ListSecretsMetadataResponse);
+  rpc UpsertModelProvider(UpsertModelProviderRequest) returns (UpsertModelProviderResponse);
+  rpc ListModelProviders(ListModelProvidersRequest) returns (ListModelProvidersResponse);
+  rpc UpsertModel(UpsertModelRequest) returns (UpsertModelResponse);
+  rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+}
+
+service StorageService {
+  rpc CreateUploadURL(CreateUploadURLRequest) returns (CreateUploadURLResponse);
+  rpc ConfirmUpload(ConfirmUploadRequest) returns (ConfirmUploadResponse);
+  rpc CreateDownloadURL(CreateDownloadURLRequest) returns (CreateDownloadURLResponse);
+}
+
+service ApprovalService {
+  rpc CreateApprovalBatch(CreateApprovalBatchRequest) returns (CreateApprovalBatchResponse);
+  rpc ListPendingApprovals(ListPendingApprovalsRequest) returns (ListPendingApprovalsResponse);
+  rpc ResolveApproval(ResolveApprovalRequest) returns (ResolveApprovalResponse);
+}
+
+service CheckpointService {
+  rpc CreateCheckpoint(CreateCheckpointRequest) returns (CreateCheckpointResponse);
+  rpc RestoreCheckpoint(RestoreCheckpointRequest) returns (RestoreCheckpointResponse);
+}
+
+// ============================================================================
+// Common Enums
+// ============================================================================
+
+enum SessionTerminalStatus {
+  SESSION_TERMINAL_STATUS_UNSPECIFIED = 0;
+  SESSION_TERMINAL_STATUS_COMPLETED = 1;
+  SESSION_TERMINAL_STATUS_FAILED = 2;
+  SESSION_TERMINAL_STATUS_ABORTED = 3;
+}
+
+enum SessionStatus {
+  SESSION_STATUS_UNSPECIFIED = 0;
+  SESSION_STATUS_QUEUED = 1;
+  SESSION_STATUS_ACTIVE = 2;
+  SESSION_STATUS_WAITING_APPROVAL = 3;
+  SESSION_STATUS_PAUSED = 4;
+  SESSION_STATUS_COMPLETED = 5;
+  SESSION_STATUS_FAILED = 6;
+  SESSION_STATUS_ABORTED = 7;
+  SESSION_STATUS_ARCHIVED = 8;
+}
+
+enum ServiceType {
+  SERVICE_TYPE_UNSPECIFIED = 0;
+  SERVICE_TYPE_AGENT_RUNTIME = 1;
+  SERVICE_TYPE_MCP_SERVER = 2;
+  SERVICE_TYPE_LOCAL_LLM = 3;
+  SERVICE_TYPE_SHELL_DAEMON = 4;
+}
+
+enum EndpointProtocol {
+  ENDPOINT_PROTOCOL_UNSPECIFIED = 0;
+  ENDPOINT_PROTOCOL_GRPC = 1;
+  ENDPOINT_PROTOCOL_HTTPS = 2;
+  ENDPOINT_PROTOCOL_HTTP = 3;
+  ENDPOINT_PROTOCOL_WSS = 4;
+}
+
+enum EndpointHealthStatus {
+  ENDPOINT_HEALTH_STATUS_UNSPECIFIED = 0;
+  ENDPOINT_HEALTH_STATUS_HEALTHY = 1;
+  ENDPOINT_HEALTH_STATUS_DEGRADED = 2;
+  ENDPOINT_HEALTH_STATUS_UNREACHABLE = 3;
+}
+
+enum BlockType {
+  BLOCK_TYPE_UNSPECIFIED = 0;
+  BLOCK_TYPE_TEXT = 1;
+  BLOCK_TYPE_THINKING = 2;
+  BLOCK_TYPE_TOOL_USE = 3;
+  BLOCK_TYPE_TOOL_RESULT = 4;
+  BLOCK_TYPE_ATTACHMENT = 5;
+}
+
+enum MessageRole {
+  MESSAGE_ROLE_UNSPECIFIED = 0;
+  MESSAGE_ROLE_SYSTEM = 1;
+  MESSAGE_ROLE_USER = 2;
+  MESSAGE_ROLE_ASSISTANT = 3;
+  MESSAGE_ROLE_TOOL = 4;
+}
+
+enum MessageStatus {
+  MESSAGE_STATUS_UNSPECIFIED = 0;
+  MESSAGE_STATUS_STREAMING = 1;
+  MESSAGE_STATUS_COMPLETED = 2;
+  MESSAGE_STATUS_FAILED = 3;
+  MESSAGE_STATUS_ABORTED = 4;
+}
+
+enum SecretType {
+  SECRET_TYPE_UNSPECIFIED = 0;
+  SECRET_TYPE_API_KEY = 1;
+  SECRET_TYPE_OAUTH_TOKEN = 2;
+  SECRET_TYPE_GIT_TOKEN = 3;
+  SECRET_TYPE_SSH_KEY = 4;
+  SECRET_TYPE_WG_PRESHARED_KEY = 5;
+  SECRET_TYPE_ENDPOINT_TOKEN = 6;
+  SECRET_TYPE_ENV_VAR = 7;
+}
+
+enum ModelProviderType {
+  MODEL_PROVIDER_TYPE_UNSPECIFIED = 0;
+  MODEL_PROVIDER_TYPE_ANTHROPIC = 1;
+  MODEL_PROVIDER_TYPE_OPENAI_COMPATIBLE = 2;
+  MODEL_PROVIDER_TYPE_GOOGLE = 3;
+  MODEL_PROVIDER_TYPE_OLLAMA = 4;
+  MODEL_PROVIDER_TYPE_BEDROCK = 5;
+  MODEL_PROVIDER_TYPE_TYPESAFE = 6;
+  MODEL_PROVIDER_TYPE_OPENCODE = 7;
+}
+
+enum AttachmentKind {
+  ATTACHMENT_KIND_UNSPECIFIED = 0;
+  ATTACHMENT_KIND_USER_UPLOAD = 1;
+  ATTACHMENT_KIND_AGENT_ARTIFACT = 2;
+  ATTACHMENT_KIND_TOOL_OUTPUT = 3;
+  ATTACHMENT_KIND_CHECKPOINT_DIFF = 4;
+  ATTACHMENT_KIND_GIT_PATCH = 5;
+  ATTACHMENT_KIND_GIT_BUNDLE = 6;
+}
+
+enum UploadStatus {
+  UPLOAD_STATUS_UNSPECIFIED = 0;
+  UPLOAD_STATUS_PENDING = 1;
+  UPLOAD_STATUS_UPLOADED = 2;
+  UPLOAD_STATUS_VERIFIED = 3;
+  UPLOAD_STATUS_FAILED = 4;
+}
+
+enum StorageBackend {
+  STORAGE_BACKEND_UNSPECIFIED = 0;
+  STORAGE_BACKEND_LOCAL = 1;
+  STORAGE_BACKEND_S3 = 2;
+  STORAGE_BACKEND_R2 = 3;
+  STORAGE_BACKEND_MINIO = 4;
+}
+
+enum ApprovalStatus {
+  APPROVAL_STATUS_UNSPECIFIED = 0;
+  APPROVAL_STATUS_PENDING = 1;
+  APPROVAL_STATUS_APPROVED = 2;
+  APPROVAL_STATUS_MODIFIED_APPROVED = 3;
+  APPROVAL_STATUS_REJECTED = 4;
+  APPROVAL_STATUS_EXPIRED = 5;
+  APPROVAL_STATUS_CANCELLED = 6;
+}
+
+enum ApprovalDecision {
+  APPROVAL_DECISION_UNSPECIFIED = 0;
+  APPROVAL_DECISION_APPROVED = 1;
+  APPROVAL_DECISION_MODIFIED_APPROVED = 2;
+  APPROVAL_DECISION_REJECTED = 3;
+}
+
+enum CheckpointRefStatus {
+  CHECKPOINT_REF_STATUS_UNSPECIFIED = 0;
+  CHECKPOINT_REF_STATUS_ACTIVE = 1;
+  CHECKPOINT_REF_STATUS_PENDING_PRUNE = 2;
+  CHECKPOINT_REF_STATUS_PRUNED = 3;
+}
+
+// ============================================================================
+// HubControlService Messages
+// ============================================================================
+
+message AcquireWorktreeLeaseRequest {
+  string worktree_id = 1;
+  string session_id = 2;
+  optional int64 expected_fencing_token = 3;
+  int32 lease_seconds = 4;
+  int32 execution_timeout_seconds = 5;
+  string lease_owner_id = 6;
+  string idempotency_key = 7;
+}
+
+message AcquireWorktreeLeaseResponse {
+  bool acquired = 1;
+  int64 fencing_token = 2;
+  google.protobuf.Timestamp lease_expires_at = 3;
+  google.protobuf.Timestamp execution_deadline_at = 4;
+  string reason = 5;
+}
+
+message RenewWorktreeLeaseRequest {
+  string worktree_id = 1;
+  string session_id = 2;
+  int64 fencing_token = 3;
+  int32 lease_seconds = 4;
+  optional int32 execution_timeout_seconds = 5;
+  string lease_owner_id = 6;
+}
+
+message RenewWorktreeLeaseResponse {
+  bool renewed = 1;
+  int64 fencing_token = 2;
+  google.protobuf.Timestamp lease_expires_at = 3;
+  google.protobuf.Timestamp execution_deadline_at = 4;
+  string reason = 5;
+}
+
+message SessionClaimRequest {
+  string task_id = 1;
+  string session_id = 2;
+  int32 execution_timeout_seconds = 3;
+  string idempotency_key = 4;
+}
+
+message SessionClaimResponse {
+  bool claimed = 1;
+  string task_id = 2;
+  google.protobuf.Timestamp execution_deadline_at = 3;
+  string reason = 4;
+}
+
+message SessionHeartbeatRequest {
+  string session_id = 1;
+  optional int32 execution_timeout_seconds = 2;
+  string lease_owner_id = 3;
+}
+
+message SessionHeartbeatResponse {
+  bool accepted = 1;
+  google.protobuf.Timestamp execution_deadline_at = 2;
+  string reason = 3;
+}
+
+message SessionFinishRequest {
+  string session_id = 1;
+  SessionTerminalStatus terminal_status = 2;
+  string terminal_reason = 3;
+  optional int64 expected_fencing_token = 4;
+  string idempotency_key = 5;
+}
+
+message SessionFinishResponse {
+  bool transitioned = 1;
+  string previous_status = 2;
+  string status = 3;
+  bool already_terminal = 4;
+  bool lease_released = 5;
+  bool task_released = 6;
+  google.protobuf.Timestamp terminal_at = 7;
+  string reason = 8;
+}
+
+message DeviceEndpointInput {
+  ServiceType service_type = 1;
+  EndpointProtocol protocol = 2;
+  int32 port = 3;
+  string base_path = 4;
+  string capabilities_json = 5;
+  EndpointHealthStatus health_status = 6;
+}
+
+message DeviceEndpoint {
+  string id = 1;
+  string device_id = 2;
+  ServiceType service_type = 3;
+  EndpointProtocol protocol = 4;
+  int32 port = 5;
+  string base_path = 6;
+  string capabilities_json = 7;
+  EndpointHealthStatus health_status = 8;
+  google.protobuf.Timestamp last_health_check_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+message ReportDeviceEndpointsRequest {
+  repeated DeviceEndpointInput endpoints = 1;
+  repeated string supported_builtin_keys = 2;
+  string protocol_version = 3;
+  string idempotency_key = 4;
+}
+
+message ReportDeviceEndpointsResponse {
+  repeated DeviceEndpoint endpoints = 1;
+  google.protobuf.Timestamp updated_at = 2;
+}
+
+message ChatMessageBlock {
+  BlockType block_type = 1;
+  string text = 2;
+  string thinking = 3;
+  string signature = 4;
+  string thought_signature = 5;
+  string tool_call_id = 6;
+  string tool_name = 7;
+  string arguments_json = 8;
+  string result_json = 9;
+  bool is_error = 10;
+  string attachment_id = 11;
+}
+
+message ChatMessage {
+  MessageRole role = 1;
+  repeated ChatMessageBlock blocks = 2;
+}
+
+message ChatToolDefinition {
+  string name = 1;
+  string description = 2;
+  string input_schema_json = 3;
+}
+
+message StreamChatRequest {
+  string session_id = 1;
+  string model_id = 2;
+  string message_id = 3;
+  string parent_message_id = 4;
+  int64 fencing_token = 5;
+  string idempotency_key = 6;
+  string system_prompt = 7;
+  repeated ChatMessage messages = 8;
+  repeated ChatToolDefinition tools = 9;
+  double temperature = 10;
+  int32 max_output_tokens = 11;
+  bool enable_prompt_cache = 12;
+  bool enable_thinking = 13;
+  int32 thinking_budget_tokens = 14;
+  bool cancel = 15;
+}
+
+message ChatTextDelta {
+  string text = 1;
+}
+
+message ChatThinkingDelta {
+  string thinking = 1;
+  string provider = 2;
+  string signature = 3;
+  string thought_signature = 4;
+}
+
+message ChatToolUseDelta {
+  string tool_call_id = 1;
+  string tool_name = 2;
+  string arguments_json_delta = 3;
+  bool complete = 4;
+}
+
+message ChatUsage {
+  int64 input_tokens = 1;
+  int64 output_tokens = 2;
+  int64 cache_read_tokens = 3;
+  int64 cache_write_tokens = 4;
+  // Fixed-point USD string with 6 decimal places (e.g. "0.012345").
+  string cost_usd = 5;
+  // Fixed-point USD string with 6 decimal places.
+  string session_spent_usd = 6;
+}
+
+message ChatCompleted {
+  string stop_reason = 1;
+  // Fixed-point USD string with 6 decimal places.
+  string cost_usd = 2;
+  // Fixed-point USD string with 6 decimal places.
+  string session_spent_usd = 3;
+  bool settled = 4;
+}
+
+message ChatError {
+  string code = 1;
+  string message = 2;
+  bool retryable = 3;
+}
+
+message StreamChatResponse {
+  string session_id = 1;
+  string message_id = 2;
+  int32 seq_index = 3;
+  oneof event {
+    ChatTextDelta text_delta = 4;
+    ChatThinkingDelta thinking_delta = 5;
+    ChatToolUseDelta tool_use_delta = 6;
+    ChatUsage usage = 7;
+    ChatCompleted completed = 8;
+    ChatError error = 9;
+  }
+}
+
+message MessageBlockInput {
+  string message_id = 1;
+  int32 seq_index = 2;
+  BlockType block_type = 3;
+  string content = 4;
+  string payload_json = 5;
+  string tool_id = 6;
+  string tool_call_id = 7;
+  string attachment_id = 8;
+  bool is_final = 9;
+  MessageRole message_role = 10;
+  string parent_message_id = 11;
+  MessageStatus message_status = 12;
+}
+
+message PushMessageBlocksRequest {
+  string session_id = 1;
+  string idempotency_key = 2;
+  int64 fencing_token = 3;
+  repeated MessageBlockInput blocks = 4;
+}
+
+message PushMessageBlocksResponse {
+  int32 accepted_count = 1;
+  bool deduplicated = 2;
+  google.protobuf.Timestamp persisted_at = 3;
+}
+
+message MessageBlock {
+  string id = 1;
+  string message_id = 2;
+  int32 seq_index = 3;
+  BlockType block_type = 4;
+  string content = 5;
+  string payload_json = 6;
+  string tool_id = 7;
+  string tool_call_id = 8;
+  string attachment_id = 9;
+  google.protobuf.Timestamp created_at = 10;
+}
+
+message SessionMessage {
+  string id = 1;
+  string session_id = 2;
+  string parent_id = 3;
+  string device_id = 4;
+  string model_id = 5;
+  MessageRole role = 6;
+  MessageStatus status = 7;
+  string token_usage_json = 8;
+  // Fixed-point USD string with 6 decimal places.
+  string cost_usd = 9;
+  repeated MessageBlock blocks = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp settled_at = 12;
+}
+
+message SessionSnapshot {
+  string session_id = 1;
+  string workspace_id = 2;
+  SessionStatus status = 3;
+  string head_message_id = 4;
+  string summary = 5;
+  string compacted_up_to_message_id = 6;
+  // Fixed-point USD string with 6 decimal places.
+  string max_budget_usd = 7;
+  // Fixed-point USD string with 6 decimal places.
+  string spent_usd = 8;
+  // Fixed-point USD string with 6 decimal places.
+  string reserved_budget_usd = 9;
+  repeated SessionMessage messages = 10;
+}
+
+message BlockDeltaEvent {
+  string message_id = 1;
+  int32 seq_index = 2;
+  BlockType block_type = 3;
+  string content_delta = 4;
+  string payload_json = 5;
+  string tool_call_id = 6;
+  bool is_final = 7;
+}
+
+message SessionStatusEvent {
+  SessionStatus previous_status = 1;
+  SessionStatus new_status = 2;
+  string reason = 3;
+  string head_message_id = 4;
+}
+
+message ApprovalRequiredEvent {
+  string approval_batch_id = 1;
+  repeated ToolApproval approvals = 2;
+}
+
+message ReconnectHintEvent {
+  string reason = 1;
+  int32 retry_after_ms = 2;
+}
+
+message SubscribeSessionStreamRequest {
+  string session_id = 1;
+  string last_event_id = 2;
+}
+
+message SubscribeSessionStreamResponse {
+  string event_id = 1;
+  string session_id = 2;
+  google.protobuf.Timestamp timestamp = 3;
+  oneof payload {
+    SessionSnapshot snapshot = 4;
+    BlockDeltaEvent block_delta = 5;
+    SessionStatusEvent status_changed = 6;
+    ApprovalRequiredEvent approval_required = 7;
+    ReconnectHintEvent reconnect_hint = 8;
+  }
+}
+
+// ============================================================================
+// VaultService Messages
+// ============================================================================
+
+message SecretMetadata {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  SecretType secret_type = 4;
+  string key_version = 5;
+  int32 aad_version = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message CreateSecretRequest {
+  // Optional workspace scope; empty for global secret (system/admin only).
+  string workspace_id = 1;
+  string name = 2;
+  SecretType secret_type = 3;
+  // Write-only secret plaintext; encrypted via AES-256-GCM + AAD on Hub and never returned.
+  string plaintext_value = 4;
+  google.protobuf.Timestamp expires_at = 5;
+  string idempotency_key = 6;
+}
+
+message CreateSecretResponse {
+  SecretMetadata secret = 1;
+}
+
+message DeleteSecretRequest {
+  string secret_id = 1;
+  string workspace_id = 2;
+  string idempotency_key = 3;
+}
+
+message DeleteSecretResponse {
+  bool deleted = 1;
+}
+
+message ListSecretsMetadataRequest {
+  string workspace_id = 1;
+}
+
+message ListSecretsMetadataResponse {
+  repeated SecretMetadata secrets = 1;
+}
+
+message ModelProvider {
+  string id = 1;
+  string name = 2;
+  ModelProviderType provider_type = 3;
+  string base_url = 4;
+  string secret_id = 5;
+  string device_endpoint_id = 6;
+  string extra_headers_json = 7;
+  bool is_enabled = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+message UpsertModelProviderRequest {
+  string id = 1;
+  string name = 2;
+  ModelProviderType provider_type = 3;
+  string base_url = 4;
+  string secret_id = 5;
+  string device_endpoint_id = 6;
+  string extra_headers_json = 7;
+  bool is_enabled = 8;
+  string idempotency_key = 9;
+}
+
+message UpsertModelProviderResponse {
+  ModelProvider provider = 1;
+}
+
+message ListModelProvidersRequest {
+  bool enabled_only = 1;
+}
+
+message ListModelProvidersResponse {
+  repeated ModelProvider providers = 1;
+}
+
+message ModelPricing {
+  // Fixed-point USD per 1M input tokens (6 decimal places).
+  string input_usd = 1;
+  // Fixed-point USD per 1M output tokens (6 decimal places).
+  string output_usd = 2;
+  // Fixed-point USD per 1M cache-read tokens (6 decimal places).
+  string cache_read_usd = 3;
+  // Fixed-point USD per 1M cache-write tokens (6 decimal places).
+  string cache_write_usd = 4;
+}
+
+message Model {
+  string id = 1;
+  string provider_id = 2;
+  string model_code = 3;
+  string display_name = 4;
+  int32 context_window = 5;
+  int32 max_output_tokens = 6;
+  string capabilities_json = 7;
+  ModelPricing pricing_per_1m = 8;
+  bool is_enabled = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+}
+
+message UpsertModelRequest {
+  string id = 1;
+  string provider_id = 2;
+  string model_code = 3;
+  string display_name = 4;
+  int32 context_window = 5;
+  int32 max_output_tokens = 6;
+  string capabilities_json = 7;
+  ModelPricing pricing_per_1m = 8;
+  bool is_enabled = 9;
+  string idempotency_key = 10;
+}
+
+message UpsertModelResponse {
+  Model model = 1;
+}
+
+message ListModelsRequest {
+  string provider_id = 1;
+  bool enabled_only = 2;
+}
+
+message ListModelsResponse {
+  repeated Model models = 1;
+}
+
+// ============================================================================
+// StorageService Messages
+// ============================================================================
+
+message Attachment {
+  string id = 1;
+  string workspace_id = 2;
+  string session_id = 3;
+  AttachmentKind kind = 4;
+  string filename = 5;
+  string mime_type = 6;
+  int64 size_bytes = 7;
+  string sha256 = 8;
+  StorageBackend storage_backend = 9;
+  string storage_uri = 10;
+  string storage_object_id = 11;
+  UploadStatus upload_status = 12;
+  string metadata_json = 13;
+  google.protobuf.Timestamp verified_at = 14;
+  google.protobuf.Timestamp expires_at = 15;
+  google.protobuf.Timestamp created_at = 16;
+}
+
+message CreateUploadURLRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  string filename = 3;
+  string mime_type = 4;
+  int64 size_bytes = 5;
+  string sha256 = 6;
+  AttachmentKind kind = 7;
+  string metadata_json = 8;
+  string idempotency_key = 9;
+}
+
+message CreateUploadURLResponse {
+  string attachment_id = 1;
+  string upload_url = 2;
+  map<string, string> upload_headers = 3;
+  google.protobuf.Timestamp expires_at = 4;
+  bool already_verified = 5;
+}
+
+message ConfirmUploadRequest {
+  string workspace_id = 1;
+  string attachment_id = 2;
+  string idempotency_key = 3;
+}
+
+message ConfirmUploadResponse {
+  Attachment attachment = 1;
+}
+
+message CreateDownloadURLRequest {
+  string workspace_id = 1;
+  string attachment_id = 2;
+}
+
+message CreateDownloadURLResponse {
+  string download_url = 1;
+  google.protobuf.Timestamp expires_at = 2;
+  Attachment attachment = 3;
+}
+
+// ============================================================================
+// ApprovalService Messages
+// ============================================================================
+
+message ToolApproval {
+  string id = 1;
+  string workspace_id = 2;
+  string session_id = 3;
+  string message_block_id = 4;
+  string tool_id = 5;
+  string requested_by_device_id = 6;
+  string requested_by_user_id = 7;
+  string tool_name = 8;
+  string arguments_snapshot_json = 9;
+  string risk_reason = 10;
+  ApprovalStatus status = 11;
+  string modified_arguments_json = 12;
+  string decision_note = 13;
+  string decided_by_device_id = 14;
+  string decided_by_user_id = 15;
+  string checkpoint_id = 16;
+  string expected_git_tree_sha = 17;
+  int64 expected_fencing_token = 18;
+  string approval_batch_id = 19;
+  google.protobuf.Timestamp expires_at = 20;
+  google.protobuf.Timestamp created_at = 21;
+  google.protobuf.Timestamp decided_at = 22;
+}
+
+message ApprovalItemInput {
+  string message_block_id = 1;
+  string tool_id = 2;
+  string tool_name = 3;
+  string arguments_snapshot_json = 4;
+  string risk_reason = 5;
+}
+
+message CreateApprovalBatchRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  string checkpoint_id = 3;
+  string expected_git_tree_sha = 4;
+  int64 expected_fencing_token = 5;
+  string approval_batch_id = 6;
+  repeated ApprovalItemInput items = 7;
+  int32 ttl_seconds = 8;
+  string idempotency_key = 9;
+}
+
+message CreateApprovalBatchResponse {
+  string approval_batch_id = 1;
+  repeated ToolApproval approvals = 2;
+}
+
+message ListPendingApprovalsRequest {
+  // Optional workspace filter; when omitted, aggregates across all readable workspaces.
+  optional string workspace_id = 1;
+  optional string session_id = 2;
+  int32 page_size = 3;
+  string page_token = 4;
+}
+
+message ListPendingApprovalsResponse {
+  repeated ToolApproval approvals = 1;
+  string next_page_token = 2;
+}
+
+message ResolveApprovalRequest {
+  string workspace_id = 1;
+  string approval_id = 2;
+  ApprovalDecision decision = 3;
+  string modified_arguments_json = 4;
+  string decision_note = 5;
+  string idempotency_key = 6;
+}
+
+message ResolveApprovalResponse {
+  ToolApproval approval = 1;
+  bool won_cas = 2;
+  int32 remaining_pending_in_batch = 3;
+  bool batch_woken = 4;
+}
+
+// ============================================================================
+// CheckpointService Messages
+// ============================================================================
+
+message Checkpoint {
+  string id = 1;
+  string workspace_id = 2;
+  string session_id = 3;
+  string message_id = 4;
+  string worktree_id = 5;
+  string parent_checkpoint_id = 6;
+  string label = 7;
+  string git_head_sha = 8;
+  string git_tree_sha = 9;
+  string git_ref_name = 10;
+  string diff_attachment_id = 11;
+  string agent_state_json = 12;
+  string git_branch_name = 13;
+  bool git_head_detached = 14;
+  string git_stage_tree_sha = 15;
+  bool is_safety_snapshot = 16;
+  string session_summary_snapshot = 17;
+  string compacted_up_to_message_id_snapshot = 18;
+  string bundle_attachment_id = 19;
+  CheckpointRefStatus ref_status = 20;
+  google.protobuf.Timestamp created_at = 21;
+}
+
+message CreateCheckpointRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  string message_id = 3;
+  string worktree_id = 4;
+  string parent_checkpoint_id = 5;
+  string label = 6;
+  string git_head_sha = 7;
+  string git_tree_sha = 8;
+  string git_ref_name = 9;
+  string diff_attachment_id = 10;
+  string agent_state_json = 11;
+  bool is_safety_snapshot = 12;
+  string git_branch_name = 13;
+  bool git_head_detached = 14;
+  string git_stage_tree_sha = 15;
+  string session_summary_snapshot = 16;
+  string compacted_up_to_message_id_snapshot = 17;
+  string bundle_attachment_id = 18;
+  int64 fencing_token = 19;
+  string idempotency_key = 20;
+}
+
+message CreateCheckpointResponse {
+  Checkpoint checkpoint = 1;
+}
+
+message RestoreCheckpointRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  string checkpoint_id = 3;
+  int64 fencing_token = 4;
+  string idempotency_key = 5;
+  bool create_safety_snapshot = 6;
+}
+
+message RestoreCheckpointResponse {
+  Checkpoint restored_checkpoint = 1;
+  string new_head_message_id = 2;
+  string restored_summary = 3;
+  string restored_compacted_up_to_message_id = 4;
+  bool summary_restored = 5;
+}

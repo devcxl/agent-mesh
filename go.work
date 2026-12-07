@@ -1,0 +1,7 @@
+go 1.27.4
+
+use (
+	.
+	// Reserved for ./cmd/agent-desktop (deferred until #4 T0.2 human spike completes;
+	// kept in an independent module so root go.mod never imports github.com/egoist/mygo).
+)

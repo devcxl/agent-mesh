@@ -1,0 +1,63 @@
+syntax = "proto3";
+
+package tool.v1;
+
+option go_package = "github.com/devcxl/agent-mesh/gen/proto/tool/v1;toolv1";
+
+service BuiltinToolService {
+  rpc ExecuteBuiltin(ExecuteBuiltinRequest) returns (ExecuteBuiltinResponse);
+  rpc ListBuiltinCatalog(ListBuiltinCatalogRequest) returns (ListBuiltinCatalogResponse);
+}
+
+enum ExecutionTarget {
+  EXECUTION_TARGET_UNSPECIFIED = 0;
+  EXECUTION_TARGET_HUB = 1;
+  EXECUTION_TARGET_NODE = 2;
+  EXECUTION_TARGET_ENDPOINT = 3;
+}
+
+enum RiskLevel {
+  RISK_LEVEL_UNSPECIFIED = 0;
+  RISK_LEVEL_SAFE = 1;
+  RISK_LEVEL_MODERATE = 2;
+  RISK_LEVEL_HIGH = 3;
+}
+
+message BuiltinToolSpec {
+  string id = 1;
+  string builtin_key = 2;
+  string name = 3;
+  string description = 4;
+  ExecutionTarget execution_target = 5;
+  RiskLevel risk_level = 6;
+  string input_schema_json = 7;
+  string execution_config_json = 8;
+  bool is_enabled = 9;
+}
+
+message ExecuteBuiltinRequest {
+  string session_id = 1;
+  string message_block_id = 2;
+  string builtin_key = 3;
+  string arguments_json = 4;
+  string idempotency_key = 5;
+  int64 fencing_token = 6;
+}
+
+message ExecuteBuiltinResponse {
+  bool success = 1;
+  string result_json = 2;
+  string error_code = 3;
+  string error_message = 4;
+  bool deduplicated = 5;
+  string attachment_id = 6;
+}
+
+message ListBuiltinCatalogRequest {
+  string workspace_id = 1;
+  ExecutionTarget execution_target = 2;
+}
+
+message ListBuiltinCatalogResponse {
+  repeated BuiltinToolSpec tools = 1;
+}
