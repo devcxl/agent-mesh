@@ -1,0 +1,59 @@
+# 实施路线图与 MVP 分期
+
+当前数据库迁移（`00001`~`00008`）已将 37 张表、复合外键、Fail-Closed PostgreSQL RLS、执行生命周期/队列契约与租约对账收敛齐备，避免后续大规模重构表结构；但在**代码落地阶段严格分三期推进**，先交付可用的最小闭环，防止首版范围失控。
+
+## 1. Go Workspace 模块解耦
+
+`agent-desktop` 强依赖 MyGo（v0.11.x，要求 Go 1.27.3+），而服务端 `agent-hub` / `agent-node` / `agent-cli` 部署在各类 Linux 服务器与容器环境。使用 `go.work` 拆分模块，避免桌面端依赖污染服务端构建与容器镜像：
+
+```text
+agent-mesh/
+├── go.work                 # 串联根目录模块与桌面端模块
+├── go.mod                  # 根模块：proto / db / hub / node / cli（不引入 mygo）
+└── cmd/agent-desktop/
+    └── go.mod              # 桌面端模块：Go 1.27.3+、github.com/egoist/mygo，依赖根模块 proto/protocol
+```
+
+## 2. 前置 Spike 验证（写业务前 1~2 天）
+
+在全面开发桌面端 UI 前，必须完成以下 5 项 MyGo 原生 UI 验证并记录结论：
+
+| 验证项 | 通过标准 | 降级方案 |
+|---|---|---|
+| **中文 IME 输入** | macOS / Linux（GTK3 + Wayland/X11）/ Windows 在多行输入框与 Code Editor 中拼音候选框位置正常、无吞字 | 关键编辑区回退 MyGo WebView 窗口 |
+| **看板拖拽** | 5 列 × 50 张卡片跨列/列内拖拽流畅，虚拟化滚动不跳帧 | 卡片菜单移动 + 列内上/下移 |
+| **大 Diff 审阅** | 5,000 行 Diff 折叠、滚动与语法高亮无明显卡顿 | 按文件懒加载 + 分块折叠 |
+| **流式 Markdown** | 50 token/s 连续追加代码块与表格时不闪烁、不抢焦点 | 节流渲染（100ms 批量重绘） |
+| **剪贴板图片粘贴** | 支持直接粘贴截图生成 `user_upload` 附件 | 仅支持文件选择器/拖拽上传 |
+
+## 3. 分期交付计划
+
+### Phase 1｜MVP 核心闭环（先跑通日常编码）
+
+- **目标**：个人零配置 bootstrap + 小团队基础 RBAC、单/多机 WireGuard 接入、看板驱动单机 Agent 会话、Hub LLM 代理、零出站 OS 沙箱、远程审批与非破坏性 Checkpoint 回滚。
+- **启用表（核心 28 张）**：
+  - 身份与权限：`users`、`workspace_members`、`auth_refresh_tokens`、`device_workspaces`
+  - 网络与安全：`secrets`、`devices`、`enrollment_tokens`、`device_endpoints`、`notification_channels`
+  - 模型与项目：`model_providers`、`models`、`workspaces`、`worktrees`、`tools`、`agents`、`agent_tools`、`hub_idempotency_keys`
+  - 看板基础：`task_boards`、`task_columns`、`tasks`、`task_events`
+  - 会话与快照：`sessions`、`messages`、`message_blocks`、`storage_objects`、`attachments`、`tool_approvals`、`checkpoints`
+- **关键验收**：
+  - `agent-hub bootstrap` 1 条命令完成个人 owner 与默认空间初始化；
+  - `tests/db/check_*.sql` 全通过（含 `NOBYPASSRLS` 角色 Fail-Closed 校验）；
+  - `kill -9 agent-node` 后由 `hub_startup_reconcile` / `execution_lifecycle_converge` 自动回收租约、会话与 `tasks.active_session_id`；
+  - `agent-hub` 滚动重启（30s 租约宽限期）不误杀存活节点会话；
+  - 沙箱内 `bash` 默认 `--unshare-net` / `(deny network*)`，无法直连 `10.66.0.1:7443`。
+
+### Phase 2｜协作与自动化（看板标签 + 跨机委派）
+
+- **目标**：工作空间标签词表与自动分类队列（00007 + 00008）、任务依赖 DAG、跨设备多 AI 委派（Delegation Ticket + `git bundle` + 双向回传合并）。
+- **新增启用表（7 张）**：`task_dependencies`、`task_tags`、`task_tag_links`、`task_tag_dismissals`、`tag_classification_policies`、`tag_classification_runs`、`agent_delegations`。
+- **关键验收**：
+  - 分类 worker 崩溃后租约过期有界重试，超限终态失败；人工移除标签写入 `task_tag_dismissals`，不重复打回；
+  - 源节点含未 push 本地 commit 时，`git bundle` 成功在目标节点还原，回传冲突进入 `merge_status = 'conflict'`。
+
+### Phase 3｜长期记忆、高级检索与平台补齐
+
+- **目标**：异步记忆提炼队列（`memory_extraction_runs`）、向量+全文混合检索（`hnsw.iterative_scan`）、Windows AppContainer 沙箱与 Job Objects、控制面 443/TCP WSS fallback。
+- **新增启用表（2 张）**：`memories`、`memory_extraction_runs`。
+- **说明**：`web/` 轻客户端（审批收件箱 + 看板/会话只读 + Web Push PWA）在 Phase 1 末期以极简静态站点交付，支持 `go:embed` 由 `agent-hub` 托管。

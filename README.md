@@ -1,42 +1,46 @@
 # agent-mesh
 
-多端协同 AI Coding Agent 工作台：**公网 Hub 星型 WireGuard 中继 + 端侧沙箱执行节点 + MyGo 原生桌面端**，面向个人与小团队的多设备并行编码、跨机多 AI 委派、远程审批、任务看板与工作空间标签管理场景。
+多端协同 AI Coding Agent 工作台：**公网 Hub 星型 WireGuard 中继 + 端侧零出站沙箱执行节点 + MyGo 原生桌面端**，同时支持**个人零配置**与**小团队 RBAC 隔离**的多设备并行编码、跨机多 AI 委派、远程审批、任务看板与工作空间标签管理场景。
 
-当前仓库处于**设计阶段**，代码尚未落地。设计文档已完整覆盖数据库 Schema（27 张表）、控制面/执行面/桌面端架构、标签自动分类与内置工具层。
+当前仓库处于**设计阶段**，代码尚未落地。设计文档与数据库迁移（`00001`~`00008`，含 CI PostgreSQL 16 实测）已完整覆盖 37 张表、复合外键与 Fail-Closed RLS、执行生命周期与队列契约、统一启动对账、双向 Git 同步、控制面/执行面/桌面端架构与 MVP 分期路线图。
 
 ## 文档导航
 
 | 文档 | 内容 |
 |---|---|
-| [docs/architecture/overview.md](docs/architecture/overview.md) | 系统总览、拓扑分层与三条流量平面 |
-| [docs/architecture/hub.md](docs/architecture/hub.md) | 中心控制面 `agent-hub` 设计 |
-| [docs/architecture/node.md](docs/architecture/node.md) | 设备执行节点 `agent-node` 设计 |
-| [docs/architecture/desktop.md](docs/architecture/desktop.md) | 桌面端 `agent-desktop`（MyGo）与看板 UI |
-| [docs/architecture/builtin-tools.md](docs/architecture/builtin-tools.md) | 内置工具目录、默认授权与执行模型 |
-| [docs/architecture/tag-classification.md](docs/architecture/tag-classification.md) | 标签自动分类：TypeSafe / OpenCode Console / Gemini 接入与映射 |
-| [docs/architecture/runtime-flows.md](docs/architecture/runtime-flows.md) | 核心运行时闭环（含看板任务与标签分类） |
-| [docs/architecture/tech-stack.md](docs/architecture/tech-stack.md) | Go 技术栈选型与 Monorepo 结构 |
-| [docs/database/schema.md](docs/database/schema.md) | 27 张表数据库设计说明 |
-| [docs/adr/](docs/adr/) | 关键架构决策记录（ADR-0001 ~ 0011） |
-| [sql/migrations/](sql/migrations/) · [数据库升级说明](docs/database/migrations.md) | goose 迁移、带数据升级注意事项与故障恢复 |
+| [docs/architecture/overview.md](docs/architecture/overview.md) | 系统总览、拓扑分层、三条流量平面与个人/小团队定位 |
+| [docs/architecture/roadmap.md](docs/architecture/roadmap.md) | MVP 三期实施路线图、`go.work` 解耦与 MyGo 前置 Spike |
+| [docs/architecture/hub.md](docs/architecture/hub.md) | 中心控制面 `agent-hub`（Auth/RBAC、LLM Gateway、Reaper 与对账） |
+| [docs/architecture/node.md](docs/architecture/node.md) | 设备执行节点 `agent-node`（零出站沙箱、AST 策略、双向 GitOps、MCP 宿主） |
+| [docs/architecture/desktop.md](docs/architecture/desktop.md) | 桌面端 `agent-desktop`（MyGo）、UDS 本地通信与看板 UI |
+| [docs/architecture/builtin-tools.md](docs/architecture/builtin-tools.md) | 本地编码工具与控制面内置工具目录、授权收紧与幂等执行 |
+| [docs/architecture/tag-classification.md](docs/architecture/tag-classification.md) | 标签自动分类：TypeSafe / OpenCode Console / Gemini 接入、队列契约与拒绝反馈 |
+| [docs/architecture/runtime-flows.md](docs/architecture/runtime-flows.md) | 核心运行时闭环（入网、审批 TOCTOU、双向委派、对账、看板、分类、流式续传） |
+| [docs/architecture/tech-stack.md](docs/architecture/tech-stack.md) | Go 技术栈选型、`go.work` 多模块解耦与 Monorepo 结构 |
+| [docs/database/schema.md](docs/database/schema.md) | 37 张表数据库设计、复合外键、RLS 行级安全与写入契约 |
+| [docs/adr/](docs/adr/) | 关键架构决策记录（ADR-0001 ~ 0015） |
+| [sql/migrations/](sql/migrations/) · [数据库升级说明](docs/database/migrations.md) | goose 迁移（`00001`~`00008`）、带数据升级注意事项与故障恢复 |
 
 ## 技术基线
 
-- **数据库**：PostgreSQL 16+，pgvector（HNSW 向量索引），pg_trgm
-- **网络**：WireGuard 星型中继（Hub 固定 `10.66.0.1/16`，监听 443/UDP）
-- **语言/框架**：Go 1.27.3+、pgx/v5、sqlc、goose、ConnectRPC、wgctrl-go
+- **数据库**：PostgreSQL 16+（composite FK、`ON DELETE SET NULL (col)`、`FORCE ROW LEVEL SECURITY`、`NUMERIC(18,6)`）、pgvector 0.8+（HNSW `iterative_scan`）、pg_trgm
+- **网络**：WireGuard 星型中继（Hub 固定 `10.66.0.1/16`，监听 443/UDP）+ 规划中的 443/TCP WSS 控制面降级
+- **语言/框架**：Go（`go.work` 解耦：服务端根模块与 `cmd/agent-desktop` 独立 `go.mod`，桌面端 Go 1.27.3+）、pgx/v5、sqlc、goose、ConnectRPC、wgctrl-go
 - **桌面端**：MyGo（`github.com/egoist/mygo`，原生 UI `ui` 包，纯 Go 无 cgo）
-- **标签分类**：TypeSafe System One、Gemini API、OpenCode Go（统一 `TagClassifier` 适配层）
-- **存储**：对象存储（S3 / Cloudflare R2 / MinIO），预签名直传
+- **标签分类**：TypeSafe System One / OpenCode Console System One / Gemini API / 本地 Ollama（统一 `TagClassifier` 适配层）
+- **存储**：对象存储（S3 / Cloudflare R2 / MinIO），按工作空间隔离预签名直传 + `storage_objects` 引用计数
 
 ## 规划中的仓库结构
 
 ```text
 agent-mesh/
-├── cmd/               # agent-hub / agent-node / agent-desktop / agent-cli
+├── go.work            # 串联服务端根模块与桌面端模块
+├── cmd/               # agent-hub / agent-node / agent-desktop（独立 go.mod）/ agent-cli
+├── web/               # 极简 Web / PWA 轻客户端（审批收件箱 + 只读浏览，go:embed 托管）
 ├── proto/             # ConnectRPC 协议定义
-├── sql/migrations/    # goose 迁移脚本
+├── sql/migrations/    # goose 迁移脚本（00001 ~ 00008）
+├── tests/db/          # PostgreSQL 迁移升级与契约测试（check_scope/execution/queue/auth_rls）
 ├── internal/          # db / hub / node / desktop / llm / protocol
-├── docs/              # 架构与数据库设计文档
+├── docs/              # 架构、路线图、ADR 与数据库设计文档
 └── deploy/            # systemd / launchd / 安装脚本
 ```

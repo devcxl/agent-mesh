@@ -1,23 +1,24 @@
 # 数据库设计（PostgreSQL 16+ / pgvector）
 
-> 唯一事实来源：[按版本顺序应用的 goose 迁移](../../sql/migrations/)。本文描述最新版本，不是逐条重放的建库脚本。带数据升级见[数据库升级说明](migrations.md)。
+> 唯一事实来源：[按版本顺序应用的 goose 迁移](../../sql/migrations/)（`00001`~`00008`）。本文描述最新版本，不是逐条重放的建库脚本。带数据升级见[数据库升级说明](migrations.md)。
 
-三个写入契约：[归属约束与仍需 Hub 校验的关系](scope-integrity.md)、[租约、任务终态与结算](execution-lifecycle.md)、[分类队列领取与回收](classification-queue.md)。
+四个核心写入与隔离契约：[同域复合外键（00005）](scope-integrity.md)、[执行生命周期与结算（00006）](execution-lifecycle.md)、[分类队列（00007）](classification-queue.md)、[身份 RBAC / RLS / 租约对账（00008 · ADR-0012~0015）](../adr/0014-composite-fk-and-rls-isolation.md)。
 
 ## 1. 总览
 
-共 **27 张核心表**，按职责划分为八层：
+共 **37 张核心表**（含 `00008` 新增 10 张；31 张租户/用户表启用 `ENABLE + FORCE ROW LEVEL SECURITY`），按职责划分为九层，实施分期见 [roadmap.md](../architecture/roadmap.md)：
 
-| 层 | 表 | 作用 |
-|---|---|---|
-| 网络与安全 | `secrets`、`devices`、`enrollment_tokens`、`device_endpoints` | 凭证加密、设备与星型 WireGuard 节点、一次性入网、内网服务注册 |
-| 模型目录 | `model_providers`、`models` | 云端/本地推理供应商（含 TypeSafe/OpenCode）与模型能力、计价 |
-| 项目与能力 | `workspaces`、`worktrees`、`tools`、`agents`、`agent_tools` | 项目边界、Git 工作树（含租约锁）、工具注册（含内置工具）、智能体角色与授权 |
-| 任务看板 | `task_boards`、`task_columns`、`tasks`、`task_events` | 每工作空间一个看板、可配置列与 WIP、任务卡片、活动审计 |
-| 标签与分类 | `task_tags`、`task_tag_links`、`tag_classification_policies`、`tag_classification_runs` | 工作空间标签词表、任务多标签关联、自动分类策略与执行审计 |
-| 对话与产物 | `sessions`、`messages`、`message_blocks`、`attachments`、`tool_approvals` | 会话树、消息分支树、原子块、二进制附件、人工审批状态机 |
-| 时光机与协作 | `checkpoints`、`agent_delegations` | 对话-代码联合快照、跨设备多 AI 委派（含防环与预算） |
-| 长期记忆 | `memories` | 语义向量 + 全文混合检索，记忆迭代覆盖 |
+| 层 | 表 | 阶段 | 作用 |
+|---|---|---|---|
+| 身份与权限 | `users`、`workspace_members`、`auth_refresh_tokens`、`device_workspaces` | P1 | 个人/小团队统一账号、工作空间 RBAC、JWT Refresh 轮换吊销、设备-空间授权 |
+| 网络与安全 | `secrets`、`devices`、`enrollment_tokens`、`device_endpoints`、`notification_channels` | P1 | 凭证加密（AES-256-GCM + AAD）、星型 WireGuard 节点、一次性入网、内网服务注册、自托管通知通道 |
+| 模型目录 | `model_providers`、`models` | P1 | 云端/本地推理供应商（含 TypeSafe/OpenCode）与模型能力、计价 |
+| 项目与能力 | `workspaces`、`worktrees`、`tools`、`agents`、`agent_tools`、`hub_idempotency_keys` | P1 | 项目边界与预算、Git 工作树（租约锁）、工具注册、智能体角色授权、控制面幂等键 |
+| 任务看板 | `task_boards`、`task_columns`、`tasks`、`task_events`、`task_dependencies` | P1（依赖 P2） | 每空间一看板、列与 WIP、任务卡片、活动审计、任务依赖 DAG |
+| 标签与分类 | `task_tags`、`task_tag_links`、`task_tag_dismissals`、`tag_classification_policies`、`tag_classification_runs` | P2 | 标签词表、多标签关联、人工拒绝反馈、自动分类策略与 v1 幂等执行队列 |
+| 对话与产物 | `sessions`、`messages`、`message_blocks`、`storage_objects`、`attachments`、`tool_approvals` | P1 | 会话树（租约+分支头）、消息分支、原子块、按空间去重对象引用计数、附件上传状态机、人工审批 |
+| 时光机与协作 | `checkpoints`、`agent_delegations` | P1 / P2 | 对话-代码联合快照（安全/`summary` 快照）、跨设备双向 Git 委派（Ticket + 租约） |
+| 长期记忆 | `memories`、`memory_extraction_runs` | P3 | 语义向量 + 全文混合检索、模型版本绑定、带租约持久化提炼队列 |
 
 ## 2. 核心实体关系
 
@@ -420,3 +421,39 @@ WHERE d.wg_ip IS NOT NULL
 - **分类评测**：以人工标注样本定期评估 TypeSafe / Gemini / OpenCode 的一致率与置信度校准，阈值按业务调优。
 - **标签数量上限**：TypeSafe `per_tag_noul` 受单请求问题数限制，标签较多时需分批请求或切换 `single_choice`。
 - **内置工具默认矩阵**：随产品迭代维护；新增高危工具必须先落到 `agent_tools` 的显式授权，禁止默认开启。
+
+## 10. `00008` 增量加固摘要（27 → 37 表，RLS + 全量复合外键 + 统一对账）
+
+对应迁移：[00008_auth_rls_delegation_hardening.sql](../../sql/migrations/00008_auth_rls_delegation_hardening.sql)；CI 契约测试：[tests/db/check_auth_rls.sql](../../tests/db/check_auth_rls.sql)（在完整保留 `00004`~`00007` 全部约束、函数与 `NUMERIC(18,6)` 精度基础上增量扩展）。
+
+- **新增 10 表**：`users`、`workspace_members`、`auth_refresh_tokens`、`device_workspaces`、`storage_objects`（触发器维护 `ref_count`/`pending_delete`）、`notification_channels`、`hub_idempotency_keys`、`task_dependencies`、`task_tag_dismissals`、`memory_extraction_runs`。
+- **三层防串数据**（[ADR-0014](../adr/0014-composite-fk-and-rls-isolation.md)）：
+  - 补齐 `task_columns`/`task_events`/`messages`/`message_blocks`/`tool_approvals`/`checkpoints` 派生 `workspace_id` + 自动填充触发器，以及 `00005` 之外的全部残余复合外键（含 `attachments`/`checkpoints`/`agent_delegations`/`memories`）；
+  - 将阻断 `DELETE FROM workspaces` 的 `RESTRICT`（`tasks.column_id`、`fk_tasks_board_column`、`sessions.agent_id`、`agent_delegations.*_agent_id`）改为 `ON DELETE NO ACTION`；
+  - `z_trg_*_immutable_ws` 禁止修改 `workspace_id`；`z_trg_*_scope_refs` 校验指向可全局表（`agents`/`tools`/`secrets`）的同域或全局引用，并禁止全局表引用私有空间 `secrets`；防 `task_tags`/`tasks`/`memories`/`task_dependencies` 成环；
+  - **Fail-Closed RLS（31 张表 `ENABLE + FORCE ROW LEVEL SECURITY`）**：业务连接池使用 `NOBYPASSRLS` 角色（`agent_mesh_app`），每事务开头通过 `set_config(..., true)`（`SET LOCAL`）注入 `app.current_user_id` / `app.current_device_id` / `app.current_workspace_id`（内部后台任务走 `app.rls_mode = 'system'`）；遗漏注入返回 0 行并拒绝写入；`viewer` 与 `read_only` 设备禁写；全局 `tools`/`agents`/`memories` 行只读；`secrets` 仅 `system` 或工作空间 `owner`/`admin` 可见。
+- **全执行体租约、心跳与启动对账**（[ADR-0013](../adr/0013-unified-lease-heartbeat-and-reconciliation.md)）：
+  - 新增 `session_budget_reserve` / `session_budget_release`、`delegation_lease_heartbeat` / `delegation_lifecycle_converge`、`claim_memory_extraction_runs` / `reap_memory_extraction_claims`（支持 `dead_letter`）、`heartbeat_tag_classification_run` 与统一入口 `hub_startup_reconcile(p_limit, p_lease_grace_seconds)`；
+  - `tag_classification_policies.auto_apply` 默认值改为 `false`，运行态配额/熔断列已从 `tag_classification_input_snapshot` 的 `policy.hash` 剥离；`complete_tag_classification_run` 自动跳过 `task_tag_dismissals`；
+  - `sessions` 补 `'queued'` 状态、`head_message_id`（非破坏性分支回滚）、`reserved_budget_usd`、`session_depth`/`call_chain`、`lease_owner_id`/`last_heartbeat_at`；`devices` 排除 `10.66.0.0/32` 与 `10.66.255.255/32`；`message_blocks` 设 `fillfactor = 70`；`checkpoints` 与 `agent_delegations` 补齐双向 `git bundle` 与安全/`summary` 快照字段（[ADR-0015](../adr/0015-bidirectional-git-sync-and-branching-checkpoints.md)）。
+
+```sql
+-- WithScopeTx RLS 注入模板（pgx/v5，必须 is_local = true）
+SELECT set_config('app.current_user_id',      sqlc.narg(user_id)::text,      true),
+       set_config('app.current_device_id',    sqlc.narg(device_id)::text,    true),
+       set_config('app.current_workspace_id', sqlc.narg(workspace_id)::text, true);
+
+-- 活跃分支消息回放（非破坏性回滚）
+WITH RECURSIVE branch AS (
+    SELECT m.*, 0 AS depth
+    FROM messages m
+    JOIN sessions s ON s.id = m.session_id
+    WHERE s.id = sqlc.arg(session_id) AND m.id = s.head_message_id
+    UNION ALL
+    SELECT p.*, b.depth + 1
+    FROM messages p
+    JOIN branch b ON p.session_id = b.session_id AND p.id = b.parent_id
+    WHERE p.id IS DISTINCT FROM sqlc.narg(compacted_up_to_message_id)
+)
+SELECT * FROM branch ORDER BY depth DESC;
+```

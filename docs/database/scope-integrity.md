@@ -132,6 +132,8 @@ WHERE m.session_id <> s.id;
 - 00005 只保证 worktree / session / task 属于同一 workspace，不强制 `sessions.device_id = worktrees.device_id`，也不强制 `worktrees.lease_device_id = worktrees.device_id`；设备维度由租约函数校验。
 - 已存在的合法全局对象（全局 tools/agents）不受影响；本迁移只收紧工作空间内实体之间的引用。
 
+> **2026-12-08 补充（00008）**：上述 `attachments`、`memories`、`checkpoints`、`agent_delegations`、`task_events` 的残余复合外键，以及 `agents`/`tools`/`secrets` 的“同域或全局”触发器校验、`DELETE FROM workspaces` 级联修复与 31 张表 Fail-Closed RLS 已在 `sql/migrations/00008_auth_rls_delegation_hardening.sql` 中补齐（详见 [ADR-0014](../adr/0014-composite-fk-and-rls-isolation.md) 与 `tests/db/check_auth_rls.sql`）。
+
 ## 7. 验证
 
 ```bash

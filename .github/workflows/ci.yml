@@ -98,6 +98,7 @@ jobs:
         run: |
           shopt -s nullglob
           required_check_files=(
+            tests/db/check_auth_rls.sql
             tests/db/check_execution.sql
             tests/db/check_queue.sql
             tests/db/check_scope.sql

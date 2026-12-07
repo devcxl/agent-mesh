@@ -45,13 +45,14 @@ flowchart LR
 
     UI <--> SVC
     SVC <--> CACHE
-    SVC <-->|"loopback ConnectRPC<br/>会话流 / Worktree / 执行"| RT
-    SVC <-->|"HTTPS ConnectRPC + SSE<br/>看板 / 审批 / 历史"| Hub
+    SVC <-->|"UDS / Named Pipe + Token<br/>健康 / 租约 / 本地预览"| RT
+    SVC <-->|"HTTPS ConnectRPC + SSE<br/>看板 / 会话流 / 审批 / 历史"| Hub
     RT <-->|"WireGuard 内网"| Hub
     WG --- Hub
 ```
 
-- 桌面端**不直接读写文件系统、不直接执行命令**，全部经本地 `agent-node` 的 loopback RPC；
+- 桌面端**不直接读写文件系统、不直接执行命令**，与本地 `agent-node` 通过 **Unix Domain Socket（`0600` + `SO_PEERCRED`）/ Windows Named Pipe + 启动随机 Token** 通信（防同机进程与浏览器 CSRF）；
+- **单一事实流（避免双流竞态）**：会话消息流与状态变更统一以 **Hub SSE（带 `Last-Event-ID`）** 为准；本地 UDS 仅负责节点健康、WireGuard 握手、本地租约状态与本机目录选择/Diff 预览；
 - `agent-desktop` 负责监督本地 node：启动、健康检查、版本握手、异常重启提示；
 - 单实例运行（MyGo 单实例 API），通过 `agentmesh://workspace/<id>/task/<id>` 深链接聚焦对应看板卡片；
 - 托盘常驻 + 系统通知：审批待办、会话完成、node 掉线。
@@ -59,17 +60,18 @@ flowchart LR
 ## 4. 内部结构
 
 ```text
-cmd/agent-desktop/            # MyGo 入口：App 生命周期、窗口、菜单、tray、deep link
+cmd/agent-desktop/            # 独立 go.mod（go.work 串联，Go 1.27.3+）：MyGo 入口
 internal/desktop/
 ├── app/                      # 窗口管理、单实例、托盘、通知、快捷键
+├── platform/                 # MyGo API 隔离适配层（降低 v0.11.x 变更影响）
 ├── views/                    # MyGo ui.View 页面（状态驱动，每帧重建）
 ├── kanban/                   # 看板本地状态机：拖拽、乐观更新、事件对账
-├── tags/                     # 标签词表管理、筛选与分类建议确认
-├── sessions/                 # 会话列表与流式 Block 渲染
+├── tags/                     # 标签词表管理、筛选、分类建议确认与拒绝反馈
+├── sessions/                 # 会话列表、流式 Block 渲染与分支切换
 ├── approvals/                # 审批收件箱与决策幂等调用
 ├── cache/                    # 只读 SQLite（MyGo SQLite 插件 / modernc.org/sqlite）
-├── nodeclient/               # 本地 node loopback RPC 客户端
-└── hubclient/                # Hub HTTPS / SSE 客户端（复用 proto 生成代码）
+├── nodeclient/               # 本地 node UDS / Named Pipe RPC 客户端
+└── hubclient/                # Hub HTTPS / SSE（Last-Event-ID）客户端
 ```
 
 约定：
@@ -162,7 +164,8 @@ go tool mygo build -platform darwin/universal,windows/amd64,linux/amd64
 
 ## 9. 约束与风险
 
-- **工具链版本**：MyGo 要求 Go 1.27.3+，整个 Monorepo `go.mod` 统一到该版本；
+- **工具链版本与解耦**：MyGo 要求 Go 1.27.3+，通过根目录 `go.work` 与 `cmd/agent-desktop/go.mod` 与服务端解耦，不强制提升 `agent-hub` / `agent-node` 的工具链版本；
+- **前置 Spike 验证**：写业务 UI 前完成中文 IME、看板拖拽、大 Diff、流式 Markdown 与剪贴板截图粘贴验证（见 [实施路线图](roadmap.md#2-前置-spike-验证写业务前-12-天)）；
 - **框架成熟度**：MyGo v0.11.x 仍在快速演进，锁定版本并在 `internal/desktop/platform` 封装适配层，降低 API 变更影响；
 - **Linux 依赖**：GTK 3 为原生 UI 必需；WebKitGTK 仅在使用 WebView 窗口时需要；
 - **平台限制**：不支持 32 位 Windows/Linux；移动端不在 V1 范围（MyGo 的 iOS/Android 支持留作后续）；

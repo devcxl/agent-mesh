@@ -68,3 +68,8 @@ ADR-0009 的看板模型与「原子认领、会话终态释放、事件审计�
 - `execution_lifecycle_converge`：Hub 重启/周期巡检按持久化 `sessions.execution_deadline_at` 收敛过期执行，清理孤儿 `active_session_id` 与终态悬挂租约。
 
 会话状态新增 `failed` / `aborted` 终态并禁止复活；一个任务的历史仍由 `sessions.task_id` 保留，新 run 必须使用新 session。完整契约见 [执行生命周期](../database/execution-lifecycle.md)。
+
+## 状态变更（2026-12-08）：00008 补齐任务依赖、防死循环与唯一认领索引
+
+- `tasks.labels TEXT[]` 已由 [ADR-0010](0010-workspace-tags-and-classification.md)（`00003`）替换为 `task_tags` + `task_tag_links`；
+- 由 [ADR-0013](0013-unified-lease-heartbeat-and-reconciliation.md)（`00008`）增补：`idx_tasks_active_session_unique`、子任务 `parent_task_id`、`task_dependencies` DAG、`preferred_device_id`、`review_note`、`auto_retry_count`/`last_auto_failed_at`（防 `auto_start_on_ready` 失败死循环）及系统自动流转 Soft WIP（`wip_override` 事件）。

@@ -1,8 +1,10 @@
-# 四条核心运行时闭环
+# 核心运行时闭环
 
-本文描述系统最关键的四条端到端链路，覆盖入网、安全编码、跨机协作与长上下文成本控制。
+本文描述系统最关键的运行时端到端链路，覆盖引导/入网、审批 TOCTOU 与非破坏性回滚、双向跨机委派、上下文压缩、看板任务驱动、标签分类、流式续传与统一启动对账。
 
-## 1. 新设备零配置入网与 Hub 自愈
+## 1. 首次引导、新设备零配置入网与 Hub 自愈
+
+首次部署运行 `agent-hub bootstrap` 自动创建首个 `owner` 用户、默认 `personal` 工作空间与一次性入网令牌；小团队可继续添加 `users` / `workspace_members` 并在 `invite` 时通过 `--workspaces` 预授权 `device_workspaces`。
 
 ```mermaid
 sequenceDiagram
@@ -16,7 +18,7 @@ sequenceDiagram
     Hub-->>U: 返回一次性 join 命令
     N->>N: 本地生成 Curve25519 密钥对（私钥永不上传）
     N->>Hub: HTTPS 提交 public_key + device 信息 + token
-    Hub->>Hub: 校验 token → 事务分配 10.66.x.y → 写入 devices
+    Hub->>Hub: 校验 token → advisory lock 分配 IP → 写 devices + device_workspaces
     Hub->>WG: wgctrl-go 热添加 Peer + 刷新 nftables
     Hub-->>N: 返回 hub_public_key / hub_endpoint / assigned_ip / mesh_cidr
     N->>WG: 拉起隧道并完成握手
@@ -25,10 +27,10 @@ sequenceDiagram
 
 Hub 自愈流程：
 
-1. 数据库定时 WAL 归档 / 每小时快照到异地对象存储；
+1. 数据库连续 WAL 归档（`pgBackRest` / `WAL-G`）到异地对象存储；
 2. Hub 私钥与 Vault KEK 离线加密备份；
 3. VPS 故障后新机恢复数据库、拉起二进制、切域名 A 记录；
-4. `wgrelay` 启动时重放全量 Peer 与 ACL，节点 DNS 重解析器 30 秒内自动重连。
+4. `wgrelay` 重放 Peer 与 `table inet agent_mesh` 规则；`reaper` 调用 `hub_startup_reconcile(200, 30)` 幂等对账（保留 30s 租约宽限避免误杀健康重连会话）。
 
 ## 2. 安全编码：审批挂起与代码时光机
 
@@ -39,21 +41,22 @@ sequenceDiagram
     participant Hub as agent-hub
     participant P as 手机端
 
-    N->>N: 抢占 Worktree Lease（60s，fencing_token+1）
-    N->>N: git write-tree + update-ref 生成 Checkpoint
-    M-->>N: tool_use: bash("rm -rf dist")
-    N->>N: policy 判定命中高危规则
-    N->>Hub: 创建 tool_approvals（pending，expires_at=+10min）
+    N->>Hub: worktree_lease_acquire（60s，CAS token）
+    N->>N: git write-tree + update-ref 安全快照（排除 .env/大文件）
+    M-->>N: tool_use: bash("rm -rf dist")（经 Hub llmgw 流式返回）
+    N->>N: Shell AST + os.Root 判定命中高危规则
+    N->>Hub: 创建 tool_approvals（冻结 expected_git_tree_sha）+ 释放 Worktree 写租约
     Hub->>Hub: 会话置为 waiting_approval
-    Hub->>P: APNs/FCM 推送审批卡片
+    Hub->>P: 经 notification_channels 推送脱敏摘要 + 深链接
     P->>Hub: 点击「修改参数后批准」
-    Hub->>Hub: 条件更新（status='pending' 才生效，幂等）
+    Hub->>Hub: 条件更新（幂等）+ 重检 schema/硬策略 + 确认同批次无剩余 pending
     Hub-->>N: 经内网长连接唤醒
-    N->>N: 沙箱内执行修改后的命令
-    N->>N: 写 tool_result 块，继续推理
+    N->>Hub: 重新抢占租约 + 比对 git_tree_sha == expected_git_tree_sha
+    N->>N: 零出站沙箱内执行修改后的命令（PGID/cgroup/JobObject 管控）
+    N->>Hub: 写 tool_result 块（带 fencing_token），继续推理
 ```
 
-回滚：用户选定历史 Checkpoint → 截断消息分支到对应 `message_id` → `git read-tree --reset -u <tree_sha>` 精准还原本地代码。
+非破坏性回滚：先自动创建 `is_safety_snapshot = true` 的安全快照 → 恢复 `git_branch_name`/`HEAD` + `git read-tree --reset -u <tree_sha>` + 仅清理新增的非 ignored 未跟踪文件 → Hub 切换 `sessions.head_message_id`（不物理删除 `messages`，保留账单与 redo）；早于压缩水位线时同步恢复 `session_summary_snapshot`。
 
 关键点：
 
@@ -79,26 +82,28 @@ sequenceDiagram
     participant B as Linux GPU 节点
 
     A->>Hub: delegate_to_agent（目标角色/设备）
-    Hub->>Hub: 校验 depth≤5、call_chain 无环、预算充足
-    A->>A: 本地有未提交改动 → 打包 Patch 上传对象存储
-    A->>B: 经 Hub 转发 WireGuard 内网 gRPC（10.66.0.3:7443）
-    B->>B: 拉取 Patch → 隔离 Worktree 还原现场
+    Hub->>Hub: 校验 depth≤5、无环、device_workspaces + session_budget_reserve 预扣
+    Hub-->>A: 签发短时效 Delegation Ticket (JWT, ticket_jti)
+    A->>A: 含未 push commit 用 git bundle；否则用 git diff --binary 上传对象存储
+    A->>B: 经 Hub 转发 WireGuard 内网 gRPC（携带 Delegation Ticket）
+    B->>B: 校验 Ticket → 还原隔离 Worktree → delegation_lease_heartbeat 续租
     B->>B: 拉起 child_session 执行，实时回传进度
-    B-->>A: 完成后写回 output_payload + 产出附件
+    B-->>A: 回传 output_payload + return_patch_attachment_id（或 return_git_sync_ref）
+    A->>A: 应用回传变更（merge_status: applied / conflict）
+    Hub->>Hub: session_budget_release 结算实际 spent_usd 并退还差额
 ```
 
 规则：
 
-- **防死循环**：`agent_delegations.delegation_depth` 上限 5；`call_chain` 记录祖先会话链并检测环；
-- **预算熔断**：父会话 `spent_usd` + 子任务 `budget_limit_usd` 双重校验，超限直接拒绝派发；
-- **取消传播**：任一端点击停止 → Hub 沿 `call_chain` 级联下发 `cancel_signal` → 目标节点按进程组终止子进程；
-- **代码一致性**：委派前必须同步未提交变更（Patch 附件或 `refs/agent-sync/<delegation_id>` 临时引用），禁止只传 `branch_name`/`base_commit_sha`。
+- **统一防环与鉴权**：`session_create` 与 `delegate_to_agent` 共享 `session_depth ≤ 5` 与 `call_chain`；目标节点拒绝无有效 Delegation Ticket 的直连请求；
+- **预算预扣**：`session_budget_reserve` 原子预扣 `sessions.reserved_budget_usd`（`NUMERIC(18,6)`），防止并发委派超支；超时由 `delegation_lifecycle_converge` 自动退还；
+- **双向代码一致性**：A → B 支持 `git bundle`（含未 push commit 与二进制），B → A 回传补丁并在冲突时置 `merge_status = 'conflict'`。
 
 ## 4. 上下文滚动压缩与 Prompt Cache 对齐
 
 1. 会话历史 Token 接近模型 `context_window`（阈值如 75%）时触发压缩；
-2. 把 `compacted_up_to_message_id` 之后、最近 N 轮之前的消息压缩为新 `summary`，并前移水位线 ID（精确记录摘要覆盖到哪条消息，避免重放时重复或遗漏）；
-3. 组装 Prompt 时严格保持静态前缀不变：`workspace.system_prompt → agent.system_prompt → tools 定义 → summary`，动态消息追加在末尾；
+2. 沿 `sessions.head_message_id` 回溯活跃分支，把 `compacted_up_to_message_id` 之后、最近 N 轮之前的消息压缩为新 `summary` 并前移水位线；**切分点强制对齐完整 turn，严禁拆散 `tool_use` / `tool_result` 配对**；
+3. 组装 Prompt 严格保持静态前缀不变：`workspace.system_prompt → agent.system_prompt → tools 定义 → summary`（保留 `thinking` 加密签名）；
 4. 该顺序使 Anthropic / OpenAI / Gemini 的 Prompt Cache 命中率最大化，显著降低长程编码成本。
 
 ## 5. 看板任务驱动会话（Task → Session）
@@ -123,7 +128,7 @@ sequenceDiagram
 规则：
 
 - **原子认领**：权威 SQL 为 `session_execution_claim(task, session, device, timeout)`（00006）：锁 session 后条件认领 `tasks.active_session_id`，同一 session 重复认领幂等，不使用基于会话状态的部分唯一索引（避免崩溃死锁，见 ADR-0003 / ADR-0009）；
-- **WIP 校验**：Hub 在移动/启动事务中硬校验目标列 `wip_limit`，超限拒绝并返回原因；
+- **WIP 校验与防死循环**：跨列移动按 `column_id` 升序 `SELECT ... FOR UPDATE` 锁列防并发幻读；人工拖拽硬校验 `wip_limit`，系统自动流转采用 Soft WIP（写 `wip_override` 事件）；`auto_start_on_ready` 仅对人工移入触发，系统失败回退递增 `auto_retry_count`；启动前校验 `task_dependencies`；无 `worktree_id` 时按 `preferred_device_id` 或健康节点调度（离线入 `queued`）；
 - **历史保留**：`sessions.task_id` 保留每次执行历史，`tasks.active_session_id` 只指向当前执行者；
 - **持久化执行期限**：认领时写入 `sessions.execution_deadline_at`；节点心跳 / 租约续期向后推。期限已过的心跳被拒绝，不会复活旧 run；
 - **终态原子释放**：`session_execution_finish(session, completed|failed|aborted, reason, device, epoch)` 在一次调用内完成状态 CAS、匹配租约释放、**仅当 `active_session_id` 仍等于回报会话时**清空任务认领并写 `task_events`。旧 run 的迟到/重复回报返回 `already_terminal` 或 `stale_fencing_token`，不会释放或终止新 run；
@@ -173,6 +178,11 @@ LLM 流式输出每秒可达数十个 Chunk，若逐 Token 写库会迅速打爆
 - 每 500ms~1s 批量 UPDATE 一次；
 - 仅在 Block 结束、会话状态切换或异常中断时强制刷盘；
 - 客户端流式体验不受影响（推送与落盘解耦）；
-- 消息终态后按 `message_id` 调用 `message_cost_settle` 结算一次：金额固定 6 位小数，`messages.settled_at` CAS 保证重试/重放不重复计费。
+- 消息终态后按 `message_id` 调用 `message_cost_settle` 结算一次：金额固定 6 位小数（`NUMERIC(18,6)`），`messages.settled_at` CAS 保证重试/重放不重复计费；
+- SSE 携带单调 cursor 与 `Last-Event-ID` 断线续传；Hub 优雅停机刷盘缓冲，Node 保留短时环形缓冲幂等重传；`message_blocks` 设 `fillfactor = 70`。
 
 详见 [ADR-0007](../adr/0007-stream-persistence-throttling.md)。
+
+## 8. 横切：统一启动对账与租约回收（00006 / 00007 / 00008）
+
+Hub 启动及周期巡检在 `app.rls_mode = 'system'` 事务内调用 `hub_startup_reconcile(200, 30)`，一次性幂等收敛 `sessions`/`worktrees`/孤儿 `tasks.active_session_id`（`execution_lifecycle_converge`）、分类队列（`reap_tag_classification_claims`）、跨机委派与预扣预算（`delegation_lifecycle_converge`）、记忆提炼队列（`reap_memory_extraction_claims`，超限 `dead_letter`）、超时/终态审批及过期幂等键。详见 [ADR-0013](../adr/0013-unified-lease-heartbeat-and-reconciliation.md)。

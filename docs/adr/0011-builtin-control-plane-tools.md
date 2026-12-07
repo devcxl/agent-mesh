@@ -50,3 +50,13 @@
 | 让 Agent 直接调用 Hub HTTP API | 无统一授权/审批/审计层，等同裸奔 |
 | 所有工具都 require_approval | 交互不可用，用户会关闭审批 |
 | 仅由 UI 手工操作 | Agent 无法自主执行任务，失去产品核心价值 |
+
+## 状态变更 / 补充（2026-12-08）
+
+由 [ADR-0012](0012-identity-rbac-and-hub-llm-proxy.md) 与 [ADR-0013](0013-unified-lease-heartbeat-and-reconciliation.md)（`00008`）收紧：
+
+- `session_create` 纳入 `sessions.session_depth`/`call_chain` 与父会话预算约束；
+- `session_cancel` 仅允许取消自身 `call_chain` 后代会话；
+- `agent_update` 同样执行工具子集与审批策略防提权校验；
+- `builtin/execute` 强制携带 `idempotency_key`（`hub_idempotency_keys`）；
+- `devices.supported_builtin_keys` 记录节点支持的 `node` 侧内置工具，Hub 下发工具目录时取交集防版本漂移。

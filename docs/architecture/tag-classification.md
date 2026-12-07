@@ -16,6 +16,7 @@
 | **OpenCode Console（推荐默认）** | `https://opencode.ai/inference/systemone/v1/systemone` | `Authorization: Bearer <OpenCode Console API Key>` | `jev-1.13-free`（限时免费）、`jev-1.13`（$0.042/1M 输入）、`jev-1.14`、`gemini-decision-1`（$0.10/1M）、`gpt-6-luna-decision` | 与 TypeSafe 协议一致；同一端点托管多种决策模型 |
 | Gemini API | `generativelanguage.googleapis.com` | `x-goog-api-key` / OAuth | `gemini-*` | 原生结构化输出（`responseSchema`） |
 | OpenCode Chat | `https://opencode.ai/inference/openai/v1/chat/completions` | Bearer Console Key | `deepseek-v4.1-flash` 等 | OpenAI 兼容；JSON Schema 结构化输出 |
+| 内网 Ollama / vLLM | 绑定 `device_endpoint_id` | 可选 `endpoint_token` | 本地开源小模型 | **数据不出内网**，适用于含敏感信息的私有工作空间 |
 
 注意事项：
 
@@ -184,8 +185,8 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
 3. **组装 state**：标题 + 描述 + 看板列，以及当前词表的判定标准；已有任务标签不作为分类输入（不参与 v1 hash）。**先做敏感信息脱敏**（API Key、Token、私钥正则）；
 4. **调用分类器**：超时（默认 8s）+ 单次领取内的有界重试（最多 3 次，指数退避 + 抖动）+ 熔断；
 5. **校验**：类型化 `TagSuggestion` 校验；失败重试后标记 `failed`，绝不写入未校验结果；
-6. **阈值与落库**：`min_confidence` / `max_tags` / `auto_apply`；调用 `complete_tag_classification_run(run_id, claim_token, suggestions, applied_tag_ids, ...)` 做 CAS 结算，同一事务写入 `task_tag_links(source='classifier', confidence, classifier_run_id, reason)` 与 `task_events(classification_applied)`；
-7. **审计**：`suggestions`、`applied_tag_ids`、`input_snapshot`、`model_id`、`token_usage`、`latency_ms`、`attempt_count` / `error_code` 全量落 `tag_classification_runs`。
+6. **阈值与落库**：`min_confidence` / `max_tags` / `auto_apply`（00008 起 DDL 默认 **`false`**）；调用 `complete_tag_classification_run` 做 CAS 结算（自动跳过 `task_tag_dismissals` 中人工已拒绝的标签），同一事务写入 `task_tag_links` 与 `task_events(classification_applied)`；长批次请求可调用 `heartbeat_tag_classification_run` 续租；
+7. **审计**：`suggestions`、`applied_tag_ids`、`input_snapshot`、`model_id`、`token_usage`、`cost_usd`（`NUMERIC(18,6)`）、`latency_ms`、`attempt_count` / `error_code` 全量落 `tag_classification_runs`。
 
 ## 6. Fallback、限流与成本
 
@@ -207,7 +208,8 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
 - 用人工标注样本评估各后端的一致率；**置信度是校准信号，不是正确率保证**；
 - 阈值按标签分别调优（不同标签的语义边界差异很大）；
 - 桌面端保留"待确认建议"入口，低置信度结果必须人工复核；
-- 标签 `description` 是分类质量的核心资产；词表变更会改变 `input_hash` 并触发重新分类，只有 hash 算法本身变更才提升 `input_hash_version`。
+- 标签 `description` 是分类质量的核心资产；词表变更自动递增 `workspaces.tag_vocab_version` 并改变 `input_hash`，但**禁止自动全量重跑所有历史任务**（防 API 雪崩），仅对新事件生效，历史未归档/非 Done 任务提供带限流的手动批量重分类入口；
+- 人工拒绝记录（`task_tag_dismissals`）既阻止重复打回，也可直接作为评测负样本标注集；00008 新增的配额与熔断运行态列（`requests_per_minute`/`monthly_budget_usd`/`consecutive_failures`/`circuit_open_until`）已从 `policy.hash` 剥离，不影响 v1 幂等键。
 
 ## 9. 队列幂等、领取与故障恢复（00007）
 

@@ -13,92 +13,107 @@
 
 | 入口 | 地址 | 协议 | 用途 |
 |---|---|---|---|
-| WireGuard | `0.0.0.0:443/UDP`（`wg0`） | WireGuard | 全设备星型隧道；选 443/UDP 以穿透企业网/酒店网络对 51820 的封锁 |
-| 内网 RPC | `10.66.0.1:7443` | ConnectRPC（gRPC） | 节点心跳、任务下发、流式 BlockDelta、A2A 转发 |
-| 公网接入 | `0.0.0.0:443/TCP` | HTTPS / WSS | 一次性入网注册、移动端/Web JWT 网关、SSE、审批回执 |
+| WireGuard | `0.0.0.0:443/UDP`（`wg0`） | WireGuard | 全设备星型隧道；选 443/UDP 以穿透企业网对 51820 的封锁（**禁用 HTTP/3 QUIC、不可过 Cloudflare Proxy**） |
+| 内网 RPC | `10.66.0.1:7443` | ConnectRPC（gRPC） | 节点心跳/租约、云端 LLM 代理流、任务下发、流式 BlockDelta、A2A 转发 |
+| 公网接入 | `0.0.0.0:443/TCP` | HTTPS / WSS | 一次性入网注册、短效 JWT 网关（ACME TLS + 限流 + 请求体上限）、SSE（`Last-Event-ID`）、审批回执；Phase 3 增 WSS 降级 |
 | 管理面 | 仅本机回环或 SSH 隧道 | — | 运维 CLI，不暴露公网 |
 
 业务 API 默认只监听 WireGuard 内网地址，公网仅两个受限入口。
 
-## 3. 内部模块（9 个包）
+## 3. 内部模块（12 个包）
+
+所有业务数据库查询均经 `internal/db.WithScopeTx` 在事务内注入 `SET LOCAL` RLS 上下文（连接池使用非 superuser、`NOBYPASSRLS` 角色 `agent_mesh_app`），遗漏注入即默认拒绝（Fail-Closed，见 [ADR-0014](../adr/0014-composite-fk-and-rls-isolation.md)）。
+
+### 3.0 `auth` — 身份、RBAC 与 JWT 生命周期
+
+- 同时支持**个人零配置**（`agent-hub bootstrap` 自动创建 1 个 `owner` 用户、默认 `personal` 工作空间与首个入网令牌）与**小团队多成员**（OIDC / Passkey / 本地账号、`workspace_members`、`device_workspaces`）；
+- 签发短效 Access JWT（15min，含 `sub`/`did`/`u_ver`/`d_ver`）+ `auth_refresh_tokens` 轮换令牌（SHA-256 + `family_id` 重放整族吊销）；
+- 改密/禁用递增 `users.token_version`，吊销设备递增 `devices.auth_token_version`；内网 RPC 校验 TCP 来源 IP == `devices.wg_ip` + `session_token`。
 
 ### 3.1 `wgrelay` — WireGuard 与防火墙控制器
 
 - 启动时 `SELECT` 所有 `devices` 中 `wg_ip`/`wg_public_key` 非空且未 `revoked` 的节点，通过 `wgctrl-go` 一次性初始化内核 `wg0`；
-- 新设备入网：校验 `enrollment_tokens`（SHA-256 哈希、10 分钟过期、单次使用），事务内完成 IPAM 分配（`10.66.0.2` 起，`CHECK` 约束保证落在 `10.66.0.0/16` 内且不等于 Hub 的 `.1`），写入 `devices` 后**热添加** Peer；
-- ACL：用 `google/nftables` 按 `devices.acl_role` 下发 `FORWARD` 链规则，默认拒绝，只放行：所有角色 → Hub 业务端口；节点间仅放行注册过的 `device_endpoints` 端口（如 A2A `7443`），禁止 `worker_node` 主动访问 `owner_device` 的 SSH/文件共享端口；
-- 后台协程每 30 秒读取 `wg0` 各 Peer 的 `last_handshake_time`，批量刷新 `devices.wg_last_handshake_at` 与在线状态；
-- 吊销设备：`devices.status = 'revoked'` + `wg set` 移除 Peer + 删除对应 nftables 规则，秒级生效。
+- 新设备入网：校验 `enrollment_tokens`（SHA-256 哈希、10 分钟过期、单次使用），事务内加 `pg_advisory_xact_lock` 完成 IPAM 分配（`10.66.0.2` 起，排除 `.0.0`/`.0.1`/`.255.255`），写入 `devices` 与预授权 `device_workspaces` 后**热添加** Peer；
+- ACL：使用独立命名空间 `table inet agent_mesh`（不清空宿主机已有 Docker/UFW/fail2ban 规则），禁用无关 IPv6；同时保护 **`INPUT` 链**（仅放行 `10.66.0.1:7443`，拦截访问 PostgreSQL 5432 / SSH 22 / metrics）与 **`FORWARD` 链**（默认拒绝，仅放行注册过的 `device_endpoints`）；
+- 后台协程每 30 秒刷新 `devices.wg_last_handshake_at`；吊销或降权时同步清理 conntrack 已建立连接。
 
 ### 3.2 `vault` — 凭证加解密
 
 - 启动时仅从环境变量或 KMS 读取 KEK（主密钥），不落库、不进日志；
-- 对 `secrets` 表的 `encrypted_value` 使用 AES-256-GCM 加解密，`iv_nonce` 独立存储，`key_version` 支持无缝轮换；
-- 解密仅发生在两种场景：Hub 代调用云端模型时、向受信任节点下发端点鉴权 Token 时；任何 API 响应不得返回明文；
-- `wg_preshared_key`、`endpoint_token`、`api_key`、`git_token` 等统一走此模块。
+- 对 `secrets` 使用 AES-256-GCM 加解密，`iv_nonce` 独立存储，`aad_version` 强制绑定 AAD（`id|workspace_id|name|secret_type`）防密文跨行替换；支持双 KEK 轮换与后台 re-encrypt；
+- **云端模型 API Key 永不离开 Hub**：解密仅用于 Hub `llmgw` 代调云端模型、内网令牌校验与按需临时 Git 凭证注入；任何 API 响应不得返回明文。
 
-### 3.3 `gateway` — 统一 API 与实时流扇出
+### 3.2b `llmgw` — 云端 LLM 统一代理
 
-- 基于 ConnectRPC 一套 `.proto` 同时服务节点（gRPC over WireGuard）与 Web/移动端（HTTPS/JSON/SSE）；
-- 按 `session_id` 维护进程内 Pub/Sub 频道，将节点上报的流式 BlockDelta 实时扇出给所有在线客户端；
-- 提供任务看板 API（`task_boards` / `task_columns` / `tasks` / `task_events`）并按 `workspace_id` 扇出看板增量事件；
-- **写入节流**：流式期间在内存聚合 Block 内容，每 500ms~1s 批量落盘一次，仅在 Block 结束、状态切换（streaming → completed/failed/aborted）或异常中断时强制刷盘（见 ADR-0007）；
-- 按消息 ID 一次性结算；消息费用与会话累计使用六位小数美元，结算与累计在同一事务，避免每条小额费用先舍入为零。金额在 RPC 和 Go 中也不得先转为二进制浮点。
+- 统一代理 Anthropic / OpenAI / Gemini 等云端模型调用（[ADR-0012](../adr/0012-identity-rbac-and-hub-llm-proxy.md)），入参执行前置密钥脱敏；
+- 内置 429/5xx 指数退避重试、熔断与 Provider Fallback；
+- 基于真实 `usage` 经 `message_cost_settle`（`NUMERIC(18,6)`，`messages.settled_at` CAS）幂等结算，流式 `aborted` 无 usage 时按已输出估算。
 
-### 3.4 `approval` — 审批状态机与推送引擎
+### 3.3 `gateway` — 统一 API、实时流扇出与优雅停机
 
-- 管理 `tool_approvals` 全生命周期：`pending → approved | modified_approved | rejected | expired | cancelled`；
-- 多端点击幂等：条件更新 `WHERE id = ? AND status = 'pending' AND expires_at > now()`，返回空行即视为已被其他端处理；
-- 审批挂起时把会话置为 `waiting_approval`，通过 Webhook / APNs / FCM 推送审批卡片到手机；
-- 决策落库后，经内网长连接唤醒对应 `agent-node` 恢复执行；
-- 定时清扫超时未决记录（`expires_at` 到期 → `expired`），并在节点侧释放对应等待。
+- 基于 ConnectRPC 同时服务节点（gRPC over WireGuard）与 Web/移动端/桌面端（HTTPS/JSON/SSE），`go:embed` 托管 `web/` 轻客户端；
+- SSE 携带单调 cursor 与 `Last-Event-ID`，支持 Snapshot + Delta 断线续传；
+- 提供任务看板 API 并按 `workspace_id` 扇出增量事件；
+- **写入节流**：按 `(message_id, seq_index)` 内存聚合，每 500ms~1s 批量落盘（`message_blocks` `fillfactor = 70`）；收到 `SIGTERM` 优雅停机刷盘全部缓冲；
+- 按消息 ID 一次性结算（`NUMERIC(18,6)`），金额在 RPC 和 Go 中不得先转为二进制浮点。
 
-### 3.5 `orchestrator` — 预算熔断与委派守护
+### 3.4 `approval` — 审批状态机与自托管推送引擎
 
-- 创建/派发 `agent_delegations` 前执行硬校验：
-  - `delegation_depth ≤ 5`；
-  - `call_chain`（祖先 session 链）无环，禁止 A → B → A；
-  - 父会话 `spent_usd` 与子任务 `budget_limit_usd` 均未超限；
-  - 目标设备存在健康（`healthy`）的 `agent_runtime` 端点；
-- 通过[执行生命周期契约](../database/execution-lifecycle.md)认领任务，持久化执行期限；完成、失败、中止或超时对账均按当前会话 ID 释放任务并写事件。启动时和运行中分批处理超期认领，不用「Hub 刚重启」作为终止健康会话的依据；
-- 看板自动移动仍由 Hub 执行。所有移动入口应在事务内先锁定目标列，再计算 WIP 并写卡片；涉及多列时统一锁顺序。先在事务外读数量不能保证并发下的上限；
-- 负责**取消传播**：用户在任何端点击停止，沿 `call_chain` 向目标节点与全部活跃子会话下发取消信号，节点侧按进程组终止子进程。
+- 管理 `tool_approvals` 全生命周期，按 `workspace_id` 隔离，记录 `decided_by_user_id` 与 `decided_by_device_id`；
+- 多端点击幂等：条件更新 `WHERE workspace_id = ? AND id = ? AND status = 'pending' AND expires_at > now()`；
+- 支持并行 `tool_use` 批次归组（`approval_batch_id`）：全部决断后才唤醒节点；「修改参数后批准」强制重检 `input_schema` 与硬策略；
+- 推送走 **`notification_channels`**（Web Push VAPID / Webhook / ntfy / Bark / Telegram / Slack / 飞书 / 企微 / Email），**载荷仅含脱敏摘要与深链接**。
 
-### 3.6 `storage` — 对象存储代理
+### 3.5 `orchestrator` — 预算预扣、委派守护与任务调度
 
-- 维护 `attachments` 元数据；按 `sha256` 内容寻址去重；
-- 只签发短时效 Presigned PUT/GET URL，大文件不经过 Hub 内存中转；
-- 按 `expires_at` 定期回收临时产物（`tool_output`、`checkpoint_diff` 等）。
+- 创建 `agent_delegations` 或 `session_create` 派生子会话前执行统一硬校验：
+  - `session_depth ≤ 5` / `delegation_depth ≤ 5`、`call_chain` 无环；
+  - 调用 `session_budget_reserve` 原子预扣 `sessions.reserved_budget_usd`（`NUMERIC(18,6)`），终态通过 `session_budget_release` 结算退还；
+  - 目标设备已授权到该工作空间（`device_workspaces` `execute`）、存在 `healthy` 端点且未达 `max_concurrent_sessions`；
+  - 签发短时效 **Delegation Ticket（JWT，`ticket_jti` + `ticket_expires_at`）**；
+- 通过[执行生命周期契约](../database/execution-lifecycle.md)认领任务并持久化执行期限；无 `worktree_id` 时按 `preferred_device_id` 或健康节点路由（节点离线入 `queued`）；
+- 看板移动在事务内按 `column_id` 升序 `SELECT ... FOR UPDATE` 锁列防 WIP 幻读；系统自动流转采用 **Soft WIP**（写 `wip_override` 事件）；`auto_start_on_ready` 仅响应人工移入，系统失败回退递增 `auto_retry_count` 防死循环；
+- 负责**取消传播**：沿 `call_chain` 级联下发取消信号。
 
-### 3.7 `memory` — 异步记忆提炼与混合检索
+### 3.5b `reaper` — 统一启动对账与周期巡检
 
-- 消费「会话完成/空闲」事件，异步调用轻量模型提炼事实/偏好，生成 embedding 写入 `memories`；
-- 写入前先做 HNSW 相似检索：若与旧记忆结论冲突，插入新记录并把旧记录 `superseded_by_id` 指向新记录，保留审计链；
-- 检索时融合向量余弦距离与 `pg_trgm` 关键词匹配，过滤条件必须包含 `superseded_by_id IS NULL` 与作用域（`workspace_id` / `agent_id`）。
+- Hub 启动及每 15~30 秒在 `app.rls_mode = 'system'` 事务内调用 `hub_startup_reconcile(200, 30)`，幂等收敛：
+  - `execution_lifecycle_converge`（`sessions`/`worktrees`/孤儿 `tasks.active_session_id`，保留 30s 租约宽限避免滚动重启误杀健康会话）；
+  - `reap_tag_classification_claims`（00007 分类队列）；
+  - `delegation_lifecycle_converge`（超时/断联委派并自动退还 `reserved_budget_usd`）；
+  - `reap_memory_extraction_claims`（记忆提炼队列退避或 `dead_letter`）；
+  - 超时/终态会话的 `pending` `tool_approvals` 与过期 `hub_idempotency_keys`。
+
+### 3.6 `storage` — 对象存储代理与引用计数 GC
+
+- 按工作空间隔离物理对象（`storage_objects`，路径 `workspaces/<workspace_id>/blobs/<sha256>`）；
+- 签发短时效 Presigned PUT/GET URL，通过 `attachments.upload_status`（`pending → uploaded → verified`）确认上传；
+- 触发器维护 `ref_count`，归零置 `pending_delete` 后异步物理删除，防止过期临时附件误删共享对象。
+
+### 3.7 `memory` — 持久化记忆提炼队列与混合检索
+
+- 会话完成/空闲时写入 **`memory_extraction_runs`** 持久化队列（`claim_token` + 租约 + `dead_letter`）；提炼前脱敏并标注 `trust_level`（防 Memory Poisoning）；
+- 绑定 `embedding_model_id` / `embedding_model_code`；检索启用 `pgvector 0.8+` 的 `SET LOCAL hnsw.iterative_scan = relaxed_order` 防多空间过滤召回坍缩，融合 `pg_trgm`（RRF 排序）。
 
 ### 3.8 `tagging` — 标签自动分类器
 
-- 消费任务创建/更新事件，按 `tag_classification_policies` 选择分类后端（TypeSafe System One / Gemini / OpenCode）；
-- TypeSafe 策略：每个标签一个 `noul` 问题（多标签概率），或单个 `choice` 问题选主标签；
-- LLM 策略：JSON Schema 结构化输出，落库前做类型校验；
-- 同一逻辑输入只入队一次。worker 短事务领取并提交，再调用外部模型；过期领取可有界重试。外部模型请求不保证恰好一次；
-- 应用建议时必须验证仍持有本轮领取权，并在同一事务内处理终态、标签关联和事件。旧 worker 的迟到结果不能覆盖新结果。见[分类执行管线](tag-classification.md#5-执行管线)。
+- 沿用 00007 永久 v1 逻辑键与短事务领取（`enqueue` / `claim` / `complete` / `fail`），00008 增补长批次心跳 `heartbeat_tag_classification_run`、持久化熔断（已从 `policy.hash` 剥离）与 `task_tag_dismissals` 人工拒绝过滤；
+- `auto_apply` 默认 `false`；分类费用落 `tag_classification_runs.cost_usd`（`NUMERIC(18,6)`）。见[分类执行管线](tag-classification.md#5-执行管线)与[分类队列](../database/classification-queue.md)。
 
 ### 3.9 `builtin` — 内置工具目录与 Hub 执行器
 
-- 代码维护内置工具目录（`builtin_key`、`input_schema`、`execution_config`），启动时幂等 upsert 到 `tools`；
-- 执行 `execution_target = 'hub'` 的控制面工具（任务/标签/Agent/会话/Checkpoint 元数据）；
-- 强制校验 `agent_tools` 授权、审批状态与会话作用域；拒绝任何跨工作空间参数；
-- `agent_create` 只允许授予调用者已有工具的子集，禁止创建全局 Agent 或提权。
+- 启动时以 `builtin_key` 幂等 upsert 全局 `tools`；向模型下发 `node` 侧工具时与 `devices.supported_builtin_keys` 取交集防版本漂移；
+- 强制校验 `idempotency_key`（`hub_idempotency_keys`）、`fencing_token`、`agent_tools` 授权与 RLS 作用域；
+- `session_create` 纳入深度/防环/预算；`session_cancel` 仅限后代会话；`agent_create`/`agent_update` 禁止提权与修改全局 Agent。
 
 ## 4. 状态与自愈
 
 Hub 的所有状态都在 PostgreSQL 与对象存储中，进程本身无状态：
 
-1. Hub 宕机重建：新机挂载数据库备份 + 离线保管的 Hub WireGuard 私钥与 Vault KEK；
-2. 启动 `agent-hub`：`wgrelay` 自动重放全量 Peer 与 nftables 规则；
-3. 域名切换 A 记录指向新公网 IP，节点内置 DNS 重解析器在 30 秒内自动重连；
-4. 目标 RTO < 5 分钟。
+1. Hub 宕机重建：新机从**连续 WAL 归档（`pgBackRest` / `WAL-G`）**恢复数据库 + 离线保管的 Hub WireGuard 私钥与 Vault KEK；
+2. 启动 `agent-hub`：`wgrelay` 重放全量 Peer 与 `table inet agent_mesh` 规则；`reaper` 调用 `hub_startup_reconcile(200, 30)` 对账；
+3. 域名切换 A 记录指向新公网 IP（注意递归 DNS 缓存 TTL，可配备用 IP/DoH），节点 DNS 重解析器在 30 秒内重连；
+4. 目标 RTO < 5 分钟（不含运营商异常 DNS 缓存）。
 
 ## 5. 部署基线
 
@@ -106,7 +121,7 @@ Hub 的所有状态都在 PostgreSQL 与对象存储中，进程本身无状态�
 |---|---|
 | 机器 | 单台 2C4G Linux VPS 可承载数十台个人/团队设备 |
 | 内核参数 | `net.ipv4.ip_forward=1`；TCP BBR；`wg0` MTU 固定 1280（防跨运营商分片丢包） |
-| 权限 | 进程不以完整 root 常驻，systemd 仅授予 `CAP_NET_ADMIN` |
-| 数据库 | PostgreSQL 16+ + pgvector；WAL 归档或每小时快照至异地对象存储 |
+| 权限 | 进程不以完整 root 常驻，systemd 仅授予 **`CAP_NET_ADMIN` + `CAP_NET_BIND_SERVICE`**（绑定 443/TCP 与 443/UDP） |
+| 数据库 | PostgreSQL 16+（`NOBYPASSRLS` 应用角色 + `FORCE RLS`）+ pgvector 0.8+；连续 WAL 归档（`pgBackRest`/`WAL-G`） |
 | 密钥 | Hub WireGuard 私钥 + Vault KEK 离线加密备份，与数据库备份分开保管 |
 | 可观测 | `log/slog` + OpenTelemetry，串联「用户提问 → 主 Agent → 内网 RPC → 子 Agent → 工具调用」全链路 Trace |

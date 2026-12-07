@@ -4,11 +4,11 @@
 
 agent-mesh 是一套**多端协同 AI Coding Agent 工作台**：
 
-- 同一工作空间（项目）可在多台设备、多个交互端之间协同；
-- 每个工作空间一个**任务看板**（Backlog → Ready → Active → Review → Done），卡片可一键拉起 Agent 会话；
-- 编码会话强绑定 Git Worktree，支持「对话 + 代码」联合时光机回滚；
-- 支持跨设备多 AI 委派（笔记本规划 → GPU 主机执行编译/推理）；
-- 高危工具调用可挂起，推送到手机/桌面端完成人工审批；
+- 同一工作空间（项目）可在多台设备、多个交互端之间协同，**同时支持个人零配置与小团队 RBAC 隔离**（`users` / `workspace_members` / `device_workspaces`）；
+- 每个工作空间一个**任务看板**（Backlog → Ready → Active → Review → Done），支持子任务与依赖 DAG，卡片可一键拉起 Agent 会话；
+- 编码会话强绑定 Git Worktree，支持非破坏性分支回滚（`head_message_id`）与「对话 + 代码」联合时光机；
+- 支持跨设备多 AI 委派（`git bundle` 含未 push commit + 双向回传合并）；
+- 高危工具调用可挂起，通过自托管通知通道（Web Push / Webhook / ntfy / Bark / IM）推送审批并做 TOCTOU 树校验；
 - 长期记忆按工作空间隔离，支持向量 + 全文混合检索；
 - 工作空间拥有标签词表，每个任务支持多标签；标签可由 TypeSafe System One / OpenCode Console / Gemini 自动分类。
 
@@ -16,11 +16,11 @@ agent-mesh 是一套**多端协同 AI Coding Agent 工作台**：
 
 1. **Hub-first 单写中心**：中心控制面是唯一写入口；V1 不支持离线多主写入，节点侧仅做只读缓存与断网容错。
 2. **网络极简**：放弃自研 P2P 打洞 / STUN / DERP，改用 WireGuard 星型中继（Hub-and-Spoke），所有节点只与 Hub 建立一条隧道。
-3. **执行不裸奔**：本地命令默认在 OS 沙箱内执行；审批下沉到参数级规则（命令前缀白名单、高危正则、路径边界），而非工具名粒度。
-4. **大文件旁路**：附件、超长工具日志、Checkpoint Diff 由 Hub 签发预签名 URL，端侧直传/直拉对象存储，不占用 Hub 中继带宽。
-5. **状态可重建**：Hub 进程完全无状态，全部状态在 PostgreSQL；节点崩溃由 Worktree 租约锁 + Fencing Token 自愈。
-6. **任务驱动**：看板卡片是会话入口，任务、Worktree、会话、Checkpoint 形成闭环；桌面端以看板为主界面。
-7. **工具化控制面**：默认向 Agent 提供任务、标签、Worktree、Agent 等内置工具；权限与审批统一由 `agent_tools` 收敛，Hub 为策略执行点。
+3. **执行不裸奔**：本地命令默认在**完全断网（Zero Egress）**的 OS 沙箱内执行（禁止直连 Hub 与模型 API，包管理走宿主受控代理）；云端 LLM 统一由 Hub 代理调用，密钥永不离 Hub；审批下沉到 Shell AST 与 `os.Root` 路径级规则。
+4. **大文件旁路**：附件、超长工具日志、Checkpoint Diff / Git Bundle 由 Hub 签发预签名 URL，端侧直传/直拉对象存储（按工作空间隔离路径 + `storage_objects` 引用计数），不占用 Hub 中继带宽。
+5. **状态可重建与全链路自愈**：Hub 进程完全无状态，全部状态在 PostgreSQL；`worktrees` / `sessions` / `agent_delegations` / 分类与记忆队列统一采用**租约 + 心跳 + Fencing Token + `hub_startup_reconcile` 启动对账**自愈。
+6. **任务驱动**：看板卡片是会话入口，任务、依赖、Worktree、会话、Checkpoint 形成闭环；桌面端以看板为主界面。
+7. **工具化控制面与数据强隔离**：默认向 Agent 提供控制面内置工具（带 `idempotency_key`）；数据库通过**声明式复合外键 + 不变量触发器 + Fail-Closed PostgreSQL RLS** 三层防串数据。
 
 ## 3. 拓扑
 
@@ -67,11 +67,11 @@ flowchart TB
 
 | 平面 | 路径 | 承载内容 | 安全边界 |
 |---|---|---|---|
-| 内网控制与 A2A | 节点 ↔ Hub `10.66.0.1:7443`，节点 ↔ 节点经 Hub 转发 | 心跳、任务下发、流式 BlockDelta、跨机委派 gRPC、MCP、本地 Ollama 调用 | WireGuard 加密隧道 + `endpoint_token` 二次鉴权 + nftables 默认拒绝 |
-| 外部接入 | 公网 `443/TCP` | 一次性入网注册、移动端/Web/桌面端 JWT 鉴权网关、SSE 流、审批推送回执 | 仅暴露两个受限入口；强制 TLS；审批推送走 APNs/FCM/桌面系统通知 |
-| 大体积数据 | 端侧 ↔ 对象存储（预签名 URL） | 用户附件、工具大输出、Checkpoint Diff、跨机 Git Patch | 短时效 URL、按对象 ACL 隔离、`sha256` 内容去重 |
+| 内网控制与 A2A | 节点 ↔ Hub `10.66.0.1:7443`，节点 ↔ 节点经 Hub 转发 | 心跳/租约续期、云端 LLM 代理流、任务下发、流式 BlockDelta、跨机委派 gRPC、本地 Ollama | WireGuard 加密隧道 + 来源 `wg_ip` 强绑定 + Delegation Ticket (JWT) + nftables（INPUT & FORWARD 默认拒绝） |
+| 外部接入 | 公网 `443/TCP` | 一次性入网注册、移动端/Web/桌面端短效 Access JWT + Refresh Rotation 网关、SSE（`Last-Event-ID`）、审批回执 | 强制 TLS（ACME）+ 限流；通知走 Web Push / Webhook / ntfy / Bark / IM（脱敏摘要） |
+| 大体积数据 | 端侧 ↔ 对象存储（预签名 URL） | 用户附件、工具大输出、Checkpoint Diff、`git bundle`、双向 Git Patch | 短时效 URL、按 `workspaces/<id>/blobs/<sha256>` 隔离、上传确认状态机与引用计数 GC |
 
-移动端**不强绑 WireGuard**：审批与查看对话走公网 HTTPS + 系统推送，规避 iOS/Android 后台冻结 UDP 隧道的问题；桌面端与本地 `agent-node` 通过 loopback RPC 协作，同样不依赖隧道存活。
+移动端**不强绑 WireGuard**：审批与查看对话走公网 HTTPS + 自托管推送通道（Web Push / Webhook / ntfy / Bark / IM），规避 iOS/Android 后台冻结 UDP 隧道与原生推送证书限制；桌面端与本地 `agent-node` 通过 **Unix Domain Socket（`0600`）/ Windows Named Pipe + 随机 Token** 协作，防止同机进程与浏览器 CSRF 越权。
 
 ## 5. 角色与职责
 
@@ -98,6 +98,10 @@ flowchart TB
 | [ADR-0009](../adr/0009-task-board-per-workspace.md) | 每工作空间一个任务看板，任务与会话联动 |
 | [ADR-0010](../adr/0010-workspace-tags-and-classification.md) | 工作空间级标签 + 多标签自动分类（TypeSafe / Gemini / OpenCode） |
 | [ADR-0011](../adr/0011-builtin-control-plane-tools.md) | 面向 Agent 的内置控制面工具与权限模型 |
+| [ADR-0012](../adr/0012-identity-rbac-and-hub-llm-proxy.md) | 个人/小团队统一身份 RBAC、Hub LLM 代理与零出站沙箱 |
+| [ADR-0013](../adr/0013-unified-lease-heartbeat-and-reconciliation.md) | 统一租约、心跳、Fencing 与启动对账（基于 00006/00007 扩展） |
+| [ADR-0014](../adr/0014-composite-fk-and-rls-isolation.md) | 全量复合外键 + 不变量触发器 + PostgreSQL RLS 防串数据 |
+| [ADR-0015](../adr/0015-bidirectional-git-sync-and-branching-checkpoints.md) | 非破坏性分支回滚、Checkpoint 完整性与双向 Git 同步 |
 
 ## 7. V1 明确不做（非目标）
 

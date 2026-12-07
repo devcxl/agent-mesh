@@ -37,43 +37,41 @@ internal/node/
 
 ### 2.2 `lease` — Worktree 租约与 Fencing 守卫
 
-- 会话接管目录前调用 `worktree_lease_acquire` 原子抢占 60 秒 Lease；只允许空闲/过期租约，首次获取与过期重获都带 CAS token，重获必定递增 `fencing_token`；
-- 有效租约内只能调用 `worktree_lease_renew` 续期，必须同时携带 holder、Worktree 宿主设备、token 与未过期期限；续期同时推进会话的 `execution_deadline_at`；
-- 节点在每次文件写入、Shell、Git 提交前用本地缓存的最近 token 校验；数据库层只裁决租约状态与 token，不物理阻止磁盘写入，节点必须自我保护；
-- 续期失败（网络中断、期限已过、被其他会话抢占）立即触发当前任务的 `context.CancelFunc` 自我熔断，杜绝脑裂写坏代码；
-- 节点正常结束或回报取消时调用 `session_execution_finish`，已持租约的会话必须携带当前执行 epoch；数据库在同一事务内写终态、释放匹配租约和任务、追加 `task_events`；
-- 节点崩溃后租约在 60 秒内过期，其他会话可重获（新 epoch）；Hub 重启后由 `execution_lifecycle_converge` 收敛过期执行；
-- 权威 SQL 见 [执行生命周期](../database/execution-lifecycle.md)。
+- 节点每次启动生成唯一进程实例 `lease_owner_id`（区分同机重启前后的新旧进程），并持本地 PID / `flock` 文件锁防双实例并发写盘；
+- 会话接管目录前调用 `worktree_lease_acquire` 原子抢占 60 秒 Lease；有效租约内调用 `worktree_lease_renew` 续期（推进 `execution_deadline_at`）；**审批挂起期间主动释放写租约**，唤醒后重新抢占并比对 `tool_approvals.expected_git_tree_sha` 防 TOCTOU；
+- **端到端 Fencing**：本地写前校验最近 token，续期失败立即取消并按 PGID / Linux cgroup v2（Windows 用 Job Objects）强杀子进程树；Hub 侧写 RPC 强校验 `fencing_token`；
+- 节点终态回报调用 `session_execution_finish`（已持租约必带执行 epoch）；崩溃后由 Hub `hub_startup_reconcile` / `execution_lifecycle_converge` 收敛；
+- 权威 SQL 见 [执行生命周期](../database/execution-lifecycle.md) 与 [ADR-0013](../adr/0013-unified-lease-heartbeat-and-reconciliation.md)。
 
-### 2.3 `gitops` — 快照、回滚与脏代码同步
+### 2.3 `gitops` — 安全快照、非破坏性回滚与双向 Git 同步
 
-**无污染快照（Checkpoint）**：
+**无污染安全快照（Checkpoint）**：
 
-1. 使用临时 `GIT_INDEX_FILE` 执行 `git write-tree`，得到包含未提交变更的树对象；
-2. 立即 `git update-ref refs/agent-checkpoints/<checkpoint_id> <tree_sha>` 锚定对象，免疫 `git gc` 回收；
-3. 按需生成完整 Patch 上传附件（`attachments.kind = 'checkpoint_diff'`），跨设备查看或本地对象丢失时仍可还原。
+1. 使用临时 `GIT_INDEX_FILE` 打包前排除 `.gitignore`、单文件上限（默认 10MB）及敏感文件模式（`.env*`/`*.pem`/`id_rsa`），执行 `git write-tree`；
+2. `git update-ref refs/agent-checkpoints/<checkpoint_id> <tree_sha>` 锚定对象，记录 `git_branch_name`、`git_head_detached`、`git_stage_tree_sha` 及 `session_summary_snapshot` / `compacted_up_to_message_id_snapshot`；定期 `git pack-refs` 并按 `ref_status` 异步清理；
+3. 按需上传 `checkpoint_diff`（`git diff --binary`）或 `git_bundle` 附件兜底。
 
-**一键回滚**：`git read-tree --reset -u <tree_sha>` + 截断消息分支到对应 `message_id`，实现对话与代码同步时光机。
+**安全回滚（非破坏性）**：先自动创建 `is_safety_snapshot = true` 的安全快照 → 中止 merge/rebase → 恢复 `git_branch_name`/`HEAD` → `git read-tree --reset -u <tree_sha>` → 仅清理相对目标树**新增的非 ignored 未跟踪文件** → Hub 切换 `sessions.head_message_id`（不物理删除 `messages`），早于压缩水位线时同步恢复 `session_summary_snapshot`。
 
-**跨机脏代码同步**（委派前置）：若当前 Worktree 存在未提交变更：
+**跨机双向 Git 同步**：
 
-- 自动打包 `git diff HEAD`（含未跟踪文件）上传为 `git_patch` 附件，或推送临时引用 `refs/agent-sync/<delegation_id>`；
-- 目标节点拉取后在隔离 Worktree 还原现场，保证委派不会拿到旧代码。
+- **A → B 前置**：记录 `base_commit_sha`；存在未 push 本地 commit 时打包 **`git bundle`**（`attachments.kind = 'git_bundle'`）或推送临时引用 `refs/agent-sync/<delegation_id>`；目标节点未 clone 时经内存 `GIT_ASKPASS`（不落盘）初始化 bare repo + 隔离 worktree 并按 TTL GC；
+- **B → A 回传**：产出 `return_commit_sha` + `return_patch_attachment_id`（或 `return_git_sync_ref`）；源节点按 LF 规范化并做大小写路径碰撞检测后应用，`merge_status` 跟踪 `pending → applied | conflict | rejected`。
 
-### 2.4 `policy` + `sandbox` — 参数级审批与执行隔离
+### 2.4 `policy` + `sandbox` — Shell AST 规则与零出站沙箱
 
-规则引擎按顺序判定（以 `agent_tools.policy_rules` 为准）：
+规则引擎基于 **Shell AST（`mvdan.cc/sh/v3/syntax`）** + **Go `os.Root`**（拒绝管道/链式 `&&`/`;`/命令替换 `$(...)`/重定向自动放行，防 `git status && rm -rf` 与 symlink 逃逸）：
 
-1. `deny_patterns` 命中（如 `rm -rf`、`--force`、越界路径 `~/.ssh`）→ 直接拒绝或强制审批；
-2. `allow_cmd_prefixes` 命中（如 `git status`、`go test`）→ 自动放行；
-3. `allowed_paths` 越界 → 强制审批；
-4. 其余按 `approval_policy`（`auto` / `rule_based` / `require_approval` / `deny`）处理。
+1. `deny_patterns` 命中或含未授权链式/替换/越界路径 → 拒绝或强制审批；
+2. 单条简单命令命中 `allow_cmd_prefixes` 且路径在 `os.Root` 边界内 → 自动放行；
+3. 其余按 `approval_policy`（`auto` / `rule_based` / `require_approval` / `deny`）处理。
 
-**沙箱**：所有非只读本地命令与第三方 MCP Server 默认在沙箱中拉起：
+**OS 沙箱（真正安全边界，默认完全断网）**：
 
-- macOS：`sandbox-exec`（Seatbelt Profile，仅允许读写当前 `worktree.local_path` 与临时目录）；
-- Linux：`bubblewrap`（`bwrap`）或 Docker 容器；
-- 严禁宿主机裸奔执行 Agent 生成的命令。
+- macOS：`sandbox-exec`（Seatbelt，`(deny network*)` + 仅允许读写当前 `worktree.local_path` 与临时目录）；
+- Linux：`bubblewrap`（`--unshare-net`）或 Docker 容器（`--network=none`）；
+- **禁止沙箱内子进程直连内网 Hub（`10.66.0.1`）与云端模型 API**；包管理/Git 联网仅在策略放行时通过宿主机受控 HTTP 代理（域名白名单 + 拒绝内网 CIDR）访问；
+- Windows 节点在 AppContainer 落地前默认以受限审批模式运行，子进程由 Job Objects 管控。
 
 ### 2.5 `runtime` — Agent 状态机与模型路由
 
@@ -84,31 +82,32 @@ PrepareContext → CallLLM → ParseBlocks → GuardPolicy
       → ExecuteTools / WaitApproval → CommitTurn → (loop)
 ```
 
-- **PrepareContext**：拼装 `workspace.system_prompt → agent.system_prompt → tools 定义 → summary → 最近消息`，严格保持静态前缀顺序以最大化 Prompt Cache 命中；
-- **CallLLM**：统一 `LLMProvider` 接口适配 Anthropic / OpenAI / Gemini，以及经 WireGuard 内网访问的远程 Ollama / vLLM；
-- **ParseBlocks**：流式解析 `thinking` / `text` / `tool_use` 块，边推送给客户端边节流落盘；
-- **GuardPolicy**：执行 `policy` 判定，需要审批时创建 `tool_approvals` 并挂起会话；
-- **预算与结算**：每轮结束以 6 位小数回写 `messages.cost_usd`；消息终态后经 Hub 调用 `message_cost_settle(message_id, expected_cost)`，以 `messages.settled_at` CAS 幂等结算，重试不重复计费；触达 `max_budget_usd` 立即停机；
+- **PrepareContext**：沿 `sessions.head_message_id` 回溯活跃分支，保持静态前缀顺序，**保护 `tool_use`/`tool_result` 配对不被压缩切分**，完整保留 `thinking` 签名（Anthropic `signature` / Gemini `thought_signature`）；
+- **CallLLM**：**云端模型统一经内网 RPC 走 Hub `llmgw` 代理**（API Key 永不下发到 Node）；仅内网本地 Ollama/vLLM 按授权直连；
+- **ParseBlocks**：流式解析并推送 Hub，Node 保留短时环形上报缓冲以抵御 Hub 滚动重启断连（幂等重传）；
+- **GuardPolicy**：并行 `tool_use` 归组到同一 `approval_batch_id`，全部决断后唤醒；崩溃恢复遇悬空 `tool_use` 补写 `interrupted` synthetic `tool_result`；
+- **预算与结算**：真实计费由 Hub `llmgw` 核算（`NUMERIC(18,6)`）并经 `message_cost_settle`（`messages.settled_at` CAS）幂等结算；触达 `max_budget_usd` 立即停机；
 - **任务联动**：会话携带 `task_id` 时，经 `session_execution_claim` 原子认领；执行中通过 `session_execution_heartbeat`（或租约续期）推进持久化期限；开始 / 等待审批 / 终态回报 Hub；终态必须走 `session_execution_finish`（携带执行 epoch），由 Hub 在同一事务释放任务并写 `task_events`。旧 run 的重复/迟到回报不会释放或终止新 run；
 - **防失控**：`max_steps` 限制循环步数；工具输出超过 32KB 自动截断，全文上传附件，仅将头尾摘要与 `attachment_id` 放入模型上下文。
 
 ### 2.6 `toolhost` — 工具与 MCP 宿主
 
-- 管理内置工具与本地 MCP Server 子进程（stdio / SSE）；
-- 对 `execution_target = 'hub'` 的内置工具（如 `task_create`、`agent_create`），经 `builtin/execute` RPC 转发到 Hub，节点本地不直接写控制面数据库；
-- 工具调用前完成 `input_schema` 校验与本地 `agent_tools.policy_rules` 判定，Hub 侧再做授权与审批复核（双重策略）；
-- 任务取消时按**进程组（PGID）**清理全部子进程，杜绝僵尸进程长期占用 Worktree；
-- 大输出溢出到 `attachments`（阈值 32KB），数据库与 Token 预算双保护。
+- 管理本地编码工具（`read_file`/`edit_file`/`write_file`/`grep`/`glob`/`bash`/`fetch_attachment`）、控制面内置转发与本地 MCP Server（stdio / Streamable HTTP）；
+- 启动上报 `protocol_version` 与 `supported_builtin_keys`；MCP 默认 **per-worktree 沙箱隔离进程**、禁透传宿主 `os.Environ()`、校验 `tools/list` schema/description 哈希防 **Rug Pull 攻击**；
+- `execution_target = 'hub'` 的内置工具经 `builtin/execute` 转发并携带 **`idempotency_key` 与 `fencing_token`**；
+- 任务取消时按 **PGID / Linux cgroup v2 / Windows Job Objects** 清理全部子进程树；
+- 大输出超 32KB 自动截断并**脱敏后**上传对象存储。
 
 ### 2.7 `a2a` — 内网委托服务端
 
-- 在 `wg_ip:7443` 暴露 ConnectRPC A2A 服务，校验请求头中的 `endpoint_token`；
-- 启动时把本机能力卡（Agent Card、并发上限、GPU 信息）注册到 `device_endpoints`；
-- 收到委托请求后创建隔离的 `child_session_id`，实时回传进度，完成后写回 `agent_delegations.output_payload`。
+- 在 `wg_ip:7443` 暴露 ConnectRPC A2A 服务，强制校验 Hub 签发的短时效 **Delegation Ticket（JWT，`ticket_jti` / `workspace_id` / `budget_limit_usd` / `exp`）** + `device_workspaces` 作用域；
+- 启动时注册本机能力卡、`max_concurrent_sessions` 与 GPU 信息；
+- 执行期间调用 `delegation_lease_heartbeat` 维持 60s 租约（20s 心跳），完成后回传 `output_payload` 与代码变更补丁。
 
 ## 3. 节点本地安全基线
 
 - WireGuard 私钥仅在端侧生成与保存（系统 Keychain 或 `0600` 文件），永不上传数据库；
-- `secrets` 中的云端凭证不在节点持久化，按需由 Hub 通过内网短时下发或代理调用；
-- 沙箱 profile 默认拒绝网络出站（除模型 API 与内网 Hub），按工具白名单放行；
-- 所有工具输出中的疑似密钥（正则扫描）在落库前脱敏。
+- 同机 `agent-desktop` 使用 **Unix Domain Socket（`0600` + `SO_PEERCRED`）/ Windows Named Pipe + 启动随机 Token**；
+- 云端模型 API Key 永不下发到 Node；`git_secret_id` 仅经内存 `GIT_ASKPASS` 注入，不落盘；
+- 沙箱默认**完全断网（Zero Egress）**，严禁放行 `10.66.0.0/16` 与云端模型端点；
+- 密钥正则脱敏覆盖三个出口：**发往云端 LLM 前、落库前、上传对象存储前**。

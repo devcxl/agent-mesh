@@ -22,5 +22,6 @@
 - **数据归属：** 分别合法的两个 ID 不代表组合合法。旧数据若存在跨看板的卡片、跨工作空间的标签、引用其他会话的审批或摘要，不要自动改归属。先保留原记录并查明业务来源，在维护窗口修复，再重试迁移。
 - **金额与在途执行：** 增加金额精度不会自动找回历史四位小数累计时舍掉的金额。以原始消息账目核对余额，不能将旧的完成回报当作新费用重放；重启核对依据是持久化领取期限和当前持有者，不是「进程曾离线」。
 - **旧分类任务：** 旧 `queued/running` 行没有可复核的输入快照或领取 token。00007 保留这些行，标为 `skipped`、原因 `legacy_queue_requires_reentry`；升级完成后，按任务当前内容和策略显式重新入队。若需要把未完成任务全部补齐，不要只等待下一次任务更新。
+- **00007 → 00008（RBAC / RLS / 残余复合外键）：** 新增 10 张表（总计 37 表）并回填 `task_columns`/`task_events`/`messages`/`message_blocks`/`tool_approvals`/`checkpoints` 的 `workspace_id`；若历史数据存在跨空间 `checkpoints`/`attachments`/`agent_delegations`/`memories` 引用，迁移会 fail-closed 回滚。升级后 Hub 业务连接池须切换为非 superuser、`NOBYPASSRLS` 角色（如 `agent_mesh_app`）并在每事务开头通过 `SET LOCAL` 注入 RLS 上下文；首次启用账号体系需运行 `agent-hub bootstrap` 创建初始 `owner` 并关联既有工作空间。
 
 若演练失败，保留失败版本、约束名和受影响的记录数，不记录消息内容、凭证或分类输入。发布失败且新版尚未对外写入时，可切回升级前的完整备份和配套旧版服务；已有新业务写入时须先对账迁移，不能直接回退快照或用 `goose down` 当作数据恢复。

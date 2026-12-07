@@ -87,3 +87,11 @@ OpenCode 控制台提供与 TypeSafe wire-compatible 的 System One 端点：
 5. **历史升级**：旧 `queued`/`running` 原行置 `skipped(legacy_queue_requires_reentry)`，不伪装 v1、不自动重领；下一次事件按当前内容生成新 v1 run。终态缺失 `finished_at` 用 `created_at` 回填，全程不 DELETE。
 
 **后果**：同一 v1 输入失败后不会自动重试，只能通过修改任务/策略/词表产生新 hash；旧 active 历史需显式重新入队。stale 被 `skipped` 的同 hash 输入同样不会自动重跑，恢复原内容/策略后也需改变输入或由运维处理历史行。Hub 必须部署配套 worker，升级窗口暂停旧 worker。详见[分类队列](../database/classification-queue.md)与[标签分类 §9](../architecture/tag-classification.md#9-队列幂等领取与故障恢复00007)。
+
+## 状态变更（2026-12-08）：00008 补齐默认策略、心跳、拒绝反馈与熔断字段
+
+由 [ADR-0013](0013-unified-lease-heartbeat-and-reconciliation.md)（`00008`）在保留 `00007` v1 契约基础上增补：
+
+- `tag_classification_policies.auto_apply` 默认值修正为 `false`，新增 `requests_per_minute`、`monthly_budget_usd`、`consecutive_failures`、`circuit_open_until`（均已从 `tag_classification_input_snapshot` 的 `policy.hash` 剥离，不破坏 v1 幂等键）；
+- 新增 `heartbeat_tag_classification_run`、`tag_classification_runs.last_heartbeat_at`/`next_retry_at`/`cost_usd`；
+- 新增 `task_tag_dismissals`，`complete_tag_classification_run` 自动跳过人工已拒绝的标签；`workspaces.tag_vocab_version` 自动递增。

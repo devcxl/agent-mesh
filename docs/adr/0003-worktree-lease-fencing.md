@@ -70,3 +70,11 @@ ADR-0003 的决策继续有效（Lease + Fencing Token + 60s TTL / 20s 续期）
 - `session_execution_finish`：终态成功时原子释放匹配的租约（token 匹配才释放，释放不清零 token）。
 
 补充约束：租约只能由 Worktree 宿主设备、且与该 Worktree 绑定的会话持有；`sessions.execution_fencing_token` 持久化当前 epoch。数据库只裁决状态与 token，不物理阻止磁盘写入；节点必须在写入前校验本地 token，续期/校验失败即自我熔断。完整契约见 [执行生命周期](../database/execution-lifecycle.md)。
+
+## 状态变更（2026-12-08）：00008 补齐进程实例标识、审批释放与全执行体对账
+
+由 [ADR-0013](0013-unified-lease-heartbeat-and-reconciliation.md) 与 `sql/migrations/00008_auth_rls_delegation_hardening.sql` 扩展：
+
+- `worktrees` / `sessions` 增补 `lease_owner_id`（节点进程实例 UUID）与 `last_heartbeat_at`；本地配合 PID/`flock` 与 PGID/cgroup v2（Windows Job Objects）进程树强杀；
+- 审批挂起期间释放 Worktree 写租约，唤醒前通过 `tool_approvals.expected_git_tree_sha` 防 TOCTOU；
+- 租约/心跳/收敛机制推广至 `agent_delegations` 与 `memory_extraction_runs`，统一经 `hub_startup_reconcile` 对账。

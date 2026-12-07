@@ -43,3 +43,11 @@
 | Hub 直接中转文件 | 双倍带宽、内存与 GC 压力、成本不可控 |
 | 附件全存数据库 `BYTEA` | 膨胀 WAL 与备份体积，拖垮数据库 |
 | 节点间直连传输 | 与 ADR-0001 的星型拓扑冲突，回到 NAT 问题 |
+
+## 状态变更 / 补充（2026-12-08）
+
+由 [ADR-0014](0014-composite-fk-and-rls-isolation.md) 与 `sql/migrations/00008_auth_rls_delegation_hardening.sql` 扩展：
+
+- 去重边界收紧为**工作空间内去重**（`workspaces/<workspace_id>/blobs/<sha256>`）；
+- 新增 `storage_objects` 维护 `ref_count` 与 `gc_status`（`active`/`pending_delete`/`deleted`），防过期临时附件 GC 误删共享对象；
+- `attachments` 新增 `upload_status` 上传确认状态机与 `'git_bundle'` 类型。

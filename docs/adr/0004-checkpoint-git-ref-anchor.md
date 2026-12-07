@@ -44,3 +44,11 @@
 | 仅存树 SHA（悬空对象） | 被 `git gc` 静默回收，回滚点损坏 |
 | 临时 Commit + branch | 污染仓库历史，产生大量垃圾 Commit |
 | 只存 Diff Patch | 无法恢复未跟踪文件与二进制，且应用 Patch 易冲突 |
+
+## 状态变更 / 补充（2026-12-08）
+
+由 [ADR-0015](0015-bidirectional-git-sync-and-branching-checkpoints.md) 与 `sql/migrations/00008_auth_rls_delegation_hardening.sql` 扩展：
+
+- 补齐未跟踪文件排除规则（`.gitignore`、单文件上限、`.env`/私钥）、回滚前安全快照（`is_safety_snapshot`）、新增非 ignored 文件清理、`git_branch_name`/`HEAD` 还原与 `git_bundle` 兜底；
+- `checkpoints` 新增 `session_summary_snapshot` / `compacted_up_to_message_id_snapshot` 与 `ref_status`；
+- 回滚改为切换 `sessions.head_message_id`，不再物理删除 `messages`。

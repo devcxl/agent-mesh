@@ -18,6 +18,18 @@
 
 ## 3. 工具目录（V1 默认）
 
+### 3.0 核心本地编码工具（`execution_target = 'node'`，沙箱内）
+
+| builtin_key | 作用 | target | risk | 默认审批 |
+|---|---|---|---|---|
+| `read_file` | 按行分页读取工作树内文件（受 `os.Root` 约束） | node | safe | `auto` |
+| `glob` | 按通配符列出工作树文件 | node | safe | `auto` |
+| `grep` | 在工作树内检索文本/正则 | node | safe | `auto` |
+| `edit_file` | 精确片段替换（防整文件误覆盖） | node | moderate | `rule_based` |
+| `write_file` | 创建/覆写工作树文件 | node | moderate | `rule_based` |
+| `bash` | 零出站 OS 沙箱内执行命令（Shell AST 规则判定） | node | high | `rule_based` |
+| `fetch_attachment` | 按 `attachment_id` 分段读取溢出的大输出（>32KB） | node | safe | `auto` |
+
 ### 3.1 任务
 
 | builtin_key | 作用 | target | risk | 默认审批 |
@@ -56,11 +68,11 @@
 | builtin_key | 作用 | target | risk | 默认审批 |
 |---|---|---|---|---|
 | `agent_list` | 列出角色与模型绑定 | hub | safe | `auto` |
-| `agent_create` | 创建子 Agent（角色/提示词/模型/工具子集） | hub | high | `require_approval` |
-| `agent_update` | 修改现有 Agent 配置 | hub | high | `require_approval` |
+| `agent_create` | 创建子 Agent（仅允许授予调用者工具子集，禁建全局 Agent） | hub | high | `require_approval` |
+| `agent_update` | 修改现有 Agent（禁提权：禁增调用者无权工具、禁放宽审批） | hub | high | `require_approval` |
 | `session_get` | 查询会话状态与消息摘要 | hub | safe | `auto` |
-| `session_create` | 由任务或子任务拉起会话 | hub | moderate | `rule_based` |
-| `session_cancel` | 取消会话与远端子进程 | hub | safe | `auto` |
+| `session_create` | 由任务或子任务拉起会话（纳入 `session_depth ≤ 5`、`call_chain` 防环与父预算） | hub | moderate | `rule_based` |
+| `session_cancel` | 取消会话（**仅限自身 `call_chain` 后代会话**） | hub | safe | `auto` |
 
 ### 3.5 Checkpoint 与记忆
 
@@ -105,9 +117,11 @@ sequenceDiagram
 
 原则：
 
-- **零信任参数**：Hub 不信任 `workspace_id` 等参数，一律以会话上下文推导作用域；
-- **双重策略**：节点侧做本地规则（路径/沙箱），Hub 侧做授权与审批（防止伪造会话）；
-- **审批复用** `tool_approvals`：高危工具挂起会话，手机/桌面端决策后唤醒；
+- **零信任参数**：Hub 不信任 `workspace_id` 等参数，一律以会话上下文推导并通过 RLS 强制隔离；
+- **幂等与 Fencing**：`builtin/execute` 必须携带 `idempotency_key`（落 `hub_idempotency_keys`，默认 `builtin:<session_id>:<message_block_id>`）与 `fencing_token`；
+- **版本漂移防护**：节点启动上报 `devices.supported_builtin_keys`，Hub 向模型下发 `execution_target = 'node'` 工具时取交集；
+- **双重策略**：节点侧做 Shell AST / `os.Root` / 零出站沙箱，Hub 侧做授权与审批（防止伪造会话）；
+- **审批复用** `tool_approvals`：高危工具挂起会话，并冻结 `expected_git_tree_sha` 防 TOCTOU；
 - **审计**：每次调用产生 `message_blocks`（`tool_use` / `tool_result`）；任务与标签操作额外写 `task_events`。
 
 ## 6. 工具注册与种子
@@ -119,6 +133,6 @@ sequenceDiagram
 
 ## 7. 与自动分类的关系
 
-- `task_tag_suggest` 同步调用分类器返回建议，不写库；
+- `task_tag_suggest` 同步调用分类器返回建议，不写库；使用**短超时（如 3s、不重试）**且失败降级返回空建议，避免阻塞 Agent 主循环或拖过租约心跳；
 - 自动分类由事件驱动（任务创建/更新触发 `tag_classification_runs`），结果经阈值与 `auto_apply` 策略落为 `task_tag_links`；
 - 人工与 Agent 打标（`task_tag_add`）与分类器结果并存，来源与置信度可区分。

@@ -4,7 +4,7 @@
 
 | 职责领域 | 组件 | 选型理由 |
 |---|---|---|
-| 数据库访问 | `pgx/v5` + `sqlc` + `goose` + `pgvector-go` | 零反射强类型代码生成；原生映射 `INET/CIDR`（`netip.Addr`）、`JSONB`、`NUMERIC` 与 `pgvector.Vector` |
+| 数据库访问 | `pgx/v5` + `sqlc` + `goose` + `pgvector-go` | 零反射强类型代码生成；统一 `WithScopeTx` 注入 `SET LOCAL` RLS 上下文；原生映射 `INET/CIDR`、`JSONB`、`NUMERIC(18,6)` 与 `pgvector.Vector` |
 | 主键生成 | `google/uuid`（UUIDv7） | 时间单调递增，避免 B-Tree 索引页分裂，天然支持按 ID 粗排序；DB 侧 `gen_random_uuid()` 仅兜底 |
 | RPC 与流式通信 | `connectrpc.com/connect`（Protobuf） | 一套 `.proto` 同时支撑节点间 gRPC（WireGuard 内网双向流）与浏览器/移动端 HTTPS/JSON/SSE |
 | 桌面 UI | `github.com/egoist/mygo`（native UI `ui` 包） | 纯 Go 无 cgo、GPU 原生渲染；内置虚拟化列表、拖拽、代码编辑器/Diff、Markdown、托盘/通知/深链接；单二进制打包三平台 |
@@ -13,7 +13,8 @@
 | 防火墙 ACL | `google/nftables` | Hub 默认拒绝 + 按 `acl_role` 动态下发 FORWARD 规则 |
 | 对象存储 | `aws-sdk-go-v2/service/s3` | 统一对接 S3 / Cloudflare R2 / MinIO，签发 Presigned URL |
 | Git 操作 | **系统 `git`**（`os/exec.CommandContext`） | 显式调用宿主机 git，规避 Go 库对 worktree / sparse-checkout / `write-tree` 支持不完整的问题 |
-| 执行隔离 | macOS `sandbox-exec`（Seatbelt）/ Linux `bubblewrap` / Docker | 与语言无关的 OS 级沙箱，覆盖第三方 MCP 与任意命令 |
+| Shell AST 与路径安全 | `mvdan.cc/sh/v3/syntax` + Go `os.Root` | 解析 Shell AST 拒绝链式/管道/替换/重定向自动放行；`os.Root` 防 symlink 逃逸 |
+| 执行隔离 | macOS `sandbox-exec`（Seatbelt）/ Linux `bubblewrap` / Docker | 默认完全断网（Zero Egress）的 OS 级沙箱，联网走宿主受控代理；覆盖第三方 MCP 与任意命令 |
 | 并发与生命周期 | `errgroup` + `context.Context` | 管理 Sub-Agent 扇出、超时取消、信号停机与跨节点取消传播 |
 | 可观测性 | `log/slog` + OpenTelemetry | 结构化日志 + 全链路 Trace（用户提问 → 主 Agent → 内网 RPC → 子 Agent → 工具） |
 
@@ -24,18 +25,22 @@
 - **为什么 Node 保留两种模式**：主力机需要宿主机网络栈可见 `10.66.0.0/16`（浏览器预览、SSH）；容器/受限环境无法改路由，只能用 netstack 进程内方案。
 - **分类器适配**：`internal/llm/classify/systemone` 同时对接 TypeSafe 官方 API 与 OpenCode Console 的 System One 端点（wire-compatible）；`jev-1.13-free` 作为开发默认，付费 Jev / Gemini Decision 作为生产 fallback；OpenCode Chat 与 Gemini 走 `llm_structured` 适配器。
 - **为什么桌面端选 MyGo**：原生 UI 无 webview，启动与内存开销低；看板拖拽、虚拟化列表、Code editor / Diff viewer、Markdown 流式渲染都是内置控件；纯 Go 无 cgo，单仓库共享类型与协议。取舍详见 [ADR-0008](../adr/0008-mygo-desktop-framework.md)。
-- **Go 工具链**：MyGo 要求 Go 1.27.3+，Monorepo 的 `go.mod` 统一到该版本（`agent-hub` / `agent-node` 同样受益于新版运行时）。
+- **Go 工具链与 `go.work` 解耦**：MyGo 要求 Go 1.27.3+，采用 `go.work` 将 `cmd/agent-desktop` 拆分为独立 `go.mod`，服务端根模块（`agent-hub` / `agent-node` / `agent-cli`）不引入 `mygo` 依赖（见 [实施路线图](roadmap.md)）。
 - **为什么用 ConnectRPC**：节点间需要双向流式 gRPC；Web/移动端/桌面端希望直接 HTTPS + JSON/SSE 而不额外搭 gRPC-Gateway。
 
 ## 3. Monorepo 目录结构
 
 ```text
 agent-mesh/
+├── go.work                    # 串联服务端根模块与桌面端模块
+├── go.mod                     # 根模块（不含 mygo）
 ├── cmd/
-│   ├── agent-hub/             # 公网控制面 + WireGuard 控制器
+│   ├── agent-hub/             # 公网控制面 + WireGuard 控制器 + LLM Gateway
 │   ├── agent-node/            # 各设备执行守护进程
-│   ├── agent-desktop/         # MyGo 桌面端（看板 / 会话 / 审批）
-│   └── agent-cli/             # 运维（invite/revoke）与终端交互
+│   ├── agent-desktop/         # 独立 go.mod（Go 1.27.3+）：MyGo 桌面端
+│   └── agent-cli/             # bootstrap / invite / revoke 与终端交互
+├── web/                       # 极简 Web / PWA 轻客户端（审批收件箱 + 只读浏览，go:embed 托管）
+├── tests/db/                  # PostgreSQL 迁移升级与契约测试（check_scope/execution/queue/auth_rls）
 ├── proto/
 │   ├── enrollment/v1/         # 公网入网注册协议
 │   ├── hub/v1/                # 会话流、审批、Lease、Checkpoint、预签名存储
@@ -48,15 +53,18 @@ agent-mesh/
 ├── internal/
 │   ├── db/                    # sqlc 自动生成的数据访问层
 │   ├── hub/
-│   │   ├── wgrelay/           # wgctrl-go 热管理 + nftables ACL + IPAM
-│   │   ├── vault/             # AES-256-GCM 凭证库
-│   │   ├── gateway/           # ConnectRPC 双平面 + 流式节流落盘 + 看板事件
-│   │   ├── approval/          # 审批状态机 + 移动端推送
-│   │   ├── orchestrator/      # 预算熔断 + 委派防环 + 任务会话编排
-│   │   ├── storage/           # S3/R2 预签名签发
-│   │   ├── memory/            # 记忆提炼、覆盖与混合检索
-│   │   ├── tagging/           # 标签自动分类 worker（TypeSafe / Gemini / OpenCode）
-│   │   └── builtin/           # 内置工具目录、Hub 执行器与授权校验
+│   │   ├── auth/              # users / RBAC / Access JWT / Refresh Rotation / bootstrap
+│   │   ├── wgrelay/           # wgctrl-go 热管理 + nftables（table inet agent_mesh）+ IPAM
+│   │   ├── vault/             # AES-256-GCM + AAD 凭证库与 KEK 轮换
+│   │   ├── llmgw/             # 云端 LLM 统一代理、429/5xx 熔断与真实计费结算
+│   │   ├── gateway/           # ConnectRPC 双平面 + SSE cursor + 流式节流落盘 + 优雅停机
+│   │   ├── approval/          # 审批状态机、批次唤醒与自托管通知投递
+│   │   ├── orchestrator/      # 预算预扣、委派防环、Ticket 签发、任务调度与看板流转
+│   │   ├── reaper/            # hub_startup_reconcile 启动对账（30s 宽限）与周期巡检
+│   │   ├── storage/           # S3/R2 预签名、上传确认与 storage_objects 引用计数 GC
+│   │   ├── memory/            # memory_extraction_runs 队列 worker 与 HNSW iterative_scan 检索
+│   │   ├── tagging/           # 标签自动分类 worker（00007 + 00008 dismiss 过滤与熔断）
+│   │   └── builtin/           # 内置工具目录、Hub 执行器、幂等键与授权校验
 │   ├── node/
 │   │   ├── wgclient/          # TUN / netstack 双模 + DNS 重解析
 │   │   ├── lease/             # 租约续期与 Fencing 守卫
@@ -68,13 +76,15 @@ agent-mesh/
 │   │   └── a2a/               # 内网委托服务端与能力上报
 │   ├── desktop/
 │   │   ├── app/               # MyGo 窗口 / 托盘 / 通知 / 深链接 / 单实例
+│   │   ├── platform/          # MyGo API 隔离适配层（降低 v0.11.x 变更影响）
 │   │   ├── views/             # ui.View 页面（状态驱动）
 │   │   ├── kanban/            # 看板状态机、拖拽、乐观更新与事件对账
-│   │   ├── sessions/          # 会话流渲染
+│   │   ├── tags/              # 标签词表管理、筛选、分类建议确认与拒绝反馈
+│   │   ├── sessions/          # 会话流渲染与分支切换
 │   │   ├── approvals/         # 审批收件箱
 │   │   ├── cache/             # 只读 SQLite 缓存
-│   │   ├── nodeclient/        # 本地 node loopback RPC
-│   │   └── hubclient/         # Hub HTTPS / SSE 客户端
+│   │   ├── nodeclient/        # 本地 node UDS / Named Pipe RPC 客户端
+│   │   └── hubclient/         # Hub HTTPS / SSE（Last-Event-ID）客户端
 │   ├── llm/
 │   │   ├── chat/              # Anthropic / OpenAI / Gemini / Ollama 对话适配
 │   │   └── classify/          # TypeSafe System One / Gemini / OpenCode 标签分类器
