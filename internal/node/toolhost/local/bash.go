@@ -44,10 +44,28 @@ func (t *bashTool) Execute(ctx context.Context, env ExecEnv, rawArgs json.RawMes
 		cfg.Timeout = time.Duration(args.TimeoutSeconds) * time.Second
 	}
 
-	runRes, err := env.Sandbox.Run(ctx, cfg, sandbox.CommandSpec{
+	spec := sandbox.CommandSpec{
 		Command: "sh",
 		Args:    []string{"-c", args.Command},
-	})
+	}
+	policy := sandbox.LaunchPolicy{
+		ToolName:             t.Name(),
+		Risk:                 sandbox.ClassifyWindowsToolRisk(t.Name(), []string{args.Command}),
+		RiskSet:              true,
+		Approved:             IsApproved(ctx),
+		AppContainerMode:     env.WindowsSecurity.AppContainerMode,
+		AllowLowRiskFallback: env.WindowsSecurity.AllowLowRiskFallback,
+		Capabilities:         env.WindowsSecurity.Capabilities,
+	}
+	var runRes *sandbox.Result
+	var err error
+	if launcher, ok := env.Sandbox.(sandbox.Launcher); ok {
+		runRes, err = launcher.Launch(ctx, sandbox.LaunchRequest{Config: cfg, Spec: spec, Policy: policy})
+	} else {
+		// Test doubles and embedders that only implement sandbox.Runner keep the
+		// legacy path; Unix platform runners also implement Launcher.
+		runRes, err = env.Sandbox.Run(ctx, cfg, spec)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -40,6 +40,52 @@ pipe configured by `AGENT_MESH_NODE_SOCKET`:
 | Approval create / wait | `CreateApprovalBatch`, `GetApproval` |
 | Checkpoints | `CreateCheckpoint` |
 
+## Windows AppContainer sandbox (#42)
+
+Sandboxed tool execution (`bash` and shell-like tools) goes through
+`sandbox.Launcher`. On Windows the node launches the child inside an
+**AppContainer** profile instead of inheriting the node's full token:
+
+- profile/token: `CreateAppContainerProfile` + `CreateAppContainerToken`
+  (`kernelbase!CreateAppContainerToken`, falling back to
+  `advapi32!CreateRestrictedToken`);
+- launch: `STARTUPINFOEX` with
+  `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` (via `UpdateProcThreadAttribute`)
+  and `CreateProcessAsUser` (`CreateProcess` if the privilege is unavailable);
+- containment: the child is assigned to the existing kill-on-close Job Object;
+- access: `icacls` grants the AppContainer SID modify access to the worktree and
+  temp directory (read/execute to the executable's directory), with **no network
+  capabilities**.
+
+Configuration:
+
+| Env / flag | Values | Default | Meaning |
+| --- | --- | --- | --- |
+| `AGENT_MESH_WINDOWS_APPCONTAINER` / `--windows-appcontainer` | `auto`, `require`, `off` | `auto` | `auto` uses AppContainer when available; `require` refuses to launch without it; `off` keeps the legacy Job Object + approval behavior. |
+| `AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK` / `--windows-appcontainer-fallback` | bool | `false` | Allow **non-high-risk** sandboxed tools to fall back to the Job Object runner when AppContainer cannot be applied. High-risk tools never fall back. |
+
+Fail-closed behavior: if AppContainer or token creation fails and the tool is
+high-risk, the launch is refused and the existing typed
+`require_approval` decision is surfaced (it is never silently downgraded to the
+node's full token). Startup logs report `appcontainer`, `job_objects`, `mode`
+and the downgrade reason without command contents.
+
+Linux/macOS are unchanged: `toolhost/local` still uses bubblewrap / Seatbelt.
+
+Windows runtime E2E (a real high-risk tool attempting to write outside its ACL
+scope) still runs on a Windows host; Linux CI only cross-compiles and vets the
+syscall path.
+
+Remaining Windows runtime caveats:
+
+- `CreateAppContainerProfile` requires a user profile/session; in a
+  non-interactive service context it may fail. The node then treats AppContainer
+  as unavailable and fails closed for high-risk tools. Set
+  `AGENT_MESH_WINDOWS_APPCONTAINER=off` to explicitly keep the legacy Job Object
+  behavior (high-risk tools still require approval).
+- `icacls` grants persist on the worktree/temp paths for the AppContainer SID;
+  they are reused across invocations and are not revoked when the turn ends.
+
 ## Previously closed gaps
 
 - **Approval decisions**: `approvalAdapter.Wait` polls `ApprovalService.GetApproval`

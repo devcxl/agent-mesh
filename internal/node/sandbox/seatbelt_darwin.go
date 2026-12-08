@@ -17,6 +17,12 @@ func newPlatformRunner() Runner {
 	return &seatbeltRunner{}
 }
 
+// Launch is the policy-aware seam used by toolhost/local. macOS keeps the
+// existing Seatbelt isolation; the Windows launch policy is inert here.
+func (r *seatbeltRunner) Launch(ctx context.Context, req LaunchRequest) (*Result, error) {
+	return r.Run(ctx, req.Config, req.Spec)
+}
+
 // GenerateSeatbeltProfile produces a macOS Seatbelt (sandbox-exec) SBPL profile
 // enforcing (deny network*) and confining writes strictly to WorktreeDir and TempDir.
 func GenerateSeatbeltProfile(cfg Config) (string, error) {

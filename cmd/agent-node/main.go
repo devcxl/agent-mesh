@@ -84,7 +84,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	logWindowsSecurityPosture(logger)
+	security := sandbox.ProbeHostSecurity(cfg.WindowsAppContainer, cfg.WindowsAppContainerFallback)
+	logWindowsSecurityPosture(logger, security)
 
 	ownerID, err := lease.NewOwnerID()
 	if err != nil {
@@ -159,12 +160,13 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	defer func() { _ = root.Close() }()
 	policyEngine := policy.NewEngine(root, policy.PolicyRuleBased, nil)
 	registry, err := local.NewRegistry(local.ExecEnv{
-		WorktreeDir:   cfg.WorktreeDir,
-		Root:          root,
-		Policy:        policyEngine,
-		Sandbox:       sandbox.DefaultRunner(),
-		SandboxConfig: sandbox.Config{WorktreeDir: cfg.WorktreeDir},
-		Redactor:      protocol.DefaultRedactor,
+		WorktreeDir:     cfg.WorktreeDir,
+		Root:            root,
+		Policy:          policyEngine,
+		Sandbox:         sandbox.DefaultRunner(),
+		SandboxConfig:   sandbox.Config{WorktreeDir: cfg.WorktreeDir},
+		Redactor:        protocol.DefaultRedactor,
+		WindowsSecurity: security,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: init local tools: %v\n", err)
@@ -243,7 +245,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		LLM:          &llmAdapter{client: hubClient, modelID: cfg.ModelID},
 		Sink:         &blockSinkAdapter{client: hubClient, sessionID: cfg.SessionID, prefix: "node-" + cfg.SessionID + "-", fencingFn: guard.FencingToken},
 		Lease:        guard,
-		Policy:       &policyAdapter{engine: policyEngine},
+		Policy:       &policyAdapter{engine: policyEngine, security: security},
 		ToolExec:     &toolExecutorAdapter{local: registry, mcpHost: mcpHost, mcpTools: mcpTools},
 		Trees:        &treeAdapter{dir: cfg.WorktreeDir},
 		Checkpoints:  &checkpointAdapter{client: checkpointClient, workspaceID: cfg.Workspace, sessionID: cfg.SessionID, worktreeID: cfg.WorktreeID, fencingFn: guard.FencingToken},
