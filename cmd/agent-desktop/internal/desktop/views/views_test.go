@@ -1,0 +1,420 @@
+package views
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
+)
+
+type fakeActions struct {
+	selected      string
+	closed        bool
+	runTask       string
+	archiveTask   string
+	confirmCalls  int
+	cancelCalls   int
+	tagToggles    []string
+	unlabeled     int
+	refreshed     int
+	taskRefreshed string
+	moveTask      string
+	moveTarget    string
+	moveBefore    string
+	createColumn  string
+	createTitle   string
+	sessionID     string
+
+	sessionRefreshed   int
+	sessionReconnected int
+	followEnd          *bool
+	restoreRequests    []string
+	restoreConfirms    int
+	approvalRefreshed  int
+	selectedApproval   string
+	resolved           []resolvedApproval
+	filterToggles      int
+	clearFilters       int
+
+	refreshTags    int
+	accepted       []acceptedSuggestion
+	dismissed      []acceptedSuggestion
+	selectedTag    string
+	archivedToggle int
+	upserts        []tagUpsert
+	archives       []tagArchive
+	graphRefresh   string
+	addedDeps      [][2]string
+	removedDeps    [][2]string
+	decomposed     []decomposeCall
+	rejected       []reviewReject
+	resubmitted    []string
+	startOverrides [][2]string
+}
+
+type resolvedApproval struct {
+	ID       string
+	Decision string
+	Args     string
+	Note     string
+}
+
+type acceptedSuggestion struct {
+	TaskID   string
+	RunID    string
+	TagID    string
+	Proposed string
+}
+
+type tagUpsert struct {
+	ID, Name, Description, Color, Parent string
+}
+
+type tagArchive struct {
+	ID      string
+	Archive bool
+}
+
+type decomposeCall struct {
+	TaskID string
+	Specs  []hubclient.SubtaskInput
+}
+
+type reviewReject struct {
+	TaskID string
+	Note   string
+}
+
+func (f *fakeActions) Login(string, string)   {}
+func (f *fakeActions) Logout()                {}
+func (f *fakeActions) SelectWorkspace(string) {}
+func (f *fakeActions) SelectTab(app.Tab)      {}
+func (f *fakeActions) Refresh()               {}
+
+func (f *fakeActions) RefreshBoard()                { f.refreshed++ }
+func (f *fakeActions) SelectTask(id string)         { f.selected = id }
+func (f *fakeActions) CloseTaskDetail()             { f.closed = true }
+func (f *fakeActions) ToggleTagFilter(id string)    { f.tagToggles = append(f.tagToggles, id) }
+func (f *fakeActions) ToggleUnlabeledFilter()       { f.unlabeled++ }
+func (f *fakeActions) ToggleColumnCollapsed(string) {}
+func (f *fakeActions) MoveTask(taskID, columnID, beforeID string) {
+	f.moveTask, f.moveTarget, f.moveBefore = taskID, columnID, beforeID
+}
+func (f *fakeActions) RequestRunTask(id string)     { f.runTask = id }
+func (f *fakeActions) RequestArchiveTask(id string) { f.archiveTask = id }
+func (f *fakeActions) ConfirmBoardDialog()          { f.confirmCalls++ }
+func (f *fakeActions) CancelBoardDialog()           { f.cancelCalls++ }
+func (f *fakeActions) RefreshTaskEvents(id string)  { f.taskRefreshed = id }
+func (f *fakeActions) LoadMoreTaskEvents()          {}
+func (f *fakeActions) CreateTask(columnID, title, description, priority string) {
+	f.createColumn, f.createTitle = columnID, title
+}
+func (f *fakeActions) OpenSession(id string) { f.sessionID = id }
+
+func (f *fakeActions) RefreshSession()   { f.sessionRefreshed++ }
+func (f *fakeActions) ReconnectSession() { f.sessionReconnected++ }
+func (f *fakeActions) SetFollowEnd(follow bool) {
+	f.followEnd = &follow
+}
+func (f *fakeActions) ScrollSessionToEnd() {
+	follow := true
+	f.followEnd = &follow
+}
+func (f *fakeActions) MarkSessionRead() {}
+func (f *fakeActions) RequestRestoreCheckpoint(id string) {
+	f.restoreRequests = append(f.restoreRequests, id)
+}
+func (f *fakeActions) ConfirmRestoreCheckpoint() { f.restoreConfirms++ }
+func (f *fakeActions) CancelRestoreCheckpoint()  {}
+
+func (f *fakeActions) RefreshApprovals() { f.approvalRefreshed++ }
+func (f *fakeActions) SelectApproval(id string) {
+	f.selectedApproval = id
+}
+func (f *fakeActions) ResolveApproval(id, decision, modifiedArgumentsJSON, note string) {
+	f.resolved = append(f.resolved, resolvedApproval{ID: id, Decision: decision, Args: modifiedArgumentsJSON, Note: note})
+}
+func (f *fakeActions) ToggleApprovalSessionFilter() { f.filterToggles++ }
+func (f *fakeActions) ClearApprovalFilter()         { f.clearFilters++ }
+
+func (f *fakeActions) RefreshTags() { f.refreshTags++ }
+func (f *fakeActions) AcceptTagSuggestion(taskID, runID, tagID, proposedName string) {
+	f.accepted = append(f.accepted, acceptedSuggestion{TaskID: taskID, RunID: runID, TagID: tagID, Proposed: proposedName})
+}
+func (f *fakeActions) DismissTagSuggestion(taskID, runID, tagID string) {
+	f.dismissed = append(f.dismissed, acceptedSuggestion{TaskID: taskID, RunID: runID, TagID: tagID})
+}
+func (f *fakeActions) SelectTag(tagID string) { f.selectedTag = tagID }
+func (f *fakeActions) ToggleTagsArchived()    { f.archivedToggle++ }
+func (f *fakeActions) UpsertTag(tagID, name, description, color, parentTagID string) {
+	f.upserts = append(f.upserts, tagUpsert{ID: tagID, Name: name, Description: description, Color: color, Parent: parentTagID})
+}
+func (f *fakeActions) ArchiveTag(tagID string, archive bool) {
+	f.archives = append(f.archives, tagArchive{ID: tagID, Archive: archive})
+}
+func (f *fakeActions) RefreshTaskGraph(taskID string) { f.graphRefresh = taskID }
+func (f *fakeActions) AddDependency(taskID, dependsOnTaskID string) {
+	f.addedDeps = append(f.addedDeps, [2]string{taskID, dependsOnTaskID})
+}
+func (f *fakeActions) RemoveDependency(taskID, dependsOnTaskID string) {
+	f.removedDeps = append(f.removedDeps, [2]string{taskID, dependsOnTaskID})
+}
+func (f *fakeActions) DecomposeTask(taskID string, specs []hubclient.SubtaskInput) {
+	f.decomposed = append(f.decomposed, decomposeCall{TaskID: taskID, Specs: specs})
+}
+func (f *fakeActions) RejectReview(taskID, note string) {
+	f.rejected = append(f.rejected, reviewReject{TaskID: taskID, Note: note})
+}
+func (f *fakeActions) ResubmitReview(taskID string) { f.resubmitted = append(f.resubmitted, taskID) }
+func (f *fakeActions) RequestStartOverride(taskID, note string) {
+	f.startOverrides = append(f.startOverrides, [2]string{taskID, note})
+}
+
+func boardSnapshot() hubclient.BoardSnapshot {
+	updated := time.Unix(1700000000, 0)
+	return hubclient.BoardSnapshot{
+		WorkspaceID: "ws-1",
+		BoardID:     "b1",
+		BoardName:   "Delivery",
+		Columns: []hubclient.BoardColumn{
+			{ID: "c1", Name: "Ready", WIPLimit: 2},
+			{ID: "c2", Name: "Done"},
+		},
+		Tasks: []hubclient.BoardTask{
+			{
+				ID: "t1", ColumnID: "c1", Title: "Fix login", Priority: "TASK_PRIORITY_P0",
+				Position: "1000.0000000000", Description: "Reset the token flow",
+				ActiveSessionID: "s1", ReviewNote: "needs tests",
+				Tags:      []hubclient.TaskTag{{ID: "tag-1", Name: "bug", Color: "#e5484d"}},
+				UpdatedAt: updated,
+			},
+			{
+				ID: "t2", ColumnID: "c1", Title: "Ship desktop", Position: "2000.0000000000",
+				ParentTaskID: "t1", PreferredDeviceID: "device-abcdef123456",
+			},
+			{ID: "t3", ColumnID: "c2", Title: "Old work", Position: "1000.0000000000"},
+		},
+	}
+}
+
+func readyState() app.State {
+	snap := boardSnapshot()
+	return app.State{
+		Phase:            app.PhaseReady,
+		UserName:         "Ada",
+		CurrentWorkspace: "ws-1",
+		Workspaces:       []app.Workspace{{ID: "ws-1", Name: "Main Space"}},
+		Tab:              app.TabBoard,
+		PendingApprovals: 1,
+		Node:             app.NodeState{Reachable: true, State: "running", Protocol: "v1"},
+		Board: app.BoardState{
+			Source:   app.SourceLive,
+			Snapshot: snap,
+			Kanban:   kanban.FromSnapshot(snap),
+		},
+		Approvals: app.ApprovalsState{
+			Source: app.SourceLive,
+			Items:  []hubclient.Approval{{ID: "a1", ToolName: "git push", SessionID: "s1", Status: "APPROVAL_STATUS_PENDING"}},
+		},
+	}
+}
+
+func TestLoginViewRenders(t *testing.T) {
+	st := app.State{Phase: app.PhaseLoggedOut}
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1200, 800)
+	tt.Frame()
+	if !tt.HasText("Agent Mesh") || !tt.HasText("登录") || !tt.HasText("登录到 Hub") {
+		t.Fatalf("login view text missing: %v", tt.Texts())
+	}
+}
+
+func TestShellBoardAndTabsRender(t *testing.T) {
+	st := readyState()
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	for _, want := range []string{"看板", "Main Space", "Delivery", "Ready", "Fix login", "本地节点：在线"} {
+		if !tt.HasText(want) {
+			t.Errorf("missing text %q", want)
+		}
+	}
+
+	st.Tab = app.TabApprovals
+	tt.Frame()
+	if !tt.HasText("审批收件箱") || !tt.HasText("git push") {
+		t.Errorf("approvals panel text missing: %v", tt.Texts())
+	}
+	if !tt.HasText("1 待处理") {
+		t.Errorf("approval count missing")
+	}
+
+	st.Tab = app.TabSessions
+	st.Session = app.SessionState{SessionID: "s1", LastEventID: "9:abc", Source: app.SourceCache}
+	tt.Frame()
+	for _, want := range []string{"会话 s1", "Last-Event-ID 9:abc"} {
+		if !tt.HasText(want) {
+			t.Errorf("missing session text %q", want)
+		}
+	}
+}
+
+func TestOfflineBannerRenders(t *testing.T) {
+	st := readyState()
+	st.Offline = true
+	st.Board.Source = app.SourceCache
+	st.LastError = "dial tcp: unreachable"
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	if !tt.HasText("离线只读模式") || !tt.HasText("缓存") {
+		t.Fatalf("offline banner missing: %v", tt.Texts())
+	}
+}
+
+func TestBoardRendersCardsTagsAndWIP(t *testing.T) {
+	st := readyState()
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	for _, want := range []string{
+		"2/2",         // WIP badge at limit
+		"bug",         // tag chip
+		"↳ 子任务",       // parent badge
+		"⚠ 待修改",       // review note warning
+		"● 会话",        // active session dot
+		"设备 device-a", // preferred device hint
+		"Ship desktop",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("missing board text %q; texts=%v", want, tt.Texts())
+		}
+	}
+}
+
+func TestBoardFilterAndRefreshActions(t *testing.T) {
+	st := readyState()
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	if err := tt.Click("bug"); err != nil {
+		t.Fatalf("click tag chip: %v", err)
+	}
+	if len(actions.tagToggles) != 1 || actions.tagToggles[0] != "tag-1" {
+		t.Fatalf("tag toggles = %v", actions.tagToggles)
+	}
+	if err := tt.Click("未打标"); err != nil {
+		t.Fatalf("click unlabeled: %v", err)
+	}
+	if actions.unlabeled != 1 {
+		t.Fatalf("unlabeled toggles = %d", actions.unlabeled)
+	}
+}
+
+func TestBoardCardClickOpensDetail(t *testing.T) {
+	st := readyState()
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	if err := tt.Click("Fix login"); err != nil {
+		t.Fatalf("click card: %v", err)
+	}
+	if actions.selected != "t1" {
+		t.Fatalf("selected = %q", actions.selected)
+	}
+}
+
+func TestBoardDetailDrawer(t *testing.T) {
+	st := readyState()
+	st.Board.Kanban.Select("t1")
+	st.Board.Events = app.TaskEventsState{
+		TaskID: "t1",
+		Items:  []hubclient.TaskEvent{{ID: "e1", EventType: "TASK_EVENT_TYPE_MOVED", FromColumnID: "backlog", ToColumnID: "c1"}},
+	}
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	for _, want := range []string{
+		"Reset the token flow", "审阅备注", "needs tests", "子任务（1）",
+		"事件", "移动", "使用 Agent 运行", "打开会话", "归档", "移动到",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("missing detail text %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	st.Board.Kanban.Select("t2")
+	tt.Frame()
+	if !tt.HasText("父任务") || !tt.HasText("Fix login") {
+		t.Fatalf("child detail missing parent link: %v", tt.Texts())
+	}
+}
+
+func TestBoardConfirmDialogRendersAndConfirms(t *testing.T) {
+	st := readyState()
+	st.Board.Dialog = &app.BoardDialog{
+		Kind: app.DialogWIPOverride, TaskID: "t1", TaskTitle: "Fix login",
+		TargetColumnID: "c2", WIPLimit: 2, WIPCount: 2,
+	}
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	if !tt.HasText("超出 WIP 上限") || !tt.HasText("2/2") {
+		t.Fatalf("confirm dialog missing: %v", tt.Texts())
+	}
+	if err := tt.Click("强制移动"); err != nil {
+		t.Fatalf("click confirm: %v", err)
+	}
+	if actions.confirmCalls != 1 {
+		t.Fatalf("confirm calls = %d", actions.confirmCalls)
+	}
+}
+
+func TestBoardReadOnlyHidesWrites(t *testing.T) {
+	st := readyState()
+	st.Offline = true
+	st.Board.Source = app.SourceCache
+	st.Board.Kanban.Select("t1")
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	if tt.HasText("使用 Agent 运行") || tt.HasText("新建任务") {
+		t.Fatal("read-only board must not offer writes")
+	}
+	if !tt.HasText("只读") {
+		t.Fatalf("read-only hint missing: %v", tt.Texts())
+	}
+}
+
+func TestBoardDragMovesCardBeforeTarget(t *testing.T) {
+	st := readyState()
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+
+	from, ok := tt.Find("Old work")
+	if !ok {
+		t.Skip("card text not found")
+	}
+	to, ok := tt.Find("Fix login")
+	if !ok {
+		t.Skip("target card not found")
+	}
+	tt.Press(from.X+from.W/2, from.Y+from.H/2)
+	tt.Move(to.X+to.W/2, to.Y+to.H/2)
+	tt.Release(to.X+to.W/2, to.Y+to.H/2)
+	tt.Frame()
+
+	if actions.moveTask != "t3" || actions.moveTarget != "c1" || actions.moveBefore != "t1" {
+		t.Fatalf("drag = task=%q target=%q before=%q", actions.moveTask, actions.moveTarget, actions.moveBefore)
+	}
+}

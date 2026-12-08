@@ -1,0 +1,172 @@
+package views
+
+import (
+	"github.com/egoist/mygo/ui"
+
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+)
+
+// BoardModel lets the board panel read state from a richer model in later
+// lanes without changing the shell. Phase 1 uses app.State directly; the
+// interface exists so board drag/optimistic updates can be added in place.
+type BoardModel interface {
+	Board() app.BoardState
+}
+
+// SessionModel is the session panel's model seam: the streaming/diff view will
+// implement it without restructuring the shell.
+type SessionModel interface {
+	Session() app.SessionState
+}
+
+// ApprovalsModel is the approval inbox's model seam: decisions and batch
+// actions will live behind it.
+type ApprovalsModel interface {
+	Approvals() app.ApprovalsState
+}
+
+// Actions are the user intents the shell can raise. Implementations must not
+// block the UI thread.
+type Actions interface {
+	Login(email, password string)
+	Logout()
+	SelectWorkspace(id string)
+	SelectTab(tab app.Tab)
+	Refresh()
+
+	// Board actions.
+	RefreshBoard()
+	SelectTask(taskID string)
+	CloseTaskDetail()
+	ToggleTagFilter(tagID string)
+	ToggleUnlabeledFilter()
+	ToggleColumnCollapsed(columnID string)
+	MoveTask(taskID, targetColumnID, beforeTaskID string)
+	RequestRunTask(taskID string)
+	RequestArchiveTask(taskID string)
+	ConfirmBoardDialog()
+	CancelBoardDialog()
+	RefreshTaskEvents(taskID string)
+	LoadMoreTaskEvents()
+	CreateTask(columnID, title, description, priority string)
+	OpenSession(sessionID string)
+
+	// Tag review (issue #20).
+	RefreshTags()
+	AcceptTagSuggestion(taskID, classifierRunID, tagID, proposedName string)
+	DismissTagSuggestion(taskID, classifierRunID, tagID string)
+	SelectTag(tagID string)
+	ToggleTagsArchived()
+	UpsertTag(tagID, name, description, color, parentTagID string)
+	ArchiveTag(tagID string, archive bool)
+
+	// Task graph and review (issue #22).
+	RefreshTaskGraph(taskID string)
+	AddDependency(taskID, dependsOnTaskID string)
+	RemoveDependency(taskID, dependsOnTaskID string)
+	DecomposeTask(taskID string, specs []hubclient.SubtaskInput)
+	RejectReview(taskID, note string)
+	ResubmitReview(taskID string)
+	RequestStartOverride(taskID, note string)
+
+	// Session actions.
+	RefreshSession()
+	ReconnectSession()
+	SetFollowEnd(follow bool)
+	ScrollSessionToEnd()
+	MarkSessionRead()
+	RequestRestoreCheckpoint(checkpointID string)
+	ConfirmRestoreCheckpoint()
+	CancelRestoreCheckpoint()
+
+	// Approval actions.
+	RefreshApprovals()
+	SelectApproval(approvalID string)
+	ResolveApproval(approvalID, decision, modifiedArgumentsJSON, note string)
+	ToggleApprovalSessionFilter()
+	ClearApprovalFilter()
+}
+
+// Shell is the root MyGo view. Its fields are mutated only on the UI thread;
+// application state arrives through State.
+type Shell struct {
+	State   func() app.State
+	Actions Actions
+
+	Board     BoardModel
+	Session   SessionModel
+	Approvals ApprovalsModel
+
+	loginEmail    string
+	loginPassword string
+
+	boardLists map[string]*ui.ListState
+
+	sessionList     *ui.ListState
+	thinkingOpen    map[string]*bool
+	diffs           map[string]*diffEntry
+	checkpointInput string
+
+	approvalList  *ui.ListState
+	approvalDraft *approvalDraft
+
+	createOpen     bool
+	createColumn   int
+	createPriority int
+	createTitle    string
+	createDesc     string
+
+	tagFilter      string
+	tagEditingID   string
+	tagName        string
+	tagDescription string
+	tagColor       string
+	tagParentID    string
+
+	graphTaskID   string
+	reviewNote    string
+	overrideNote  string
+	decomposeOpen bool
+	decomposeText string
+}
+
+func (s *Shell) currentBoard(st app.State) app.BoardState {
+	if s.Board != nil {
+		return s.Board.Board()
+	}
+	return st.Board
+}
+
+func (s *Shell) currentSession(st app.State) app.SessionState {
+	if s.Session != nil {
+		return s.Session.Session()
+	}
+	return st.Session
+}
+
+func (s *Shell) currentApprovals(st app.State) app.ApprovalsState {
+	if s.Approvals != nil {
+		return s.Approvals.Approvals()
+	}
+	return st.Approvals
+}
+
+func (s *Shell) state() app.State {
+	if s.State == nil {
+		return app.State{Phase: app.PhaseLoggedOut}
+	}
+	return s.State()
+}
+
+func (s *Shell) listFor(columnID string) *ui.ListState {
+	if s.boardLists == nil {
+		s.boardLists = map[string]*ui.ListState{}
+	}
+	l := s.boardLists[columnID]
+	if l == nil {
+		l = &ui.ListState{}
+		s.boardLists[columnID] = l
+	}
+	return l
+}

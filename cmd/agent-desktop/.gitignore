@@ -1,0 +1,10 @@
+# MyGo packaging output (`go tool mygo build`)
+/dist/
+/build/
+
+# Local binary from `go build .`
+/agent-desktop
+/agent-desktop.exe
+
+# Local test/secret artifacts
+*.tmp

@@ -1,0 +1,323 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+)
+
+type fakeBoardActions struct {
+	mu              sync.Mutex
+	moveCalls       int
+	moveErr         error
+	moveResult      hubclient.MoveTaskResult
+	lastPos         string
+	lastOverride    bool
+	startCalls      int
+	startErr        error
+	overrideToken   string
+	overrideNote    string
+	archiveCalls    int
+	archiveErr      error
+	events          hubclient.TaskEventPage
+	eventsErr       error
+	createCalls     int
+	created         hubclient.BoardTask
+	createErr       error
+	lastEventsToken string
+}
+
+func (f *fakeBoardActions) MoveTask(_ context.Context, _, taskID, targetColumnID, position string, wipOverride bool, _ string) (hubclient.MoveTaskResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moveCalls++
+	f.lastPos = position
+	f.lastOverride = wipOverride
+	if f.moveErr != nil {
+		return hubclient.MoveTaskResult{}, f.moveErr
+	}
+	res := f.moveResult
+	if res.Task.ID == "" {
+		res.Task = hubclient.BoardTask{ID: taskID, ColumnID: targetColumnID, Position: position, Title: "moved"}
+	}
+	return res, nil
+}
+
+func (f *fakeBoardActions) StartTaskSession(_ context.Context, _, taskID, _, _, _, _, _, overrideToken, overrideNote string) (hubclient.StartTaskSessionResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.startCalls++
+	f.overrideToken, f.overrideNote = overrideToken, overrideNote
+	if f.startErr != nil {
+		return hubclient.StartTaskSessionResult{}, f.startErr
+	}
+	return hubclient.StartTaskSessionResult{
+		SessionID: "s-9",
+		Task:      hubclient.BoardTask{ID: taskID, ColumnID: "c1", ActiveSessionID: "s-9"},
+	}, nil
+}
+
+func (f *fakeBoardActions) ArchiveTask(_ context.Context, _, taskID string, _ bool, _ string) (hubclient.BoardTask, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.archiveCalls++
+	if f.archiveErr != nil {
+		return hubclient.BoardTask{}, f.archiveErr
+	}
+	return hubclient.BoardTask{ID: taskID}, nil
+}
+
+func (f *fakeBoardActions) ListTaskEvents(_ context.Context, _, taskID, pageToken string) (hubclient.TaskEventPage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastEventsToken = pageToken
+	if f.eventsErr != nil {
+		return hubclient.TaskEventPage{}, f.eventsErr
+	}
+	return f.events, nil
+}
+
+func (f *fakeBoardActions) CreateTask(_ context.Context, in hubclient.CreateTaskInput) (hubclient.BoardTask, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.createCalls++
+	if f.createErr != nil {
+		return hubclient.BoardTask{}, f.createErr
+	}
+	if f.created.ID != "" {
+		return f.created, nil
+	}
+	return hubclient.BoardTask{ID: "t-new", ColumnID: in.ColumnID, Title: in.Title}, nil
+}
+
+func (f *fakeBoardActions) startOverride() (string, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.overrideToken, f.overrideNote
+}
+
+func (f *fakeBoardActions) startCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.startCalls
+}
+
+func (f *fakeBoardActions) snapshot() (int, string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.moveCalls, f.lastPos, f.lastOverride
+}
+
+func boardStateSnapshot() hubclient.BoardSnapshot {
+	return hubclient.BoardSnapshot{
+		WorkspaceID: "ws-1", BoardID: "b1", BoardName: "Board",
+		Columns: []hubclient.BoardColumn{
+			{ID: "c1", Name: "Ready"},
+			{ID: "c2", Name: "Review", WIPLimit: 2},
+		},
+		Tasks: []hubclient.BoardTask{
+			{ID: "t1", ColumnID: "c1", Title: "Fix", Position: "1000.0000000000"},
+			{ID: "t2", ColumnID: "c1", Title: "Ship", Position: "2000.0000000000"},
+			{ID: "t3", ColumnID: "c2", Title: "Review", Position: "1000.0000000000"},
+		},
+	}
+}
+
+func newBoardApp(actions *fakeBoardActions) *App {
+	auth := &fakeAuth{workspaces: []hubclient.Workspace{{ID: "ws-1", Name: "One"}}}
+	board := &fakeBoard{snap: boardStateSnapshot()}
+	a := New(Options{
+		Auth:         auth,
+		Board:        board,
+		BoardActions: actions,
+		Approvals:    &fakeApprovals{},
+		Cache:        newFakeCache(),
+		Now:          func() time.Time { return time.Unix(1000, 0) },
+		Logger:       slog.New(slog.DiscardHandler),
+	})
+	if err := a.Login(context.Background(), "a", "b"); err != nil {
+		panic(err)
+	}
+	return a
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestMoveTaskOptimisticThenCommit(t *testing.T) {
+	actions := &fakeBoardActions{}
+	a := newBoardApp(actions)
+	a.MoveTask("t2", "c2", "t3")
+
+	waitFor(t, "move rpc", func() bool { c, _, _ := actions.snapshot(); return c == 1 })
+	_, pos, _ := actions.snapshot()
+	if pos != "500.0000000000" {
+		t.Fatalf("sent position = %q", pos)
+	}
+	st := a.State()
+	if st.Board.Kanban.Pending("t2") {
+		t.Fatal("move should be committed")
+	}
+	if st.Board.Kanban.Card("t2").ColumnID != "c2" {
+		t.Fatalf("card = %+v", st.Board.Kanban.Card("t2"))
+	}
+}
+
+func TestMoveTaskRollsBackOnError(t *testing.T) {
+	actions := &fakeBoardActions{moveErr: errors.New("boom")}
+	a := newBoardApp(actions)
+	a.MoveTask("t2", "c2", "t3")
+	waitFor(t, "rollback", func() bool { return a.State().Board.Kanban.Card("t2").ColumnID == "c1" })
+	st := a.State()
+	if st.Board.Kanban.Pending("t2") {
+		t.Fatal("pending should be cleared after rollback")
+	}
+	if order := st.Board.Kanban.Column("c1").CardIDs; len(order) != 2 || order[0] != "t1" || order[1] != "t2" {
+		t.Fatalf("order after rollback = %v", order)
+	}
+	if st.Banner == "" {
+		t.Fatal("rollback should show a banner")
+	}
+}
+
+func TestMoveTaskWIPBlockThenOverride(t *testing.T) {
+	actions := &fakeBoardActions{}
+	a := newBoardApp(actions)
+	a.MoveTask("t2", "c2", "") // fills the last free slot
+	waitFor(t, "first move", func() bool {
+		c, _, _ := actions.snapshot()
+		return c == 1 && a.State().Board.Kanban.Card("t2").ColumnID == "c2"
+	})
+	a.MoveTask("t1", "c2", "")
+
+	st := a.State()
+	if st.Board.Dialog == nil || st.Board.Dialog.Kind != DialogWIPOverride {
+		t.Fatalf("dialog = %+v", st.Board.Dialog)
+	}
+	if calls, _, _ := actions.snapshot(); calls != 1 {
+		t.Fatalf("blocked move must not call the Hub: calls=%d", calls)
+	}
+	if st.Board.Kanban.Card("t1").ColumnID != "c1" {
+		t.Fatal("blocked move must not change the card")
+	}
+
+	a.ConfirmBoardDialog()
+	waitFor(t, "override rpc", func() bool { c, _, _ := actions.snapshot(); return c == 2 })
+	_, _, override := actions.snapshot()
+	if !override {
+		t.Fatal("override move should send wip_override_confirmed")
+	}
+}
+
+func TestRunTaskConfirmationStartsSession(t *testing.T) {
+	actions := &fakeBoardActions{}
+	a := newBoardApp(actions)
+	a.RequestRunTask("t1")
+	st := a.State()
+	if st.Board.Dialog == nil || st.Board.Dialog.Kind != DialogRunTask || st.Board.Dialog.TaskTitle != "Fix" {
+		t.Fatalf("dialog = %+v", st.Board.Dialog)
+	}
+	a.ConfirmBoardDialog()
+	waitFor(t, "session start", func() bool {
+		actions.mu.Lock()
+		defer actions.mu.Unlock()
+		return actions.startCalls == 1
+	})
+	waitFor(t, "focus session", func() bool { return a.State().Session.SessionID == "s-9" })
+	if a.State().Tab != TabSessions {
+		t.Fatal("starting a session should open the session tab")
+	}
+}
+
+func TestArchiveConfirmationRemovesCard(t *testing.T) {
+	actions := &fakeBoardActions{}
+	a := newBoardApp(actions)
+	a.SelectTask("t1")
+	a.RequestArchiveTask("t1")
+	a.ConfirmBoardDialog()
+	waitFor(t, "archive", func() bool { return a.State().Board.Kanban.Card("t1") == nil })
+	if a.State().Board.Events.TaskID != "" {
+		t.Fatal("events should clear after archive")
+	}
+	if a.State().Board.Dialog != nil {
+		t.Fatal("dialog should close after confirm")
+	}
+}
+
+func TestSelectTaskLoadsEvents(t *testing.T) {
+	actions := &fakeBoardActions{events: hubclient.TaskEventPage{
+		Events: []hubclient.TaskEvent{{ID: "e1", EventType: "TASK_EVENT_TYPE_MOVED"}},
+	}}
+	a := newBoardApp(actions)
+	a.SelectTask("t1")
+	waitFor(t, "events", func() bool { return len(a.State().Board.Events.Items) == 1 })
+	st := a.State()
+	if !st.Board.Kanban.DetailOpen() || st.Board.Events.Items[0].EventType != "TASK_EVENT_TYPE_MOVED" {
+		t.Fatalf("events state = %+v", st.Board.Events)
+	}
+	a.CloseTaskDetail()
+	if a.State().Board.Kanban.DetailOpen() || a.State().Board.Events.TaskID != "" {
+		t.Fatal("closing the drawer should clear selection and events")
+	}
+}
+
+func TestOfflineBoardIsReadOnly(t *testing.T) {
+	actions := &fakeBoardActions{}
+	a := newBoardApp(actions)
+	a.update(func(s *State) { s.Offline = true })
+	a.MoveTask("t2", "c2", "")
+	if c, _, _ := actions.snapshot(); c != 0 {
+		t.Fatal("offline move must not call the Hub")
+	}
+	if a.State().Board.Kanban.Pending("t2") {
+		t.Fatal("offline move must not apply optimistically")
+	}
+}
+
+func TestQuickCreateTaskAddsCard(t *testing.T) {
+	actions := &fakeBoardActions{created: hubclient.BoardTask{ID: "t-new", ColumnID: "c1", Title: "New", Position: "3000.0000000000"}}
+	a := newBoardApp(actions)
+	a.QuickCreateTask("c1", "  New  ", "desc", "P1")
+	waitFor(t, "create", func() bool { return a.State().Board.Kanban.Card("t-new") != nil })
+	if actions.createCalls != 1 {
+		t.Fatalf("create calls = %d", actions.createCalls)
+	}
+	a.QuickCreateTask("c1", "   ", "", "")
+	if actions.createCalls != 1 {
+		t.Fatal("blank title must not call the Hub")
+	}
+}
+
+func TestBoardStreamEventReconcilesKanban(t *testing.T) {
+	a := newBoardApp(&fakeBoardActions{})
+	a.applyBoardEvent(hubclient.BoardEvent{
+		EventID: "ev-1",
+		Kind:    "task.moved",
+		Move:    &hubclient.BoardTaskMoved{TaskID: "t2", FromColumnID: "c1", ToColumnID: "c2", Position: "1500.0000000000"},
+	})
+	st := a.State()
+	card := st.Board.Kanban.Card("t2")
+	if card == nil || card.ColumnID != "c2" {
+		t.Fatalf("card after moved event = %+v", card)
+	}
+	if order := st.Board.Kanban.Column("c2").CardIDs; len(order) != 2 || order[0] != "t3" || order[1] != "t2" {
+		t.Fatalf("c2 order = %v", order)
+	}
+	if got := st.Board.Snapshot.Tasks[1]; got.ID != "t2" || got.ColumnID != "c2" {
+		t.Fatalf("snapshot task = %+v", got)
+	}
+}

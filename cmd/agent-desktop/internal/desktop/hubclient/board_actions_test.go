@@ -1,0 +1,244 @@
+package hubclient
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
+	"github.com/devcxl/agent-mesh/gen/proto/task/v1/taskv1connect"
+)
+
+type boardStub struct {
+	taskv1connect.UnimplementedTaskBoardServiceHandler
+
+	mu         sync.Mutex
+	tasks      []*taskv1.Task
+	moveReq    *taskv1.MoveTaskRequest
+	listReqs   []*taskv1.ListTasksRequest
+	startReq   *taskv1.StartTaskSessionRequest
+	archiveReq *taskv1.ArchiveTaskRequest
+	eventReq   *taskv1.ListTaskEventsRequest
+	createReq  *taskv1.CreateTaskRequest
+	moveErr    error
+	startErr   error
+}
+
+func (b *boardStub) ListTasks(_ context.Context, req *connect.Request[taskv1.ListTasksRequest]) (*connect.Response[taskv1.ListTasksResponse], error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.listReqs = append(b.listReqs, req.Msg)
+	return connect.NewResponse(&taskv1.ListTasksResponse{Tasks: b.tasks}), nil
+}
+
+func (b *boardStub) MoveTask(_ context.Context, req *connect.Request[taskv1.MoveTaskRequest]) (*connect.Response[taskv1.MoveTaskResponse], error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.moveReq = req.Msg
+	if b.moveErr != nil {
+		return nil, b.moveErr
+	}
+	return connect.NewResponse(&taskv1.MoveTaskResponse{
+		Task: &taskv1.Task{
+			Id:       req.Msg.GetTaskId(),
+			ColumnId: req.Msg.GetTargetColumnId(),
+			Position: req.Msg.GetPosition(),
+			Title:    "Moved",
+		},
+		Rebalanced:       true,
+		AutoStarted:      true,
+		StartedSessionId: "s-1",
+	}), nil
+}
+
+func (b *boardStub) StartTaskSession(_ context.Context, req *connect.Request[taskv1.StartTaskSessionRequest]) (*connect.Response[taskv1.StartTaskSessionResponse], error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.startReq = req.Msg
+	if b.startErr != nil {
+		return nil, b.startErr
+	}
+	return connect.NewResponse(&taskv1.StartTaskSessionResponse{
+		SessionId:           "s-9",
+		SessionStatus:       "running",
+		Task:                &taskv1.Task{Id: req.Msg.GetTaskId(), ActiveSessionId: "s-9"},
+		ExecutionDeadlineAt: timestamppb.New(timestamppb.Now().AsTime()),
+	}), nil
+}
+
+func (b *boardStub) ArchiveTask(_ context.Context, req *connect.Request[taskv1.ArchiveTaskRequest]) (*connect.Response[taskv1.ArchiveTaskResponse], error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.archiveReq = req.Msg
+	return connect.NewResponse(&taskv1.ArchiveTaskResponse{Task: &taskv1.Task{
+		Id:         req.Msg.GetTaskId(),
+		ArchivedAt: timestamppb.Now(),
+	}}), nil
+}
+
+func (b *boardStub) ListTaskEvents(_ context.Context, req *connect.Request[taskv1.ListTaskEventsRequest]) (*connect.Response[taskv1.ListTaskEventsResponse], error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.eventReq = req.Msg
+	return connect.NewResponse(&taskv1.ListTaskEventsResponse{
+		Events: []*taskv1.TaskEvent{{
+			Id:           "e1",
+			TaskId:       req.Msg.GetTaskId(),
+			EventType:    taskv1.TaskEventType_TASK_EVENT_TYPE_MOVED,
+			FromColumnId: "c1",
+			ToColumnId:   "c2",
+			CreatedAt:    timestamppb.Now(),
+		}},
+		NextPageToken: "next",
+	}), nil
+}
+
+func (b *boardStub) CreateTask(_ context.Context, req *connect.Request[taskv1.CreateTaskRequest]) (*connect.Response[taskv1.CreateTaskResponse], error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.createReq = req.Msg
+	return connect.NewResponse(&taskv1.CreateTaskResponse{Task: &taskv1.Task{
+		Id:       "t-new",
+		ColumnId: req.Msg.GetColumnId(),
+		Title:    req.Msg.GetTitle(),
+		Priority: req.Msg.GetPriority(),
+	}}), nil
+}
+
+func newBoardStubClient(t *testing.T, stub *boardStub) *Client {
+	t.Helper()
+	mux := http.NewServeMux()
+	path, handler := taskv1connect.NewTaskBoardServiceHandler(stub)
+	mux.Handle(path, handler)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	c, err := New(Config{BaseURL: srv.URL, Store: &MemoryTokenStore{}, DeviceID: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.SaveTokens(ctx, Tokens{AccessToken: "access-1"}); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestMoveTaskSendsPositionAndMapsResult(t *testing.T) {
+	stub := &boardStub{}
+	c := newBoardStubClient(t, stub)
+	ctx := context.Background()
+
+	res, err := c.MoveTask(ctx, "ws-1", "t1", "c2", "1500.0000000000", true, "idem-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := stub.moveReq
+	if req.GetPosition() != "1500.0000000000" || !req.GetWipOverrideConfirmed() || req.GetIdempotencyKey() != "idem-1" {
+		t.Fatalf("request = %+v", req)
+	}
+	if len(stub.listReqs) != 0 {
+		t.Fatal("explicit position must not trigger a tail lookup")
+	}
+	if !res.Rebalanced || !res.AutoStarted || res.StartedSessionID != "s-1" || res.Task.ColumnID != "c2" {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestMoveTaskEmptyPositionComputesAppendFromColumnTail(t *testing.T) {
+	stub := &boardStub{tasks: []*taskv1.Task{
+		{Id: "a", ColumnId: "c2", Position: "1000.0000000000"},
+		{Id: "b", ColumnId: "c2", Position: "3000.0000000000"},
+		{Id: "self", ColumnId: "c2", Position: "4000.0000000000"},
+	}}
+	c := newBoardStubClient(t, stub)
+
+	if _, err := c.MoveTask(context.Background(), "ws-1", "self", "c2", "", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.listReqs) != 1 {
+		t.Fatalf("expected one tail lookup, got %d", len(stub.listReqs))
+	}
+	if col := stub.listReqs[0].GetColumnId(); col != "c2" {
+		t.Fatalf("tail lookup column = %q", col)
+	}
+	if got := stub.moveReq.GetPosition(); got != "4000.0000000000" {
+		t.Fatalf("computed append position = %q", got)
+	}
+}
+
+func TestMoveTaskWIPErrorIsTyped(t *testing.T) {
+	stub := &boardStub{moveErr: connect.NewError(connect.CodeFailedPrecondition, errors.New("orchestrator: target column WIP limit reached"))}
+	c := newBoardStubClient(t, stub)
+
+	_, err := c.MoveTask(context.Background(), "ws-1", "t1", "c2", "1500", false, "")
+	if !IsWIPLimitExceeded(err) {
+		t.Fatalf("expected WIP error, got %v", err)
+	}
+}
+
+func TestStartArchiveEventsAndCreateMapping(t *testing.T) {
+	stub := &boardStub{}
+	c := newBoardStubClient(t, stub)
+	ctx := context.Background()
+
+	start, err := c.StartTaskSession(ctx, "ws-1", "t1", "agent-1", "wt-1", "dev-1", "5.000000", "idem-start", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stub.startReq.GetAgentId() != "agent-1" || stub.startReq.GetPreferredDeviceId() != "dev-1" ||
+		stub.startReq.GetMaxBudgetUsd() != "5.000000" || stub.startReq.GetIdempotencyKey() != "idem-start" {
+		t.Fatalf("start request = %+v", stub.startReq)
+	}
+	if start.SessionID != "s-9" || start.SessionStatus != "running" || start.Task.ActiveSessionID != "s-9" || start.ExecutionDeadlineAt.IsZero() {
+		t.Fatalf("start result = %+v", start)
+	}
+
+	task, err := c.ArchiveTask(ctx, "ws-1", "t1", false, "idem-archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stub.archiveReq.GetTaskId() != "t1" || stub.archiveReq.GetUnarchive() || stub.archiveReq.GetIdempotencyKey() != "idem-archive" {
+		t.Fatalf("archive request = %+v", stub.archiveReq)
+	}
+	if task.ID != "t1" {
+		t.Fatalf("archive task = %+v", task)
+	}
+
+	page, err := c.ListTaskEvents(ctx, "ws-1", "t1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stub.eventReq.GetPageSize() != 50 || stub.eventReq.GetTaskId() != "t1" {
+		t.Fatalf("events request = %+v", stub.eventReq)
+	}
+	if len(page.Events) != 1 || page.Events[0].EventType != "TASK_EVENT_TYPE_MOVED" || page.NextPageToken != "next" {
+		t.Fatalf("events page = %+v", page)
+	}
+
+	created, err := c.CreateTask(ctx, CreateTaskInput{
+		WorkspaceID:    "ws-1",
+		ColumnID:       "c1",
+		Title:          "New",
+		Priority:       "P1",
+		TagIDs:         []string{"tag-1"},
+		IdempotencyKey: "idem-create",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stub.createReq.GetPriority() != taskv1.TaskPriority_TASK_PRIORITY_P1 || len(stub.createReq.GetTagIds()) != 1 {
+		t.Fatalf("create request = %+v", stub.createReq)
+	}
+	if created.ID != "t-new" || created.Priority != "TASK_PRIORITY_P1" {
+		t.Fatalf("created task = %+v", created)
+	}
+}
