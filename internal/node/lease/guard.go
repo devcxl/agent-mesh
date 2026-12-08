@@ -1,0 +1,401 @@
+// Package lease provides process-unique lease ownership, local worktree locking,
+// and a Hub-backed fenced worktree lease guard for agent-node.
+//
+// Hub gap (documented, not worked around in hub code): the Hub protocol exposes
+// AcquireWorktreeLease / RenewWorktreeLease but no explicit release RPC. Release
+// therefore stops heartbeats and drops the local held state; the Hub lease then
+// expires after the configured TTL. A later Acquire passes the last fencing token
+// as expected_fencing_token, so Hub increments the epoch and monotonicity holds.
+//
+// Because worktree_lease_acquire() rejects any holder while lease_expires_at is
+// still in the future, waking from an approval pause before the TTL elapses will
+// be rejected with "lease_held". Production deployment must either size the lease
+// TTL below the expected approval latency or the Hub must add a real release RPC.
+package lease
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	defaultLeaseSeconds            int32 = 60
+	defaultExecutionTimeoutSeconds int32 = 300
+	defaultRenewInterval                 = 20 * time.Second
+	maxOwnerIDLen                        = 128
+)
+
+var (
+	// ErrLeaseHeld is returned when Acquire is called while this process already holds the lease.
+	ErrLeaseHeld = errors.New("lease: worktree lease already held by this process")
+	// ErrLeaseNotHeld is returned when renewing or inspecting a lease that is not held.
+	ErrLeaseNotHeld = errors.New("lease: worktree lease is not held")
+	// ErrStaleFencingToken is returned when the Hub or local state reports a non-monotonic epoch.
+	ErrStaleFencingToken = errors.New("lease: stale fencing token")
+	// ErrAcquireRejected is returned when the Hub declines the lease acquisition.
+	ErrAcquireRejected = errors.New("lease: acquire rejected")
+)
+
+// AcquireRequest is the node-side DTO mapped onto hub.v1.AcquireWorktreeLeaseRequest.
+type AcquireRequest struct {
+	WorktreeID             string
+	SessionID              string
+	ExpectedFencingToken   *int64
+	LeaseSeconds           int32
+	ExecutionTimeoutSecond int32
+	LeaseOwnerID           string
+	IdempotencyKey         string
+}
+
+// AcquireResult is the node-side DTO mapped from hub.v1.AcquireWorktreeLeaseResponse.
+type AcquireResult struct {
+	Acquired            bool
+	FencingToken        int64
+	LeaseExpiresAt      time.Time
+	ExecutionDeadlineAt time.Time
+	Reason              string
+}
+
+// RenewRequest is the node-side DTO mapped onto hub.v1.RenewWorktreeLeaseRequest.
+type RenewRequest struct {
+	WorktreeID             string
+	SessionID              string
+	FencingToken           int64
+	LeaseSeconds           int32
+	ExecutionTimeoutSecond *int32
+	LeaseOwnerID           string
+}
+
+// RenewResult is the node-side DTO mapped from hub.v1.RenewWorktreeLeaseResponse.
+type RenewResult struct {
+	Renewed             bool
+	FencingToken        int64
+	LeaseExpiresAt      time.Time
+	ExecutionDeadlineAt time.Time
+	Reason              string
+}
+
+// HubClient is the narrow subset of HubControlService required by the lease guard.
+type HubClient interface {
+	AcquireWorktreeLease(ctx context.Context, req AcquireRequest) (AcquireResult, error)
+	RenewWorktreeLease(ctx context.Context, req RenewRequest) (RenewResult, error)
+}
+
+// Config configures a Guard.
+type Config struct {
+	Client                  HubClient
+	WorktreeID              string
+	SessionID               string
+	OwnerID                 string
+	LeaseSeconds            int32
+	ExecutionTimeoutSeconds int32
+	RenewInterval           time.Duration
+	Now                     func() time.Time
+	OnError                 func(error)
+}
+
+// Guard tracks a single worktree lease epoch for this process.
+type Guard struct {
+	cfg Config
+	now func() time.Time
+
+	mu                sync.Mutex
+	held              bool
+	fencingToken      int64
+	leaseExpiresAt    time.Time
+	executionDeadline time.Time
+	lastRenew         time.Time
+	lastErr           error
+	heartbeatCancel   context.CancelFunc
+	heartbeatDone     chan struct{}
+}
+
+// NewGuard validates cfg and constructs a Guard.
+func NewGuard(cfg Config) (*Guard, error) {
+	if cfg.Client == nil {
+		return nil, errors.New("lease: hub client is required")
+	}
+	if strings.TrimSpace(cfg.WorktreeID) == "" {
+		return nil, errors.New("lease: worktree_id is required")
+	}
+	if strings.TrimSpace(cfg.SessionID) == "" {
+		return nil, errors.New("lease: session_id is required")
+	}
+	if cfg.OwnerID == "" {
+		owner, err := NewOwnerID()
+		if err != nil {
+			return nil, err
+		}
+		cfg.OwnerID = owner
+	}
+	if len(cfg.OwnerID) > maxOwnerIDLen {
+		return nil, fmt.Errorf("lease: lease_owner_id exceeds %d characters", maxOwnerIDLen)
+	}
+	if cfg.LeaseSeconds == 0 {
+		cfg.LeaseSeconds = defaultLeaseSeconds
+	}
+	if cfg.LeaseSeconds < 1 || cfg.LeaseSeconds > 3600 {
+		return nil, errors.New("lease: lease_seconds must be between 1 and 3600")
+	}
+	if cfg.ExecutionTimeoutSeconds == 0 {
+		cfg.ExecutionTimeoutSeconds = defaultExecutionTimeoutSeconds
+	}
+	if cfg.ExecutionTimeoutSeconds < 30 || cfg.ExecutionTimeoutSeconds > 86400 {
+		return nil, errors.New("lease: execution_timeout_seconds must be between 30 and 86400")
+	}
+	if cfg.RenewInterval <= 0 {
+		cfg.RenewInterval = defaultRenewInterval
+	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Guard{cfg: cfg, now: now}, nil
+}
+
+// OwnerID returns the process-unique lease owner identifier.
+func (g *Guard) OwnerID() string { return g.cfg.OwnerID }
+
+// Held reports whether this process currently believes it holds the lease.
+func (g *Guard) Held() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.held
+}
+
+// FencingToken returns the last observed fencing token (0 before the first acquire).
+func (g *Guard) FencingToken() int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.fencingToken
+}
+
+// LeaseExpiresAt returns the last Hub-reported lease expiry.
+func (g *Guard) LeaseExpiresAt() time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.leaseExpiresAt
+}
+
+// ExecutionDeadlineAt returns the last Hub-reported execution deadline.
+func (g *Guard) ExecutionDeadlineAt() time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.executionDeadline
+}
+
+// LastError returns the most recent heartbeat/renew error, if any.
+func (g *Guard) LastError() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.lastErr
+}
+
+// Acquire acquires a fresh lease epoch. It rejects a second acquire from the same
+// process and never accepts a fencing token that does not advance the epoch.
+func (g *Guard) Acquire(ctx context.Context) (int64, error) {
+	g.mu.Lock()
+	if g.held {
+		tok := g.fencingToken
+		g.mu.Unlock()
+		return tok, ErrLeaseHeld
+	}
+	var expected *int64
+	if g.fencingToken > 0 {
+		tok := g.fencingToken
+		expected = &tok
+	}
+	g.mu.Unlock()
+
+	res, err := g.cfg.Client.AcquireWorktreeLease(ctx, AcquireRequest{
+		WorktreeID:             g.cfg.WorktreeID,
+		SessionID:              g.cfg.SessionID,
+		ExpectedFencingToken:   expected,
+		LeaseSeconds:           g.cfg.LeaseSeconds,
+		ExecutionTimeoutSecond: g.cfg.ExecutionTimeoutSeconds,
+		LeaseOwnerID:           g.cfg.OwnerID,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("lease: acquire: %w", err)
+	}
+	if !res.Acquired {
+		if strings.Contains(res.Reason, "stale_fencing_token") {
+			return 0, fmt.Errorf("%w: %s", ErrStaleFencingToken, res.Reason)
+		}
+		return 0, fmt.Errorf("%w: %s", ErrAcquireRejected, res.Reason)
+	}
+	if res.FencingToken <= 0 {
+		return 0, fmt.Errorf("lease: acquire returned non-positive fencing token %d", res.FencingToken)
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if res.FencingToken <= g.fencingToken {
+		return 0, fmt.Errorf("%w: current=%d received=%d", ErrStaleFencingToken, g.fencingToken, res.FencingToken)
+	}
+	g.held = true
+	g.fencingToken = res.FencingToken
+	g.leaseExpiresAt = res.LeaseExpiresAt
+	g.executionDeadline = res.ExecutionDeadlineAt
+	g.lastRenew = g.now()
+	g.lastErr = nil
+	return g.fencingToken, nil
+}
+
+// Renew extends the current lease epoch. The Hub must echo the same fencing token.
+func (g *Guard) Renew(ctx context.Context) (int64, error) {
+	g.mu.Lock()
+	if !g.held {
+		g.mu.Unlock()
+		return g.fencingToken, ErrLeaseNotHeld
+	}
+	token := g.fencingToken
+	g.mu.Unlock()
+
+	res, err := g.cfg.Client.RenewWorktreeLease(ctx, RenewRequest{
+		WorktreeID:   g.cfg.WorktreeID,
+		SessionID:    g.cfg.SessionID,
+		FencingToken: token,
+		LeaseSeconds: g.cfg.LeaseSeconds,
+		LeaseOwnerID: g.cfg.OwnerID,
+	})
+	if err != nil {
+		g.recordError(err)
+		return token, fmt.Errorf("lease: renew: %w", err)
+	}
+	if !res.Renewed {
+		err = fmt.Errorf("%w: %s", ErrLeaseNotHeld, res.Reason)
+		g.recordError(err)
+		return token, err
+	}
+	if res.FencingToken != 0 && res.FencingToken != token {
+		err = fmt.Errorf("%w: expected=%d received=%d", ErrStaleFencingToken, token, res.FencingToken)
+		g.recordError(err)
+		return token, err
+	}
+
+	g.mu.Lock()
+	if g.fencingToken == token {
+		g.leaseExpiresAt = res.LeaseExpiresAt
+		g.executionDeadline = res.ExecutionDeadlineAt
+		g.lastRenew = g.now()
+		g.lastErr = nil
+	}
+	g.mu.Unlock()
+	return token, nil
+}
+
+// Release drops the local held state and stops heartbeats. The fencing token is
+// intentionally retained so the next Acquire advances the Hub epoch rather than
+// starting a new one. See the package-level Hub gap note.
+func (g *Guard) Release(_ context.Context) error {
+	g.StopHeartbeat()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.held = false
+	g.leaseExpiresAt = time.Time{}
+	g.executionDeadline = time.Time{}
+	return nil
+}
+
+// StartHeartbeat renews the lease every RenewInterval until ctx is cancelled or
+// the lease is released. Renew errors are surfaced through Config.OnError.
+func (g *Guard) StartHeartbeat(ctx context.Context) {
+	g.mu.Lock()
+	if g.heartbeatCancel != nil {
+		g.mu.Unlock()
+		return
+	}
+	hbCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	g.heartbeatCancel = cancel
+	g.heartbeatDone = done
+	g.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(g.cfg.RenewInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-ticker.C:
+				if !g.Held() {
+					return
+				}
+				renewCtx, renewCancel := context.WithTimeout(hbCtx, g.cfg.RenewInterval)
+				_, err := g.Renew(renewCtx)
+				renewCancel()
+				if err != nil && g.cfg.OnError != nil {
+					g.cfg.OnError(err)
+				}
+			}
+		}
+	}()
+}
+
+// StopHeartbeat stops the background renew loop and waits for it to exit.
+func (g *Guard) StopHeartbeat() {
+	g.mu.Lock()
+	cancel := g.heartbeatCancel
+	done := g.heartbeatDone
+	g.heartbeatCancel = nil
+	g.heartbeatDone = nil
+	g.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+func (g *Guard) recordError(err error) {
+	g.mu.Lock()
+	g.lastErr = err
+	g.mu.Unlock()
+}
+
+// NewOwnerID returns a process-unique lease owner id of the form
+// "<hostname>-<pid>-<8 random bytes hex>". It is stable for the process lifetime.
+func NewOwnerID() (string, error) {
+	host, err := os.Hostname()
+	if err != nil || strings.TrimSpace(host) == "" {
+		host = "node"
+	}
+	host = sanitizeOwnerPart(host)
+	var randBytes [8]byte
+	if _, err := rand.Read(randBytes[:]); err != nil {
+		return "", fmt.Errorf("lease: generate owner nonce: %w", err)
+	}
+	id := fmt.Sprintf("%s-%d-%s", host, os.Getpid(), hex.EncodeToString(randBytes[:]))
+	if len(id) > maxOwnerIDLen {
+		id = id[:maxOwnerIDLen]
+	}
+	return id, nil
+}
+
+func sanitizeOwnerPart(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), "-_.")
+	if out == "" {
+		return "node"
+	}
+	return out
+}

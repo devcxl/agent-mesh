@@ -1,0 +1,232 @@
+package lease
+
+import (
+	"context"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+type fakeHub struct {
+	mu            sync.Mutex
+	nextToken     int64
+	acquireCalls  int
+	renewCalls    int
+	forceStale    bool
+	acquireResult *AcquireResult
+	renewReason   string
+}
+
+func (f *fakeHub) AcquireWorktreeLease(_ context.Context, req AcquireRequest) (AcquireResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.acquireCalls++
+	if f.acquireResult != nil {
+		return *f.acquireResult, nil
+	}
+	if req.ExpectedFencingToken != nil && *req.ExpectedFencingToken != f.nextToken {
+		return AcquireResult{Acquired: false, Reason: "stale_fencing_token"}, nil
+	}
+	f.nextToken++
+	return AcquireResult{
+		Acquired:            true,
+		FencingToken:        f.nextToken,
+		LeaseExpiresAt:      time.Now().Add(60 * time.Second),
+		ExecutionDeadlineAt: time.Now().Add(300 * time.Second),
+		Reason:              "acquired",
+	}, nil
+}
+
+func (f *fakeHub) RenewWorktreeLease(_ context.Context, req RenewRequest) (RenewResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.renewCalls++
+	if f.renewReason != "" {
+		return RenewResult{Renewed: false, Reason: f.renewReason}, nil
+	}
+	token := req.FencingToken
+	if f.forceStale {
+		token++
+	}
+	return RenewResult{
+		Renewed:             true,
+		FencingToken:        token,
+		LeaseExpiresAt:      time.Now().Add(60 * time.Second),
+		ExecutionDeadlineAt: time.Now().Add(300 * time.Second),
+		Reason:              "renewed",
+	}, nil
+}
+
+func newTestGuard(t *testing.T, hub *fakeHub) *Guard {
+	t.Helper()
+	g, err := NewGuard(Config{
+		Client:                  hub,
+		WorktreeID:              "11111111-1111-4111-8111-111111111111",
+		SessionID:               "22222222-2222-4222-8222-222222222222",
+		OwnerID:                 "test-node-1",
+		LeaseSeconds:            60,
+		ExecutionTimeoutSeconds: 300,
+	})
+	if err != nil {
+		t.Fatalf("NewGuard: %v", err)
+	}
+	return g
+}
+
+func TestGuard_DoubleAcquireRejected(t *testing.T) {
+	hub := &fakeHub{}
+	g := newTestGuard(t, hub)
+
+	tok, err := g.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("first Acquire: %v", err)
+	}
+	if tok != 1 {
+		t.Fatalf("first token = %d, want 1", tok)
+	}
+	again, err := g.Acquire(context.Background())
+	if err == nil {
+		t.Fatal("second Acquire succeeded, want error")
+	}
+	if again != tok {
+		t.Fatalf("second Acquire token = %d, want held token %d", again, tok)
+	}
+	if hub.acquireCalls != 1 {
+		t.Fatalf("hub acquire calls = %d, want 1 (double acquire must not hit Hub)", hub.acquireCalls)
+	}
+}
+
+func TestGuard_TokenMonotonicityAcrossRelease(t *testing.T) {
+	hub := &fakeHub{}
+	g := newTestGuard(t, hub)
+
+	tok1, err := g.Acquire(context.Background())
+	if err != nil || tok1 != 1 {
+		t.Fatalf("first Acquire = (%d, %v)", tok1, err)
+	}
+	if err := g.Release(context.Background()); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	if g.Held() {
+		t.Fatal("guard still held after Release")
+	}
+	tok2, err := g.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("second Acquire: %v", err)
+	}
+	if tok2 != 2 {
+		t.Fatalf("second token = %d, want 2", tok2)
+	}
+	if tok2 <= tok1 {
+		t.Fatalf("token did not advance: %d -> %d", tok1, tok2)
+	}
+}
+
+func TestGuard_RejectsNonMonotonicToken(t *testing.T) {
+	hub := &fakeHub{}
+	g := newTestGuard(t, hub)
+	if _, err := g.Acquire(context.Background()); err != nil {
+		t.Fatalf("first Acquire: %v", err)
+	}
+	if err := g.Release(context.Background()); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	// Hub now claims the same epoch again; the guard must refuse to regress.
+	hub.acquireResult = &AcquireResult{Acquired: true, FencingToken: 1}
+	if _, err := g.Acquire(context.Background()); err == nil {
+		t.Fatal("Acquire accepted a non-monotonic token")
+	}
+}
+
+func TestGuard_RenewRequiresHeldLease(t *testing.T) {
+	hub := &fakeHub{}
+	g := newTestGuard(t, hub)
+	if _, err := g.Renew(context.Background()); err == nil {
+		t.Fatal("Renew succeeded without a held lease")
+	}
+	if _, err := g.Acquire(context.Background()); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	tok, err := g.Renew(context.Background())
+	if err != nil || tok != 1 {
+		t.Fatalf("Renew = (%d, %v)", tok, err)
+	}
+}
+
+func TestGuard_HeartbeatRenews(t *testing.T) {
+	hub := &fakeHub{}
+	g, err := NewGuard(Config{
+		Client:                  hub,
+		WorktreeID:              "11111111-1111-4111-8111-111111111111",
+		SessionID:               "22222222-2222-4222-8222-222222222222",
+		OwnerID:                 "test-node-1",
+		RenewInterval:           5 * time.Millisecond,
+		ExecutionTimeoutSeconds: 300,
+	})
+	if err != nil {
+		t.Fatalf("NewGuard: %v", err)
+	}
+	if _, err := g.Acquire(context.Background()); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	g.StartHeartbeat(ctx)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		hub.mu.Lock()
+		n := hub.renewCalls
+		hub.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	cancel()
+	g.StopHeartbeat()
+	hub.mu.Lock()
+	n := hub.renewCalls
+	hub.mu.Unlock()
+	if n == 0 {
+		t.Fatal("heartbeat did not renew the lease")
+	}
+}
+
+func TestLocalLock_ExcludesConcurrentHolder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "worktree.lock")
+	first, err := AcquireLocal(path)
+	if err != nil {
+		t.Fatalf("first AcquireLocal: %v", err)
+	}
+	t.Cleanup(func() { _ = first.Release() })
+
+	if second, err := AcquireLocal(path); err == nil {
+		_ = second.Release()
+		t.Fatal("second AcquireLocal succeeded while first held the lock")
+	}
+	if err := first.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	third, err := AcquireLocal(path)
+	if err != nil {
+		t.Fatalf("AcquireLocal after release: %v", err)
+	}
+	_ = third.Release()
+}
+
+func TestNewOwnerID_ProcessUnique(t *testing.T) {
+	a, err := NewOwnerID()
+	if err != nil {
+		t.Fatalf("NewOwnerID: %v", err)
+	}
+	b, err := NewOwnerID()
+	if err != nil {
+		t.Fatalf("NewOwnerID: %v", err)
+	}
+	if a == b {
+		t.Fatalf("owner ids are not unique: %q", a)
+	}
+	if len(a) > maxOwnerIDLen {
+		t.Fatalf("owner id too long: %d", len(a))
+	}
+}

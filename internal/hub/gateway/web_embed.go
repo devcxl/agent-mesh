@@ -9,7 +9,8 @@ import (
 	"strings"
 )
 
-// emptyWebFS is a safe empty embedded filesystem fallback until Wave 4 (#19) wires web/ assets.
+// emptyWebFS is the safe empty embedded filesystem fallback used when the hub
+// is built without wiring an asset bundle (deps.WebFS == nil).
 var emptyWebFS embed.FS
 
 // NewWebHandler returns an HTTP handler serving static PWA assets from webFS

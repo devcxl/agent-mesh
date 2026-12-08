@@ -1,0 +1,41 @@
+[Unit]
+Description=Agent-Mesh node execution runtime
+Documentation=https://github.com/devcxl/agent-mesh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agent-mesh-node
+Group=agent-mesh-node
+EnvironmentFile=/etc/agent-node/node.env
+ExecStart=/usr/local/bin/agent-node
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+StateDirectory=agent-node
+StateDirectoryMode=0700
+RuntimeDirectory=agent-node
+RuntimeDirectoryMode=0700
+
+# Hardened defaults. The runtime must be able to read/write its worktree, so add
+# the specific worktree path (for example /srv/agent-worktrees/example) to
+# ReadWritePaths before enabling the unit.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=false
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/agent-node /run/agent-node
+
+[Install]
+WantedBy=multi-user.target
