@@ -177,7 +177,7 @@ func mapTaggingError(err error) error {
 		return connect.NewError(connect.CodePermissionDenied, err)
 	case errors.Is(err, ErrSuggestionNotFound), errors.Is(err, ErrTagNotFound):
 		return connect.NewError(connect.CodeNotFound, err)
-	case errors.Is(err, ErrInvalidInput), errors.Is(err, ErrUnsupportedProposal):
+	case errors.Is(err, ErrInvalidInput):
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	case errors.Is(err, ErrTagArchived):
 		return connect.NewError(connect.CodeFailedPrecondition, err)

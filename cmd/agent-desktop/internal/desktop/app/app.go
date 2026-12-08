@@ -51,7 +51,7 @@ type CheckpointAPI interface {
 type TaggingAPI interface {
 	ListTagSuggestions(ctx context.Context, workspaceID, taskID string) ([]hubclient.TagSuggestion, error)
 	AcceptTagSuggestion(ctx context.Context, workspaceID, taskID, classifierRunID, tagID, proposedName, idempotencyKey string) (hubclient.SuggestionAcceptResult, error)
-	DismissTagSuggestion(ctx context.Context, workspaceID, taskID, tagID, classifierRunID, reason, idempotencyKey string) (hubclient.SuggestionDismissResult, error)
+	DismissTagSuggestion(ctx context.Context, workspaceID, taskID, tagID, proposedName, classifierRunID, reason, idempotencyKey string) (hubclient.SuggestionDismissResult, error)
 	ListTags(ctx context.Context, workspaceID string, includeArchived bool) ([]hubclient.Tag, error)
 	UpsertTag(ctx context.Context, in hubclient.UpsertTagInput) (hubclient.UpsertTagResult, error)
 	ArchiveTag(ctx context.Context, workspaceID, tagID string, archive bool, idempotencyKey string) (hubclient.Tag, error)

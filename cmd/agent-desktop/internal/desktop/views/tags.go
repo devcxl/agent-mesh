@@ -65,7 +65,7 @@ func (s *Shell) suggestionInbox(c *ui.Context, tags app.TagsState, readOnly bool
 			ui.Box(c).Grow(1)
 			ui.Text(c, fmt.Sprintf("%d 待处理", len(tags.Suggestions))).FontSize(10).TextColor(t.TextMuted)
 		})
-		ui.Text(c, "分类器为任务提议的标签；应用会写入任务，忽略会记录驳回（仅限已有标签）。").
+		ui.Text(c, "分类器为任务提议的标签；应用会写入任务，忽略会记录驳回（已有标签与拟新增名称均可）。").
 			FontSize(10).TextColor(t.TextMuted).Wrap()
 		ui.Divider(c)
 		if len(tags.Suggestions) == 0 {
@@ -121,7 +121,7 @@ func (s *Shell) suggestionCard(c *ui.Context, suggestion hubclient.TagSuggestion
 				if suggestion.CanDismiss() {
 					ui.Button(c, "忽略「"+name+"」").Disabled(readOnly).OnClick(func() {
 						if s.Actions != nil {
-							s.Actions.DismissTagSuggestion(suggestion.TaskID, suggestion.ClassifierRunID, suggestion.TagID)
+							s.Actions.DismissTagSuggestion(suggestion.TaskID, suggestion.ClassifierRunID, suggestion.TagID, suggestion.ProposedName)
 						}
 					})
 				}

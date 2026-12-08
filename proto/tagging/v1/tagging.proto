@@ -71,10 +71,14 @@ message AcceptTagSuggestionResponse {
 message DismissTagSuggestionRequest {
   string workspace_id = 1;
   string task_id = 2;
+  // Exactly one of tag_id or proposed_name must be set. tag_id targets an
+  // existing vocabulary tag; proposed_name targets an allow_new_tag_suggestions
+  // draft (normalized to trimmed lower-case by the Hub).
   string tag_id = 3;
   string classifier_run_id = 4;
   string reason = 5;
   string idempotency_key = 6;
+  string proposed_name = 7;
 }
 
 message DismissTagSuggestionResponse {

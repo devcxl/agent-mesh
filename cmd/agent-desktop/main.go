@@ -255,11 +255,12 @@ func (s *shellActions) AcceptTagSuggestion(taskID, classifierRunID, tagID, propo
 		ProposedName:    proposedName,
 	})
 }
-func (s *shellActions) DismissTagSuggestion(taskID, classifierRunID, tagID string) {
+func (s *shellActions) DismissTagSuggestion(taskID, classifierRunID, tagID, proposedName string) {
 	s.app.DismissTagSuggestion(hubclient.TagSuggestion{
 		TaskID:          taskID,
 		ClassifierRunID: classifierRunID,
 		TagID:           tagID,
+		ProposedName:    proposedName,
 	})
 }
 func (s *shellActions) SelectTag(tagID string) { s.app.SelectTag(tagID) }

@@ -15,8 +15,7 @@ const taggingSuggestionPageSize = 200
 
 // TagSuggestion is one pending classifier proposal (issue #20). TagID is set
 // when the classifier matched an existing vocabulary tag; ProposedName is set
-// only for allow-new-tag drafts. Dismissal is only supported for suggestions
-// that carry a TagID.
+// only for allow-new-tag drafts. Both kinds are dismissible (issue #43).
 type TagSuggestion struct {
 	WorkspaceID     string
 	TaskID          string
@@ -39,10 +38,11 @@ func (s TagSuggestion) DisplayName() string {
 	return s.ProposedName
 }
 
-// CanDismiss reports whether the Hub can record a dismissal. Proposed-name
-// suggestions have no tag row to dismiss (TaggingService answers
-// InvalidArgument), so the UI hides the control for them.
-func (s TagSuggestion) CanDismiss() bool { return s.TagID != "" }
+// CanDismiss reports whether the suggestion carries a target the Hub can
+// dismiss: an existing tag id or a proposed draft name.
+func (s TagSuggestion) CanDismiss() bool {
+	return s.TagID != "" || strings.TrimSpace(s.ProposedName) != ""
+}
 
 // Tag is one vocabulary entry (task.v1.TaskTag). Archived tags are returned
 // only when ListTags is called with includeArchived.
@@ -166,10 +166,9 @@ func (c *Client) AcceptTagSuggestion(ctx context.Context, workspaceID, taskID, c
 	return out, nil
 }
 
-// DismissTagSuggestion records a dismissal and removes the classifier link when
-// one exists. tagID must be non-empty; proposed-name suggestions cannot be
-// dismissed (the Hub rejects them and the UI hides the control).
-func (c *Client) DismissTagSuggestion(ctx context.Context, workspaceID, taskID, tagID, classifierRunID, reason, idempotencyKey string) (SuggestionDismissResult, error) {
+// DismissTagSuggestion records a dismissal for exactly one target (tagID or
+// proposedName) and removes the classifier link when one exists.
+func (c *Client) DismissTagSuggestion(ctx context.Context, workspaceID, taskID, tagID, proposedName, classifierRunID, reason, idempotencyKey string) (SuggestionDismissResult, error) {
 	if err := c.ensureFresh(ctx, false); err != nil {
 		return SuggestionDismissResult{}, err
 	}
@@ -177,6 +176,7 @@ func (c *Client) DismissTagSuggestion(ctx context.Context, workspaceID, taskID, 
 		WorkspaceId:     workspaceID,
 		TaskId:          taskID,
 		TagId:           tagID,
+		ProposedName:    strings.TrimSpace(proposedName),
 		ClassifierRunId: classifierRunID,
 		Reason:          strings.TrimSpace(reason),
 		IdempotencyKey:  idempotencyKey,
