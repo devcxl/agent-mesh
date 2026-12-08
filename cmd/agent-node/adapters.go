@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 
 	enrollmentv1 "github.com/devcxl/agent-mesh/gen/proto/enrollment/v1"
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
@@ -147,7 +148,27 @@ func (a *leaseAdapter) RenewWorktreeLease(ctx context.Context, req lease.RenewRe
 	}, nil
 }
 
+func (a *leaseAdapter) ReleaseWorktreeLease(ctx context.Context, req lease.ReleaseRequest) (lease.ReleaseResult, error) {
+	resp, err := a.client.ReleaseWorktreeLease(ctx, connect.NewRequest(&hubv1.ReleaseWorktreeLeaseRequest{
+		SessionId:      req.SessionID,
+		WorktreeId:     req.WorktreeID,
+		FencingToken:   req.FencingToken,
+		IdempotencyKey: req.IdempotencyKey,
+	}))
+	if err != nil {
+		return lease.ReleaseResult{}, err
+	}
+	return lease.ReleaseResult{
+		Released:        resp.Msg.GetReleased(),
+		AlreadyReleased: resp.Msg.GetAlreadyReleased(),
+		Reason:          resp.Msg.GetReason(),
+	}, nil
+}
+
 // ---- history adapter -------------------------------------------------------
+
+// maxHistoryMessages bounds memory when filling history pages from ListMessages.
+const maxHistoryMessages = 400
 
 type historyAdapter struct {
 	client    hubv1connect.HubControlServiceClient
@@ -173,12 +194,86 @@ func (a *historyAdapter) Snapshot(ctx context.Context) (*runtime.SessionSnapshot
 		if snap == nil {
 			continue
 		}
-		return convertSnapshot(snap)
+		return a.completeSnapshot(ctx, snap)
 	}
 	if err := stream.Err(); err != nil {
 		return nil, err
 	}
 	return nil, errors.New("agent-node: session stream ended before snapshot")
+}
+
+// completeSnapshot converts the initial SSE snapshot and, when it does not
+// already carry the full uncompacted branch (or is empty), fills older history
+// through HubControlService.ListMessages in bounded pages.
+func (a *historyAdapter) completeSnapshot(ctx context.Context, snap *hubv1.SessionSnapshot) (*runtime.SessionSnapshot, error) {
+	out, err := convertSnapshot(snap)
+	if err != nil {
+		return nil, err
+	}
+	if out.HeadMessageID == uuid.Nil || len(out.Messages) >= maxHistoryMessages {
+		return out, nil
+	}
+
+	seen := make(map[uuid.UUID]struct{}, len(out.Messages))
+	for _, m := range out.Messages {
+		seen[m.ID] = struct{}{}
+	}
+
+	before := uuid.Nil
+	pageToken := ""
+	if len(out.Messages) > 0 {
+		oldest := out.Messages[0].ID
+		if out.CompactedUpToMessageID != uuid.Nil && oldest == out.CompactedUpToMessageID {
+			return out, nil
+		}
+		before = oldest
+	}
+	var older []runtime.HistoryMessage
+	for len(out.Messages)+len(older) < maxHistoryMessages {
+		req := &hubv1.ListMessagesRequest{SessionId: a.sessionID, Limit: 100}
+		if pageToken != "" {
+			req.PageToken = pageToken
+		} else if before != uuid.Nil {
+			req.BeforeMessageId = before.String()
+		}
+		resp, err := a.client.ListMessages(ctx, connect.NewRequest(req))
+		if err != nil {
+			return nil, err
+		}
+		page := resp.Msg.GetMessages()
+		if len(page) == 0 {
+			break
+		}
+		added := 0
+		chunk := make([]runtime.HistoryMessage, 0, len(page))
+		for _, msg := range page {
+			hm, err := convertMessage(msg)
+			if err != nil {
+				return nil, err
+			}
+			if _, ok := seen[hm.ID]; ok {
+				continue
+			}
+			seen[hm.ID] = struct{}{}
+			chunk = append(chunk, hm)
+			added++
+		}
+		older = append(chunk, older...)
+		next := resp.Msg.GetNextPageToken()
+		if next == "" || next == pageToken || added == 0 {
+			break
+		}
+		pageToken = next
+		before = uuid.Nil
+	}
+
+	if len(older) > 0 {
+		out.Messages = append(older, out.Messages...)
+		if len(out.Messages) > maxHistoryMessages {
+			out.Messages = out.Messages[len(out.Messages)-maxHistoryMessages:]
+		}
+	}
+	return out, nil
 }
 
 func convertSnapshot(snap *hubv1.SessionSnapshot) (*runtime.SessionSnapshot, error) {

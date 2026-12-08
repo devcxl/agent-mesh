@@ -161,6 +161,20 @@ type ListPendingResult struct {
 	NextPageToken string
 }
 
+// GetApprovalParams holds parameters for Store.GetApproval.
+type GetApprovalParams struct {
+	Scope       db.Scope
+	WorkspaceID uuid.UUID
+	ApprovalID  uuid.UUID
+}
+
+// GetApprovalResult is returned by Store.GetApproval.
+type GetApprovalResult struct {
+	Approval          *hubv1.ToolApproval
+	BatchPendingCount int32
+	BatchTotalCount   int32
+}
+
 // ResolveParams holds parameters for Store.ResolveApproval.
 type ResolveParams struct {
 	Scope             db.Scope
@@ -203,6 +217,7 @@ type CreateChannelParams struct {
 type Store interface {
 	CreateApprovalBatch(ctx context.Context, params CreateBatchParams) (*CreateBatchResult, error)
 	ListPendingApprovals(ctx context.Context, params ListPendingParams) (*ListPendingResult, error)
+	GetApproval(ctx context.Context, params GetApprovalParams) (*GetApprovalResult, error)
 	ResolveApproval(ctx context.Context, params ResolveParams) (*ResolveResult, error)
 	CreateNotificationChannel(ctx context.Context, params CreateChannelParams, v ChannelVault) (*ChannelRecord, bool, error)
 	ListNotificationChannels(ctx context.Context, userID uuid.UUID, filterWS *uuid.UUID) ([]ChannelRecord, error)
@@ -568,6 +583,42 @@ func (s *Service) ListPendingApprovals(
 	return connect.NewResponse(&hubv1.ListPendingApprovalsResponse{
 		Approvals:     res.Approvals,
 		NextPageToken: res.NextPageToken,
+	}), nil
+}
+
+// GetApproval returns one approval (any status) scoped to a workspace, plus
+// batch pending/total counts so callers can wait on a resolution without polling
+// the pending-only inbox.
+func (s *Service) GetApproval(
+	ctx context.Context,
+	req *connect.Request[hubv1.GetApprovalRequest],
+) (*connect.Response[hubv1.GetApprovalResponse], error) {
+	if req == nil || req.Msg == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request is required"))
+	}
+	msg := req.Msg
+
+	scope, wsID, err := s.resolveRequiredWorkspaceScope(ctx, msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
+	}
+	approvalID, err := parseNonNilUUID(msg.GetApprovalId(), "approval_id")
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+
+	res, err := s.store.GetApproval(ctx, GetApprovalParams{
+		Scope:       scope,
+		WorkspaceID: wsID,
+		ApprovalID:  approvalID,
+	})
+	if err != nil {
+		return nil, mapPGToConnectError(err)
+	}
+	return connect.NewResponse(&hubv1.GetApprovalResponse{
+		Approval:          res.Approval,
+		BatchPendingCount: res.BatchPendingCount,
+		BatchTotalCount:   res.BatchTotalCount,
 	}), nil
 }
 
@@ -1132,6 +1183,74 @@ func (s *pgxStore) ListPendingApprovals(ctx context.Context, p ListPendingParams
 		Approvals:     results,
 		NextPageToken: nextToken,
 	}, nil
+}
+
+func (s *pgxStore) GetApproval(ctx context.Context, p GetApprovalParams) (*GetApprovalResult, error) {
+	var result *GetApprovalResult
+
+	err := db.WithScopeReadOnlyTx(ctx, s.pool, p.Scope, func(ctx context.Context, tx pgx.Tx) error {
+		row, taskID, err := scanApprovalRowTask(tx.QueryRow(ctx, `
+			SELECT
+				ta.id, ta.workspace_id, ta.session_id, ta.message_block_id, ta.tool_id,
+				ta.requested_by_device_id, ta.requested_by_user_id,
+				ta.tool_name, ta.arguments_snapshot, ta.risk_reason, ta.status,
+				ta.modified_arguments, ta.decision_note,
+				ta.decided_by_device_id, ta.decided_by_user_id,
+				ta.checkpoint_id, ta.expected_git_tree_sha, ta.expected_fencing_token,
+				ta.approval_batch_id, ta.expires_at, ta.created_at, ta.decided_at,
+				s.task_id
+			FROM tool_approvals ta
+			LEFT JOIN sessions s
+				ON s.id = ta.session_id AND s.workspace_id = ta.workspace_id
+			WHERE ta.workspace_id = $1 AND ta.id = $2`,
+			p.WorkspaceID, p.ApprovalID,
+		))
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return connect.NewError(connect.CodeNotFound, errors.New("approval not found"))
+			}
+			return err
+		}
+
+		approval := row.toProto()
+		approval.TaskId = uuidPtrString(taskID)
+		approval.Decision = approvalDecisionFromDB(row.status)
+		// Redact at read time as a defense-in-depth measure over persisted redaction.
+		redactedArgs, _ := protocol.DefaultRedactor.RedactJSON([]byte(approval.GetArgumentsSnapshotJson()))
+		approval.ArgumentsSnapshotJson = string(redactedArgs)
+		if approval.GetModifiedArgumentsJson() != "" {
+			redactedMod, _ := protocol.DefaultRedactor.RedactJSON([]byte(approval.GetModifiedArgumentsJson()))
+			approval.ModifiedArgumentsJson = string(redactedMod)
+		}
+
+		var pending, total int32
+		if row.approvalBatchID != nil {
+			if err := tx.QueryRow(ctx, `
+				SELECT count(*) FILTER (WHERE status = 'pending'), count(*)
+				FROM tool_approvals
+				WHERE workspace_id = $1 AND session_id = $2 AND approval_batch_id = $3`,
+				p.WorkspaceID, row.sessionID, *row.approvalBatchID,
+			).Scan(&pending, &total); err != nil {
+				return err
+			}
+		} else {
+			total = 1
+			if row.status == "pending" {
+				pending = 1
+			}
+		}
+
+		result = &GetApprovalResult{
+			Approval:          approval,
+			BatchPendingCount: pending,
+			BatchTotalCount:   total,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (s *pgxStore) ResolveApproval(ctx context.Context, p ResolveParams) (*ResolveResult, error) {
@@ -2385,6 +2504,53 @@ func scanApprovalRow(row pgx.Row) (approvalRow, error) {
 		&r.decidedAt,
 	)
 	return r, err
+}
+
+// scanApprovalRowTask scans an approval row followed by the session task_id.
+func scanApprovalRowTask(row pgx.Row) (approvalRow, *uuid.UUID, error) {
+	var (
+		r      approvalRow
+		taskID *uuid.UUID
+	)
+	err := row.Scan(
+		&r.id,
+		&r.workspaceID,
+		&r.sessionID,
+		&r.messageBlockID,
+		&r.toolID,
+		&r.requestedByDeviceID,
+		&r.requestedByUserID,
+		&r.toolName,
+		&r.argumentsSnapshot,
+		&r.riskReason,
+		&r.status,
+		&r.modifiedArguments,
+		&r.decisionNote,
+		&r.decidedByDeviceID,
+		&r.decidedByUserID,
+		&r.checkpointID,
+		&r.expectedGitTreeSHA,
+		&r.expectedFencingToken,
+		&r.approvalBatchID,
+		&r.expiresAt,
+		&r.createdAt,
+		&r.decidedAt,
+		&taskID,
+	)
+	return r, taskID, err
+}
+
+func approvalDecisionFromDB(status string) hubv1.ApprovalDecision {
+	switch status {
+	case "approved":
+		return hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED
+	case "modified_approved":
+		return hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED
+	case "rejected":
+		return hubv1.ApprovalDecision_APPROVAL_DECISION_REJECTED
+	default:
+		return hubv1.ApprovalDecision_APPROVAL_DECISION_UNSPECIFIED
+	}
 }
 
 func (r approvalRow) toProto() *hubv1.ToolApproval {

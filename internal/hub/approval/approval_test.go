@@ -31,6 +31,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/proto"
 
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
@@ -224,6 +225,50 @@ func (m *memStore) ListPendingApprovals(_ context.Context, p approval.ListPendin
 		out = append(out, item.proto)
 	}
 	return &approval.ListPendingResult{Approvals: out}, nil
+}
+
+func (m *memStore) GetApproval(_ context.Context, p approval.GetApprovalParams) (*approval.GetApprovalResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	a, ok := m.approvals[p.ApprovalID]
+	if !ok || a.workspaceID != p.WorkspaceID {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("approval not found"))
+	}
+	out := proto.Clone(a.proto).(*hubv1.ToolApproval)
+	if sess, ok := m.sessions[a.sessionID]; ok && sess.taskID != nil {
+		out.TaskId = sess.taskID.String()
+	}
+	switch a.status {
+	case "approved":
+		out.Decision = hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED
+	case "modified_approved":
+		out.Decision = hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED
+	case "rejected":
+		out.Decision = hubv1.ApprovalDecision_APPROVAL_DECISION_REJECTED
+	}
+
+	var pending, total int32
+	if a.batchID != nil {
+		for _, other := range m.approvals {
+			if other.sessionID == a.sessionID && other.batchID != nil && *other.batchID == *a.batchID {
+				total++
+				if other.status == "pending" {
+					pending++
+				}
+			}
+		}
+	} else {
+		total = 1
+		if a.status == "pending" {
+			pending = 1
+		}
+	}
+	return &approval.GetApprovalResult{
+		Approval:          out,
+		BatchPendingCount: pending,
+		BatchTotalCount:   total,
+	}, nil
 }
 
 func (m *memStore) ResolveApproval(_ context.Context, p approval.ResolveParams) (*approval.ResolveResult, error) {

@@ -1,16 +1,9 @@
 // Package lease provides process-unique lease ownership, local worktree locking,
 // and a Hub-backed fenced worktree lease guard for agent-node.
 //
-// Hub gap (documented, not worked around in hub code): the Hub protocol exposes
-// AcquireWorktreeLease / RenewWorktreeLease but no explicit release RPC. Release
-// therefore stops heartbeats and drops the local held state; the Hub lease then
-// expires after the configured TTL. A later Acquire passes the last fencing token
-// as expected_fencing_token, so Hub increments the epoch and monotonicity holds.
-//
-// Because worktree_lease_acquire() rejects any holder while lease_expires_at is
-// still in the future, waking from an approval pause before the TTL elapses will
-// be rejected with "lease_held". Production deployment must either size the lease
-// TTL below the expected approval latency or the Hub must add a real release RPC.
+// Hub exposes AcquireWorktreeLease / RenewWorktreeLease / ReleaseWorktreeLease.
+// Release clears the Hub lease only when the holder session and fencing token
+// match, so waking from an approval pause does not have to wait for TTL expiry.
 package lease
 
 import (
@@ -20,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -82,10 +76,26 @@ type RenewResult struct {
 	Reason              string
 }
 
+// ReleaseRequest is the node-side DTO mapped onto hub.v1.ReleaseWorktreeLeaseRequest.
+type ReleaseRequest struct {
+	WorktreeID     string
+	SessionID      string
+	FencingToken   int64
+	IdempotencyKey string
+}
+
+// ReleaseResult is the node-side DTO mapped from hub.v1.ReleaseWorktreeLeaseResponse.
+type ReleaseResult struct {
+	Released        bool
+	AlreadyReleased bool
+	Reason          string
+}
+
 // HubClient is the narrow subset of HubControlService required by the lease guard.
 type HubClient interface {
 	AcquireWorktreeLease(ctx context.Context, req AcquireRequest) (AcquireResult, error)
 	RenewWorktreeLease(ctx context.Context, req RenewRequest) (RenewResult, error)
+	ReleaseWorktreeLease(ctx context.Context, req ReleaseRequest) (ReleaseResult, error)
 }
 
 // Config configures a Guard.
@@ -292,16 +302,45 @@ func (g *Guard) Renew(ctx context.Context) (int64, error) {
 	return token, nil
 }
 
-// Release drops the local held state and stops heartbeats. The fencing token is
-// intentionally retained so the next Acquire advances the Hub epoch rather than
-// starting a new one. See the package-level Hub gap note.
-func (g *Guard) Release(_ context.Context) error {
+// Release stops heartbeats, drops the local held state, and asks the Hub to
+// clear the lease. The fencing token is intentionally retained locally so the
+// next Acquire advances the Hub epoch rather than starting a new one.
+func (g *Guard) Release(ctx context.Context) error {
 	g.StopHeartbeat()
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	wasHeld := g.held
+	token := g.fencingToken
+	worktreeID := g.cfg.WorktreeID
+	sessionID := g.cfg.SessionID
 	g.held = false
 	g.leaseExpiresAt = time.Time{}
 	g.executionDeadline = time.Time{}
+	g.mu.Unlock()
+
+	if !wasHeld || g.cfg.Client == nil {
+		return nil
+	}
+
+	callCtx := ctx
+	if _, ok := callCtx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(callCtx, 10*time.Second)
+		defer cancel()
+	}
+	res, err := g.cfg.Client.ReleaseWorktreeLease(callCtx, ReleaseRequest{
+		WorktreeID:     worktreeID,
+		SessionID:      sessionID,
+		FencingToken:   token,
+		IdempotencyKey: "release-" + worktreeID + "-" + strconv.FormatInt(token, 10),
+	})
+	if err != nil {
+		return err
+	}
+	// A rejected release means this process was not the holder anymore; surface it
+	// instead of silently pretending the lease was cleared.
+	if !res.Released && !res.AlreadyReleased {
+		return fmt.Errorf("lease: release rejected: %s", res.Reason)
+	}
 	return nil
 }
 

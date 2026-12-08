@@ -5,8 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -27,6 +27,38 @@ type blockSinkAdapter struct {
 	sessionID string
 	prefix    string
 	fencingFn func() int64
+
+	mu       sync.Mutex
+	blockIDs map[string]string // tool_call_id -> persisted message_blocks.id
+}
+
+// BlockIDForToolCall returns the persisted block id for a tool_use block pushed
+// through PushMessageBlocks. It is used by the runtime approval path so approval
+// batches reference real message_blocks rows instead of synthesising UUIDs.
+func (a *blockSinkAdapter) BlockIDForToolCall(toolCallID string) (string, bool) {
+	if toolCallID == "" {
+		return "", false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id, ok := a.blockIDs[toolCallID]
+	return id, ok
+}
+
+func (a *blockSinkAdapter) rememberBlocks(blocks []*hubv1.PersistedMessageBlock) {
+	if len(blocks) == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.blockIDs == nil {
+		a.blockIDs = make(map[string]string)
+	}
+	for _, b := range blocks {
+		if b.GetToolCallId() != "" && b.GetBlockId() != "" {
+			a.blockIDs[b.GetToolCallId()] = b.GetBlockId()
+		}
+	}
 }
 
 func (a *blockSinkAdapter) Push(ctx context.Context, blocks []runtime.OutboundBlock) error {
@@ -52,13 +84,17 @@ func (a *blockSinkAdapter) Push(ctx context.Context, blocks []runtime.OutboundBl
 	if a.fencingFn != nil {
 		fence = a.fencingFn()
 	}
-	_, err := a.client.PushMessageBlocks(ctx, connect.NewRequest(&hubv1.PushMessageBlocksRequest{
+	resp, err := a.client.PushMessageBlocks(ctx, connect.NewRequest(&hubv1.PushMessageBlocksRequest{
 		SessionId:      a.sessionID,
 		IdempotencyKey: a.idempotencyKey(blocks),
 		FencingToken:   fence,
 		Blocks:         inputs,
 	}))
-	return err
+	if err != nil {
+		return err
+	}
+	a.rememberBlocks(resp.Msg.GetPersistedBlocks())
+	return nil
 }
 
 func (a *blockSinkAdapter) idempotencyKey(blocks []runtime.OutboundBlock) string {
@@ -162,15 +198,19 @@ func (a *checkpointAdapter) CreateCheckpoint(ctx context.Context, req runtime.Ch
 	return runtime.CheckpointResult{ID: cp.GetId(), TreeSHA: cp.GetGitTreeSha()}, nil
 }
 
-// ErrApprovalDecisionUnavailable documents a Hub protocol gap: there is no RPC to
-// read a resolved approval decision after it leaves the pending list.
-var ErrApprovalDecisionUnavailable = errors.New("agent-node: Hub protocol exposes no resolved-approval read RPC")
-
 type approvalAdapter struct {
 	client    hubv1connect.ApprovalServiceClient
 	workspace string
 	session   string
 	interval  time.Duration
+
+	mu      sync.Mutex
+	batches map[string][]approvalRef
+}
+
+type approvalRef struct {
+	approvalID string
+	toolCallID string
 }
 
 func newApprovalAdapter(client hubv1connect.ApprovalServiceClient, workspace, session string) *approvalAdapter {
@@ -179,6 +219,7 @@ func newApprovalAdapter(client hubv1connect.ApprovalServiceClient, workspace, se
 		workspace: workspace,
 		session:   session,
 		interval:  2 * time.Second,
+		batches:   make(map[string][]approvalRef),
 	}
 }
 
@@ -210,41 +251,133 @@ func (a *approvalAdapter) CreateBatch(ctx context.Context, req runtime.ApprovalB
 		return runtime.ApprovalBatchResult{}, err
 	}
 	result := runtime.ApprovalBatchResult{BatchID: resp.Msg.GetApprovalBatchId(), ApprovalIDs: make(map[string]string)}
+	refs := make([]approvalRef, 0, len(req.Items))
 	for i, item := range req.Items {
-		if i < len(resp.Msg.GetApprovals()) {
-			result.ApprovalIDs[item.ToolCallID] = resp.Msg.GetApprovals()[i].GetId()
+		if i >= len(resp.Msg.GetApprovals()) {
+			break
 		}
+		approvalID := resp.Msg.GetApprovals()[i].GetId()
+		result.ApprovalIDs[item.ToolCallID] = approvalID
+		refs = append(refs, approvalRef{approvalID: approvalID, toolCallID: item.ToolCallID})
+	}
+	if batchID := result.BatchID; batchID != "" {
+		a.mu.Lock()
+		a.batches[batchID] = refs
+		a.mu.Unlock()
 	}
 	return result, nil
 }
 
+// Wait polls GetApproval until every approval in the batch reaches a resolved
+// state, returning the human decision (approved / modified approved / rejected)
+// for each tool call. It replaces the previous placeholder that could only
+// report that a decision existed but not what it was.
 func (a *approvalAdapter) Wait(ctx context.Context, batchID string) ([]runtime.ApprovalResolution, error) {
-	ticker := time.NewTicker(a.interval)
-	defer ticker.Stop()
+	a.mu.Lock()
+	refs := append([]approvalRef(nil), a.batches[batchID]...)
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.batches, batchID)
+		a.mu.Unlock()
+	}()
+
+	if len(refs) == 0 {
+		// The batch was created by another process (or the adapter restarted), so
+		// the approval ids are unknown. We can still detect completion, but not
+		// reconstruct decisions from ListPendingApprovals.
+		return nil, fmt.Errorf("agent-node: approval batch %s state unavailable in this adapter", batchID)
+	}
+
+	sleep := a.interval
+	if sleep <= 0 {
+		sleep = 2 * time.Second
+	}
+	const maxSleep = 15 * time.Second
+
 	for {
-		resp, err := a.client.ListPendingApprovals(ctx, connect.NewRequest(&hubv1.ListPendingApprovalsRequest{
-			WorkspaceId: strPtr(a.workspace),
-			SessionId:   strPtr(a.session),
-			PageSize:    100,
-		}))
-		if err != nil {
-			return nil, err
-		}
-		pending := false
-		for _, approval := range resp.Msg.GetApprovals() {
-			if approval.GetApprovalBatchId() == batchID && approval.GetStatus() == hubv1.ApprovalStatus_APPROVAL_STATUS_PENDING {
-				pending = true
-				break
+		resolutions := make([]runtime.ApprovalResolution, 0, len(refs))
+		pending := 0
+		for _, ref := range refs {
+			resp, err := a.client.GetApproval(ctx, connect.NewRequest(&hubv1.GetApprovalRequest{
+				ApprovalId:  ref.approvalID,
+				WorkspaceId: strPtr(a.workspace),
+			}))
+			if err != nil {
+				if isRetryableApprovalError(err) && ctx.Err() == nil {
+					pending++
+					continue
+				}
+				return nil, err
+			}
+			approval := resp.Msg.GetApproval()
+			switch approval.GetStatus() {
+			case hubv1.ApprovalStatus_APPROVAL_STATUS_PENDING, hubv1.ApprovalStatus_APPROVAL_STATUS_UNSPECIFIED:
+				pending++
+			case hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED:
+				resolutions = append(resolutions, runtime.ApprovalResolution{
+					ApprovalID: ref.approvalID,
+					ToolCallID: ref.toolCallID,
+					Approved:   true,
+				})
+			case hubv1.ApprovalStatus_APPROVAL_STATUS_MODIFIED_APPROVED:
+				resolutions = append(resolutions, runtime.ApprovalResolution{
+					ApprovalID:            ref.approvalID,
+					ToolCallID:            ref.toolCallID,
+					Approved:              true,
+					Modified:              true,
+					ModifiedArgumentsJSON: approval.GetModifiedArgumentsJson(),
+					Note:                  approval.GetDecisionNote(),
+				})
+			case hubv1.ApprovalStatus_APPROVAL_STATUS_REJECTED:
+				resolutions = append(resolutions, runtime.ApprovalResolution{
+					ApprovalID: ref.approvalID,
+					ToolCallID: ref.toolCallID,
+					Rejected:   true,
+					Note:       approval.GetDecisionNote(),
+				})
+			case hubv1.ApprovalStatus_APPROVAL_STATUS_EXPIRED:
+				resolutions = append(resolutions, runtime.ApprovalResolution{
+					ApprovalID: ref.approvalID,
+					ToolCallID: ref.toolCallID,
+					Rejected:   true,
+					Note:       "approval expired before a decision was made",
+				})
+			case hubv1.ApprovalStatus_APPROVAL_STATUS_CANCELLED:
+				resolutions = append(resolutions, runtime.ApprovalResolution{
+					ApprovalID: ref.approvalID,
+					ToolCallID: ref.toolCallID,
+					Rejected:   true,
+					Note:       "approval cancelled",
+				})
+			default:
+				pending++
 			}
 		}
-		if !pending {
-			return nil, ErrApprovalDecisionUnavailable
+		if pending == 0 {
+			return resolutions, nil
 		}
+
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-ticker.C:
+		case <-time.After(sleep):
 		}
+		if sleep < maxSleep {
+			sleep *= 2
+			if sleep > maxSleep {
+				sleep = maxSleep
+			}
+		}
+	}
+}
+
+func isRetryableApprovalError(err error) bool {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeResourceExhausted, connect.CodeInternal, connect.CodeUnknown:
+		return true
+	default:
+		return false
 	}
 }
 

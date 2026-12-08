@@ -112,13 +112,17 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 	}
 
 	items := make([]ApprovalItem, 0, len(pending))
+	var missing []Block
 	for _, p := range pending {
 		blockID := p.tool.BlockID
 		if blockID == "" {
-			// Hub gap: PushMessageBlocks does not return persisted block ids, so the
-			// node derives a stable placeholder. The Hub adapter must resolve the real
-			// message_block_id (or the Hub must echo ids) before production use.
-			blockID = uuid.NewSHA1(uuid.NameSpaceOID, []byte("tool-block:"+p.tool.ToolCallID)).String()
+			if src, ok := e.cfg.Sink.(BlockIDSource); ok {
+				blockID, _ = src.BlockIDForToolCall(p.tool.ToolCallID)
+			}
+		}
+		if blockID == "" {
+			missing = append(missing, p.tool)
+			continue
 		}
 		items = append(items, ApprovalItem{
 			MessageBlockID:        blockID,
@@ -127,6 +131,16 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 			ArgumentsSnapshotJSON: ArgumentsForBlock(p.tool),
 			RiskReason:            p.decision.Reason,
 		})
+	}
+	if len(missing) > 0 {
+		if _, err := e.reacquire(ctx); err != nil {
+			return nil, fmt.Errorf("runtime: re-acquire lease after approval: %w", err)
+		}
+		out := make([]Block, 0, len(pending))
+		for _, tool := range missing {
+			out = append(out, errorResult(tool, "approval requires a persisted message block id; Hub did not return one for this tool call"))
+		}
+		return out, nil
 	}
 	batch, err := e.cfg.Approvals.CreateBatch(ctx, ApprovalBatchRequest{
 		CheckpointID:         checkpoint.ID,
