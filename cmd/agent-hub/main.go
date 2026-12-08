@@ -1,0 +1,558 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/approval"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/builtin"
+	"github.com/devcxl/agent-mesh/internal/hub/catalog"
+	"github.com/devcxl/agent-mesh/internal/hub/gateway"
+	"github.com/devcxl/agent-mesh/internal/hub/llmgw"
+	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
+	"github.com/devcxl/agent-mesh/internal/hub/reaper"
+	"github.com/devcxl/agent-mesh/internal/hub/storage"
+	"github.com/devcxl/agent-mesh/internal/hub/vault"
+	"github.com/devcxl/agent-mesh/internal/hub/wgrelay"
+)
+
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "bootstrap":
+			if err := runBootstrap(ctx, args[1:], stdout, stderr); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return 0
+				}
+				fmt.Fprintf(stderr, "error: %v\n", err)
+				return 1
+			}
+			return 0
+		case "serve":
+			args = args[1:]
+		case "help", "-h", "--help":
+			printUsage(stdout)
+			return 0
+		default:
+			if !strings.HasPrefix(args[0], "-") {
+				fmt.Fprintf(stderr, "unknown subcommand %q\n\n", args[0])
+				printUsage(stderr)
+				return 2
+			}
+		}
+	}
+
+	if err := runServe(ctx, args, stderr); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprint(w, `agent-hub - Agent-Mesh Hub Control Plane & WireGuard Relay
+
+Usage:
+  agent-hub [serve] [flags]
+  agent-hub bootstrap [flags]
+
+Subcommands:
+  serve       Start the Hub dual-plane ConnectRPC/SSE gateway, reaper, and wgrelay
+  bootstrap   Idempotently seed initial owner, personal workspace, 5-column board, and enrollment token
+`)
+}
+
+func runBootstrap(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		dbURL      string
+		email      string
+		name       string
+		password   string
+		wsName     string
+		ttl        time.Duration
+		aclRole    string
+		note       string
+		forceToken bool
+		jsonOut    bool
+	)
+
+	fs.StringVar(&dbURL, "db-url", os.Getenv("DATABASE_URL"), "PostgreSQL connection URL")
+	fs.StringVar(&email, "owner-email", "", "Initial owner email")
+	fs.StringVar(&name, "owner-name", "", "Initial owner display name")
+	fs.StringVar(&password, "owner-password", "", "Initial owner password (generated if omitted)")
+	fs.StringVar(&wsName, "workspace-name", "", "Initial personal workspace name")
+	fs.DurationVar(&ttl, "ttl", 24*time.Hour, "Initial enrollment token TTL")
+	fs.StringVar(&aclRole, "acl-role", "owner_device", "Enrollment ACL role")
+	fs.StringVar(&note, "note", "", "Enrollment token note")
+	fs.BoolVar(&forceToken, "force-new-token", false, "Mint a new enrollment token even if one is active")
+	fs.BoolVar(&jsonOut, "json", false, "Output JSON")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(dbURL) == "" {
+		return errors.New("--db-url or DATABASE_URL is required")
+	}
+
+	pool, err := db.NewPool(ctx, dbURL)
+	if err != nil {
+		return fmt.Errorf("connect database: %w", err)
+	}
+	defer pool.Close()
+
+	res, err := auth.Bootstrap(ctx, pool, auth.BootstrapOptions{
+		OwnerEmail:              email,
+		OwnerDisplayName:        name,
+		OwnerPassword:           password,
+		WorkspaceName:           wsName,
+		EnrollmentTTL:           ttl,
+		EnrollmentACLRole:       aclRole,
+		EnrollmentNote:          note,
+		ForceNewEnrollmentToken: forceToken,
+	})
+	if err != nil {
+		return err
+	}
+
+	if jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+
+	fmt.Fprintf(stdout, "Bootstrap completed:\n")
+	fmt.Fprintf(stdout, "  User ID:            %s (%s, created=%v)\n", res.UserID, res.UserEmail, res.CreatedUser)
+	fmt.Fprintf(stdout, "  Workspace ID:       %s (%s, created=%v)\n", res.WorkspaceID, res.WorkspaceName, res.CreatedWorkspace)
+	fmt.Fprintf(stdout, "  Board ID:           %s\n", res.BoardID)
+	fmt.Fprintf(stdout, "  Enrollment ID:      %s (expires=%s, created=%v)\n", res.EnrollmentTokenID, res.EnrollmentExpiresAt.Format(time.RFC3339), res.CreatedEnrollment)
+	if res.EnrollmentToken != "" {
+		fmt.Fprintf(stdout, "  Enrollment Token:   %s\n", res.EnrollmentToken)
+	}
+	if res.GeneratedPassword != "" {
+		fmt.Fprintf(stdout, "  Generated Password: %s\n", res.GeneratedPassword)
+	}
+	return nil
+}
+
+func runServe(ctx context.Context, args []string, stderr io.Writer) error {
+	cfg := LoadConfigFromEnv()
+
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&cfg.DatabaseURL, "db-url", cfg.DatabaseURL, "PostgreSQL connection URL")
+	fs.StringVar(&cfg.InternalAddr, "internal-addr", cfg.InternalAddr, "Internal WireGuard plane listen address")
+	fs.StringVar(&cfg.PublicAddr, "public-addr", cfg.PublicAddr, "Public HTTPS/HTTP listen address")
+	fs.BoolVar(&cfg.AllowInsecurePublicHTTP, "allow-insecure-http", cfg.AllowInsecurePublicHTTP, "Allow plain HTTP on public plane (dev/test only)")
+	fs.BoolVar(&cfg.WGEnabled, "wg-enabled", cfg.WGEnabled, "Enable kernel WireGuard peer replay and handshake polling")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	if err := cfg.ValidateServe(); err != nil {
+		return err
+	}
+
+	logger := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	pool, err := db.NewPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("connect database: %w", err)
+	}
+	defer pool.Close()
+
+	// 1. Initialize Reaper & run synchronous startup reconciliation before serving traffic.
+	reap, err := reaper.New(
+		pool,
+		reaper.WithInterval(cfg.ReaperInterval),
+		reaper.WithLimit(cfg.ReaperLimit),
+		reaper.WithLeaseGraceSeconds(cfg.ReaperLeaseGraceSeconds),
+		reaper.WithLogger(logger),
+	)
+	if err != nil {
+		return fmt.Errorf("init reaper: %w", err)
+	}
+	if _, err := reap.ReconcileOnce(ctx); err != nil {
+		return fmt.Errorf("startup reconciliation failed: %w", err)
+	}
+
+	// 2. Initialize Auth JWTManager, AuthService, and ConnectInterceptor.
+	jwtMgr, err := auth.NewJWTManager([]byte(cfg.JWTSigningKey), auth.WithIssuer(cfg.JWTIssuer))
+	if err != nil {
+		return fmt.Errorf("init jwt manager: %w", err)
+	}
+	authSvc, err := auth.NewService(pool, jwtMgr)
+	if err != nil {
+		return fmt.Errorf("init auth service: %w", err)
+	}
+	authInterceptor, err := auth.NewConnectInterceptor(pool, jwtMgr)
+	if err != nil {
+		return fmt.Errorf("init auth interceptor: %w", err)
+	}
+
+	// 3. Initialize Vault & Model Catalog (wired to auth.ScopeFromContext).
+	keyring, err := vault.LoadKeyringFromEnv()
+	if err != nil {
+		return fmt.Errorf("load vault keyring: %w", err)
+	}
+	catalogSvc, err := catalog.NewService(pool, catalog.WithScopeExtractor(auth.ScopeFromContext))
+	if err != nil {
+		return fmt.Errorf("init catalog service: %w", err)
+	}
+	vaultSvc, err := vault.NewService(
+		pool,
+		keyring,
+		vault.WithCatalog(catalogSvc),
+		vault.WithScopeExtractor(auth.ScopeFromContext),
+	)
+	if err != nil {
+		return fmt.Errorf("init vault service: %w", err)
+	}
+	vaultHandler := vault.NewVaultServiceHandler(vaultSvc, catalogSvc)
+
+	// 4. Initialize Object Storage backend & StorageService.
+	storageBackend, localHandler, err := buildStorageBackend(cfg)
+	if err != nil {
+		return fmt.Errorf("init storage backend: %w", err)
+	}
+	storageSvc, err := storage.NewService(storage.ServiceConfig{
+		Pool:        pool,
+		Backend:     storageBackend,
+		BackendType: cfg.StorageBackend,
+		ScopeResolver: func(ctx context.Context) (db.Scope, error) {
+			s, ok := auth.ScopeFromContext(ctx)
+			if !ok {
+				return db.Scope{}, errors.New("missing authenticated scope")
+			}
+			return s, nil
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("init storage service: %w", err)
+	}
+
+	// 5. Initialize the LLM gateway, task board, and builtin tool executor (Wave 3).
+	llmGw, err := llmgw.NewService(pool, vaultSvc, llmgw.WithScopeExtractor(auth.ScopeFromContext))
+	if err != nil {
+		return fmt.Errorf("init llm gateway: %w", err)
+	}
+	boardSvc, err := orchestrator.NewBoardService(pool)
+	if err != nil {
+		return fmt.Errorf("init board service: %w", err)
+	}
+	builtinExec, err := builtin.NewExecutor(pool, boardSvc)
+	if err != nil {
+		return fmt.Errorf("init builtin tool executor: %w", err)
+	}
+
+	// 6. Initialize WireGuard relay & enrollment controller (wired with jwtMgr as DeviceTokenIssuer).
+	wgController := wgrelay.NewController(
+		pool,
+		nil,
+		nil,
+		nil,
+		jwtMgr,
+		wgrelay.Config{
+			HubPublicKey:  cfg.HubWGPublicKey,
+			HubEndpoint:   cfg.HubWGEndpoint,
+			HubJoinURL:    cfg.HubJoinURL,
+			InterfaceName: cfg.WGInterfaceName,
+			UAPISocketDir: cfg.WGUAPISocketDir,
+			ActorExtractor: func(ctx context.Context) (*uuid.UUID, *uuid.UUID) {
+				p, ok := auth.PrincipalFromContext(ctx)
+				if !ok {
+					return nil, nil
+				}
+				return p.UserID, p.DeviceID
+			},
+		},
+	)
+
+	// 7. Initialize Gateway Broker, Flusher, approval/notification services, Server, and Dual-Plane Listener.
+	broker := gateway.NewBroker(gateway.BrokerConfig{})
+	flusher, err := gateway.NewFlusher(gateway.FlusherConfig{
+		Pool:          pool,
+		FlushInterval: cfg.BlockFlushInterval,
+		Logger:        logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init flusher: %w", err)
+	}
+
+	// Approval notifier dispatches redacted summaries asynchronously; Wait drains in-flight sends on shutdown.
+	notifier := approval.NewNotifier(approval.NotifierConfig{
+		Pool:  pool,
+		Vault: vaultSvc,
+	})
+	defer notifier.Wait()
+
+	approvalSvc, err := approval.NewService(approval.ServiceConfig{
+		Pool:            pool,
+		Vault:           vaultSvc,
+		Notifier:        notifier,
+		ScopeExtractor:  auth.ScopeFromContext,
+		WakeupPublisher: &sessionWakeupPublisher{broker: broker},
+	})
+	if err != nil {
+		return fmt.Errorf("init approval service: %w", err)
+	}
+
+	gwServer, err := gateway.NewServer(gateway.ServerConfig{
+		Pool:         pool,
+		Broker:       broker,
+		Flusher:      flusher,
+		ChatStreamer: llmGw,
+		Logger:       logger,
+		HTTPAuthenticator: func(r *http.Request) (db.Scope, error) {
+			return authenticateHTTPViaJWT(r, jwtMgr, pool)
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("init gateway server: %w", err)
+	}
+
+	dualPlane, err := gateway.NewDualPlaneServer(
+		gateway.DualPlaneConfig{
+			InternalAddr:            cfg.InternalAddr,
+			PublicAddr:              cfg.PublicAddr,
+			PublicTLSCertFile:       cfg.PublicTLSCertFile,
+			PublicTLSKeyFile:        cfg.PublicTLSKeyFile,
+			ACMEDomains:             cfg.ACMEDomains,
+			ACMECacheDir:            cfg.ACMECacheDir,
+			ACMEEmail:               cfg.ACMEEmail,
+			AllowInsecurePublicHTTP: cfg.AllowInsecurePublicHTTP,
+			RateLimitRPS:            cfg.RateLimitRPS,
+			RateLimitBurst:          cfg.RateLimitBurst,
+			MaxBodyBytes:            cfg.MaxBodyBytes,
+			TrustedProxyHeaders:     cfg.TrustedProxyHeaders,
+		},
+		gateway.ServerDeps{
+			AuthService:                authSvc,
+			EnrollmentService:          wgController,
+			VaultService:               vaultHandler,
+			StorageService:             storageSvc,
+			HubControlService:          gwServer,
+			CheckpointService:          gwServer,
+			ApprovalService:            approvalSvc,
+			NotificationChannelService: approvalSvc,
+			TaskBoardService:           boardSvc,
+			BuiltinToolService:         builtinExec,
+			LocalStorageHandler:        localHandler,
+			GatewayServer:              gwServer,
+			Interceptors:               []connect.Interceptor{authInterceptor},
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("init dual-plane gateway: %w", err)
+	}
+
+	// 8. Run background loops (Flusher, Reaper, optional WG controller) + DualPlaneServer.
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+
+	var bgWG sync.WaitGroup
+
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		flusher.Start(runCtx)
+	}()
+
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		if err := reap.Start(runCtx); err != nil && !errors.Is(err, context.Canceled) {
+			logger.Error("reaper exited unexpectedly", slog.Any("error", err))
+			runCancel()
+		}
+	}()
+
+	if cfg.WGEnabled {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			if err := wgController.Start(runCtx); err != nil && !errors.Is(err, context.Canceled) {
+				logger.Error("wgrelay controller exited unexpectedly", slog.Any("error", err))
+				runCancel()
+			}
+		}()
+	}
+
+	srvErrCh := make(chan error, 1)
+	go func() {
+		logger.Info("starting agent-hub dual-plane gateway",
+			slog.String("internal_addr", cfg.InternalAddr),
+			slog.String("public_addr", cfg.PublicAddr),
+		)
+		srvErrCh <- dualPlane.Start(runCtx)
+	}()
+
+	var serveErr error
+	select {
+	case <-ctx.Done():
+		logger.Info("shutdown signal received; draining gateway")
+	case err := <-srvErrCh:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			serveErr = err
+			logger.Error("dual-plane server exited with error", slog.Any("error", err))
+		}
+	}
+
+	runCancel()
+	shutdownErr := gateway.GracefulShutdown(context.Background(), gateway.ShutdownConfig{
+		DualPlane: dualPlane,
+		Broker:    broker,
+		Flusher:   flusher,
+		Timeout:   cfg.ShutdownTimeout,
+		Logger:    logger,
+	})
+	bgWG.Wait()
+
+	return errors.Join(serveErr, shutdownErr)
+}
+
+func buildStorageBackend(cfg Config) (storage.Backend, http.Handler, error) {
+	switch cfg.StorageBackend {
+	case "local":
+		baseURL := cfg.StorageLocalBaseURL
+		if baseURL == "" {
+			scheme := "https"
+			if cfg.AllowInsecurePublicHTTP && cfg.PublicTLSCertFile == "" && len(cfg.ACMEDomains) == 0 {
+				scheme = "http"
+			}
+			baseURL = fmt.Sprintf("%s://%s", scheme, cfg.PublicAddr)
+		}
+		signingSecret := cfg.StorageSigningSecret
+		if signingSecret == "" {
+			signingSecret = cfg.JWTSigningKey
+		}
+		lb, err := storage.NewLocalBackend(storage.LocalConfig{
+			RootDir:       cfg.StorageLocalDir,
+			BaseURL:       baseURL,
+			SigningSecret: []byte(signingSecret),
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return lb, lb, nil
+	default:
+		sb, err := storage.NewS3Backend(storage.S3Config{
+			Endpoint:        cfg.S3Endpoint,
+			Region:          cfg.S3Region,
+			Bucket:          cfg.S3Bucket,
+			AccessKeyID:     cfg.S3AccessKeyID,
+			SecretAccessKey: cfg.S3SecretAccessKey,
+			SessionToken:    cfg.S3SessionToken,
+			ForcePathStyle:  cfg.S3ForcePathStyle,
+			BackendType:     cfg.StorageBackend,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return sb, nil, nil
+	}
+}
+
+func authenticateHTTPViaJWT(r *http.Request, jwtMgr *auth.JWTManager, pool *pgxpool.Pool) (db.Scope, error) {
+	hdr := strings.TrimSpace(r.Header.Get(auth.HeaderAuthorization))
+	if len(hdr) <= 7 || !strings.EqualFold(hdr[:7], "Bearer ") {
+		return db.Scope{}, connect.NewError(connect.CodeUnauthenticated, errors.New("missing bearer token"))
+	}
+	tok := strings.TrimSpace(hdr[7:])
+	if tok == "" {
+		return db.Scope{}, connect.NewError(connect.CodeUnauthenticated, errors.New("empty bearer token"))
+	}
+
+	var wsID *uuid.UUID
+	if rawWS := strings.TrimSpace(r.Header.Get(auth.HeaderWorkspaceID)); rawWS != "" {
+		parsed, err := uuid.Parse(rawWS)
+		if err != nil || parsed == uuid.Nil {
+			return db.Scope{}, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid X-Workspace-Id header"))
+		}
+		wsID = &parsed
+	}
+
+	claims, err := jwtMgr.VerifyAccessToken(tok)
+	if err != nil {
+		return db.Scope{}, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid or expired access token"))
+	}
+
+	var authErr error
+	txErr := db.WithSystemTx(r.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		var status string
+		var tokenVer int32
+		if err := tx.QueryRow(ctx, `SELECT status, token_version FROM users WHERE id = $1`, claims.UserID).Scan(&status, &tokenVer); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				authErr = connect.NewError(connect.CodeUnauthenticated, errors.New("user not found"))
+				return nil
+			}
+			return err
+		}
+		if status != "active" {
+			authErr = connect.NewError(connect.CodePermissionDenied, errors.New("user account is disabled"))
+			return nil
+		}
+		if tokenVer != claims.UserTokenVersion {
+			authErr = connect.NewError(connect.CodeUnauthenticated, errors.New("access token version revoked"))
+			return nil
+		}
+		if claims.DeviceID != nil {
+			var devStatus string
+			var devVer int32
+			if err := tx.QueryRow(ctx, `SELECT status, auth_token_version FROM devices WHERE id = $1`, *claims.DeviceID).Scan(&devStatus, &devVer); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					authErr = connect.NewError(connect.CodeUnauthenticated, errors.New("device not found"))
+					return nil
+				}
+				return err
+			}
+			if devStatus == "revoked" || devVer != claims.DeviceTokenVersion {
+				authErr = connect.NewError(connect.CodeUnauthenticated, errors.New("device token revoked"))
+				return nil
+			}
+		}
+		return nil
+	})
+	if txErr != nil {
+		return db.Scope{}, connect.NewError(connect.CodeInternal, txErr)
+	}
+	if authErr != nil {
+		return db.Scope{}, authErr
+	}
+
+	uid := claims.UserID
+	return db.Scope{
+		UserID:      &uid,
+		WorkspaceID: wsID,
+	}, nil
+}

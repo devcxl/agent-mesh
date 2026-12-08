@@ -1,0 +1,204 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/devcxl/agent-mesh/internal/hub/gateway"
+	"github.com/devcxl/agent-mesh/internal/hub/reaper"
+)
+
+// Config holds runtime configuration for agent-hub loaded from environment variables and flags.
+type Config struct {
+	DatabaseURL string
+
+	// Auth & JWT
+	JWTSigningKey string
+	JWTIssuer     string
+
+	// Dual-plane listeners
+	InternalAddr            string
+	PublicAddr              string
+	PublicTLSCertFile       string
+	PublicTLSKeyFile        string
+	ACMEDomains             []string
+	ACMECacheDir            string
+	ACMEEmail               string
+	AllowInsecurePublicHTTP bool
+	RateLimitRPS            float64
+	RateLimitBurst          int
+	MaxBodyBytes            int64
+	TrustedProxyHeaders     bool
+
+	// WireGuard relay
+	WGEnabled       bool
+	WGInterfaceName string
+	WGUAPISocketDir string
+	HubWGPublicKey  string
+	HubWGEndpoint   string
+	HubJoinURL      string
+
+	// Object storage backend ("local", "s3", "r2", "minio")
+	StorageBackend       string
+	StorageLocalDir      string
+	StorageLocalBaseURL  string
+	StorageSigningSecret string
+	S3Endpoint           string
+	S3Region             string
+	S3Bucket             string
+	S3AccessKeyID        string
+	S3SecretAccessKey    string
+	S3SessionToken       string
+	S3ForcePathStyle     bool
+
+	// Reaper & Flusher
+	ReaperInterval          time.Duration
+	ReaperLimit             int32
+	ReaperLeaseGraceSeconds int32
+	BlockFlushInterval      time.Duration
+	ShutdownTimeout         time.Duration
+}
+
+// LoadConfigFromEnv populates Config from environment variables with safe defaults.
+func LoadConfigFromEnv() Config {
+	return Config{
+		DatabaseURL:             strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		JWTSigningKey:           strings.TrimSpace(os.Getenv("AGENT_MESH_JWT_SIGNING_KEY")),
+		JWTIssuer:               envOrDefault("AGENT_MESH_JWT_ISSUER", "agent-mesh-hub"),
+		InternalAddr:            envOrDefault("AGENT_MESH_INTERNAL_ADDR", gateway.DefaultInternalAddr),
+		PublicAddr:              envOrDefault("AGENT_MESH_PUBLIC_ADDR", gateway.DefaultPublicAddr),
+		PublicTLSCertFile:       strings.TrimSpace(os.Getenv("AGENT_MESH_TLS_CERT")),
+		PublicTLSKeyFile:        strings.TrimSpace(os.Getenv("AGENT_MESH_TLS_KEY")),
+		ACMEDomains:             splitCSV(os.Getenv("AGENT_MESH_ACME_DOMAINS")),
+		ACMECacheDir:            envOrDefault("AGENT_MESH_ACME_CACHE_DIR", "/var/lib/agent-mesh/acme"),
+		ACMEEmail:               strings.TrimSpace(os.Getenv("AGENT_MESH_ACME_EMAIL")),
+		AllowInsecurePublicHTTP: envBool("AGENT_MESH_ALLOW_INSECURE_HTTP", false),
+		RateLimitRPS:            envFloat("AGENT_MESH_RATE_LIMIT_RPS", gateway.DefaultRateLimitRPS),
+		RateLimitBurst:          envInt("AGENT_MESH_RATE_LIMIT_BURST", gateway.DefaultRateLimitBurst),
+		MaxBodyBytes:            envInt64("AGENT_MESH_MAX_BODY_BYTES", gateway.DefaultMaxBodyBytes),
+		TrustedProxyHeaders:     envBool("AGENT_MESH_TRUSTED_PROXY_HEADERS", false),
+		WGEnabled:               envBool("AGENT_MESH_WG_ENABLED", false),
+		WGInterfaceName:         envOrDefault("AGENT_MESH_WG_INTERFACE", "wg0"),
+		WGUAPISocketDir:         envOrDefault("AGENT_MESH_WG_UAPI_DIR", "/var/run/wireguard"),
+		HubWGPublicKey:          strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_WG_PUBLIC_KEY")),
+		HubWGEndpoint:           strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_WG_ENDPOINT")),
+		HubJoinURL:              strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_JOIN_URL")),
+		StorageBackend:          strings.ToLower(envOrDefault("AGENT_MESH_STORAGE_BACKEND", "local")),
+		StorageLocalDir:         envOrDefault("AGENT_MESH_STORAGE_LOCAL_DIR", "./data/objects"),
+		StorageLocalBaseURL:     strings.TrimSpace(os.Getenv("AGENT_MESH_STORAGE_LOCAL_BASE_URL")),
+		StorageSigningSecret:    strings.TrimSpace(os.Getenv("AGENT_MESH_STORAGE_SIGNING_SECRET")),
+		S3Endpoint:              strings.TrimSpace(os.Getenv("AGENT_MESH_S3_ENDPOINT")),
+		S3Region:                envOrDefault("AGENT_MESH_S3_REGION", "us-east-1"),
+		S3Bucket:                strings.TrimSpace(os.Getenv("AGENT_MESH_S3_BUCKET")),
+		S3AccessKeyID:           strings.TrimSpace(os.Getenv("AGENT_MESH_S3_ACCESS_KEY_ID")),
+		S3SecretAccessKey:       strings.TrimSpace(os.Getenv("AGENT_MESH_S3_SECRET_ACCESS_KEY")),
+		S3SessionToken:          strings.TrimSpace(os.Getenv("AGENT_MESH_S3_SESSION_TOKEN")),
+		S3ForcePathStyle:        envBool("AGENT_MESH_S3_FORCE_PATH_STYLE", false),
+		ReaperInterval:          envDuration("AGENT_MESH_REAPER_INTERVAL", reaper.DefaultInterval),
+		ReaperLimit:             int32(envInt("AGENT_MESH_REAPER_LIMIT", int(reaper.DefaultLimit))),
+		ReaperLeaseGraceSeconds: int32(envInt("AGENT_MESH_REAPER_LEASE_GRACE_SECONDS", int(reaper.DefaultLeaseGraceSeconds))),
+		BlockFlushInterval:      envDuration("AGENT_MESH_BLOCK_FLUSH_INTERVAL", 750*time.Millisecond),
+		ShutdownTimeout:         envDuration("AGENT_MESH_SHUTDOWN_TIMEOUT", gateway.DefaultShutdownTimeout),
+	}
+}
+
+// ValidateServe checks that required secrets and listeners for `agent-hub serve` are configured.
+func (c Config) ValidateServe() error {
+	if c.DatabaseURL == "" {
+		return errors.New("DATABASE_URL is required")
+	}
+	if len(c.JWTSigningKey) < 16 {
+		return errors.New("AGENT_MESH_JWT_SIGNING_KEY must be at least 16 bytes")
+	}
+	switch c.StorageBackend {
+	case "local", "s3", "r2", "minio":
+	default:
+		return fmt.Errorf("unsupported AGENT_MESH_STORAGE_BACKEND %q", c.StorageBackend)
+	}
+	return nil
+}
+
+func envOrDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func splitCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func envBool(key string, fallback bool) bool {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return fallback
+	}
+	return v
+}
+
+func envInt(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return v
+}
+
+func envInt64(key string, fallback int64) int64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return v
+}
+
+func envFloat(key string, fallback float64) float64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return fallback
+	}
+	return v
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	v, err := time.ParseDuration(raw)
+	if err != nil || v <= 0 {
+		return fallback
+	}
+	return v
+}
