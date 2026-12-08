@@ -145,8 +145,8 @@ func (f *fakeActions) RefreshTags() { f.refreshTags++ }
 func (f *fakeActions) AcceptTagSuggestion(taskID, runID, tagID, proposedName string) {
 	f.accepted = append(f.accepted, acceptedSuggestion{TaskID: taskID, RunID: runID, TagID: tagID, Proposed: proposedName})
 }
-func (f *fakeActions) DismissTagSuggestion(taskID, runID, tagID string) {
-	f.dismissed = append(f.dismissed, acceptedSuggestion{TaskID: taskID, RunID: runID, TagID: tagID})
+func (f *fakeActions) DismissTagSuggestion(taskID, runID, tagID, proposedName string) {
+	f.dismissed = append(f.dismissed, acceptedSuggestion{TaskID: taskID, RunID: runID, TagID: tagID, Proposed: proposedName})
 }
 func (f *fakeActions) SelectTag(tagID string) { f.selectedTag = tagID }
 func (f *fakeActions) ToggleTagsArchived()    { f.archivedToggle++ }

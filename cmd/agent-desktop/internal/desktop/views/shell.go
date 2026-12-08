@@ -55,7 +55,7 @@ type Actions interface {
 	// Tag review (issue #20).
 	RefreshTags()
 	AcceptTagSuggestion(taskID, classifierRunID, tagID, proposedName string)
-	DismissTagSuggestion(taskID, classifierRunID, tagID string)
+	DismissTagSuggestion(taskID, classifierRunID, tagID, proposedName string)
 	SelectTag(tagID string)
 	ToggleTagsArchived()
 	UpsertTag(tagID, name, description, color, parentTagID string)

@@ -1,6 +1,7 @@
 package tagging
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -34,6 +35,45 @@ func TestOffsetTokenRoundTrip(t *testing.T) {
 	}
 	if _, err := decodeOffsetToken("!!!"); err == nil {
 		t.Fatal("invalid token accepted")
+	}
+}
+
+func TestNormalizeProposedName(t *testing.T) {
+	cases := map[string]string{
+		"  INFRA ": "infra",
+		"Bug\\t":   "bug\\t",
+		"payment":  "payment",
+		" 混合 Tag ": "混合 tag",
+	}
+	for in, want := range cases {
+		got, err := normalizeProposedName(in)
+		if err != nil || got != want {
+			t.Errorf("normalizeProposedName(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "   ", strings.Repeat("a", maxTagNameLen+1)} {
+		if _, err := normalizeProposedName(in); err == nil {
+			t.Errorf("normalizeProposedName(%q) accepted", in)
+		}
+	}
+}
+
+func TestResolveDismissTarget(t *testing.T) {
+	tagID := uuid.New()
+	if name, err := resolveDismissTarget(&tagID, ""); err != nil || name != "" {
+		t.Fatalf("tag target: %q %v", name, err)
+	}
+	if name, err := resolveDismissTarget(nil, " INFRA "); err != nil || name != "infra" {
+		t.Fatalf("proposed target: %q %v", name, err)
+	}
+	if _, err := resolveDismissTarget(nil, ""); err == nil {
+		t.Fatal("empty target accepted")
+	}
+	if _, err := resolveDismissTarget(&tagID, "infra"); err == nil {
+		t.Fatal("both targets accepted")
+	}
+	if _, err := resolveDismissTarget(nil, "   "); err == nil {
+		t.Fatal("whitespace-only target accepted")
 	}
 }
 

@@ -131,9 +131,9 @@ func (a *App) AcceptTagSuggestion(suggestion hubclient.TagSuggestion) {
 	}()
 }
 
-// DismissTagSuggestion records a dismissal for an existing vocabulary tag.
-// Proposed-name suggestions cannot be dismissed, so the caller must gate on
-// TagSuggestion.CanDismiss (the view hides the control).
+// DismissTagSuggestion records a dismissal for an existing vocabulary tag or a
+// proposed-name draft. The caller may gate on TagSuggestion.CanDismiss, but the
+// guard below keeps a malformed target from reaching the Hub.
 func (a *App) DismissTagSuggestion(suggestion hubclient.TagSuggestion) {
 	if a.tagging == nil {
 		return
@@ -147,14 +147,14 @@ func (a *App) DismissTagSuggestion(suggestion hubclient.TagSuggestion) {
 		return
 	}
 	if !suggestion.CanDismiss() {
-		a.update(func(s *State) { s.Tags.Notice = "拟新增标签的建议无法忽略：请先应用或等待审核" })
+		a.update(func(s *State) { s.Tags.Notice = "该建议缺少标签或拟新增名称，无法忽略" })
 		return
 	}
 	key := newIdempotencyKey()
 	go func() {
 		ctx, cancel := a.actionContext(20 * time.Second)
 		defer cancel()
-		res, err := a.tagging.DismissTagSuggestion(ctx, workspaceID, suggestion.TaskID, suggestion.TagID, suggestion.ClassifierRunID, "", key)
+		res, err := a.tagging.DismissTagSuggestion(ctx, workspaceID, suggestion.TaskID, suggestion.TagID, suggestion.ProposedName, suggestion.ClassifierRunID, "", key)
 		if err != nil {
 			a.update(func(s *State) { s.Tags.Notice = "忽略建议失败：" + describeActionError(err) })
 			return

@@ -2,7 +2,7 @@
 
 **适用范围：** PostgreSQL 16+，已安装可用的 `vector` 和 `pg_trgm` 扩展。迁移账号要能创建扩展及修改 Schema；不要把迁移账号交给 Hub、Node 或桌面端。以下命令使用本地配置的连接信息，不要把带口令的 URL 写进脚本或日志。
 
-**当前迁移版本：9**（对应 `00009_fix_rls_helper_recursion.sql`）。
+**当前迁移版本：10**（对应 `00010_tag_dismissals_proposed_name.sql`）。
 
 ## 选择升级路径
 
@@ -26,5 +26,6 @@
 - **旧分类任务：** 旧 `queued/running` 行没有可复核的输入快照或领取 token。00007 保留这些行，标为 `skipped`、原因 `legacy_queue_requires_reentry`；升级完成后，按任务当前内容和策略显式重新入队。若需要把未完成任务全部补齐，不要只等待下一次任务更新。
 - **00007 → 00008（RBAC / RLS / 残余复合外键）：** 新增 10 张表（总计 37 表）并回填 `task_columns`/`task_events`/`messages`/`message_blocks`/`tool_approvals`/`checkpoints` 的 `workspace_id`；若历史数据存在跨空间 `checkpoints`/`attachments`/`agent_delegations`/`memories` 引用，迁移会 fail-closed 回滚。升级后 Hub 业务连接池须切换为非 superuser、`NOBYPASSRLS` 角色（如 `agent_mesh_app`）并在每事务开头通过 `SET LOCAL` 注入 RLS 上下文；首次启用账号体系需运行 `agent-hub bootstrap` 创建初始 `owner` 并关联既有工作空间。
 - **00008 → 00009（RLS 助手函数递归修复）：** 将 `app_can_read_workspace` / `app_can_write_workspace` / `app_is_workspace_admin` 改为 `SECURITY DEFINER`，消除策略与助手互相回调导致的 54001 递归；不建表、不改业务字段。**必须使用拥有超级用户或 `BYPASSRLS` 的迁移角色执行**（本项目为 `agent_mesh`），否则 `FORCE ROW LEVEL SECURITY` 仍作用于函数体，递归会复现。应用角色（`agent_mesh_app`）权限不变。详见 [schema.md §11](schema.md#11-00009-rls-助手函数递归修复表结构不变)。
+- **00009 → 00010（拟新增标签 dismiss）：** `task_tag_dismissals.tag_id` 改为可空并新增 `proposed_name`，二者恰好一个有效；旧 `(task_id, tag_id)` 唯一性改为部分唯一索引，新增 `(task_id, lower(proposed_name))` 部分唯一索引。对现有 `tag_id` 拒绝记录无数据迁移，RLS/复合外键不变。**Down 会删除 `tag_id IS NULL` 的提案名拒绝记录**后再恢复非空主键；若这些记录仍需保留，回滚前先导出。
 
 若演练失败，保留失败版本、约束名和受影响的记录数，不记录消息内容、凭证或分类输入。发布失败且新版尚未对外写入时，可切回升级前的完整备份和配套旧版服务；已有新业务写入时须先对账迁移，不能直接回退快照或用 `goose down` 当作数据恢复。
