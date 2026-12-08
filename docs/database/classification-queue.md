@@ -1,6 +1,6 @@
 # 分类队列：幂等、领取与故障恢复
 
-> 迁移：[00007_classification_queue.sql](../../sql/migrations/00007_classification_queue.sql)
+> 迁移：[00007_classification_queue.sql](../../sql/migrations/00007_classification_queue.sql)；长批次心跳与拒绝反馈由 [00008](../../sql/migrations/00008_auth_rls_delegation_hardening.sql) 增补
 > 前置：00003（标签/分类表）、00005（`workspace_id` 与同域复合外键）
 > 测试：[tests/db/check_queue.sql](../../tests/db/check_queue.sql)
 > 架构说明：[标签自动分类 §9](../architecture/tag-classification.md#9-队列幂等领取与故障恢复00007)
@@ -134,7 +134,7 @@ claim_tag_classification_runs(
 - `attempt_count + 1`，生成新 `claim_token/claimed_by/claimed_at/claim_expires_at`；
 - 先调用一次 `reap_tag_classification_claims(batch_size)`。
 
-无独立 heartbeat/renew：分类调用应远短于租约（默认 300 秒）。超时/崩溃由过期回收处理。
+无独立 heartbeat/renew 调用是 **00007 基线**的行为；00008 已新增 `heartbeat_tag_classification_run(run_id, claim_token, lease_seconds)` 供长批次续租（`running` + 匹配 token + 未过期才 `renewed=true`）。当前 worker 仍按「分类调用远短于默认 300 秒租约」设计，超时/崩溃由过期回收处理。
 
 ### 4.3 过期回收
 
@@ -270,5 +270,5 @@ stateDiagram-v2
 - 单连接无法证明两个 worker 的 `SKIP LOCKED` 竞争，需 Hub worker 双会话集成测试。
 - 时钟回拨/漂移未模拟；租约依赖 `clock_timestamp()`。
 - 旧历史升级需在应用 00007 前造数；`check_queue.sql` 本身只覆盖 00007 之后。
-- V1 不做 heartbeat/renew；超长模型调用必须在 `lease_seconds` 内完成，否则会被回收后 stale/重领。
+- **00007 基线**不做 heartbeat/renew；00008 已提供 `heartbeat_tag_classification_run`，超长模型调用可显式续租，否则必须在 `lease_seconds` 内完成，否则会被回收后 stale/重领。
 - 永久 v1 键意味着：同一 hash 已 `failed` 或 `skipped(stale_input)` 后不会自动重跑；恢复原任务内容/策略后也不会产生新 hash，需要修改任一输入或由运维显式处理历史行。

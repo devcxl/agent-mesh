@@ -264,8 +264,9 @@ SELECT * FROM claim_tag_classification_runs('hub-worker-1', 10, 300);
 
 - 单条 `UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED)` 原子领取；
   每次领取 `attempt_count + 1`、生成新 `claim_token`、写 `claimed_by/claimed_at/claim_expires_at`。
-- 默认租约 300 秒；分类调用应远短于租约，因此 V1 不实现独立 heartbeat/renew。
-  超时或崩溃的 run 由过期回收处理，而非原地续命。
+- 默认租约 300 秒；00007 基线不实现独立 heartbeat/renew，00008 起可调用
+  `heartbeat_tag_classification_run(run_id, claim_token, lease_seconds)` 为长批次续租
+  （仅 `running`、token 匹配且未过期时生效）。未续租的超时或崩溃 run 由过期回收处理，而非原地无限续命。
 - `reap_tag_classification_claims(limit)`（`claim` 每次先调用）：
   - 租约过期且 `attempt_count < max_attempts` → `queued`，`error_code = 'claim_expired_requeued'`；
   - 租约过期且 `attempt_count >= max_attempts` → `failed`，`error_code = 'max_attempts_exhausted'`，

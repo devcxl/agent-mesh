@@ -1,6 +1,6 @@
 # 数据库设计（PostgreSQL 16+ / pgvector）
 
-> 唯一事实来源：[按版本顺序应用的 goose 迁移](../../sql/migrations/)（`00001`~`00008`）。本文描述最新版本，不是逐条重放的建库脚本。带数据升级见[数据库升级说明](migrations.md)。
+> 唯一事实来源：[按版本顺序应用的 goose 迁移](../../sql/migrations/)（`00001`~`00009`）。本文描述最新版本，不是逐条重放的建库脚本。带数据升级见[数据库升级说明](migrations.md)。
 
 四个核心写入与隔离契约：[同域复合外键（00005）](scope-integrity.md)、[执行生命周期与结算（00006）](execution-lifecycle.md)、[分类队列（00007）](classification-queue.md)、[身份 RBAC / RLS / 租约对账（00008 · ADR-0012~0015）](../adr/0014-composite-fk-and-rls-isolation.md)。
 
@@ -457,3 +457,11 @@ WITH RECURSIVE branch AS (
 )
 SELECT * FROM branch ORDER BY depth DESC;
 ```
+
+## 11. `00009` RLS 助手函数递归修复（表结构不变）
+
+对应迁移：[00009_fix_rls_helper_recursion.sql](../../sql/migrations/00009_fix_rls_helper_recursion.sql)。
+
+- `app_can_read_workspace(uuid)` / `app_can_write_workspace(uuid)` / `app_is_workspace_admin(uuid)` 由 `SECURITY INVOKER` 改为 `SECURITY DEFINER`，切断「策略 → 助手 → 同一策略」的递归链，避免应用角色访问其他设备已授权工作空间时触发 SQLSTATE 54001（`stack depth limit exceeded`）；
+- **部署要求**：迁移角色必须拥有超级用户或 `BYPASSRLS`（本项目为 `agent_mesh`），使函数所有者能绕过 `FORCE ROW LEVEL SECURITY`；若以无 `BYPASSRLS` 的普通角色执行，递归会重新出现；
+- 不新增/删除表（仍为 37 张），不改业务字段；`search_path` 仍固定为 `public, pg_temp`，助手只读成员关系并返回布尔值，不泄露行数据。

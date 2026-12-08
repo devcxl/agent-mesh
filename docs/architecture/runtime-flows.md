@@ -4,7 +4,7 @@
 
 ## 1. 首次引导、新设备零配置入网与 Hub 自愈
 
-首次部署运行 `agent-hub bootstrap` 自动创建首个 `owner` 用户、默认 `personal` 工作空间与一次性入网令牌；小团队可继续添加 `users` / `workspace_members` 并在 `invite` 时通过 `--workspaces` 预授权 `device_workspaces`。
+首次部署运行 `agent-hub bootstrap` 自动创建首个 `owner` 用户、默认 `personal` 工作空间与一次性入网令牌；小团队可继续添加 `users` / `workspace_members`，并在 `agent-cli node token --role worker_node --workspaces <uuid,...>` 时通过 `--workspaces` 预授权 `device_workspaces`。
 
 ```mermaid
 sequenceDiagram
@@ -13,11 +13,11 @@ sequenceDiagram
     participant N as 新设备 agent-node
     participant WG as WireGuard wg0
 
-    U->>Hub: agent-cli node invite --role worker_node
+    U->>Hub: agent-cli node token --role worker_node
     Hub->>Hub: 写入 enrollment_tokens（SHA-256 哈希，10 分钟有效）
     Hub-->>U: 返回一次性 join 命令
     N->>N: 本地生成 Curve25519 密钥对（私钥永不上传）
-    N->>Hub: HTTPS 提交 public_key + device 信息 + token
+    N->>Hub: agent-cli node join 提交 public_key + device 信息 + token
     Hub->>Hub: 校验 token → advisory lock 分配 IP → 写 devices + device_workspaces
     Hub->>WG: wgctrl-go 热添加 Peer + 刷新 nftables
     Hub-->>N: 返回 hub_public_key / hub_endpoint / assigned_ip / mesh_cidr

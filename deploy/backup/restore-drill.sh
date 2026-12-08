@@ -213,7 +213,9 @@ if command -v goose >/dev/null 2>&1; then
 else
   warn "goose not found; verifying goose_db_version instead"
   MAXV="$(psql "${DSN_HOST_ARGS[@]}" -tAc "SELECT COALESCE(max(version_id),0) FROM goose_db_version;" || echo 0)"
-  [ "$MAXV" -ge 8 ] || fail "goose_db_version max=$MAXV, expected >= 8"
+  # >= 9: a 00008-only database still has the RLS helper recursion bug (54001),
+  #   fixed by 00009_fix_rls_helper_recursion.sql.
+  [ "$MAXV" -ge 9 ] || fail "goose_db_version max=$MAXV, expected >= 9 (00009 RLS helper fix)"
   log "goose_db_version max=$MAXV"
 fi
 

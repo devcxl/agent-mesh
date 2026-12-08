@@ -2,7 +2,13 @@
 
 多端协同 AI Coding Agent 工作台：**公网 Hub 星型 WireGuard 中继 + 端侧零出站沙箱执行节点 + MyGo 原生桌面端**，同时支持**个人零配置**与**小团队 RBAC 隔离**的多设备并行编码、跨机多 AI 委派、远程审批、任务看板与工作空间标签管理场景。
 
-当前仓库处于**设计阶段**，代码尚未落地。设计文档与数据库迁移（`00001`~`00008`，含 CI PostgreSQL 16 实测）已完整覆盖 37 张表、复合外键与 Fail-Closed RLS、执行生命周期与队列契约、统一启动对账、双向 Git 同步、控制面/执行面/桌面端架构与 MVP 分期路线图。
+仓库已进入**实现阶段**：`agent-hub`、`agent-node`、`agent-cli`、Web/PWA 轻客户端与 MyGo 桌面端骨架均已落地，CI 覆盖真实 PostgreSQL 16 迁移与契约测试、Go race 测试，以及桌面端独立模块（`GOWORK=off`）的跨平台编译。数据库迁移 `00001`~`00009` 覆盖 37 张表、复合外键与 Fail-Closed RLS、执行生命周期与队列契约、统一启动对账、双向 Git 同步。分期进度见[实施路线图](docs/architecture/roadmap.md)，仍开放的前置验证与欠账跟踪于 [#4](https://github.com/devcxl/agent-mesh/issues/4) 与 [#42–#52](https://github.com/devcxl/agent-mesh/issues/42)。
+
+## 实现状态
+
+- 已交付：Hub 控制面与双平面 Gateway、WireGuard 星型中继与零配置入网、LLM Gateway、审批状态机、任务看板与内置控制面工具、标签自动分类（00007/00008）、跨设备 A2A 委派与双向 Git 同步、长期记忆队列与混合检索（MVP Phase 2/3 核心后端能力，[#20](https://github.com/devcxl/agent-mesh/issues/20)–[#23](https://github.com/devcxl/agent-mesh/issues/23)）；
+- 已交付：MyGo 桌面端 Phase 1 核心视图（看板 / 会话 / Diff / 审批 / 标签）、Web/PWA 轻客户端（[#18](https://github.com/devcxl/agent-mesh/issues/18)、[#19](https://github.com/devcxl/agent-mesh/issues/19)）与 443/TCP WSS 弱网降级（[#24](https://github.com/devcxl/agent-mesh/issues/24)）；
+- 仍开放：MyGo 前置 Spike 收尾（[#4](https://github.com/devcxl/agent-mesh/issues/4)）、Windows AppContainer（[#42](https://github.com/devcxl/agent-mesh/issues/42)）及 [#43–#52](https://github.com/devcxl/agent-mesh/issues/43) 中的后续增强。
 
 ## 文档导航
 
@@ -19,28 +25,29 @@
 | [docs/architecture/tech-stack.md](docs/architecture/tech-stack.md) | Go 技术栈选型、`go.work` 多模块解耦与 Monorepo 结构 |
 | [docs/database/schema.md](docs/database/schema.md) | 37 张表数据库设计、复合外键、RLS 行级安全与写入契约 |
 | [docs/adr/](docs/adr/) | 关键架构决策记录（ADR-0001 ~ 0015） |
-| [sql/migrations/](sql/migrations/) · [数据库升级说明](docs/database/migrations.md) | goose 迁移（`00001`~`00008`）、带数据升级注意事项与故障恢复 |
+| [sql/migrations/](sql/migrations/) · [数据库升级说明](docs/database/migrations.md) | goose 迁移（`00001`~`00009`）、带数据升级注意事项与故障恢复 |
 
 ## 技术基线
 
 - **数据库**：PostgreSQL 16+（composite FK、`ON DELETE SET NULL (col)`、`FORCE ROW LEVEL SECURITY`、`NUMERIC(18,6)`）、pgvector 0.8+（HNSW `iterative_scan`）、pg_trgm
-- **网络**：WireGuard 星型中继（Hub 固定 `10.66.0.1/16`，监听 443/UDP）+ 规划中的 443/TCP WSS 控制面降级
-- **语言/框架**：Go（`go.work` 解耦：服务端根模块与 `cmd/agent-desktop` 独立 `go.mod`，桌面端 Go 1.27.3+）、pgx/v5、sqlc、goose、ConnectRPC、wgctrl-go
+- **网络**：WireGuard 星型中继（Hub 固定 `10.66.0.1/16`，监听 443/UDP）+ 已交付的 443/TCP WSS 弱网降级（[#24](https://github.com/devcxl/agent-mesh/issues/24)）
+- **语言/框架**：Go（`go.work` 仅串联服务端根模块；`cmd/agent-desktop` 为独立 `go.mod`，刻意不列入 `go.work`，以 `GOWORK=off` 单独构建/测试，桌面端 Go 1.27.3+）、pgx/v5、sqlc、goose、ConnectRPC、wgctrl-go
 - **桌面端**：MyGo（`github.com/egoist/mygo`，原生 UI `ui` 包，纯 Go 无 cgo）
 - **标签分类**：TypeSafe System One / OpenCode Console System One / Gemini API / 本地 Ollama（统一 `TagClassifier` 适配层）
 - **存储**：对象存储（S3 / Cloudflare R2 / MinIO），按工作空间隔离预签名直传 + `storage_objects` 引用计数
 
-## 规划中的仓库结构
+## 仓库结构
 
 ```text
 agent-mesh/
-├── go.work            # 串联服务端根模块与桌面端模块
+├── go.work            # 仅串联服务端根模块（桌面端独立模块不列入）
 ├── cmd/               # agent-hub / agent-node / agent-desktop（独立 go.mod）/ agent-cli
 ├── web/               # 极简 Web / PWA 轻客户端（审批收件箱 + 只读浏览，go:embed 托管）
 ├── proto/             # ConnectRPC 协议定义
-├── sql/migrations/    # goose 迁移脚本（00001 ~ 00008）
+├── sql/migrations/    # goose 迁移脚本（00001 ~ 00009）
 ├── tests/db/          # PostgreSQL 迁移升级与契约测试（check_scope/execution/queue/auth_rls）
-├── internal/          # db / hub / node / desktop / llm / protocol
+├── internal/          # db / hub / node / llm / protocol
+├── cmd/agent-desktop/internal/desktop/  # MyGo 桌面端（app/views/kanban/tags 等视图与客户端）
 ├── docs/              # 架构、路线图、ADR 与数据库设计文档
 └── deploy/            # systemd / launchd / 安装脚本
 ```

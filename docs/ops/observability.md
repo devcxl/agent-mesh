@@ -1,12 +1,12 @@
 # 生产可观测性：指标、Trace 与日志
 
-> 代码入口：`internal/obs/`（OTel provider + slog 关联 + 标准指标）。
+> 代码入口：`internal/obs/`（OTel provider + slog 关联 + 标准指标）。当前该包只是**库**，尚未接入 `agent-hub` / `agent-node` 运行时（接线跟踪 [#48](https://github.com/devcxl/agent-mesh/issues/48)）；下文的 provider、指标与日志骨架可直接复用，但生产进程目前不会自动产生这些信号。
 > 采集配置：[`deploy/observability/otel-collector.yaml`](../../deploy/observability/otel-collector.yaml)。
 > 告警：[`deploy/observability/prometheus-rules.yaml`](../../deploy/observability/prometheus-rules.yaml)。
 > 看板：[`deploy/observability/grafana-dashboard.json`](../../deploy/observability/grafana-dashboard.json)。
 
-目标：用 `log/slog` + OpenTelemetry 串起「用户提问 → 主 Agent → 内网 RPC → 子 Agent →
-工具调用」全链路，并让四类关键信号（租约到期、队列积压、分类成本、审批延迟）可告警。
+目标（待接线落地）：用 `log/slog` + OpenTelemetry 串起「用户提问 → 主 Agent → 内网 RPC → 子 Agent →
+工具调用」全链路，并让四类关键信号（租约到期、队列积压、分类成本、审批延迟）可告警。当前仅库与采集配置就绪，运行时接线见 [#48](https://github.com/devcxl/agent-mesh/issues/48)。
 
 ## 1. 初始化
 
@@ -85,7 +85,9 @@ inst.RecordApprovalLatency(ctx, "approved", 12.5)
 队列积压（按 queue/state 堆叠）、分类成本 USD/h、审批延迟 p50/p95、死信深度、
 审批决策计数。数据源通过模板变量 `DS_PROMETHEUS` 选择。
 
-## 3. Trace 传播
+## 3. Trace 传播（目标设计，尚未接线）
+
+以下为 `internal/obs` 提供的能力与目标传播约定；在 [#48](https://github.com/devcxl/agent-mesh/issues/48) 完成前，服务进程不会自动注入/提取 `traceparent`，也不存在可验证的端到端 Trace。
 
 - **入口**：ConnectRPC/HTTP 请求由 OTel HTTP/gRPC 中间件提取 `traceparent`，或由
   `obs.SpanContextFromID(traceID, spanID)` 从 W3C 头重建远端上下文。
@@ -97,7 +99,7 @@ inst.RecordApprovalLatency(ctx, "approved", 12.5)
   attribute，**不要**拼进 span name（避免基数爆炸）。
 - **采样**：collector 端 `probabilistic_sampler` 对根流量采样；错误与慢请求应在 SDK 侧
   强制保留（`ParentBased` + 业务侧 `record error`）。
-- **全链路验收**：一次用户提问应能在 trace 中看到 hub 入口 → `StreamChat` →
+- **目标验收（接线后）**：一次用户提问应能在 trace 中看到 hub 入口 → `StreamChat` →
   子 Agent → `ExecuteBuiltin` → 工具结果的父子关系。
 
 ## 4. 日志与 slog 关联
