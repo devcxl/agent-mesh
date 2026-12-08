@@ -23,23 +23,23 @@ import (
 )
 
 const (
-	maxSecretNameLen      = 128
-	maxIdempotencyKeyLen  = 160
-	idempotencyOpCreate   = "vault.create_secret"
-	idempotencyOpDelete   = "vault.delete_secret"
-	idempotencyTTL        = 24 * time.Hour
+	maxSecretNameLen     = 128
+	maxIdempotencyKeyLen = 160
+	idempotencyOpCreate  = "vault.create_secret"
+	idempotencyOpDelete  = "vault.delete_secret"
+	idempotencyTTL       = 24 * time.Hour
 )
 
 var (
-	ErrNilPool                   = errors.New("vault: database pool must not be nil")
-	ErrSecretNotFound            = errors.New("vault: secret not found")
-	ErrSecretAlreadyExists       = errors.New("vault: secret already exists in scope")
-	ErrSecretExpired             = errors.New("vault: secret has expired")
-	ErrInvalidSecret             = errors.New("vault: invalid secret input")
-	ErrGlobalSecretRequiresSys   = errors.New("vault: global secret requires system transaction")
-	ErrPermissionDenied          = errors.New("vault: permission denied")
-	ErrIdempotencyConflict       = errors.New("vault: idempotency key reused with different payload")
-	ErrInvalidRotationTarget     = errors.New("vault: target key version must match keyring primary version")
+	ErrNilPool                 = errors.New("vault: database pool must not be nil")
+	ErrSecretNotFound          = errors.New("vault: secret not found")
+	ErrSecretAlreadyExists     = errors.New("vault: secret already exists in scope")
+	ErrSecretExpired           = errors.New("vault: secret has expired")
+	ErrInvalidSecret           = errors.New("vault: invalid secret input")
+	ErrGlobalSecretRequiresSys = errors.New("vault: global secret requires system transaction")
+	ErrPermissionDenied        = errors.New("vault: permission denied")
+	ErrIdempotencyConflict     = errors.New("vault: idempotency key reused with different payload")
+	ErrInvalidRotationTarget   = errors.New("vault: target key version must match keyring primary version")
 )
 
 var _ hubv1connect.VaultServiceHandler = (*Service)(nil)

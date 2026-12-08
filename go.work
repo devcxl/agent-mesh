@@ -2,6 +2,7 @@ go 1.27.4
 
 use (
 	.
-	// Reserved for ./cmd/agent-desktop (deferred until #4 T0.2 human spike completes;
-	// kept in an independent module so root go.mod never imports github.com/egoist/mygo).
+	// cmd/agent-desktop is an independent module built and tested separately with
+	// GOWORK=off in .github/workflows/ci.yml. It is intentionally not listed here so
+	// that the root `go build ./...` stays server-only.
 )

@@ -365,9 +365,9 @@ type fakeStreamingConn struct {
 	peer   connect.Peer
 }
 
-func (f *fakeStreamingConn) Spec() connect.Spec          { return f.spec }
-func (f *fakeStreamingConn) Peer() connect.Peer          { return f.peer }
-func (f *fakeStreamingConn) RequestHeader() http.Header  { return f.header }
+func (f *fakeStreamingConn) Spec() connect.Spec         { return f.spec }
+func (f *fakeStreamingConn) Peer() connect.Peer         { return f.peer }
+func (f *fakeStreamingConn) RequestHeader() http.Header { return f.header }
 
 func assertPGSQLState(t *testing.T, err error, wantState string) {
 	t.Helper()
