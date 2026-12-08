@@ -588,22 +588,55 @@ func TestEnrollmentLifecycleAndNOBYPASSRLSIntegration(t *testing.T) {
 		if devCount != 2 {
 			t.Fatalf("viewer expected 2 workspace-scoped devices in ws-a, got %d", devCount)
 		}
+		// The denied write aborts the current transaction; undo only the savepoint so the
+		// outer WithScopeTx can still commit and verify that the scope stayed consistent.
+		if _, err := tx.Exec(ctx, `SAVEPOINT sp_viewer_insert`); err != nil {
+			return err
+		}
 		_, writeErr := tx.Exec(ctx, `INSERT INTO device_workspaces (device_id, workspace_id, access_mode) VALUES ($1, $2, 'execute')`, otherDevID, wsAID)
 		assertInsufficientPrivilege(writeErr, "viewer insert device_workspaces")
+		if _, err := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_viewer_insert`); err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("viewer RLS scope tx failed: %v", err)
 	}
 
-	// 2b. Non-admin member in ws-a: DENIED writing device_workspaces.
+	// 2b. Non-admin member in ws-a: DENIED writing device_workspaces. The write policy's
+	// USING clause hides the row from non-admins, so PostgreSQL reports either 0 affected
+	// rows or 42501 — both mean "denied"; the row must stay untouched either way.
 	err = db.WithScopeTx(ctx, appPool, db.Scope{UserID: &memberID, WorkspaceID: &wsAID}, func(ctx context.Context, tx pgx.Tx) error {
-		_, writeErr := tx.Exec(ctx, `UPDATE device_workspaces SET access_mode = 'read_only' WHERE device_id = $1 AND workspace_id = $2`, dev1ID, wsAID)
-		assertInsufficientPrivilege(writeErr, "non-admin member update device_workspaces")
+		if _, err := tx.Exec(ctx, `SAVEPOINT sp_member_update`); err != nil {
+			return err
+		}
+		tag, writeErr := tx.Exec(ctx, `UPDATE device_workspaces SET access_mode = 'read_only' WHERE device_id = $1 AND workspace_id = $2`, dev1ID, wsAID)
+		if writeErr != nil {
+			assertInsufficientPrivilege(writeErr, "non-admin member update device_workspaces")
+			if _, err := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_member_update`); err != nil {
+				return err
+			}
+		} else {
+			if tag.RowsAffected() != 0 {
+				t.Fatalf("non-admin member updated %d device_workspaces rows, want 0", tag.RowsAffected())
+			}
+			if _, err := tx.Exec(ctx, `RELEASE SAVEPOINT sp_member_update`); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("member RLS scope tx failed: %v", err)
+	}
+	// Confirm the denied UPDATE left the grant intact (verified with the bypassing sys pool).
+	var memberAccessMode string
+	if err := sysPool.QueryRow(ctx, `SELECT access_mode FROM device_workspaces WHERE device_id = $1 AND workspace_id = $2`, dev1ID, wsAID).Scan(&memberAccessMode); err != nil {
+		t.Fatalf("verify device_workspaces row intact: %v", err)
+	}
+	if memberAccessMode != "execute" {
+		t.Fatalf("non-admin member UPDATE mutated access_mode to %q, want execute", memberAccessMode)
 	}
 
 	// 2c. Cross-workspace device (dev1ID in ws-a only): scoped to ws-a sees only ws-a devices (never ws-b otherDevID), and cannot write device_workspaces.
@@ -630,8 +663,14 @@ func TestEnrollmentLifecycleAndNOBYPASSRLSIntegration(t *testing.T) {
 		if len(seen) != 2 {
 			t.Fatalf("expected 2 ws-a devices, got %v", seen)
 		}
+		if _, err := tx.Exec(ctx, `SAVEPOINT sp_cross_insert`); err != nil {
+			return err
+		}
 		_, writeErr := tx.Exec(ctx, `INSERT INTO device_workspaces (device_id, workspace_id, access_mode) VALUES ($1, $2, 'execute')`, otherDevID, wsBID)
 		assertInsufficientPrivilege(writeErr, "cross-workspace device insert device_workspaces")
+		if _, err := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_cross_insert`); err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil {
