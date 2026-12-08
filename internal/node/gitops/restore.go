@@ -1,0 +1,184 @@
+package gitops
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// RestoreOptions configures a non-destructive checkpoint restore.
+type RestoreOptions struct {
+	TargetTreeSHA      string
+	TargetBranchName   string
+	TargetHeadDetached bool
+	TargetHeadSHA      string
+	SafetyCheckpointID string
+	SkipSafetySnapshot bool
+}
+
+// RestoreResult reports actions taken during RestoreSnapshot.
+type RestoreResult struct {
+	SafetySnapshot   *SnapshotResult
+	AbortedMerge     bool
+	AbortedRebase    bool
+	RemovedUntracked []string
+}
+
+// RestoreSnapshot safely restores repoDir to TargetTreeSHA by:
+//  1. Creating a safety snapshot before modifying the worktree (unless SkipSafetySnapshot).
+//  2. Aborting any in-progress merge, rebase, or cherry-pick.
+//  3. Restoring branch/HEAD state.
+//  4. Running git read-tree --reset -u <TargetTreeSHA>.
+//  5. Removing ONLY newly added non-ignored untracked files (preserving .gitignored dirs
+//     such as node_modules, .env, target).
+func RestoreSnapshot(ctx context.Context, repoDir string, opts RestoreOptions) (*RestoreResult, error) {
+	if strings.TrimSpace(repoDir) == "" {
+		return nil, errors.New("repoDir is required")
+	}
+	if strings.TrimSpace(opts.TargetTreeSHA) == "" {
+		return nil, errors.New("TargetTreeSHA is required")
+	}
+
+	objType, err := runGit(ctx, repoDir, nil, nil, "cat-file", "-t", opts.TargetTreeSHA)
+	if err != nil {
+		return nil, fmt.Errorf("verify TargetTreeSHA %q: %w", opts.TargetTreeSHA, err)
+	}
+	if strings.TrimSpace(objType) != "tree" {
+		return nil, fmt.Errorf("TargetTreeSHA %q is %q, expected tree", opts.TargetTreeSHA, strings.TrimSpace(objType))
+	}
+
+	res := &RestoreResult{}
+
+	// Step 1: Safety snapshot before destructive reset.
+	if !opts.SkipSafetySnapshot {
+		safetyID := strings.TrimSpace(opts.SafetyCheckpointID)
+		if safetyID == "" {
+			safetyID = "safety-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		}
+		safety, snapErr := CreateSnapshot(ctx, repoDir, SnapshotOptions{
+			CheckpointID: safetyID,
+		})
+		if snapErr != nil {
+			return nil, fmt.Errorf("create safety snapshot: %w", snapErr)
+		}
+		res.SafetySnapshot = safety
+	}
+
+	// Step 2: Abort in-progress merge / rebase / cherry-pick if present.
+	if gitPathExists(ctx, repoDir, "MERGE_HEAD") {
+		if _, err := runGit(ctx, repoDir, nil, nil, "merge", "--abort"); err != nil {
+			return nil, fmt.Errorf("abort in-progress merge: %w", err)
+		}
+		res.AbortedMerge = true
+	}
+	if gitPathExists(ctx, repoDir, "rebase-merge") || gitPathExists(ctx, repoDir, "rebase-apply") {
+		if _, err := runGit(ctx, repoDir, nil, nil, "rebase", "--abort"); err != nil {
+			return nil, fmt.Errorf("abort in-progress rebase: %w", err)
+		}
+		res.AbortedRebase = true
+	}
+	if gitPathExists(ctx, repoDir, "CHERRY_PICK_HEAD") {
+		_, _ = runGit(ctx, repoDir, nil, nil, "cherry-pick", "--abort")
+	}
+
+	// Step 3: Restore branch / HEAD pointer.
+	if opts.TargetHeadDetached {
+		if opts.TargetHeadSHA != "" {
+			if _, err := runGit(ctx, repoDir, nil, nil, "update-ref", "--no-deref", "HEAD", opts.TargetHeadSHA); err != nil {
+				return nil, fmt.Errorf("restore detached HEAD: %w", err)
+			}
+		}
+	} else if strings.TrimSpace(opts.TargetBranchName) != "" {
+		ref := "refs/heads/" + opts.TargetBranchName
+		if opts.TargetHeadSHA != "" {
+			if _, err := runGit(ctx, repoDir, nil, nil, "update-ref", ref, opts.TargetHeadSHA); err != nil {
+				return nil, fmt.Errorf("restore branch ref %s: %w", ref, err)
+			}
+		}
+		if _, err := runGit(ctx, repoDir, nil, nil, "symbolic-ref", "HEAD", ref); err != nil {
+			return nil, fmt.Errorf("restore symbolic-ref HEAD -> %s: %w", ref, err)
+		}
+	} else if opts.TargetHeadSHA != "" {
+		if curRef, err := runGit(ctx, repoDir, nil, nil, "symbolic-ref", "-q", "HEAD"); err == nil && strings.TrimSpace(curRef) != "" {
+			if _, uerr := runGit(ctx, repoDir, nil, nil, "update-ref", strings.TrimSpace(curRef), opts.TargetHeadSHA); uerr != nil {
+				return nil, fmt.Errorf("restore current branch ref: %w", uerr)
+			}
+		} else if _, uerr := runGit(ctx, repoDir, nil, nil, "update-ref", "--no-deref", "HEAD", opts.TargetHeadSHA); uerr != nil {
+			return nil, fmt.Errorf("restore HEAD ref: %w", uerr)
+		}
+	}
+
+	// Step 4: Reset index & tracked working-tree files to target tree.
+	if _, err := runGit(ctx, repoDir, nil, nil, "read-tree", "--reset", "-u", opts.TargetTreeSHA); err != nil {
+		return nil, fmt.Errorf("git read-tree --reset -u %s: %w", opts.TargetTreeSHA, err)
+	}
+
+	// Step 5: Remove ONLY newly added non-ignored untracked files.
+	// --exclude-standard ensures .gitignore'd directories/files (node_modules, .env, target) are NOT listed.
+	untrackedRaw, err := runGitBytes(ctx, repoDir, nil, nil, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("list remaining untracked files: %w", err)
+	}
+
+	absRepo, err := filepath.Abs(repoDir)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, rel := range splitNullTerminated(untrackedRaw) {
+		// Also never delete .env* even if it was omitted from .gitignore.
+		if isEnvFile(rel) {
+			continue
+		}
+		fullPath := filepath.Join(absRepo, filepath.FromSlash(rel))
+		if err := os.Remove(fullPath); err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("remove untracked file %q: %w", rel, err)
+		}
+		res.RemovedUntracked = append(res.RemovedUntracked, rel)
+		pruneEmptyParentDirs(filepath.Dir(fullPath), absRepo)
+	}
+
+	return res, nil
+}
+
+func gitPathExists(ctx context.Context, repoDir, gitRel string) bool {
+	out, err := runGit(ctx, repoDir, nil, nil, "rev-parse", "--git-path", gitRel)
+	if err != nil {
+		return false
+	}
+	p := strings.TrimSpace(out)
+	if p == "" {
+		return false
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(repoDir, p)
+	}
+	_, statErr := os.Stat(p)
+	return statErr == nil
+}
+
+func isEnvFile(rel string) bool {
+	base := strings.ToLower(filepath.Base(filepath.FromSlash(rel)))
+	return base == ".env" || strings.HasPrefix(base, ".env.")
+}
+
+func pruneEmptyParentDirs(dir, stopAt string) {
+	for dir != stopAt && strings.HasPrefix(dir, stopAt+string(filepath.Separator)) {
+		if filepath.Base(dir) == ".git" {
+			return
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) > 0 {
+			return
+		}
+		if err := os.Remove(dir); err != nil {
+			return
+		}
+		dir = filepath.Dir(dir)
+	}
+}
