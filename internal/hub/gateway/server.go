@@ -28,6 +28,7 @@ import (
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -1732,6 +1733,10 @@ func (s *Server) authenticateHTTPRequest(r *http.Request) (db.Scope, error) {
 	return db.Scope{}, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
 }
 
+// claimIdempotency delegates to the shared idempotency layer so that a
+// concurrent duplicate (same workspace + key) never executes twice: the winner
+// claims the row, in-progress losers get CodeAborted, completed losers replay
+// the stored payload, and mismatched fingerprints get CodeAlreadyExists.
 func (s *Server) claimIdempotency(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -1740,54 +1745,13 @@ func (s *Server) claimIdempotency(
 	operation string,
 	requestHash string,
 ) (json.RawMessage, bool, error) {
-	expiresAt := s.now().UTC().Add(gatewayIdempotencyTTL)
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO hub_idempotency_keys (
-			workspace_id, idempotency_key, operation, request_hash, status, expires_at
-		) VALUES ($1, $2, $3, $4, 'in_progress', $5)
-		ON CONFLICT (workspace_id, idempotency_key) DO NOTHING`,
-		wsID, key, operation, requestHash, expiresAt,
-	); err != nil {
+	payload, replayed, err := idempotency.AcquireHashed(
+		ctx, tx, wsID, key, operation, requestHash, s.now(), gatewayIdempotencyTTL,
+	)
+	if err != nil {
 		return nil, false, err
 	}
-
-	var existingOp, existingHash, status string
-	var payload []byte
-	var existingExpires time.Time
-	if err := tx.QueryRow(ctx, `
-		SELECT operation, request_hash, status, response_payload, expires_at
-		FROM hub_idempotency_keys
-		WHERE workspace_id = $1 AND idempotency_key = $2
-		FOR UPDATE`,
-		wsID, key,
-	).Scan(&existingOp, &existingHash, &status, &payload, &existingExpires); err != nil {
-		return nil, false, err
-	}
-
-	now := s.now().UTC()
-	if !existingExpires.After(now) || status == "failed" {
-		if _, err := tx.Exec(ctx, `
-			UPDATE hub_idempotency_keys
-			SET operation = $3,
-			    request_hash = $4,
-			    status = 'in_progress',
-			    response_payload = NULL,
-			    expires_at = $5
-			WHERE workspace_id = $1 AND idempotency_key = $2`,
-			wsID, key, operation, requestHash, expiresAt,
-		); err != nil {
-			return nil, false, err
-		}
-		return nil, false, nil
-	}
-
-	if existingOp != operation || existingHash != requestHash {
-		return nil, false, connect.NewError(connect.CodeAlreadyExists, errors.New("idempotency_key already used for a different request"))
-	}
-	if status == "completed" && len(payload) > 0 {
-		return payload, true, nil
-	}
-	return nil, false, nil
+	return json.RawMessage(payload), replayed, nil
 }
 
 func (s *Server) completeIdempotency(
@@ -1797,14 +1761,7 @@ func (s *Server) completeIdempotency(
 	key string,
 	payload []byte,
 ) error {
-	_, err := tx.Exec(ctx, `
-		UPDATE hub_idempotency_keys
-		SET status = 'completed',
-		    response_payload = $3
-		WHERE workspace_id = $1 AND idempotency_key = $2`,
-		wsID, key, payload,
-	)
-	return err
+	return idempotency.CompletePayload(ctx, tx, wsID, key, payload)
 }
 
 type insertCheckpointParams struct {

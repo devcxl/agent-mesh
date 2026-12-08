@@ -275,6 +275,75 @@ func TestControlPlaneLoop(t *testing.T) {
 		t.Fatalf("ListMessages returned %d messages, want 3", len(messages.Msg.GetMessages()))
 	}
 
+	// Concurrent duplicate block pushes must execute exactly once: the loser
+	// waits for the winner's claim and replays its recorded response.
+	concurrentMsgID := uuid.NewString()
+	concurrentPushReq := &hubv1.PushMessageBlocksRequest{
+		SessionId:      sessionID,
+		IdempotencyKey: "e2e-push-concurrent",
+		Blocks: []*hubv1.MessageBlockInput{{
+			MessageId:       concurrentMsgID,
+			SeqIndex:        0,
+			BlockType:       hubv1.BlockType_BLOCK_TYPE_TEXT,
+			Content:         "concurrent duplicate attempt",
+			IsFinal:         true,
+			MessageRole:     hubv1.MessageRole_MESSAGE_ROLE_ASSISTANT,
+			MessageStatus:   hubv1.MessageStatus_MESSAGE_STATUS_COMPLETED,
+			ParentMessageId: assistantTextID,
+		}},
+	}
+	type pushOutcome struct {
+		resp *connect.Response[hubv1.PushMessageBlocksResponse]
+		err  error
+	}
+	pushResults := make(chan pushOutcome, 2)
+	var pushWG sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		pushWG.Add(1)
+		go func() {
+			defer pushWG.Done()
+			resp, err := clients.hub.PushMessageBlocks(ctx, connect.NewRequest(concurrentPushReq))
+			pushResults <- pushOutcome{resp: resp, err: err}
+		}()
+	}
+	pushWG.Wait()
+	close(pushResults)
+
+	var concurrentBlockID string
+	deduplicated := 0
+	for out := range pushResults {
+		if out.err != nil {
+			t.Fatalf("concurrent same-key PushMessageBlocks: %v", out.err)
+		}
+		if got := out.resp.Msg.GetAcceptedCount(); got != 1 {
+			t.Fatalf("concurrent accepted blocks = %d, want 1", got)
+		}
+		blocks := out.resp.Msg.GetPersistedBlocks()
+		if len(blocks) != 1 {
+			t.Fatalf("concurrent persisted blocks = %d, want 1", len(blocks))
+		}
+		if concurrentBlockID == "" {
+			concurrentBlockID = blocks[0].GetBlockId()
+		} else if blocks[0].GetBlockId() != concurrentBlockID {
+			t.Fatalf("concurrent persisted block id diverged: %s != %s", blocks[0].GetBlockId(), concurrentBlockID)
+		}
+		if out.resp.Msg.GetDeduplicated() {
+			deduplicated++
+		}
+	}
+	if deduplicated != 1 {
+		t.Fatalf("concurrent push deduplicated outcomes = %d, want exactly 1", deduplicated)
+	}
+	var concurrentBlocks int
+	if err := hub.SysPool.QueryRow(ctx,
+		`SELECT count(*) FROM message_blocks WHERE message_id = $1`,
+		concurrentMsgID).Scan(&concurrentBlocks); err != nil {
+		t.Fatalf("count concurrent push blocks: %v", err)
+	}
+	if concurrentBlocks != 1 {
+		t.Fatalf("concurrent same-key push persisted %d blocks, want 1", concurrentBlocks)
+	}
+
 	// 6. Approval batch: create, list, resolve approved + modified with idempotency keys.
 	createReq := &hubv1.CreateApprovalBatchRequest{
 		WorkspaceId:    workspaceID,
