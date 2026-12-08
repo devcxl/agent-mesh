@@ -2,9 +2,8 @@ package orchestrator
 
 import (
 	"context"
-	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -27,6 +25,7 @@ import (
 	"github.com/devcxl/agent-mesh/gen/proto/task/v1/taskv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -39,7 +38,6 @@ const (
 	defaultMaxAutoRetries        = int32(3)
 	defaultAutoRetryCooldown     = 30 * time.Second
 	defaultBoardIdempotencyTTL   = 24 * time.Hour
-	maxBoardIdempotencyKeyLen    = 160
 	defaultMaxTitleLen           = 255
 )
 
@@ -109,6 +107,27 @@ func WithBoardClock(now func() time.Time) BoardServiceOption {
 	return func(s *BoardService) {
 		if now != nil {
 			s.now = now
+		}
+	}
+}
+
+// WithBoardDependencyService injects the dependency DAG service used to gate
+// task starts and to audit explicit overrides (issue #22).
+func WithBoardDependencyService(deps *DepsService) BoardServiceOption {
+	return func(s *BoardService) {
+		if deps != nil {
+			s.deps = deps
+		}
+	}
+}
+
+// WithBoardTaskChangeHook installs a post-commit callback fired after a task is
+// created or updated. It is used to enqueue tag classification fail-open; the
+// callback must never block the RPC path and must handle its own errors.
+func WithBoardTaskChangeHook(fn func(ctx context.Context, taskID uuid.UUID, trigger string)) BoardServiceOption {
+	return func(s *BoardService) {
+		if fn != nil {
+			s.onTaskChanged = fn
 		}
 	}
 }
@@ -194,6 +213,8 @@ type BoardService struct {
 	scopeExtractor     ScopeExtractor
 	principalExtractor PrincipalExtractor
 	now                func() time.Time
+	deps               *DepsService
+	onTaskChanged      func(ctx context.Context, taskID uuid.UUID, trigger string)
 }
 
 // NewBoardService constructs a BoardService backed by pool.
@@ -465,6 +486,7 @@ func (s *BoardService) CreateTask(
 		return nil, mapBoardError(txErr)
 	}
 	s.PublishEvents(ctx, *scope.WorkspaceID, pending)
+	s.notifyTaskChanged(ctx, resp.GetTask().GetId(), TaskChangeTriggerCreated)
 	return connect.NewResponse(resp), nil
 }
 
@@ -713,6 +735,7 @@ func (s *BoardService) UpdateTask(
 		return nil, mapBoardError(txErr)
 	}
 	s.PublishEvents(ctx, *scope.WorkspaceID, pending)
+	s.notifyTaskChanged(ctx, resp.GetTask().GetId(), TaskChangeTriggerUpdated)
 	return connect.NewResponse(resp), nil
 }
 
@@ -1385,6 +1408,33 @@ func (s *BoardService) StartTaskSessionTx(
 		return nil, nil, connect.NewError(connect.CodeAlreadyExists, errors.New("task already has an active session"))
 	}
 
+	// Dependency gate: the task row is already locked FOR UPDATE, so no edge can
+	// be added between this check and the session claim below.
+	var pending []PendingBoardEvent
+	if s.deps != nil {
+		elig, err := s.deps.CheckStartEligibilityTx(ctx, tx, workspaceID, taskID)
+		if err != nil {
+			return nil, nil, mapTaskGraphError(err)
+		}
+		if !elig.Allowed {
+			if !msg.GetDependencyOverrideConfirmed() {
+				return nil, nil, connect.NewError(connect.CodeFailedPrecondition, startBlockedError(elig.UnfinishedDependencies))
+			}
+			if msg.GetDependencyOverrideToken() == "" ||
+				subtle.ConstantTimeCompare([]byte(msg.GetDependencyOverrideToken()), []byte(elig.OverrideToken)) != 1 {
+				return nil, nil, connect.NewError(connect.CodeFailedPrecondition, ErrStartOverrideTokenMismatch)
+			}
+			_, overrideEvents, err := s.deps.RecordStartOverrideTx(
+				ctx, tx, workspaceID, taskID,
+				msg.GetDependencyOverrideToken(), msg.GetDependencyOverrideNote(), actor,
+			)
+			if err != nil {
+				return nil, nil, mapTaskGraphError(err)
+			}
+			pending = append(pending, overrideEvents...)
+		}
+	}
+
 	agentID, err := parseOptionalUUID(msg.GetAgentId(), "agent_id")
 	if err != nil {
 		return nil, nil, connect.NewError(connect.CodeInvalidArgument, err)
@@ -1501,7 +1551,6 @@ func (s *BoardService) StartTaskSessionTx(
 		return nil, nil, err
 	}
 
-	var pending []PendingBoardEvent
 	automation, err := getBoardAutomationTx(ctx, tx, cur.BoardID)
 	if err != nil {
 		return nil, nil, err
@@ -2036,6 +2085,23 @@ func (s *BoardService) PublishEvents(ctx context.Context, workspaceID uuid.UUID,
 	}
 }
 
+// notifyTaskChanged invokes the post-commit classification hook. Hooks are
+// fail-open: a nil ID or a synchronous panic in a caller-provided hook is
+// contained here so it can never fail an already-committed board mutation.
+func (s *BoardService) notifyTaskChanged(ctx context.Context, rawTaskID, trigger string) {
+	if s.onTaskChanged == nil {
+		return
+	}
+	taskID, err := uuid.Parse(strings.TrimSpace(rawTaskID))
+	if err != nil || taskID == uuid.Nil {
+		return
+	}
+	func() {
+		defer func() { _ = recover() }()
+		s.onTaskChanged(ctx, taskID, trigger)
+	}()
+}
+
 func (s *BoardService) resolveScopeAndActor(ctx context.Context, bodyWorkspaceID string) (db.Scope, BoardActor, error) {
 	scope, ok := s.scopeExtractor(ctx)
 	if !ok {
@@ -2524,78 +2590,7 @@ func (s *BoardService) acquireIdempotencyTx(
 	reqMsg proto.Message,
 	outResp proto.Message,
 ) (bool, error) {
-	if len(key) > maxBoardIdempotencyKeyLen {
-		return false, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", maxBoardIdempotencyKeyLen))
-	}
-	reqHash, err := hashProtoRequest(operation, reqMsg)
-	if err != nil {
-		return false, err
-	}
-	expiresAt := s.now().UTC().Add(defaultBoardIdempotencyTTL)
-
-	tag, err := tx.Exec(ctx, `
-		INSERT INTO hub_idempotency_keys (
-			workspace_id, idempotency_key, operation, request_hash, status, expires_at
-		) VALUES ($1, $2, $3, $4, 'in_progress', $5)
-		ON CONFLICT (workspace_id, idempotency_key) DO NOTHING`,
-		workspaceID, key, operation, reqHash, expiresAt,
-	)
-	if err != nil {
-		return false, err
-	}
-	if tag.RowsAffected() > 0 {
-		return false, nil
-	}
-
-	var existingOp, existingHash, status string
-	var payload []byte
-	var existingExp time.Time
-	if err := tx.QueryRow(ctx, `
-		SELECT operation, request_hash, status, response_payload, expires_at
-		FROM hub_idempotency_keys
-		WHERE workspace_id = $1 AND idempotency_key = $2
-		FOR UPDATE`,
-		workspaceID, key,
-	).Scan(&existingOp, &existingHash, &status, &payload, &existingExp); err != nil {
-		return false, err
-	}
-
-	if !existingExp.After(s.now().UTC()) {
-		if _, err := tx.Exec(ctx, `
-			UPDATE hub_idempotency_keys
-			SET operation = $3, request_hash = $4, status = 'in_progress', response_payload = NULL, expires_at = $5
-			WHERE workspace_id = $1 AND idempotency_key = $2`,
-			workspaceID, key, operation, reqHash, expiresAt,
-		); err != nil {
-			return false, err
-		}
-		return false, nil
-	}
-
-	if existingOp != operation || existingHash != reqHash {
-		return false, connect.NewError(connect.CodeAlreadyExists, ErrIdempotencyConflict)
-	}
-	switch status {
-	case "completed":
-		if len(payload) > 0 {
-			if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(payload, outResp); err != nil {
-				return false, fmt.Errorf("unmarshal cached idempotency payload: %w", err)
-			}
-		}
-		return true, nil
-	case "in_progress":
-		return false, connect.NewError(connect.CodeAborted, ErrIdempotencyInProgress)
-	default:
-		if _, err := tx.Exec(ctx, `
-			UPDATE hub_idempotency_keys
-			SET status = 'in_progress', response_payload = NULL, expires_at = $3
-			WHERE workspace_id = $1 AND idempotency_key = $2`,
-			workspaceID, key, expiresAt,
-		); err != nil {
-			return false, err
-		}
-		return false, nil
-	}
+	return idempotency.Acquire(ctx, tx, workspaceID, key, operation, reqMsg, outResp, s.now(), defaultBoardIdempotencyTTL)
 }
 
 func (s *BoardService) completeIdempotencyTx(
@@ -2605,29 +2600,7 @@ func (s *BoardService) completeIdempotencyTx(
 	key string,
 	resp proto.Message,
 ) error {
-	raw, err := protojson.Marshal(resp)
-	if err != nil {
-		return fmt.Errorf("marshal idempotency payload: %w", err)
-	}
-	_, err = tx.Exec(ctx, `
-		UPDATE hub_idempotency_keys
-		SET status = 'completed', response_payload = $3
-		WHERE workspace_id = $1 AND idempotency_key = $2`,
-		workspaceID, key, raw,
-	)
-	return err
-}
-
-func hashProtoRequest(operation string, msg proto.Message) (string, error) {
-	raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(msg)
-	if err != nil {
-		return "", fmt.Errorf("deterministic marshal: %w", err)
-	}
-	h := sha256.New()
-	h.Write([]byte(operation))
-	h.Write([]byte{0})
-	h.Write(raw)
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return idempotency.Complete(ctx, tx, workspaceID, key, resp)
 }
 
 type rowScanner interface {

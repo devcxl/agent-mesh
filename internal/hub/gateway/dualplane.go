@@ -26,6 +26,7 @@ import (
 	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/enrollment/v1/enrollmentv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
+	"github.com/devcxl/agent-mesh/gen/proto/tagging/v1/taggingv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/task/v1/taskv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/tool/v1/toolv1connect"
 )
@@ -52,6 +53,8 @@ type ServerDeps struct {
 	ApprovalService            hubv1connect.ApprovalServiceHandler
 	NotificationChannelService authv1connect.NotificationChannelServiceHandler
 	TaskBoardService           taskv1connect.TaskBoardServiceHandler
+	TaggingService             taggingv1connect.TaggingServiceHandler
+	TaskGraphService           taskv1connect.TaskGraphServiceHandler
 	BuiltinToolService         toolv1connect.BuiltinToolServiceHandler
 	DelegationService          a2av1connect.DelegationServiceHandler
 	LocalStorageHandler        http.Handler
@@ -186,6 +189,12 @@ func NewDualPlaneServer(cfg DualPlaneConfig, deps ServerDeps) (*DualPlaneServer,
 	}
 	if deps.TaskBoardService != nil {
 		mountBoth(taskv1connect.NewTaskBoardServiceHandler(deps.TaskBoardService, handlerOpts...))
+	}
+	if deps.TaggingService != nil {
+		mountBoth(taggingv1connect.NewTaggingServiceHandler(deps.TaggingService, handlerOpts...))
+	}
+	if deps.TaskGraphService != nil {
+		mountBoth(taskv1connect.NewTaskGraphServiceHandler(deps.TaskGraphService, handlerOpts...))
 	}
 
 	// A2A delegation (#21). Tickets are self-authenticating (HS256) and the global

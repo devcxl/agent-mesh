@@ -88,6 +88,21 @@ func NewDepsService(pool *pgxpool.Pool, opts ...DepsServiceOption) (*DepsService
 // Publisher returns the configured board publisher.
 func (s *DepsService) Publisher() BoardEventPublisher { return s.publisher }
 
+// actorFromScope builds the mutation actor for a scoped request. Devices act as
+// agents on the board, users as themselves.
+func (s *DepsService) actorFromScope(scope db.Scope) BoardActor {
+	actor := BoardActor{UserID: scope.UserID, DeviceID: scope.DeviceID}
+	switch {
+	case scope.UserID != nil:
+		actor.ActorType = taskv1.ActorType_ACTOR_TYPE_USER
+	case scope.DeviceID != nil:
+		actor.ActorType = taskv1.ActorType_ACTOR_TYPE_AGENT
+	default:
+		actor.ActorType = taskv1.ActorType_ACTOR_TYPE_SYSTEM
+	}
+	return actor
+}
+
 func (s *DepsService) scopedWorkspace(ctx context.Context, workspaceID uuid.UUID) (db.Scope, error) {
 	scope, ok := s.scopeExtractor(ctx)
 	if !ok || (scope.UserID == nil && scope.DeviceID == nil) {
@@ -158,6 +173,11 @@ func (s *DepsService) AddDependencies(ctx context.Context, workspaceID, taskID u
 func (s *DepsService) AddDependenciesTx(ctx context.Context, tx pgx.Tx, workspaceID, taskID uuid.UUID, dependsOn []uuid.UUID, actor BoardActor) (DependencyChange, []PendingBoardEvent, error) {
 	ids, err := NormalizeDependencyIDs(taskID, dependsOn)
 	if err != nil {
+		return DependencyChange{}, nil, err
+	}
+	// Lock the task row: StartTaskSession holds the same lock while it checks
+	// eligibility and claims the session, so an edge can never slip in between.
+	if err := lockDepsTaskTx(ctx, tx, workspaceID, taskID); err != nil {
 		return DependencyChange{}, nil, err
 	}
 	q := db.New(tx)
@@ -241,6 +261,9 @@ func (s *DepsService) RemoveDependency(ctx context.Context, workspaceID, taskID,
 
 // RemoveDependencyTx deletes one edge inside an existing scoped tx.
 func (s *DepsService) RemoveDependencyTx(ctx context.Context, tx pgx.Tx, workspaceID, taskID, dependsOn uuid.UUID, actor BoardActor) (DependencyChange, []PendingBoardEvent, error) {
+	if err := lockDepsTaskTx(ctx, tx, workspaceID, taskID); err != nil {
+		return DependencyChange{}, nil, err
+	}
 	q := db.New(tx)
 	if _, err := depsGetTask(ctx, q, workspaceID, taskID); err != nil {
 		return DependencyChange{}, nil, err
@@ -304,7 +327,7 @@ func (s *DepsService) ListDependents(ctx context.Context, workspaceID, taskID uu
 		}
 		out = make([]DependencyRef, 0, len(rows))
 		for _, r := range rows {
-			out = append(out, DependencyRef{TaskID: uuidFromPG(r.TaskID), Title: r.Title, ColumnCategory: r.ColumnCategory, Archived: r.ArchivedAt.Valid})
+			out = append(out, DependencyRef{TaskID: uuidFromPG(r.TaskID), Title: r.Title, ColumnID: uuidFromPG(r.ColumnID), ColumnCategory: r.ColumnCategory, Archived: r.ArchivedAt.Valid})
 		}
 		return nil
 	})
@@ -444,6 +467,24 @@ func (s *DepsService) ResubmitForReviewTx(ctx context.Context, tx pgx.Tx, worksp
 	}
 	return []PendingBoardEvent{depsTaskUpsertedBoardEvent(pb), depsTaskEventBoardEvent(ev)}, nil
 }
+
+// lockDepsTaskTx takes the row lock that serialises dependency mutations with
+// the start gate in StartTaskSessionTx (which uses getTaskForUpdateTx).
+func lockDepsTaskTx(ctx context.Context, tx pgx.Tx, workspaceID, taskID uuid.UUID) error {
+	var id uuid.UUID
+	err := tx.QueryRow(ctx,
+		`SELECT id FROM tasks WHERE id = $1 AND workspace_id = $2 FOR UPDATE`,
+		taskID, workspaceID,
+	).Scan(&id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrDepsTaskNotFound
+		}
+		return err
+	}
+	return nil
+}
+
 func depsGetTask(ctx context.Context, q *db.Queries, workspaceID, taskID uuid.UUID) (db.DepsGetTaskRow, error) {
 	row, err := q.DepsGetTask(ctx, db.DepsGetTaskParams{ID: pgUUID(taskID), WorkspaceID: pgUUID(workspaceID)})
 	if err != nil {
@@ -462,7 +503,7 @@ func depsListRefs(ctx context.Context, q *db.Queries, workspaceID, taskID uuid.U
 	}
 	out := make([]DependencyRef, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, DependencyRef{TaskID: uuidFromPG(r.TaskID), Title: r.Title, ColumnCategory: r.ColumnCategory, Archived: r.ArchivedAt.Valid})
+		out = append(out, DependencyRef{TaskID: uuidFromPG(r.TaskID), Title: r.Title, ColumnID: uuidFromPG(r.ColumnID), ColumnCategory: r.ColumnCategory, Archived: r.ArchivedAt.Valid})
 	}
 	return out, nil
 }

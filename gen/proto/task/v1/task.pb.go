@@ -2004,8 +2004,13 @@ type StartTaskSessionRequest struct {
 	// Fixed-point USD string with 6 decimal places (e.g. "5.000000").
 	MaxBudgetUsd   string `protobuf:"bytes,6,opt,name=max_budget_usd,json=maxBudgetUsd,proto3" json:"max_budget_usd,omitempty"`
 	IdempotencyKey string `protobuf:"bytes,7,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Explicit acknowledgement that unfinished dependencies are being skipped.
+	// Must be paired with dependency_override_token from TaskGraph.override_token.
+	DependencyOverrideConfirmed bool   `protobuf:"varint,12,opt,name=dependency_override_confirmed,json=dependencyOverrideConfirmed,proto3" json:"dependency_override_confirmed,omitempty"`
+	DependencyOverrideToken     string `protobuf:"bytes,13,opt,name=dependency_override_token,json=dependencyOverrideToken,proto3" json:"dependency_override_token,omitempty"`
+	DependencyOverrideNote      string `protobuf:"bytes,14,opt,name=dependency_override_note,json=dependencyOverrideNote,proto3" json:"dependency_override_note,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *StartTaskSessionRequest) Reset() {
@@ -2083,6 +2088,27 @@ func (x *StartTaskSessionRequest) GetMaxBudgetUsd() string {
 func (x *StartTaskSessionRequest) GetIdempotencyKey() string {
 	if x != nil {
 		return x.IdempotencyKey
+	}
+	return ""
+}
+
+func (x *StartTaskSessionRequest) GetDependencyOverrideConfirmed() bool {
+	if x != nil {
+		return x.DependencyOverrideConfirmed
+	}
+	return false
+}
+
+func (x *StartTaskSessionRequest) GetDependencyOverrideToken() string {
+	if x != nil {
+		return x.DependencyOverrideToken
+	}
+	return ""
+}
+
+func (x *StartTaskSessionRequest) GetDependencyOverrideNote() string {
+	if x != nil {
+		return x.DependencyOverrideNote
 	}
 	return ""
 }
@@ -2950,7 +2976,7 @@ const file_task_v1_task_proto_rawDesc = "" +
 	"\tunarchive\x18\x03 \x01(\bR\tunarchive\x12'\n" +
 	"\x0fidempotency_key\x18\x04 \x01(\tR\x0eidempotencyKey\"8\n" +
 	"\x13ArchiveTaskResponse\x12!\n" +
-	"\x04task\x18\x01 \x01(\v2\r.task.v1.TaskR\x04task\"\x90\x02\n" +
+	"\x04task\x18\x01 \x01(\v2\r.task.v1.TaskR\x04task\"\xca\x03\n" +
 	"\x17StartTaskSessionRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x19\n" +
@@ -2959,7 +2985,10 @@ const file_task_v1_task_proto_rawDesc = "" +
 	"worktreeId\x12.\n" +
 	"\x13preferred_device_id\x18\x05 \x01(\tR\x11preferredDeviceId\x12$\n" +
 	"\x0emax_budget_usd\x18\x06 \x01(\tR\fmaxBudgetUsd\x12'\n" +
-	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKey\"\xd3\x01\n" +
+	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKey\x12B\n" +
+	"\x1ddependency_override_confirmed\x18\f \x01(\bR\x1bdependencyOverrideConfirmed\x12:\n" +
+	"\x19dependency_override_token\x18\r \x01(\tR\x17dependencyOverrideToken\x128\n" +
+	"\x18dependency_override_note\x18\x0e \x01(\tR\x16dependencyOverrideNote\"\xd3\x01\n" +
 	"\x18StartTaskSessionResponse\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12%\n" +
