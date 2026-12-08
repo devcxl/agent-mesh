@@ -86,6 +86,14 @@ func WithOnReconcile(fn func(ctx context.Context, stats ReconcileStats)) Option 
 	}
 }
 
+// WithReconcileFunc overrides reconciliation execution. It is intended for deterministic
+// unit tests that exercise Start/interval/cancellation without a database.
+func WithReconcileFunc(fn func(ctx context.Context) (ReconcileStats, error)) Option {
+	return func(r *Reaper) {
+		r.reconcileFn = fn
+	}
+}
+
 // Reaper runs hub_startup_reconcile(200, 30) on startup and periodically inside db.WithSystemTx.
 type Reaper struct {
 	pool              *pgxpool.Pool
@@ -94,6 +102,7 @@ type Reaper struct {
 	leaseGraceSeconds int32
 	logger            *slog.Logger
 	onReconcile       func(ctx context.Context, stats ReconcileStats)
+	reconcileFn       func(ctx context.Context) (ReconcileStats, error)
 }
 
 // New constructs a Reaper backed by pool.
@@ -124,6 +133,15 @@ func New(pool *pgxpool.Pool, opts ...Option) (*Reaper, error) {
 
 // ReconcileOnce executes hub_startup_reconcile(limit, leaseGraceSeconds) inside db.WithSystemTx.
 func (r *Reaper) ReconcileOnce(ctx context.Context) (ReconcileStats, error) {
+	if r.reconcileFn != nil {
+		stats, err := r.reconcileFn(ctx)
+		if err != nil {
+			return ReconcileStats{}, fmt.Errorf("reaper: reconcile: %w", err)
+		}
+		r.afterReconcile(ctx, stats)
+		return stats, nil
+	}
+
 	var stats ReconcileStats
 	err := db.WithSystemTx(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		const q = `
@@ -148,6 +166,11 @@ func (r *Reaper) ReconcileOnce(ctx context.Context) (ReconcileStats, error) {
 		return ReconcileStats{}, fmt.Errorf("reaper: hub_startup_reconcile: %w", err)
 	}
 
+	r.afterReconcile(ctx, stats)
+	return stats, nil
+}
+
+func (r *Reaper) afterReconcile(ctx context.Context, stats ReconcileStats) {
 	if stats.Total() > 0 {
 		r.logger.InfoContext(ctx, "reaper reconciled stale execution state",
 			slog.Int("sessions_reconciled", int(stats.SessionsReconciled)),
@@ -161,7 +184,6 @@ func (r *Reaper) ReconcileOnce(ctx context.Context) (ReconcileStats, error) {
 	if r.onReconcile != nil {
 		r.onReconcile(ctx, stats)
 	}
-	return stats, nil
 }
 
 // Start executes an immediate startup reconciliation and then polls periodically until ctx is cancelled.
