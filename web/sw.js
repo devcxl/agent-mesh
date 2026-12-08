@@ -1,0 +1,172 @@
+/* Agent Mesh light-client service worker: app-shell cache, offline fallback, Web Push. */
+
+const CACHE = "agentmesh-shell-v1";
+const SHELL = [
+  "./",
+  "./index.html",
+  "./styles.css",
+  "./app.js",
+  "./api.js",
+  "./board.js",
+  "./deeplink.js",
+  "./dom.js",
+  "./inbox.js",
+  "./pwa.js",
+  "./session.js",
+  "./sse.js",
+  "./manifest.webmanifest",
+  "./config.json",
+  "./icon.svg",
+];
+
+const INDEX_URL = new URL("./index.html", self.registration.scope).href;
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches
+      .open(CACHE)
+      .then((cache) => cache.addAll(SHELL))
+      .then(() => self.skipWaiting())
+      .catch(() => self.skipWaiting()),
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") self.skipWaiting();
+});
+
+self.addEventListener("fetch", (event) => {
+  const request = event.request;
+  if (request.method !== "GET") return;
+
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+  if (isApiRequest(url.pathname)) return;
+
+  if (request.mode === "navigate") {
+    event.respondWith(networkFirst(request, INDEX_URL));
+    return;
+  }
+
+  event.respondWith(networkFirst(request, null));
+});
+
+async function networkFirst(request, fallbackUrl) {
+  const cache = await caches.open(CACHE);
+  try {
+    const response = await fetch(request);
+    if (response && response.ok) {
+      cache.put(request, response.clone());
+    }
+    return response;
+  } catch {
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    if (fallbackUrl) {
+      const index = await cache.match(INDEX_URL);
+      if (index) return index;
+    }
+    return new Response("Offline", {
+      status: 503,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
+}
+
+function isApiRequest(pathname) {
+  return (
+    pathname.startsWith("/auth.v1.") ||
+    pathname.startsWith("/hub.v1.") ||
+    pathname.startsWith("/task.v1.") ||
+    pathname.startsWith("/tool.v1.") ||
+    pathname.startsWith("/enrollment.v1.") ||
+    pathname.startsWith("/v1/streams/") ||
+    pathname.startsWith("/objects")
+  );
+}
+
+self.addEventListener("push", (event) => {
+  let payload = {};
+  if (event.data) {
+    try {
+      payload = event.data.json();
+    } catch {
+      payload = { summary: event.data.text() };
+    }
+  }
+
+  const title = payload.title || "Agent Mesh";
+  const body = payload.summary || payload.body || "A workspace event needs attention.";
+  const deepLink = payload.deep_link || payload.url || "./";
+  const tag = payload.approval_batch_id || payload.approval_id || payload.event_type || "agentmesh";
+
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      tag,
+      renotify: true,
+      icon: new URL("./icon.svg", self.registration.scope).href,
+      badge: new URL("./icon.svg", self.registration.scope).href,
+      data: { url: deepLink, event: payload.event_type || "" },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = toSameOrigin(event.notification.data && event.notification.data.url);
+
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const client of windows) {
+        if (new URL(client.url).origin !== self.location.origin) continue;
+        await client.focus();
+        if (typeof client.navigate === "function") {
+          await client.navigate(target).catch(() => {});
+        }
+        return;
+      }
+      await self.clients.openWindow(target);
+    })(),
+  );
+});
+
+function toSameOrigin(raw) {
+  const home = new URL("./", self.registration.scope).href;
+  if (!raw) return home;
+  try {
+    const url = new URL(raw, self.registration.scope);
+    if (url.origin === self.location.origin) return url.href;
+    if (url.protocol !== "agentmesh:") return home;
+
+    const host = url.hostname;
+    const parts = url.pathname.split("/").filter(Boolean);
+    let path = "/";
+    let search = url.searchParams;
+
+    if (host === "workspace") {
+      path = url.pathname || "/";
+    } else if (host === "approval" && parts[0]) {
+      search = new URLSearchParams(url.searchParams);
+      search.set("approval", parts[0]);
+    } else if (host === "session" && parts[0]) {
+      search = new URLSearchParams(url.searchParams);
+      search.set("session", parts[0]);
+    }
+
+    const query = search.toString();
+    return new URL(`${path}${query ? `?${query}` : ""}`, self.registration.scope).href;
+  } catch {
+    return home;
+  }
+}

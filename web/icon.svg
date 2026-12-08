@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Agent Mesh">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f766e" />
+      <stop offset="1" stop-color="#0ea5e9" />
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.4" r="0.65">
+      <stop offset="0" stop-color="#5eead4" stop-opacity="0.45" />
+      <stop offset="1" stop-color="#5eead4" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="#08111f" />
+  <rect x="36" y="36" width="440" height="440" rx="92" fill="url(#bg)" opacity="0.18" />
+  <rect x="36" y="36" width="440" height="440" rx="92" fill="url(#glow)" />
+  <g stroke="#5eead4" stroke-width="14" stroke-linecap="round" opacity="0.75">
+    <path d="M150 168 256 116l106 52" fill="none" />
+    <path d="M150 168v176l106 52 106-52V168" fill="none" />
+    <path d="M150 168l106 52 106-52M256 220v124" fill="none" />
+  </g>
+  <g fill="#ecfeff">
+    <circle cx="150" cy="168" r="26" />
+    <circle cx="362" cy="168" r="26" />
+    <circle cx="256" cy="116" r="20" />
+    <circle cx="150" cy="344" r="20" />
+    <circle cx="362" cy="344" r="20" />
+  </g>
+  <circle cx="256" cy="282" r="30" fill="#2dd4bf" />
+  <circle cx="256" cy="282" r="14" fill="#08111f" />
+</svg>

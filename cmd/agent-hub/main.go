@@ -33,6 +33,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/hub/storage"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/hub/wgrelay"
+	"github.com/devcxl/agent-mesh/web"
 )
 
 func main() {
@@ -369,6 +370,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 			BuiltinToolService:         builtinExec,
 			LocalStorageHandler:        localHandler,
 			GatewayServer:              gwServer,
+			WebFS:                      web.Assets,
 			Interceptors:               []connect.Interceptor{authInterceptor},
 		},
 	)

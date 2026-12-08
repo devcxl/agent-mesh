@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Agent Mesh · Sign in</title>
+    <meta name="description" content="Review approvals, track the board, and follow live agent sessions." />
+    <meta name="theme-color" content="#0b1220" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main id="login-view" class="login-shell">
+      <section class="login-card" aria-labelledby="login-title">
+        <div class="brand brand-large">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span>Agent Mesh</span>
+        </div>
+        <p class="eyebrow">Light client</p>
+        <h1 id="login-title">Mission control, in your pocket.</h1>
+        <p class="lede">
+          Approve agent actions across workspaces, follow live sessions, and keep an eye on the
+          board — without the desktop.
+        </p>
+
+        <form id="login-form" class="login-form" novalidate>
+          <label for="login-email">Email</label>
+          <input
+            id="login-email"
+            name="email"
+            type="email"
+            inputmode="email"
+            autocomplete="username"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+          />
+
+          <label for="login-password">Password</label>
+          <input
+            id="login-password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required
+          />
+
+          <p id="login-error" class="inline-error" role="alert" hidden></p>
+
+          <button id="login-submit" class="button button-primary button-block" type="submit">
+            Sign in
+          </button>
+        </form>
+
+        <p class="login-note">
+          Sessions are kept in this browser. Sign out on shared devices. The light client never logs
+          tokens.
+        </p>
+      </section>
+      <noscript>
+        <section class="state-card">
+          <p class="state-title">JavaScript is required</p>
+          <p class="muted">This client is a static, dependency-free JavaScript application.</p>
+        </section>
+      </noscript>
+    </main>
+
+    <div id="app-view" class="app-shell" hidden>
+      <header class="app-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span>Agent Mesh</span>
+        </div>
+
+        <div class="header-controls">
+          <label class="visually-hidden" for="workspace-select">Workspace</label>
+          <select id="workspace-select" class="select" title="Workspace"></select>
+
+          <button
+            id="push-btn"
+            class="button button-secondary button-compact"
+            type="button"
+            title="Enable Web Push notifications"
+            hidden
+          >
+            Alerts
+          </button>
+          <button id="refresh-btn" class="button button-ghost button-compact" type="button">
+            Refresh
+          </button>
+          <button id="logout-btn" class="button button-ghost button-compact" type="button">
+            Sign out
+          </button>
+        </div>
+
+        <p id="user-label" class="user-label"></p>
+      </header>
+
+      <nav id="tabs" class="tabs" role="tablist" aria-label="Primary views">
+        <button
+          id="tab-inbox"
+          class="tab"
+          type="button"
+          role="tab"
+          data-view="inbox"
+          aria-selected="true"
+          aria-controls="view-inbox"
+        >
+          Approvals <span id="inbox-count" class="pill">0</span>
+        </button>
+        <button
+          id="tab-board"
+          class="tab"
+          type="button"
+          role="tab"
+          data-view="board"
+          aria-selected="false"
+          aria-controls="view-board"
+          tabindex="-1"
+        >
+          Board
+        </button>
+        <button
+          id="tab-session"
+          class="tab"
+          type="button"
+          role="tab"
+          data-view="session"
+          aria-selected="false"
+          aria-controls="view-session"
+          tabindex="-1"
+        >
+          Live session
+        </button>
+      </nav>
+
+      <main id="main" class="app-main">
+        <section
+          id="view-inbox"
+          class="view"
+          role="tabpanel"
+          aria-labelledby="tab-inbox"
+          tabindex="0"
+        >
+          <div class="view-head">
+            <div>
+              <p class="eyebrow">Cross-workspace</p>
+              <h1>Approval inbox</h1>
+              <p class="muted">
+                Inspect redacted arguments before approving. Every decision is idempotent.
+              </p>
+            </div>
+          </div>
+          <div id="approvals-list" class="approval-list" aria-live="polite"></div>
+        </section>
+
+        <section
+          id="view-board"
+          class="view"
+          role="tabpanel"
+          aria-labelledby="tab-board"
+          tabindex="0"
+          hidden
+        >
+          <div id="board-meta" class="board-meta"></div>
+          <div class="board-layout">
+            <div id="board-columns" class="board-columns" aria-live="polite"></div>
+            <aside id="task-detail" class="task-detail" aria-label="Task details"></aside>
+          </div>
+        </section>
+
+        <section
+          id="view-session"
+          class="view"
+          role="tabpanel"
+          aria-labelledby="tab-session"
+          tabindex="0"
+          hidden
+        >
+          <div class="view-head session-head">
+            <div>
+              <p class="eyebrow">Read-only stream</p>
+              <h1>Live session</h1>
+              <p id="session-status-text" class="muted">No session selected</p>
+            </div>
+            <span id="session-status-badge" class="status-badge" data-state="disconnected">
+              Offline
+            </span>
+          </div>
+
+          <form id="session-form" class="session-form" novalidate>
+            <label class="visually-hidden" for="session-id-input">Session id or link</label>
+            <input
+              id="session-id-input"
+              class="input"
+              type="text"
+              inputmode="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Paste a session UUID or session link"
+              required
+            />
+            <button id="session-connect" class="button button-primary" type="submit">
+              Follow
+            </button>
+          </form>
+
+          <div id="session-meta" class="session-meta"></div>
+          <div id="session-log" class="session-log" aria-live="polite"></div>
+        </section>
+      </main>
+    </div>
+
+    <dialog id="modify-dialog" class="dialog" aria-labelledby="modify-title">
+      <form id="modify-form" class="dialog-form" novalidate>
+        <div class="dialog-head">
+          <div>
+            <p class="eyebrow">Modify &amp; approve</p>
+            <h2 id="modify-title">Edit tool arguments</h2>
+          </div>
+        </div>
+
+        <p class="muted">
+          Editing <strong id="modify-tool">the tool arguments</strong>. The Hub re-validates JSON
+          against the tool input schema and policy constraints.
+        </p>
+
+        <label for="modify-arguments">Arguments JSON</label>
+        <textarea
+          id="modify-arguments"
+          class="input textarea"
+          spellcheck="false"
+          rows="12"
+          required
+        ></textarea>
+        <p id="modify-error" class="inline-error" role="alert" hidden></p>
+
+        <label for="modify-note">Decision note <span class="muted">(optional)</span></label>
+        <input id="modify-note" class="input" type="text" maxlength="1000" />
+
+        <div class="dialog-actions">
+          <button id="modify-cancel" class="button button-ghost" type="button">Cancel</button>
+          <button id="modify-submit" class="button button-primary" type="submit">
+            Apply changes
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

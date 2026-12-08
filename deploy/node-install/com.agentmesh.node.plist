@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.agentmesh.node</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/agent-node</string>
+    <string>--token-file</string>
+    <string>/usr/local/etc/agent-node/token</string>
+    <string>--state-dir</string>
+    <string>/usr/local/var/agent-node</string>
+    <string>--socket</string>
+    <string>/usr/local/var/run/agent-node.sock</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>AGENT_MESH_HUB_URL</key>
+    <string>https://10.66.0.1:7443</string>
+    <key>AGENT_MESH_WORKSPACE_ID</key>
+    <string>00000000-0000-0000-0000-000000000000</string>
+    <key>AGENT_MESH_SESSION_ID</key>
+    <string>00000000-0000-0000-0000-000000000000</string>
+    <key>AGENT_MESH_WORKTREE_ID</key>
+    <string>00000000-0000-0000-0000-000000000000</string>
+    <key>AGENT_MESH_WORKTREE_DIR</key>
+    <string>/Users/Shared/agent-worktrees/example</string>
+    <key>AGENT_MESH_PROTOCOL_VERSION</key>
+    <string>v1</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+
+  <key>StandardOutPath</key>
+  <string>/usr/local/var/log/agent-node.log</string>
+  <key>StandardErrorPath</key>
+  <string>/usr/local/var/log/agent-node.err.log</string>
+
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>Umask</key>
+  <integer>63</integer>
+</dict>
+</plist>
