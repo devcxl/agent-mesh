@@ -1,0 +1,388 @@
+package orchestrator
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
+	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/protocol"
+)
+
+// ---------------------------------------------------------------------------
+// Device routing, offline queue and scheduler dispatch
+// ---------------------------------------------------------------------------
+
+// PrepareTaskStart gates on dependencies, then resolves device routing. An
+// online device returns Queued=false so consolidation creates the session on
+// its normal path; an offline target enqueues a 'queued' session.
+func (s *DepsService) PrepareTaskStart(ctx context.Context, workspaceID uuid.UUID, req StartRequest, actor BoardActor) (StartRoute, error) {
+	scope, err := s.scopedWorkspace(ctx, workspaceID)
+	if err != nil {
+		return StartRoute{}, err
+	}
+	var out StartRoute
+	var events []PendingBoardEvent
+	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		var txErr error
+		out, events, txErr = s.PrepareTaskStartTx(ctx, tx, workspaceID, req, actor)
+		return txErr
+	})
+	if err != nil {
+		return StartRoute{}, err
+	}
+	s.publishDepsEvents(ctx, workspaceID, events)
+	return out, nil
+}
+
+// PrepareTaskStartTx is the consolidation hook for the board/session start path.
+func (s *DepsService) PrepareTaskStartTx(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, req StartRequest, actor BoardActor) (StartRoute, []PendingBoardEvent, error) {
+	if req.TaskID == uuid.Nil {
+		return StartRoute{}, nil, ErrDepsTaskNotFound
+	}
+	task, err := getTaskForUpdateTx(ctx, tx, workspaceID, req.TaskID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return StartRoute{}, nil, ErrDepsTaskNotFound
+		}
+		return StartRoute{}, nil, err
+	}
+	q := db.New(tx)
+	taskRow, err := depsGetTask(ctx, q, workspaceID, req.TaskID)
+	if err != nil {
+		return StartRoute{}, nil, err
+	}
+	elig, err := depsBuildEligibility(ctx, q, taskRow)
+	if err != nil {
+		return StartRoute{}, nil, err
+	}
+	if elig.Archived {
+		return StartRoute{}, nil, ErrTaskArchived
+	}
+	if elig.ActiveSessionID != nil {
+		return StartRoute{}, nil, ErrTaskBusy
+	}
+	if !elig.Allowed {
+		if req.Override == nil {
+			return StartRoute{}, nil, fmt.Errorf("%w: %s", ErrStartBlocked, elig.Reason)
+		}
+		if subtle.ConstantTimeCompare([]byte(req.Override.Token), []byte(elig.OverrideToken)) != 1 {
+			return StartRoute{}, nil, ErrStartOverrideTokenMismatch
+		}
+		n, err := q.DepsCountStartOverrideEvents(ctx, db.DepsCountStartOverrideEventsParams{
+			WorkspaceID: pgUUID(workspaceID), TaskID: pgUUID(req.TaskID), Kind: DepsEventKindStartOverride, OverrideToken: req.Override.Token,
+		})
+		if err != nil {
+			return StartRoute{}, nil, err
+		}
+		if n == 0 {
+			return StartRoute{}, nil, ErrStartOverrideMissing
+		}
+	}
+	route, err := depsResolveRoute(ctx, q, workspaceID, task, req)
+	if err != nil {
+		return StartRoute{}, nil, err
+	}
+	if route.Online {
+		return StartRoute{TaskID: req.TaskID, DeviceID: route.DeviceID, Source: route.Source, Reason: route.Reason}, nil, nil
+	}
+	return s.queueTaskTx(ctx, tx, q, workspaceID, task, route, req, actor)
+}
+
+// ClaimQueuedTask claims one queued task session for a scheduler/node.
+func (s *DepsService) ClaimQueuedTask(ctx context.Context, workspaceID, sessionID uuid.UUID) (DispatchResult, error) {
+	var out DispatchResult
+	var events []PendingBoardEvent
+	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var txErr error
+		out, events, txErr = s.ClaimQueuedTaskTx(ctx, tx, workspaceID, sessionID)
+		return txErr
+	})
+	if err != nil {
+		return DispatchResult{}, err
+	}
+	s.publishDepsEvents(ctx, workspaceID, events)
+	return out, nil
+}
+
+// ClaimQueuedTaskTx claims a queued session inside a system/scheduler tx.
+func (s *DepsService) ClaimQueuedTaskTx(ctx context.Context, tx pgx.Tx, workspaceID, sessionID uuid.UUID) (DispatchResult, []PendingBoardEvent, error) {
+	q := db.New(tx)
+	sess, err := q.DepsGetQueuedSession(ctx, db.DepsGetQueuedSessionParams{ID: pgUUID(sessionID), WorkspaceID: pgUUID(workspaceID)})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return DispatchResult{}, nil, ErrQueuedSessionNotFound
+		}
+		return DispatchResult{}, nil, err
+	}
+	if sess.Status != "queued" {
+		return DispatchResult{}, nil, ErrSessionNotQueued
+	}
+	if !sess.TaskID.Valid {
+		return DispatchResult{}, nil, ErrQueuedSessionNotFound
+	}
+	taskID := uuidFromPG(sess.TaskID)
+	task, err := getTaskForUpdateTx(ctx, tx, workspaceID, taskID)
+	if err != nil {
+		return DispatchResult{}, nil, ErrQueuedSessionNotFound
+	}
+	if task.ArchivedAt != nil {
+		return DispatchResult{}, nil, ErrTaskArchived
+	}
+	if task.ActiveSessionID != nil {
+		return DispatchResult{}, nil, ErrTaskBusy
+	}
+	taskRow, err := depsGetTask(ctx, q, workspaceID, taskID)
+	if err != nil {
+		return DispatchResult{}, nil, err
+	}
+	elig, err := depsBuildEligibility(ctx, q, taskRow)
+	if err != nil {
+		return DispatchResult{}, nil, err
+	}
+	if !elig.Allowed {
+		return DispatchResult{}, nil, fmt.Errorf("%w: %s", ErrStartBlocked, elig.Reason)
+	}
+	deviceID := sess.DeviceID
+	if !deviceID.Valid {
+		devices, err := q.DepsListRoutableDevices(ctx, db.DepsListRoutableDevicesParams{WorkspaceID: pgUUID(workspaceID), RowLimit: 1})
+		if err != nil {
+			return DispatchResult{}, nil, err
+		}
+		if len(devices) == 0 {
+			return DispatchResult{}, nil, ErrNoEligibleDevice
+		}
+		deviceID = devices[0].ID
+	} else {
+		access, err := q.DepsGetDeviceAccess(ctx, db.DepsGetDeviceAccessParams{ID: deviceID, WorkspaceID: pgUUID(workspaceID)})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return DispatchResult{}, nil, ErrDeviceNotEligible
+			}
+			return DispatchResult{}, nil, err
+		}
+		if access.AccessMode != "execute" {
+			return DispatchResult{}, nil, ErrDeviceNotEligible
+		}
+		if !IsDeviceOnline(access.Status) {
+			return DispatchResult{}, nil, ErrQueuedSessionDeviceOffline
+		}
+	}
+	var claimed bool
+	var claimedTask pgtype.UUID
+	var deadline *time.Time
+	var reason string
+	if err := tx.QueryRow(ctx, `
+		SELECT claimed, task_id, execution_deadline_at, reason
+		FROM session_execution_claim($1::uuid, $2::uuid, $3::uuid, $4::integer)`,
+		taskID, sessionID, uuidFromPG(deviceID), defaultDepsSessionTimeoutS,
+	).Scan(&claimed, &claimedTask, &deadline, &reason); err != nil {
+		return DispatchResult{}, nil, err
+	}
+	if !claimed {
+		return DispatchResult{}, nil, fmt.Errorf("%w: %s", ErrStartBlocked, reason)
+	}
+	rows, err := q.DepsMarkQueuedSessionActive(ctx, db.DepsMarkQueuedSessionActiveParams{ID: pgUUID(sessionID), WorkspaceID: pgUUID(workspaceID)})
+	if err != nil {
+		return DispatchResult{}, nil, err
+	}
+	if rows == 0 {
+		return DispatchResult{}, nil, ErrSessionNotQueued
+	}
+	updated, err := getTaskForUpdateTx(ctx, tx, workspaceID, taskID)
+	if err != nil {
+		return DispatchResult{}, nil, err
+	}
+	pb, err := taskRowToProto(ctx, tx, workspaceID, updated)
+	if err != nil {
+		return DispatchResult{}, nil, err
+	}
+	dev := uuidFromPG(deviceID)
+	result := DispatchResult{SessionID: sessionID, TaskID: taskID, DeviceID: &dev, Status: "active"}
+	if deadline != nil {
+		s := deadline.UTC().Format(time.RFC3339Nano)
+		result.DeadlineAt = &s
+	}
+	return result, []PendingBoardEvent{depsTaskUpsertedBoardEvent(pb)}, nil
+}
+
+// DispatchQueued claims all currently dispatchable queued sessions.
+func (s *DepsService) DispatchQueued(ctx context.Context, workspaceID uuid.UUID, limit int) (DispatchReport, error) {
+	report := DispatchReport{}
+	var events []PendingBoardEvent
+	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := db.New(tx).DepsListDispatchableQueuedSessions(ctx, db.DepsListDispatchableQueuedSessionsParams{WorkspaceID: pgUUID(workspaceID), RowLimit: int32(depsQueueLimit(limit))})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			sub, err := tx.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			res, evts, claimErr := s.ClaimQueuedTaskTx(ctx, sub, workspaceID, uuidFromPG(row.SessionID))
+			if claimErr != nil {
+				_ = sub.Rollback(ctx)
+				report.Failures = append(report.Failures, DispatchFailure{SessionID: uuidFromPG(row.SessionID), TaskID: uuidFromPG(row.TaskID), Reason: claimErr.Error()})
+				continue
+			}
+			if err := sub.Commit(ctx); err != nil {
+				report.Failures = append(report.Failures, DispatchFailure{SessionID: uuidFromPG(row.SessionID), TaskID: uuidFromPG(row.TaskID), Reason: err.Error()})
+				continue
+			}
+			report.Claimed = append(report.Claimed, res)
+			events = append(events, evts...)
+		}
+		return nil
+	})
+	if err != nil {
+		return report, err
+	}
+	s.publishDepsEvents(ctx, workspaceID, events)
+	return report, nil
+}
+func depsResolveRoute(ctx context.Context, q *db.Queries, workspaceID uuid.UUID, task taskRow, req StartRequest) (DeviceRoute, error) {
+	route := DeviceRoute{TaskID: task.ID, Workspace: workspaceID}
+	worktreeID := task.WorktreeID
+	if req.WorktreeID != nil {
+		worktreeID = req.WorktreeID
+	}
+	preferred := task.PreferredDeviceID
+	if req.PreferredDeviceID != nil {
+		preferred = req.PreferredDeviceID
+	}
+	if worktreeID != nil {
+		host, err := q.DepsGetWorktreeHost(ctx, db.DepsGetWorktreeHostParams{ID: pgUUID(*worktreeID), WorkspaceID: pgUUID(workspaceID)})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return DeviceRoute{}, fmt.Errorf("%w: worktree %s", ErrDeviceNotEligible, worktreeID)
+			}
+			return DeviceRoute{}, err
+		}
+		if host.AccessMode == nil || *host.AccessMode != "execute" {
+			return DeviceRoute{}, ErrDeviceNotEligible
+		}
+		id := uuidFromPG(host.DeviceID)
+		route.DeviceID, route.Source = &id, DeviceSourceWorktree
+		route.Online = IsDeviceOnline(host.DeviceStatus)
+		if !route.Online {
+			route.Reason = "device_offline"
+		}
+		return route, nil
+	}
+	if preferred != nil {
+		access, err := q.DepsGetDeviceAccess(ctx, db.DepsGetDeviceAccessParams{ID: pgUUID(*preferred), WorkspaceID: pgUUID(workspaceID)})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return DeviceRoute{}, fmt.Errorf("%w: device %s", ErrDeviceNotEligible, preferred)
+			}
+			return DeviceRoute{}, err
+		}
+		if access.AccessMode != "execute" || access.Status == "revoked" {
+			return DeviceRoute{}, ErrDeviceNotEligible
+		}
+		id := uuidFromPG(access.ID)
+		route.DeviceID, route.Source = &id, DeviceSourcePreferred
+		route.Online = IsDeviceOnline(access.Status)
+		if !route.Online {
+			route.Reason = "device_offline"
+		}
+		return route, nil
+	}
+	devices, err := q.DepsListRoutableDevices(ctx, db.DepsListRoutableDevicesParams{WorkspaceID: pgUUID(workspaceID), RowLimit: 1})
+	if err != nil {
+		return DeviceRoute{}, err
+	}
+	if len(devices) == 0 {
+		return DeviceRoute{}, ErrNoEligibleDevice
+	}
+	id := uuidFromPG(devices[0].ID)
+	route.DeviceID, route.Source, route.Online = &id, DeviceSourceAuto, true
+	return route, nil
+}
+
+func (s *DepsService) queueTaskTx(ctx context.Context, tx pgx.Tx, q *db.Queries, workspaceID uuid.UUID, task taskRow, route DeviceRoute, req StartRequest, actor BoardActor) (StartRoute, []PendingBoardEvent, error) {
+	if existing, err := q.DepsGetQueuedSessionForTask(ctx, db.DepsGetQueuedSessionForTaskParams{WorkspaceID: pgUUID(workspaceID), TaskID: pgUUID(task.ID)}); err == nil {
+		id := uuidFromPG(existing.ID)
+		return StartRoute{TaskID: task.ID, DeviceID: route.DeviceID, Source: route.Source, Queued: true, SessionID: &id, Reason: route.Reason}, nil, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return StartRoute{}, nil, err
+	}
+	agentID, budget, err := s.resolveQueueAgentTx(ctx, q, workspaceID, task, req)
+	if err != nil {
+		return StartRoute{}, nil, err
+	}
+	worktreeID := task.WorktreeID
+	if req.WorktreeID != nil {
+		worktreeID = req.WorktreeID
+	}
+	if req.MaxBudgetUSD != nil {
+		amt, err := protocol.ParseUSD(strings.TrimSpace(*req.MaxBudgetUSD))
+		if err != nil || amt <= 0 {
+			return StartRoute{}, nil, fmt.Errorf("%w: invalid max_budget_usd", ErrStartBlocked)
+		}
+		budget = amt.ToPGNumeric()
+	}
+	sessionID := newUUIDv7()
+	row, err := q.DepsInsertQueuedSession(ctx, db.DepsInsertQueuedSessionParams{
+		ID: pgUUID(sessionID), WorkspaceID: pgUUID(workspaceID), WorktreeID: nullableUUIDPtr(worktreeID),
+		AgentID: pgUUID(agentID), DeviceID: nullableUUIDPtr(route.DeviceID), TaskID: pgUUID(task.ID),
+		Title: task.Title, MaxBudgetUsd: budget, CreatedByUserID: nullableUUID(actor.UserID),
+	})
+	if err != nil {
+		return StartRoute{}, nil, err
+	}
+	ev, _, err := insertTaskEventTx(ctx, tx, workspaceID, task.ID, actor,
+		taskv1.TaskEventType_TASK_EVENT_TYPE_UPDATED, nil, nil,
+		depsPayload(map[string]any{
+			"kind": DepsEventKindTaskQueued, "task_id": task.ID.String(), "session_id": uuidFromPG(row.ID).String(),
+			"device_id": uuidPtrToString(route.DeviceID), "reason": route.Reason,
+		}))
+	if err != nil {
+		return StartRoute{}, nil, err
+	}
+	id := uuidFromPG(row.ID)
+	return StartRoute{TaskID: task.ID, DeviceID: route.DeviceID, Source: route.Source, Queued: true, SessionID: &id, Reason: route.Reason}, []PendingBoardEvent{depsTaskEventBoardEvent(ev)}, nil
+}
+
+func (s *DepsService) resolveQueueAgentTx(ctx context.Context, q *db.Queries, workspaceID uuid.UUID, task taskRow, req StartRequest) (uuid.UUID, pgtype.Numeric, error) {
+	var row db.DepsGetAgentRow
+	var err error
+	switch {
+	case req.AgentID != nil:
+		row, err = q.DepsGetAgent(ctx, db.DepsGetAgentParams{ID: pgUUID(*req.AgentID), WorkspaceID: pgUUID(workspaceID)})
+	case task.AssigneeAgentID != nil:
+		row, err = q.DepsGetAgent(ctx, db.DepsGetAgentParams{ID: pgUUID(*task.AssigneeAgentID), WorkspaceID: pgUUID(workspaceID)})
+	default:
+		var def db.DepsGetDefaultAgentRow
+		def, err = q.DepsGetDefaultAgent(ctx, pgUUID(workspaceID))
+		if err == nil {
+			row = db.DepsGetAgentRow{ID: def.ID, DefaultBudgetUsd: def.DefaultBudgetUsd}
+		}
+	}
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, pgtype.Numeric{}, ErrNoAgentAvailable
+		}
+		return uuid.Nil, pgtype.Numeric{}, err
+	}
+	return uuidFromPG(row.ID), row.DefaultBudgetUsd, nil
+}
+
+func depsQueueLimit(limit int) int {
+	if limit <= 0 {
+		return defaultDepsQueueLimit
+	}
+	if limit > maxDepsQueueLimit {
+		return maxDepsQueueLimit
+	}
+	return limit
+}
