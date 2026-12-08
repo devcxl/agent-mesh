@@ -41,7 +41,7 @@ const (
 	DepsEventKindDependenciesAdded   = "dependencies_added"
 	DepsEventKindDependenciesRemoved = "dependencies_removed"
 	DepsEventKindStartOverride       = "start_dependency_override"
-	DepsEventKindTaskQueued          = "task_queued"
+	DepsEventKindSessionQueued       = "session_queued"
 	DepsEventKindReviewResubmitted   = "review_resubmitted"
 	DepsEventTypeReviewRejected      = "review_rejected"
 	DepsEventTypeUpdated             = "updated"

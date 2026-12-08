@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
+	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
 	"github.com/devcxl/agent-mesh/internal/hub/reaper"
 )
 
@@ -55,12 +56,14 @@ type Config struct {
 	S3SessionToken       string
 	S3ForcePathStyle     bool
 
-	// Reaper & Flusher
+	// Reaper, flusher & queue dispatch
 	ReaperInterval          time.Duration
 	ReaperLimit             int32
 	ReaperLeaseGraceSeconds int32
 	BlockFlushInterval      time.Duration
 	ShutdownTimeout         time.Duration
+	// QueueDispatchInterval drives the offline queued-session dispatcher. Zero disables it.
+	QueueDispatchInterval time.Duration
 }
 
 // LoadConfigFromEnv populates Config from environment variables with safe defaults.
@@ -99,6 +102,7 @@ func LoadConfigFromEnv() Config {
 		S3SessionToken:          strings.TrimSpace(os.Getenv("AGENT_MESH_S3_SESSION_TOKEN")),
 		S3ForcePathStyle:        envBool("AGENT_MESH_S3_FORCE_PATH_STYLE", false),
 		ReaperInterval:          envDuration("AGENT_MESH_REAPER_INTERVAL", reaper.DefaultInterval),
+		QueueDispatchInterval:   envDurationAllowZero("AGENT_MESH_QUEUE_DISPATCH_INTERVAL", orchestrator.DefaultQueueDispatchInterval),
 		ReaperLimit:             int32(envInt("AGENT_MESH_REAPER_LIMIT", int(reaper.DefaultLimit))),
 		ReaperLeaseGraceSeconds: int32(envInt("AGENT_MESH_REAPER_LEASE_GRACE_SECONDS", int(reaper.DefaultLeaseGraceSeconds))),
 		BlockFlushInterval:      envDuration("AGENT_MESH_BLOCK_FLUSH_INTERVAL", 750*time.Millisecond),
@@ -186,6 +190,20 @@ func envFloat(key string, fallback float64) float64 {
 	}
 	v, err := strconv.ParseFloat(raw, 64)
 	if err != nil {
+		return fallback
+	}
+	return v
+}
+
+// envDurationAllowZero mirrors envDuration but treats an explicit "0" as a
+// deliberate disable instead of falling back to the default.
+func envDurationAllowZero(key string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	v, err := time.ParseDuration(raw)
+	if err != nil || v < 0 {
 		return fallback
 	}
 	return v

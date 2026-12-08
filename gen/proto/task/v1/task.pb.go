@@ -2119,8 +2119,14 @@ type StartTaskSessionResponse struct {
 	SessionStatus       string                 `protobuf:"bytes,2,opt,name=session_status,json=sessionStatus,proto3" json:"session_status,omitempty"`
 	Task                *Task                  `protobuf:"bytes,3,opt,name=task,proto3" json:"task,omitempty"`
 	ExecutionDeadlineAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=execution_deadline_at,json=executionDeadlineAt,proto3" json:"execution_deadline_at,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Queued dispatch (#22): when the routed device is offline the Hub persists a
+	// sessions.status='queued' row instead of claiming execution. session_id is
+	// the queued session id; queued_session_id mirrors it for explicit clients.
+	Queued          bool   `protobuf:"varint,5,opt,name=queued,proto3" json:"queued,omitempty"`
+	QueuedSessionId string `protobuf:"bytes,6,opt,name=queued_session_id,json=queuedSessionId,proto3" json:"queued_session_id,omitempty"`
+	QueueReason     string `protobuf:"bytes,7,opt,name=queue_reason,json=queueReason,proto3" json:"queue_reason,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *StartTaskSessionResponse) Reset() {
@@ -2179,6 +2185,27 @@ func (x *StartTaskSessionResponse) GetExecutionDeadlineAt() *timestamppb.Timesta
 		return x.ExecutionDeadlineAt
 	}
 	return nil
+}
+
+func (x *StartTaskSessionResponse) GetQueued() bool {
+	if x != nil {
+		return x.Queued
+	}
+	return false
+}
+
+func (x *StartTaskSessionResponse) GetQueuedSessionId() string {
+	if x != nil {
+		return x.QueuedSessionId
+	}
+	return ""
+}
+
+func (x *StartTaskSessionResponse) GetQueueReason() string {
+	if x != nil {
+		return x.QueueReason
+	}
+	return ""
 }
 
 type ListTaskEventsRequest struct {
@@ -2988,13 +3015,16 @@ const file_task_v1_task_proto_rawDesc = "" +
 	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKey\x12B\n" +
 	"\x1ddependency_override_confirmed\x18\f \x01(\bR\x1bdependencyOverrideConfirmed\x12:\n" +
 	"\x19dependency_override_token\x18\r \x01(\tR\x17dependencyOverrideToken\x128\n" +
-	"\x18dependency_override_note\x18\x0e \x01(\tR\x16dependencyOverrideNote\"\xd3\x01\n" +
+	"\x18dependency_override_note\x18\x0e \x01(\tR\x16dependencyOverrideNote\"\xba\x02\n" +
 	"\x18StartTaskSessionResponse\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12%\n" +
 	"\x0esession_status\x18\x02 \x01(\tR\rsessionStatus\x12!\n" +
 	"\x04task\x18\x03 \x01(\v2\r.task.v1.TaskR\x04task\x12N\n" +
-	"\x15execution_deadline_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x13executionDeadlineAt\"\x8f\x01\n" +
+	"\x15execution_deadline_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x13executionDeadlineAt\x12\x16\n" +
+	"\x06queued\x18\x05 \x01(\bR\x06queued\x12*\n" +
+	"\x11queued_session_id\x18\x06 \x01(\tR\x0fqueuedSessionId\x12!\n" +
+	"\fqueue_reason\x18\a \x01(\tR\vqueueReason\"\x8f\x01\n" +
 	"\x15ListTaskEventsRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x1b\n" +
