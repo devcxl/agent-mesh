@@ -1,0 +1,332 @@
+syntax = "proto3";
+
+package task.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/devcxl/agent-mesh/gen/proto/task/v1;taskv1";
+
+service TaskBoardService {
+  rpc GetBoard(GetBoardRequest) returns (GetBoardResponse);
+  rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
+  rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse);
+  rpc UpdateTask(UpdateTaskRequest) returns (UpdateTaskResponse);
+  rpc MoveTask(MoveTaskRequest) returns (MoveTaskResponse);
+  rpc ArchiveTask(ArchiveTaskRequest) returns (ArchiveTaskResponse);
+  rpc StartTaskSession(StartTaskSessionRequest) returns (StartTaskSessionResponse);
+  rpc ListTaskEvents(ListTaskEventsRequest) returns (ListTaskEventsResponse);
+  rpc SubscribeBoardEvents(SubscribeBoardEventsRequest) returns (stream SubscribeBoardEventsResponse);
+}
+
+enum ColumnCategory {
+  COLUMN_CATEGORY_UNSPECIFIED = 0;
+  COLUMN_CATEGORY_BACKLOG = 1;
+  COLUMN_CATEGORY_READY = 2;
+  COLUMN_CATEGORY_ACTIVE = 3;
+  COLUMN_CATEGORY_REVIEW = 4;
+  COLUMN_CATEGORY_DONE = 5;
+}
+
+enum TaskPriority {
+  TASK_PRIORITY_UNSPECIFIED = 0;
+  TASK_PRIORITY_P0 = 1;
+  TASK_PRIORITY_P1 = 2;
+  TASK_PRIORITY_P2 = 3;
+  TASK_PRIORITY_P3 = 4;
+}
+
+enum ActorType {
+  ACTOR_TYPE_UNSPECIFIED = 0;
+  ACTOR_TYPE_USER = 1;
+  ACTOR_TYPE_AGENT = 2;
+  ACTOR_TYPE_SYSTEM = 3;
+}
+
+enum TaskEventType {
+  TASK_EVENT_TYPE_UNSPECIFIED = 0;
+  TASK_EVENT_TYPE_CREATED = 1;
+  TASK_EVENT_TYPE_UPDATED = 2;
+  TASK_EVENT_TYPE_MOVED = 3;
+  TASK_EVENT_TYPE_ASSIGNED = 4;
+  TASK_EVENT_TYPE_SESSION_STARTED = 5;
+  TASK_EVENT_TYPE_SESSION_WAITING_APPROVAL = 6;
+  TASK_EVENT_TYPE_SESSION_COMPLETED = 7;
+  TASK_EVENT_TYPE_SESSION_FAILED = 8;
+  TASK_EVENT_TYPE_SESSION_ABORTED = 9;
+  TASK_EVENT_TYPE_SESSION_CANCELLED = 10;
+  TASK_EVENT_TYPE_SESSION_REAPED = 11;
+  TASK_EVENT_TYPE_WIP_OVERRIDE = 12;
+  TASK_EVENT_TYPE_REVIEW_REJECTED = 13;
+  TASK_EVENT_TYPE_ARCHIVED = 14;
+  TASK_EVENT_TYPE_UNARCHIVED = 15;
+  TASK_EVENT_TYPE_TAG_ADDED = 16;
+  TASK_EVENT_TYPE_TAG_REMOVED = 17;
+  TASK_EVENT_TYPE_TAG_DISMISSED = 18;
+  TASK_EVENT_TYPE_CLASSIFICATION_APPLIED = 19;
+  TASK_EVENT_TYPE_CLASSIFICATION_FAILED = 20;
+}
+
+enum TagSource {
+  TAG_SOURCE_UNSPECIFIED = 0;
+  TAG_SOURCE_USER = 1;
+  TAG_SOURCE_AGENT = 2;
+  TAG_SOURCE_CLASSIFIER = 3;
+}
+
+message TaskBoard {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  string description = 4;
+  string automation_json = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp updated_at = 7;
+}
+
+message TaskColumn {
+  string id = 1;
+  string board_id = 2;
+  string workspace_id = 3;
+  string name = 4;
+  ColumnCategory category = 5;
+  // Decimal position string matching NUMERIC(20,10).
+  string position = 6;
+  optional int32 wip_limit = 7;
+  bool is_default = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+message TaskTag {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  string description = 4;
+  string color = 5;
+  string parent_tag_id = 6;
+  bool is_archived = 7;
+  string metadata_json = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+message TaskTagLink {
+  string task_id = 1;
+  string tag_id = 2;
+  string tag_name = 3;
+  string tag_color = 4;
+  TagSource source = 5;
+  string confidence = 6;
+  string classifier_run_id = 7;
+  string reason = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
+message Task {
+  string id = 1;
+  string board_id = 2;
+  string workspace_id = 3;
+  string column_id = 4;
+  string title = 5;
+  string description = 6;
+  TaskPriority priority = 7;
+  // Decimal position string matching NUMERIC(20,10).
+  string position = 8;
+  string assignee_agent_id = 9;
+  string worktree_id = 10;
+  string active_session_id = 11;
+  string parent_task_id = 12;
+  string preferred_device_id = 13;
+  string review_note = 14;
+  int32 auto_retry_count = 15;
+  google.protobuf.Timestamp last_auto_failed_at = 16;
+  google.protobuf.Timestamp due_at = 17;
+  string metadata_json = 18;
+  google.protobuf.Timestamp archived_at = 19;
+  google.protobuf.Timestamp created_at = 20;
+  google.protobuf.Timestamp updated_at = 21;
+  repeated TaskTagLink tags = 22;
+}
+
+message TaskEvent {
+  string id = 1;
+  string workspace_id = 2;
+  string task_id = 3;
+  ActorType actor_type = 4;
+  string actor_agent_id = 5;
+  string actor_device_id = 6;
+  string actor_user_id = 7;
+  TaskEventType event_type = 8;
+  string from_column_id = 9;
+  string to_column_id = 10;
+  string payload_json = 11;
+  google.protobuf.Timestamp created_at = 12;
+}
+
+message GetBoardRequest {
+  string workspace_id = 1;
+}
+
+message GetBoardResponse {
+  TaskBoard board = 1;
+  repeated TaskColumn columns = 2;
+  repeated TaskTag tags = 3;
+}
+
+message ListTasksRequest {
+  string workspace_id = 1;
+  optional string column_id = 2;
+  repeated string tag_ids = 3;
+  bool include_archived = 4;
+  int32 page_size = 5;
+  string page_token = 6;
+}
+
+message ListTasksResponse {
+  repeated Task tasks = 1;
+  string next_page_token = 2;
+}
+
+message CreateTaskRequest {
+  string workspace_id = 1;
+  string column_id = 2;
+  string title = 3;
+  string description = 4;
+  TaskPriority priority = 5;
+  // Optional decimal position string; Hub computes midpoint/end if empty.
+  string position = 6;
+  string assignee_agent_id = 7;
+  string worktree_id = 8;
+  string preferred_device_id = 9;
+  string parent_task_id = 10;
+  google.protobuf.Timestamp due_at = 11;
+  string metadata_json = 12;
+  repeated string tag_ids = 13;
+  string idempotency_key = 14;
+}
+
+message CreateTaskResponse {
+  Task task = 1;
+}
+
+message UpdateTaskRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  optional string title = 3;
+  optional string description = 4;
+  optional TaskPriority priority = 5;
+  optional string assignee_agent_id = 6;
+  optional string worktree_id = 7;
+  optional string preferred_device_id = 8;
+  optional google.protobuf.Timestamp due_at = 9;
+  optional string metadata_json = 10;
+  optional string review_note = 11;
+  string idempotency_key = 12;
+}
+
+message UpdateTaskResponse {
+  Task task = 1;
+}
+
+message MoveTaskRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  string target_column_id = 3;
+  // Decimal position string matching NUMERIC(20,10).
+  string position = 4;
+  bool wip_override_confirmed = 5;
+  string idempotency_key = 6;
+}
+
+message MoveTaskResponse {
+  Task task = 1;
+  bool rebalanced = 2;
+  bool auto_started = 3;
+  string started_session_id = 4;
+}
+
+message ArchiveTaskRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  bool unarchive = 3;
+  string idempotency_key = 4;
+}
+
+message ArchiveTaskResponse {
+  Task task = 1;
+}
+
+message StartTaskSessionRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  string agent_id = 3;
+  string worktree_id = 4;
+  string preferred_device_id = 5;
+  // Fixed-point USD string with 6 decimal places (e.g. "5.000000").
+  string max_budget_usd = 6;
+  string idempotency_key = 7;
+}
+
+message StartTaskSessionResponse {
+  string session_id = 1;
+  string session_status = 2;
+  Task task = 3;
+  google.protobuf.Timestamp execution_deadline_at = 4;
+}
+
+message ListTaskEventsRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  int32 page_size = 3;
+  string page_token = 4;
+}
+
+message ListTaskEventsResponse {
+  repeated TaskEvent events = 1;
+  string next_page_token = 2;
+}
+
+message BoardSnapshot {
+  TaskBoard board = 1;
+  repeated TaskColumn columns = 2;
+  repeated Task tasks = 3;
+  repeated TaskTag tags = 4;
+}
+
+message TaskUpsertedEvent {
+  Task task = 1;
+}
+
+message TaskMovedEvent {
+  string task_id = 1;
+  string from_column_id = 2;
+  string to_column_id = 3;
+  string position = 4;
+}
+
+message TaskEventAdded {
+  TaskEvent event = 1;
+}
+
+message BoardReconnectHint {
+  string reason = 1;
+  int32 retry_after_ms = 2;
+}
+
+message SubscribeBoardEventsRequest {
+  string workspace_id = 1;
+  string last_event_id = 2;
+}
+
+message SubscribeBoardEventsResponse {
+  string event_id = 1;
+  string workspace_id = 2;
+  google.protobuf.Timestamp timestamp = 3;
+  oneof payload {
+    BoardSnapshot snapshot = 4;
+    TaskUpsertedEvent task_upserted = 5;
+    TaskMovedEvent task_moved = 6;
+    TaskEventAdded task_event = 7;
+    BoardReconnectHint reconnect_hint = 8;
+  }
+}

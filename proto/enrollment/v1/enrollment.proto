@@ -1,0 +1,85 @@
+syntax = "proto3";
+
+package enrollment.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/devcxl/agent-mesh/gen/proto/enrollment/v1;enrollmentv1";
+
+service EnrollmentService {
+  rpc CreateEnrollmentToken(CreateEnrollmentTokenRequest) returns (CreateEnrollmentTokenResponse);
+  rpc JoinMesh(JoinMeshRequest) returns (JoinMeshResponse);
+  rpc RevokeDevice(RevokeDeviceRequest) returns (RevokeDeviceResponse);
+}
+
+enum AclRole {
+  ACL_ROLE_UNSPECIFIED = 0;
+  ACL_ROLE_OWNER_DEVICE = 1;
+  ACL_ROLE_WORKER_NODE = 2;
+  ACL_ROLE_MOBILE_CLIENT = 3;
+  ACL_ROLE_READONLY_CLIENT = 4;
+}
+
+enum DeviceType {
+  DEVICE_TYPE_UNSPECIFIED = 0;
+  DEVICE_TYPE_DESKTOP = 1;
+  DEVICE_TYPE_SERVER_NODE = 2;
+  DEVICE_TYPE_MOBILE = 3;
+  DEVICE_TYPE_WEB = 4;
+  DEVICE_TYPE_WEARABLE = 5;
+}
+
+message CreateEnrollmentTokenRequest {
+  AclRole acl_role = 1;
+  repeated string workspace_ids = 2;
+  string target_user_id = 3;
+  string note = 4;
+  int32 ttl_seconds = 5;
+  string idempotency_key = 6;
+}
+
+message CreateEnrollmentTokenResponse {
+  string token_id = 1;
+  string plaintext_token = 2;
+  AclRole acl_role = 3;
+  repeated string workspace_ids = 4;
+  string target_user_id = 5;
+  google.protobuf.Timestamp expires_at = 6;
+  string join_command = 7;
+}
+
+message JoinMeshRequest {
+  string token = 1;
+  string device_fingerprint = 2;
+  string name = 3;
+  DeviceType device_type = 4;
+  string wg_public_key = 5;
+  string os_info_json = 6;
+  string capabilities_json = 7;
+  string protocol_version = 8;
+  repeated string supported_builtin_keys = 9;
+}
+
+message JoinMeshResponse {
+  string device_id = 1;
+  string assigned_ip = 2;
+  string mesh_cidr = 3;
+  string hub_public_key = 4;
+  string hub_endpoint = 5;
+  string session_token = 6;
+  AclRole acl_role = 7;
+  repeated string workspace_ids = 8;
+  google.protobuf.Timestamp token_expires_at = 9;
+}
+
+message RevokeDeviceRequest {
+  string device_id = 1;
+  string reason = 2;
+  string idempotency_key = 3;
+}
+
+message RevokeDeviceResponse {
+  bool revoked = 1;
+  string device_id = 2;
+  google.protobuf.Timestamp revoked_at = 3;
+}
