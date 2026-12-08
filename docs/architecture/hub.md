@@ -93,7 +93,11 @@
 ### 3.7 `memory` — 持久化记忆提炼队列与混合检索
 
 - 会话完成/空闲时写入 **`memory_extraction_runs`** 持久化队列（`claim_token` + 租约 + `dead_letter`）；提炼前脱敏并标注 `trust_level`（防 Memory Poisoning）；
+- 提取器可配置：`AGENT_MESH_MEMORY_EXTRACTOR=deterministic|llm`（默认 `deterministic`）。`llm` 通过 `AGENT_MESH_MEMORY_MODEL_ID` / `AGENT_MESH_MEMORY_MODEL_CODE` + 可选 `AGENT_MESH_MEMORY_PROVIDER` 从 `models` / `model_providers` 解析模型，使用 `vault.Service.DecryptSecretSystem` 解密供应商密钥；供应商错误、超时、无效 JSON 或密钥缺失时回退到确定性提取并记录脱敏原因；
+- 模型输出按 `memory_candidates.v1` JSON schema 校验，trust 强制 clamp 为 `agent_inferred`；token 用量、`model_id` 与 `cost_usd` 写入 `memory_extraction_runs`；
 - 绑定 `embedding_model_id` / `embedding_model_code`；检索启用 `pgvector 0.8+` 的 `SET LOCAL hnsw.iterative_scan = relaxed_order` 防多空间过滤召回坍缩，融合 `pg_trgm`（RRF 排序）。
+
+配置、schema 与隐私边界见[长期记忆提炼](memory.md)。
 
 ### 3.8 `tagging` — 标签自动分类器
 

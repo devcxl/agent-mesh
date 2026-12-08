@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -157,7 +158,16 @@ type LLMExtractor struct {
 	Redactor     TextRedactor
 	SystemPrompt string
 	ModelID      *uuid.UUID
+	// MaxInputRunes bounds the redacted prompt so one session cannot become an
+	// unbounded spend. Zero uses DefaultExtractionInputRunes.
+	MaxInputRunes int
+	// MaxCandidates caps normalized output. Zero uses 10.
+	MaxCandidates int
 }
+
+// DefaultExtractionInputRunes is a conservative prompt budget (~6k tokens for
+// English/code). Extraction only needs recent context, not the full transcript.
+const DefaultExtractionInputRunes = 24000
 
 // Extract redacts input, calls the adapter, and normalizes candidates.
 func (l *LLMExtractor) Extract(ctx context.Context, input ExtractionInput) (ExtractionResult, error) {
@@ -168,26 +178,46 @@ func (l *LLMExtractor) Extract(ctx context.Context, input ExtractionInput) (Extr
 	if redactor == nil {
 		redactor = protocol.DefaultRedactor
 	}
+	maxInput := l.MaxInputRunes
+	if maxInput <= 0 {
+		maxInput = DefaultExtractionInputRunes
+	}
 
 	var b strings.Builder
+	inputRunes := 0
 	for _, block := range input.Blocks {
+		if inputRunes >= maxInput {
+			break
+		}
 		content, _ := redactor.RedactText(block.Content)
-		if strings.TrimSpace(content) == "" {
+		content = strings.TrimSpace(content)
+		if content == "" {
 			continue
 		}
-		fmt.Fprintf(&b, "[%s:%d] %s\n", block.Role, block.SeqIndex, content)
+		remaining := maxInput - inputRunes
+		if remaining <= 0 {
+			break
+		}
+		content = truncateRunes(content, remaining)
+		line := fmt.Sprintf("[%s:%d] %s\n", block.Role, block.SeqIndex, content)
+		b.WriteString(line)
+		inputRunes += utf8.RuneCountInString(line)
 	}
 	if strings.TrimSpace(b.String()) == "" {
 		return ExtractionResult{}, nil
 	}
 
+	systemPrompt := l.SystemPrompt
+	if strings.TrimSpace(systemPrompt) == "" {
+		systemPrompt = DefaultMemoryExtractionPrompt
+	}
 	modelID := ""
 	if l.ModelID != nil {
 		modelID = l.ModelID.String()
 	}
 	resp, err := l.LLM.ExtractCandidates(ctx, LLMRequest{
 		WorkspaceID:  input.WorkspaceID.String(),
-		SystemPrompt: l.SystemPrompt,
+		SystemPrompt: systemPrompt,
 		Input:        b.String(),
 		ModelID:      modelID,
 	})
@@ -200,7 +230,25 @@ func (l *LLMExtractor) Extract(ctx context.Context, input ExtractionInput) (Extr
 		CostUSD:    resp.CostUSD,
 		ModelID:    resp.ModelID,
 	}
+	if out.ModelID == nil {
+		out.ModelID = l.ModelID
+	}
+	limit := l.MaxCandidates
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > MaxExtractionCandidates {
+		limit = MaxExtractionCandidates
+	}
 	for _, c := range resp.Candidates {
+		if len(out.Candidates) >= limit {
+			break
+		}
+		if len(strings.TrimSpace(string(c.Metadata))) == 0 || string(c.Metadata) == "{}" {
+			c.Metadata = extractionMetadata(modelID)
+		} else {
+			c.Metadata = mergeExtractionMetadata(c.Metadata, modelID)
+		}
 		normalized, ok := normalizeCandidate(c, redactor)
 		if !ok {
 			continue
@@ -212,6 +260,24 @@ func (l *LLMExtractor) Extract(ctx context.Context, input ExtractionInput) (Extr
 		out.Candidates = append(out.Candidates, normalized)
 	}
 	return out, nil
+}
+
+// truncateRunes returns at most max runes of s without splitting UTF-8 sequences.
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	count := 0
+	for idx := range s {
+		if count == max {
+			return s[:idx]
+		}
+		count++
+	}
+	return s
 }
 
 // normalizeCandidate enforces schema-level constraints and redacts candidate
