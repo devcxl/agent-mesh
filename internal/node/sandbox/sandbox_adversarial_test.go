@@ -16,13 +16,13 @@ func TestAllowlistProxy_AdversarialSSRFEdgeCases(t *testing.T) {
 	})
 	proxy.Resolver = &fakeResolver{
 		records: map[string][]net.IPAddr{
-			"proxy.golang.org":          {{IP: net.ParseIP("142.250.1.1")}},
-			"mixed-wg.example.com":      {{IP: net.ParseIP("142.250.1.1")}, {IP: net.ParseIP("10.66.0.1")}},
-			"mixed-cgnat.example.com":   {{IP: net.ParseIP("142.250.1.1")}, {IP: net.ParseIP("100.64.0.1")}},
-			"mixed-meta.example.com":    {{IP: net.ParseIP("142.250.1.1")}, {IP: net.ParseIP("169.254.169.254")}},
-			"mapped-wg.example.com":     {{IP: net.ParseIP("::ffff:10.66.0.1")}},
-			"mapped-loop.example.com":   {{IP: net.ParseIP("::ffff:127.0.0.1")}},
-			"zero-ip.example.com":       {{IP: net.ParseIP("0.0.0.0")}},
+			"proxy.golang.org":        {{IP: net.ParseIP("142.250.1.1")}},
+			"mixed-wg.example.com":    {{IP: net.ParseIP("142.250.1.1")}, {IP: net.ParseIP("10.66.0.1")}},
+			"mixed-cgnat.example.com": {{IP: net.ParseIP("142.250.1.1")}, {IP: net.ParseIP("100.64.0.1")}},
+			"mixed-meta.example.com":  {{IP: net.ParseIP("142.250.1.1")}, {IP: net.ParseIP("169.254.169.254")}},
+			"mapped-wg.example.com":   {{IP: net.ParseIP("::ffff:10.66.0.1")}},
+			"mapped-loop.example.com": {{IP: net.ParseIP("::ffff:127.0.0.1")}},
+			"zero-ip.example.com":     {{IP: net.ParseIP("0.0.0.0")}},
 		},
 	}
 

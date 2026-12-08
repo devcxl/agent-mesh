@@ -127,27 +127,24 @@ func ParsePosition(s string) (Position, error) {
 	return Position{units: units}, nil
 }
 
+// unitsOrZero returns the scaled units of p, treating the zero value as "0".
+// The returned pointer aliases p.units when non-nil and must not be mutated.
+func (p Position) unitsOrZero() *big.Int {
+	if p.units == nil {
+		return big.NewInt(0)
+	}
+	return p.units
+}
+
 // String formats Position with exact 10 fractional decimal places matching NUMERIC(20,10).
 func (p Position) String() string {
-	u := p.units
-	if u == nil {
-		u = big.NewInt(0)
-	}
-	whole, frac := new(big.Int).QuoRem(u, bigPositionScaleUnit, new(big.Int))
+	whole, frac := new(big.Int).QuoRem(p.unitsOrZero(), bigPositionScaleUnit, new(big.Int))
 	return fmt.Sprintf("%s.%010d", whole.String(), frac.Int64())
 }
 
 // Cmp compares two Positions (-1, 0, +1).
 func (p Position) Cmp(other Position) int {
-	a := p.units
-	if a == nil {
-		a = big.NewInt(0)
-	}
-	b := other.units
-	if b == nil {
-		b = big.NewInt(0)
-	}
-	return a.Cmp(b)
+	return p.unitsOrZero().Cmp(other.unitsOrZero())
 }
 
 // IsZero reports whether p == 0.
@@ -157,11 +154,7 @@ func (p Position) IsZero() bool {
 
 // AddStep adds 1000.0000000000 to p. Returns false if it would overflow NUMERIC(20,10).
 func (p Position) AddStep() (Position, bool) {
-	u := p.units
-	if u == nil {
-		u = big.NewInt(0)
-	}
-	next := new(big.Int).Add(u, big.NewInt(positionStepWhole*positionScaleUnits))
+	next := new(big.Int).Add(p.unitsOrZero(), big.NewInt(positionStepWhole*positionScaleUnits))
 	if next.Cmp(bigMaxPositionUnits) > 0 {
 		return Position{}, false
 	}
@@ -170,12 +163,8 @@ func (p Position) AddStep() (Position, bool) {
 
 // ToPGNumeric converts Position to an exact pgtype.Numeric with Exp = -10.
 func (p Position) ToPGNumeric() pgtype.Numeric {
-	u := p.units
-	if u == nil {
-		u = big.NewInt(0)
-	}
 	return pgtype.Numeric{
-		Int:   new(big.Int).Set(u),
+		Int:   new(big.Int).Set(p.unitsOrZero()),
 		Exp:   -positionScale,
 		Valid: true,
 	}
@@ -225,16 +214,17 @@ func PositionFromPGNumeric(n pgtype.Numeric) (Position, error) {
 // in NUMERIC(20,10) space. If no representable value exists strictly between lower and upper
 // (i.e. upper - lower <= 1 scaled unit), ok is false and callers must rebalance the column.
 func ComputeMidpoint(lower, upper Position) (mid Position, ok bool) {
-	if lower.Cmp(upper) >= 0 {
+	lo, hi := lower.unitsOrZero(), upper.unitsOrZero()
+	if lo.Cmp(hi) >= 0 {
 		return Position{}, false
 	}
-	diff := new(big.Int).Sub(upper.units, lower.units)
+	diff := new(big.Int).Sub(hi, lo)
 	if diff.Cmp(big.NewInt(1)) <= 0 {
 		return Position{}, false
 	}
-	sum := new(big.Int).Add(lower.units, upper.units)
+	sum := new(big.Int).Add(lo, hi)
 	half := new(big.Int).Quo(sum, big.NewInt(2))
-	if half.Cmp(lower.units) <= 0 || half.Cmp(upper.units) >= 0 {
+	if half.Cmp(lo) <= 0 || half.Cmp(hi) >= 0 {
 		return Position{}, false
 	}
 	return Position{units: half}, true

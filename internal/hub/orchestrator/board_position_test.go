@@ -137,6 +137,75 @@ func TestComputeMidpoint(t *testing.T) {
 	}
 }
 
+func TestComputeMidpointZeroValue(t *testing.T) {
+	// The zero Position has nil units; helpers must treat it as "0" instead of panicking.
+	upper := mustPosition(t, "1000")
+	mid, ok := ComputeMidpoint(Position{}, upper)
+	if !ok || mid.String() != "500.0000000000" {
+		t.Fatalf("midpoint from zero value = %s, %v", mid.String(), ok)
+	}
+	if mid.Cmp(Position{}) <= 0 || mid.Cmp(upper) >= 0 {
+		t.Fatal("midpoint from zero value outside bounds")
+	}
+
+	// Zero upper is the lowest position, so a positive lower is inverted.
+	if _, ok := ComputeMidpoint(upper, Position{}); ok {
+		t.Fatal("inverted bounds with zero upper must fail")
+	}
+	// Equal zero positions have no strict midpoint and must not panic.
+	if _, ok := ComputeMidpoint(Position{}, Position{}); ok {
+		t.Fatal("equal zero positions must fail")
+	}
+	// Explicit and zero-value representations of "0" compare equal.
+	zero := Position{}
+	if zero.Cmp(mustPosition(t, "0")) != 0 || mustPosition(t, "0").Cmp(zero) != 0 {
+		t.Fatal("zero value and parsed zero must compare equal")
+	}
+	if zero.String() != "0.0000000000" {
+		t.Fatalf("zero value string = %s", zero.String())
+	}
+}
+
+func TestComputeMidpointRounding(t *testing.T) {
+	// Odd unit sum truncates toward the lower bound (floor) but stays strictly between.
+	lower, _ := PositionFromUnits(big.NewInt(1))
+	upper, _ := PositionFromUnits(big.NewInt(4))
+	mid, ok := ComputeMidpoint(lower, upper)
+	if !ok || mid.String() != "0.0000000002" {
+		t.Fatalf("rounding midpoint = %s, %v", mid.String(), ok)
+	}
+	if mid.Cmp(lower) <= 0 || mid.Cmp(upper) >= 0 {
+		t.Fatal("rounded midpoint outside bounds")
+	}
+
+	// Even unit sums land exactly in the middle.
+	evenLower, _ := PositionFromUnits(big.NewInt(2))
+	evenUpper, _ := PositionFromUnits(big.NewInt(6))
+	evenMid, ok := ComputeMidpoint(evenLower, evenUpper)
+	if !ok || evenMid.String() != "0.0000000004" {
+		t.Fatalf("even midpoint = %s, %v", evenMid.String(), ok)
+	}
+}
+
+func TestAppendPositionFromZero(t *testing.T) {
+	// Appending to an empty column starts from the zero value.
+	next, ok := Position{}.AddStep()
+	if !ok || next.String() != "1000.0000000000" {
+		t.Fatalf("append from zero value = %s, %v", next.String(), ok)
+	}
+
+	inserted, rebalancedExisting, rebalanced, err := ComputeInsertBetween(nil, -1)
+	if err != nil || rebalanced || len(rebalancedExisting) != 0 || inserted.String() != "1000.0000000000" {
+		t.Fatalf("append into empty = %s, %v, %v, %v", inserted.String(), rebalancedExisting, rebalanced, err)
+	}
+
+	existing := []Position{mustPosition(t, "1000"), mustPosition(t, "2000")}
+	appended, _, rebalanced, err := ComputeInsertBetween(existing, len(existing)-1)
+	if err != nil || rebalanced || appended.String() != "3000.0000000000" {
+		t.Fatalf("append after last = %s, %v, %v", appended.String(), rebalanced, err)
+	}
+}
+
 func TestRebalancePositionsOrdering(t *testing.T) {
 	positions, err := RebalancePositions(4)
 	if err != nil {

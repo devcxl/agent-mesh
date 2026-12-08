@@ -1378,15 +1378,15 @@ type rowScanner interface {
 
 func scanWorkspaceRow(row rowScanner) (*authv1.Workspace, error) {
 	var (
-		id, ownerID                               uuid.UUID
-		name, defaultBranch, status, wsMode       string
-		description, repoURL, systemPrompt        *string
-		gitSecretID                               *uuid.UUID
-		settingsBytes                             []byte
-		createdAt, updatedAt, budgetPeriodStart   time.Time
-		tagVocabVersion                           int64
-		monthlyBudgetUSD, budgetPeriodSpentUSD    pgtype.Numeric
-		maxConcurrentSessions                     int32
+		id, ownerID                             uuid.UUID
+		name, defaultBranch, status, wsMode     string
+		description, repoURL, systemPrompt      *string
+		gitSecretID                             *uuid.UUID
+		settingsBytes                           []byte
+		createdAt, updatedAt, budgetPeriodStart time.Time
+		tagVocabVersion                         int64
+		monthlyBudgetUSD, budgetPeriodSpentUSD  pgtype.Numeric
+		maxConcurrentSessions                   int32
 	)
 	err := row.Scan(
 		&id, &name, &description, &repoURL, &defaultBranch, &gitSecretID,

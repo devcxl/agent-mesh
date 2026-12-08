@@ -25,16 +25,16 @@ func runBootstrapCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	bindGlobalFlags(fs, &g)
 
 	var (
-		dbURL        string
-		email        string
-		displayName  string
-		password     string
-		wsName       string
-		aclRole      string
-		ttl          time.Duration
-		doLogin      bool
-		fingerprint  string
-		forceNewTok  bool
+		dbURL       string
+		email       string
+		displayName string
+		password    string
+		wsName      string
+		aclRole     string
+		ttl         time.Duration
+		doLogin     bool
+		fingerprint string
+		forceNewTok bool
 	)
 	fs.StringVar(&dbURL, "db-url", os.Getenv("DATABASE_URL"), "PostgreSQL connection URL for server-side bootstrap")
 	fs.StringVar(&email, "email", "owner@agent-mesh.local", "Owner email")
