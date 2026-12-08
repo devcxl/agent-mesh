@@ -1,0 +1,4 @@
+# The binary `go build` writes in this directory, and mygo build's output.
+/mygo
+/mygo.exe
+/build/

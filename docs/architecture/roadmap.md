@@ -26,6 +26,18 @@ agent-mesh/
 | **流式 Markdown** | 50 token/s 连续追加代码块与表格时不闪烁、不抢焦点 | 节流渲染（100ms 批量重绘） |
 | **剪贴板图片粘贴** | 支持直接粘贴截图生成 `user_upload` 附件 | 仅支持文件选择器/拖拽上传 |
 
+### 2.1 Spike 验证工程（#4）
+
+[`spike/mygo/`](../../spike/mygo/) 是一次性验证工程，**不在 `go.work`、根模块与 CI 中**，覆盖上表 5 项检查：
+
+- 运行方式与逐项判据：[`spike/mygo/SPIKE.md`](../../spike/mygo/SPIKE.md)
+- 人工填写：[`spike/mygo/RESULTS.md`](../../spike/mygo/RESULTS.md)（当前为空白模板，**尚未验证，不得视为通过**）
+- 纯逻辑单测：`spike/mygo/internal/spike`（卡片移动、diff 解析/生成、流式分块）
+
+已确认的 v0.11.1 API 事实：原生 UI 用 `ui.View` 赋给 `mygo.WindowOptions.Content`；**不存在 `ui.NewSignal`**，状态就是普通 Go 字段，跨协程用 `Window.Update` 触发重绘；虚拟化列表为 `ui.List`，窗口内拖拽为 `Element.Drag` + `ui.Drop`；代码编辑器与 Diff 在子包 `ui/editor`（`View`/`DiffView`），流式 Markdown 在 `ui/markdown.Stream`；剪贴板图片仅 PNG（`Clipboard.ReadImage/WriteImage`），无图片时回退文件选择器。纯 Go、无 cgo，已在本机验证 linux/amd64 原生构建及 windows/amd64、darwin/arm64、darwin/amd64、linux/arm64 交叉构建。
+
+五项检查仍须人工在真实桌面（IME、GPU、剪贴板）执行；结论回填 `RESULTS.md` 后再更新本节。
+
 ## 3. 分期交付计划
 
 ### Phase 1｜MVP 核心闭环（先跑通日常编码）
