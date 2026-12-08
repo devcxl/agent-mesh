@@ -23,6 +23,7 @@ func runViewFromRow(row db.TagClassificationRun) RunView {
 		ClaimToken:    pgToUUID(row.ClaimToken),
 		AttemptCount:  row.AttemptCount,
 		MaxAttempts:   row.MaxAttempts,
+		CreatedAt:     row.CreatedAt.Time,
 		InputSnapshot: row.InputSnapshot,
 	}
 	return view

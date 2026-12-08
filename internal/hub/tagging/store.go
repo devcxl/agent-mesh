@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"sort"
 	"strings"
 	"time"
 
@@ -73,6 +74,16 @@ func (s *pgStore) ClaimRuns(ctx context.Context, workerID string, batchSize, lea
 		for _, row := range rows {
 			runs = append(runs, runViewFromRow(row))
 		}
+		// claim_tag_classification_runs picks rows in (created_at, id) order but
+		// UPDATE ... RETURNING does not preserve it, so re-sort here: the worker
+		// admits runs best-effort oldest-first, which decides who wins the
+		// per-policy rate limit / circuit breaker budget.
+		sort.Slice(runs, func(i, j int) bool {
+			if !runs[i].CreatedAt.Equal(runs[j].CreatedAt) {
+				return runs[i].CreatedAt.Before(runs[j].CreatedAt)
+			}
+			return runs[i].ID.String() < runs[j].ID.String()
+		})
 		return nil
 	})
 	return runs, err

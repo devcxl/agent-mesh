@@ -159,6 +159,7 @@ type RunView struct {
 	ClaimToken    uuid.UUID
 	AttemptCount  int32
 	MaxAttempts   int16
+	CreatedAt     time.Time
 	InputSnapshot []byte
 }
 
