@@ -179,3 +179,29 @@ go tool mygo build -platform darwin/universal,windows/amd64,linux/amd64
 - **Linux 依赖**：GTK 3 为原生 UI 必需；WebKitGTK 仅在使用 WebView 窗口时需要；
 - **平台限制**：不支持 32 位 Windows/Linux；移动端不在 V1 范围（MyGo 的 iOS/Android 支持留作后续）；
 - **内存基线**：原生 UI 应用约 44MB 起步（macOS 实测），看板大列建议启用虚拟化与分页加载。
+
+## 10. 端到端测试（E2E）
+
+控制面 E2E 直接驱动真实 Hub（PostgreSQL + ConnectRPC/SSE 双平面），不依赖 mock：
+根包 `tests/e2e` 覆盖 auth/vault/catalog/board/approval/gateway/flusher/reaper 的完整装配，
+`cmd/agent-desktop/internal/desktop/hubclient` 的 E2E 则用同一套 `internal/testhub` 夹具验证桌面客户端的
+登录刷新、看板拉取、会话流（快照/增量/断线续传）、审批列表与决策、Checkpoint 列表/恢复。
+
+```bash
+# 前置：可写 PostgreSQL（已应用 sql/migrations），并已授予 agent_mesh_app 角色
+export DATABASE_URL='postgres://agent_mesh:agent_mesh@127.0.0.1:5432/agent_mesh_ci?sslmode=disable'
+
+# 控制面全链路（约 1s，-count=1 关闭缓存）
+go test -race -count=1 ./tests/e2e -v
+
+# 桌面 hubclient（独立模块，需 GOWORK=off）
+cd cmd/agent-desktop
+GOWORK=off CGO_ENABLED=0 go test -count=1 ./internal/desktop/hubclient -run TestHubClientAgainstInProcessHub -v
+```
+
+- 未设置 `DATABASE_URL` 时两个 E2E 都会 `t.Skip`，本地无数据库也可跑其余单测；
+- 每个用例通过 `auth.Bootstrap` 创建独立 owner/workspace/board，并在 `t.Cleanup` 中删除，可与其他包并行；
+- 局限：E2E 使用 `httptest` 承载双平面 handler，不覆盖 TLS/ACME、WireGuard 内核与桌面原生 UI；
+  节点控制 RPC（PushMessageBlocks/SessionFinish）走内网平面，桌面生产环境由 WSS 隧道承载。
+- 已知问题：#40 引入的审批幂等键首次调用会返回 `Already in progress`（`approval.claimIdempotency` 未区分
+  首次插入），E2E 因此对审批创建/决策省略 `idempotency_key`，待单独修复。
