@@ -45,6 +45,7 @@ service ApprovalService {
 
 service CheckpointService {
   rpc CreateCheckpoint(CreateCheckpointRequest) returns (CreateCheckpointResponse);
+  rpc ListCheckpoints(ListCheckpointsRequest) returns (ListCheckpointsResponse);
   rpc RestoreCheckpoint(RestoreCheckpointRequest) returns (RestoreCheckpointResponse);
 }
 
@@ -939,6 +940,24 @@ message CreateCheckpointRequest {
 
 message CreateCheckpointResponse {
   Checkpoint checkpoint = 1;
+}
+
+message ListCheckpointsRequest {
+  // Optional; must match the authenticated scope when present.
+  string workspace_id = 1;
+  string session_id = 2;
+  // Optional filter; restricts results to checkpoints taken on this worktree.
+  string worktree_id = 3;
+  int32 page_size = 4;
+  string page_token = 5;
+  // Safety snapshots are hidden by default so the picker shows user-facing
+  // checkpoints first; set true to include them.
+  bool include_safety_snapshots = 6;
+}
+
+message ListCheckpointsResponse {
+  repeated Checkpoint checkpoints = 1;
+  string next_page_token = 2;
 }
 
 message RestoreCheckpointRequest {

@@ -2,6 +2,7 @@ package views
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -45,7 +46,7 @@ func TestSessionViewRendersBlocks(t *testing.T) {
 	for _, want := range []string{
 		"会话 s1", "流式", "Last-Event-ID 9:abc", "Streaming",
 		"思考过程", "签名已保留", "工具调用", "工具结果", "变更 Diff",
-		"需要审批", "查看审批 (1)", "检查点", "恢复检查点",
+		"需要审批", "查看审批 (1)", "检查点", "选择检查点", "按 ID 恢复",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("missing session text %q; texts=%v", want, tt.Texts())
@@ -134,8 +135,8 @@ func TestCheckpointBarRequestsRestore(t *testing.T) {
 	if err := tt.Click("↺ before edit"); err != nil {
 		t.Fatalf("click checkpoint chip: %v", err)
 	}
-	if len(actions.restoreRequests) != 1 || actions.restoreRequests[0] != "cp-7" {
-		t.Fatalf("restore requests = %v", actions.restoreRequests)
+	if len(actions.checkpointSelected) != 1 || actions.checkpointSelected[0].ID != "cp-7" {
+		t.Fatalf("checkpoint selections = %+v", actions.checkpointSelected)
 	}
 }
 
@@ -240,5 +241,66 @@ func TestApprovalOfflineIsReadOnly(t *testing.T) {
 	}
 	if !tt.HasText("只读") {
 		t.Fatalf("read-only hint missing: %v", tt.Texts())
+	}
+}
+
+func TestCheckpointPickerRendersListAndSelects(t *testing.T) {
+	created := time.Date(2026, 1, 2, 15, 4, 5, 0, time.Local)
+	st := readyState()
+	st.Tab = app.TabSessions
+	st.Session = sessionState()
+	st.Session.Restore = &app.RestoreDialog{Step: app.RestoreStepPick, SafetySnapshot: true}
+	st.Session.Checkpoints = []app.CheckpointRef{
+		{ID: "cp-2", Label: "after fix", GitBranchName: "feat/checkpoints", GitTreeSHA: "tree2abc", CreatedAt: created},
+		{ID: "cp-1", Label: "", GitTreeSHA: "tree1def", IsSafetySnapshot: true, CreatedAt: created.Add(-time.Minute)},
+	}
+	st.Session.CheckpointsLoadedAt = created
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	for _, want := range []string{
+		"选择检查点", "刷新列表", "after fix", "feat/checkpoints",
+		"安全快照", "检查点 cp-1", "tree tree2abc", "或手动输入 ID", "使用此 ID",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("missing picker text %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("刷新列表"); err != nil {
+		t.Fatalf("click refresh: %v", err)
+	}
+	if actions.checkpointRefresh != 1 {
+		t.Fatalf("refresh calls = %d", actions.checkpointRefresh)
+	}
+
+	if err := tt.Click("after fix"); err != nil {
+		t.Fatalf("click checkpoint row: %v", err)
+	}
+	if len(actions.checkpointSelected) != 1 || actions.checkpointSelected[0].ID != "cp-2" {
+		t.Fatalf("checkpoint selections = %+v", actions.checkpointSelected)
+	}
+	sel := actions.checkpointSelected[0]
+	if sel.GitBranchName != "feat/checkpoints" || sel.GitTreeSHA != "tree2abc" || !sel.CreatedAt.Equal(created) {
+		t.Fatalf("selected metadata = %+v", sel)
+	}
+}
+
+func TestCheckpointPickerShowsLoadError(t *testing.T) {
+	st := readyState()
+	st.Tab = app.TabSessions
+	st.Session = sessionState()
+	st.Session.Restore = &app.RestoreDialog{Step: app.RestoreStepPick}
+	st.Session.CheckpointsErr = "刷新检查点失败：连接失败"
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	if !tt.HasText("刷新检查点失败：连接失败") {
+		t.Fatalf("picker error missing: %v", tt.Texts())
+	}
+	if !tt.HasText("该会话暂无检查点") {
+		t.Fatalf("empty actionable hint missing: %v", tt.Texts())
 	}
 }

@@ -1,0 +1,32 @@
+# Gitleaks configuration for agent-mesh.
+#
+# Extends the upstream default ruleset and narrows the allowlist to synthetic
+# secrets that exist only to exercise redaction / sandbox / approval tests, plus
+# the REPLACE_ME placeholders in the WAL-G environment template. Production
+# paths are intentionally NOT allowlisted: any real credential committed under
+# cmd/, internal/, deploy/, docs/ or web/ must fail the scan.
+title = "agent-mesh"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic test fixtures and documented placeholders only"
+
+# Files whose entire purpose is to embed fake secrets and assert redaction.
+paths = [
+  '''^internal/protocol/protocol_test\.go$''',
+  '''^internal/node/toolhost/local/local_test\.go$''',
+  '''^internal/hub/llmgw/llmgw_test\.go$''',
+  '''^internal/node/sandbox/sandbox_adversarial_test\.go$''',
+  '''^internal/hub/approval/approval_test\.go$''',
+]
+
+# The WAL-G template ships REPLACE_ME markers instead of values. Allow only
+# those placeholder assignments so a real key pasted into the template is still
+# reported.
+regexes = [
+  '''(?i)^\s*#?\s*AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|ENDPOINT|REGION)\s*=\s*REPLACE_ME\s*$''',
+  '''(?i)^\s*#?\s*WALG_S3_PREFIX\s*=\s*s3://REPLACE_ME(/.*)?$''',
+  '''(?i)^\s*#?\s*WALG_(LIBSODIUM_KEY|PGP_KEY_PATH)\s*=\s*REPLACE_ME\s*$''',
+]

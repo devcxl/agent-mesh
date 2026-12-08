@@ -10,25 +10,41 @@
 
 ## 1. 初始化
 
-`internal/obs` 只创建 provider 与 instrumentation，**不内置网络 exporter**（避免把 OTLP
-传输依赖带进 `cmd/agent-hub` / `cmd/agent-node`，并保证 `GOOS=windows` 可编译）。
-部署侧通过 `WithSpanExporter` / `WithMetricReader` 注入 OTLP 实现：
+`internal/obs` 提供 provider、instrumentation 与一个零第三方依赖的 OTLP/HTTP JSON
+exporter（traces + metrics），保证 `GOOS=windows` 可编译。`cmd/agent-hub` 与
+`cmd/agent-node` 启动时调用 `obs.NewFromEnv`：
 
 ```go
-p, err := obs.New(ctx, obs.Config{
+p, warnings, err := obs.NewFromEnv(ctx, obs.Config{
     ServiceName:    "agent-hub",
     ServiceVersion: buildVersion,
     Environment:    "production",
-    SampleRatio:    0.1, // 单租户 VPS 可 0.1~1.0
-}, obs.WithSpanExporter(otlpExporter), obs.WithMetricReader(otlpReader))
+    SampleRatio:    0.1, // OTEL_TRACES_SAMPLER_ARG 可覆盖
+}, obs.WithGlobalRegistration())
 if err != nil { return err }
-defer p.Shutdown(ctx) // 幂等：重复调用返回首个结果
-
-inst := p.Instruments()
+for _, w := range warnings { logger.Warn(w) } // 坏 exporter 配置只告警
 logger := p.SetGlobalLogger(slog.New(slog.NewJSONHandler(stderr, nil)))
+defer func() {
+    shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+    defer cancel()
+    _ = p.Shutdown(shutdownCtx) // 幂等
+}()
 ```
 
-- `Shutdown(ctx)` 先停 meter 再停 tracer，`sync.Once` 保证幂等；进程退出前务必调用。
+环境变量：
+
+| 变量 | 作用 |
+|---|---|
+| `OTEL_SDK_DISABLED=true` | 完全关闭 exporter；instrument 变为安全 no-op |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP 基地址，自动拼 `/v1/traces`、`/v1/metrics` |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `..._METRICS_ENDPOINT` | 覆盖单信号完整 URL |
+| `OTEL_EXPORTER_OTLP_HEADERS` | 逗号分隔 `k=v` 导出头（如鉴权） |
+| `OTEL_TRACES_SAMPLER_ARG` | trace 采样比例（0~1） |
+| `OTEL_SERVICE_NAME` / `OTEL_DEPLOYMENT_ENVIRONMENT` | 覆盖 service.name / 环境 |
+
+- 空 endpoint 或 `OTEL_SDK_DISABLED=true` 时 provider 仍创建，instrument 安全记录但无导出。
+- 非法 URL / header 只追加 warning 并禁用对应信号，进程继续以 noop 启动（fail-open）。
+- `Shutdown(ctx)` 先停 meter 再停 tracer，`sync.Once` 保证幂等；SIGTERM 时带 5s 超时调用。
 - `SetGlobalLogger` 把 slog 的 handler 包一层 trace 关联（见 §4），并设为 `slog.Default()`。
 
 ## 2. 标准指标（`internal/obs/instruments.go`）
@@ -38,19 +54,28 @@ histogram 加 `_seconds_*`）：
 
 | OTel instrument | Prometheus 名称 | 类型 | 标签 | 含义 |
 |---|---|---|---|---|
-| `agent_mesh.lease.expirations` | `agent_mesh_lease_expirations_total` | counter | `lease_kind`(worktree/session), `reason` | 到期被回收的租约数 |
-| `agent_mesh.queue.backlog` | `agent_mesh_queue_backlog` | gauge | `queue`(tag_classification/memory_extraction), `state`(queued/running/dead_letter) | 队列积压行数 |
-| `agent_mesh.classification.cost_usd` | `agent_mesh_classification_cost_usd_total` | counter(float) | `model`, `outcome`(succeeded/failed/skipped) | 分类花费（USD，6 位小数语义） |
-| `agent_mesh.approval.latency` | `agent_mesh_approval_latency_seconds_{bucket,sum,count}` | histogram(s) | `decision`(approved/rejected/expired/cancelled) | 审批请求→决策延迟 |
+| `agent_mesh.lease.expirations` | `agent_mesh_lease_expirations_total` | counter | `lease_kind`(worktree/session), `reason` | 到期被回收的租约数（Hub reaper：`session` + `reconcile`） |
+| `agent_mesh.lease.active` | `agent_mesh_lease_active` | gauge | `lease_kind`(worktree) | 本进程当前持有(1)/释放(0)租约；节点 guard acquire/renew/release 时更新 |
+| `agent_mesh.queue.backlog` | `agent_mesh_queue_backlog` | gauge | `queue`(session_dispatch/tag_classification), `state`(queued/running) | 队列积压：调度器每轮领取前的 queued 会话数；tagging 每轮领取的 running 数 |
+| `agent_mesh.classification.cost_usd` | `agent_mesh_classification_cost_usd_total` | counter(float) | `model`, `outcome`(succeeded/failed/skipped) | 分类花费（USD，6 位小数语义；由 token_usage × pricing_per_1m 固定点计算） |
+| `agent_mesh.classification.runs` | `agent_mesh_classification_runs_total` | counter | `model`, `outcome`(succeeded/failed/skipped/deferred/lease_lost) | 分类 run 数；无 pricing 时仍可观测调用量 |
+| `agent_mesh.approval.latency` | `agent_mesh_approval_latency_seconds_{bucket,sum,count}` | histogram(s) | `decision`(approved/rejected/expired/cancelled) | 审批请求→决策延迟（ResolveApproval 时按 created_at→decided_at 计算） |
+| `agent_mesh.approval.pending` | `agent_mesh_approval_pending` | gauge | 无 | 请求面上观察到的待审批数：创建批次的条数、列表返回条数、决议后批次剩余数 |
 
 记录辅助方法（nil 安全，负值忽略）：
 
 ```go
-inst.RecordLeaseExpiration(ctx, "worktree", "lease_expired")
-inst.RecordQueueBacklog(ctx, "tag_classification", "queued", 42)
+inst.RecordLeaseExpirations(ctx, "session", "reconcile", 3)
+inst.RecordActiveLeases(ctx, "worktree", 1)
+inst.RecordQueueBacklog(ctx, "session_dispatch", "queued", 42)
+inst.RecordClassificationRun(ctx, "gemini-2.5-flash", "succeeded")
 inst.RecordClassificationCost(ctx, "gemini-2.5-flash", "succeeded", 0.000125)
 inst.RecordApprovalLatency(ctx, "approved", 12.5)
+inst.RecordApprovalPending(ctx, 7)
 ```
+
+低层业务包（reaper/tagging/approval/orchestrator/lease）不直接依赖 `internal/obs`：
+它们接受最小 Metrics 接口或回调，由 `cmd/*/telemetry.go` 用 `obs.Instruments` 适配。
 
 > 命名假设：指标采用 `agent_mesh.*` 前缀与上表标签；若采集端做了单位后缀转换，
 > 以 exporter 实际输出的 `_seconds` / `_total` 为准（见 `prometheus-rules.yaml` 中的
@@ -89,8 +114,11 @@ inst.RecordApprovalLatency(ctx, "approved", 12.5)
 
 以下为 `internal/obs` 提供的能力与目标传播约定；在 [#48](https://github.com/devcxl/agent-mesh/issues/48) 完成前，服务进程不会自动注入/提取 `traceparent`，也不存在可验证的端到端 Trace。
 
-- **入口**：ConnectRPC/HTTP 请求由 OTel HTTP/gRPC 中间件提取 `traceparent`，或由
-  `obs.SpanContextFromID(traceID, spanID)` 从 W3C 头重建远端上下文。
+- **入口**：ConnectRPC 请求由 `gateway.NewTracingInterceptor` 手工创建 server span
+  （`hub.rpc.<Method>`），并解析 `traceparent` 重建远端上下文；HTTP/SSE 可继续用
+  `obs.SpanContextFromID(traceID, spanID)` 从 W3C 头重建。
+- **关键 span**：`hub.rpc.*`（所有 Connect 入口）、`hub.llm.stream_chat`、
+  `hub.reaper.reconcile`、`hub.tagging.classify`（带 run/task/policy 低基数属性）。
 - **跨设备**：公网 443 与内网 `10.66.0.1:7443` 的 RPC 都注入/提取 W3C
   `traceparent`；SSE 流在事件里透传 trace 上下文，`last_event_id` 仅用于断点续传，
   不承担 trace 关联。

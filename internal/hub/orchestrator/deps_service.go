@@ -34,6 +34,7 @@ type DepsService struct {
 	publisher      BoardEventPublisher
 	scopeExtractor ScopeExtractor
 	now            func() time.Time
+	queueObserver  func(ctx context.Context, queue, state string, size int64)
 }
 
 // DepsServiceOption configures DepsService.
@@ -62,6 +63,17 @@ func WithDepsClock(now func() time.Time) DepsServiceOption {
 	return func(s *DepsService) {
 		if now != nil {
 			s.now = now
+		}
+	}
+}
+
+// WithDepsQueueObserver registers a callback receiving the queued-session
+// backlog observed at the start of each dispatch pass. Implementations must be
+// cheap and non-blocking.
+func WithDepsQueueObserver(fn func(ctx context.Context, queue, state string, size int64)) DepsServiceOption {
+	return func(s *DepsService) {
+		if fn != nil {
+			s.queueObserver = fn
 		}
 	}
 }

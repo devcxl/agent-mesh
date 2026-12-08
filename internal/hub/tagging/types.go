@@ -31,6 +31,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/devcxl/agent-mesh/internal/hub/catalog"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/llm/classify"
 )
@@ -128,6 +129,7 @@ type ModelConfig struct {
 	ProviderID       uuid.UUID
 	ModelCode        string
 	Capabilities     []byte
+	Pricing          catalog.ModelPricingMicros
 	ProviderType     string
 	BaseURL          *string
 	SecretID         *uuid.UUID
@@ -135,6 +137,14 @@ type ModelConfig struct {
 	ExtraHeaders     []byte
 	ModelEnabled     bool
 	ProviderEnabled  bool
+}
+
+// Metrics receives tagging queue and classification signals. Implementations
+// must be cheap and non-blocking; nil disables recording.
+type Metrics interface {
+	RecordQueueBacklog(ctx context.Context, queue, state string, size int64)
+	RecordClassificationRun(ctx context.Context, model, outcome string)
+	RecordClassificationCost(ctx context.Context, model, outcome string, usd float64)
 }
 
 // RuntimeConfig is the typed view of policy.metadata (classification knobs).

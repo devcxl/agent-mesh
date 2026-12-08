@@ -46,6 +46,13 @@ func buildVersion() string {
 }
 
 func main() {
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "version", "--version", "-version":
+			fmt.Println(buildVersion())
+			return
+		}
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	os.Exit(run(ctx, os.Args[1:], os.Stderr))
@@ -54,6 +61,12 @@ func main() {
 func run(ctx context.Context, args []string, stderr io.Writer) int {
 	startedAt := time.Now().UTC()
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	provider, logger, err := initTelemetry(ctx, "agent-node", logger)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: init telemetry: %v\n", err)
+		return 1
+	}
+	defer shutdownTelemetry(provider, logger)
 
 	cfg, err := LoadConfig(args, stderr)
 	if err != nil {
@@ -180,6 +193,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		OnError: func(err error) {
 			logger.Warn("lease heartbeat failed", "err", err)
 		},
+		Metrics: obsLeaseMetrics{instruments: provider.Instruments()},
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: init lease guard: %v\n", err)
