@@ -12,6 +12,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
+	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
 // AuthAPI is the authentication surface the application needs.
@@ -153,6 +154,10 @@ type App struct {
 	rootCtx         context.Context
 	rootCancel      context.CancelFunc
 	started         bool
+	// graphSync debounces dependency/review deltas into one TaskGraph reload;
+	// depsCursor drops replayed dependency events (issue #44).
+	graphSync  *graphSyncDebouncer
+	depsCursor protocol.Cursor
 }
 
 // nodeRunState is the supervisor's bookkeeping for the child it owns. It is
@@ -182,7 +187,7 @@ func New(opts Options) *App {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &App{
+	app := &App{
 		auth:               opts.Auth,
 		board:              opts.Board,
 		boardActions:       opts.BoardActions,
@@ -216,6 +221,8 @@ func New(opts Options) *App {
 			Session: SessionState{Source: SourceNone, FollowEnd: true},
 		},
 	}
+	app.graphSync = newGraphSyncDebouncer(defaultGraphSyncDebounce, app.RefreshTaskGraphAsync)
+	return app
 }
 
 // SetNotify replaces the redraw hook (used after the window exists).

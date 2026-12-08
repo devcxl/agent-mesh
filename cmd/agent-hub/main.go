@@ -44,6 +44,10 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// Compile-time proof that the gateway broker satisfies the orchestrator board
+// publisher contract used by DepsService/BoardService.
+var _ orchestrator.BoardEventPublisher = (*gateway.BoardEventPublisher)(nil)
+
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
@@ -270,9 +274,13 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("init llm gateway: %w", err)
 	}
+	// The board broker is shared by the gateway SSE handlers and the
+	// orchestrator services, so every board delta (task upsert, dependency,
+	// review — issue #44) travels one fan-out/replay path.
+	broker := gateway.NewBroker(gateway.BrokerConfig{})
 	// Tagging + dependency orchestration share one board publisher so desktop
 	// subscribers observe tag/dependency/review deltas from every surface.
-	boardPublisher := orchestrator.NewInMemoryBoardEventPublisher(0)
+	var boardPublisher orchestrator.BoardEventPublisher = gateway.NewBoardEventPublisher(broker)
 	var tagEnqueue func(ctx context.Context, taskID uuid.UUID, trigger string)
 	depsSvc, err := orchestrator.NewDepsService(pool, orchestrator.WithDepsEventPublisher(boardPublisher))
 	if err != nil {
@@ -388,8 +396,8 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		},
 	)
 
-	// 7. Initialize Gateway Broker, Flusher, approval/notification services, Server, and Dual-Plane Listener.
-	broker := gateway.NewBroker(gateway.BrokerConfig{})
+	// 7. Initialize the Gateway Flusher, approval/notification services, Server, and Dual-Plane Listener.
+	// The broker was created in step 5 so orchestrator board deltas share it.
 	flusher, err := gateway.NewFlusher(gateway.FlusherConfig{
 		Pool:          pool,
 		FlushInterval: cfg.BlockFlushInterval,

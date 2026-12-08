@@ -135,6 +135,7 @@ sequenceDiagram
 - **重启收敛**：Hub 启动及周期巡检调用 `execution_lifecycle_converge`，按持久化期限将过期执行置为 `failed`，并清理孤儿 `active_session_id` 与终态悬挂租约；
 - **自动流转**：`task_boards.automation` 控制「开始 → active 列」「完成 → review 列」「失败 → ready 列」等策略；数据库函数只做状态/事件，列移动由 Hub 业务事务完成；
 - **活动审计**：每次流转写入 `task_events`，桌面端按时间线回放；会话终态字段保留在 `sessions`。
+- **依赖/审核增量（#44）**：`task_dependencies_changed` / `task_review_rejected` / `task_review_resubmitted` / `task_decomposed` / `task_start_override` 复用看板 SSE 主题，payload 使用既有的 `{type,data}` JSON 信封（data 含 task_id、边端点 id/title/column、graph_version、review_note、actor、created_at），不新增 proto `oneof`；orchestrator 的 `BoardEventPublisher` 由 `gateway.BoardEventPublisher` 适配到同一个 broker，因而与 `session_started` 等事件共享 replay ring 与 `Last-Event-ID` 游标。桌面客户端收到后直接 patch 缓存并按需刷新选中任务的 TaskGraph，无需手动刷新。
 
 ## 6. 标签自动分类（异步）
 
