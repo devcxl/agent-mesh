@@ -28,11 +28,12 @@ agent-mesh/
 
 ### 2.1 Spike 验证工程（#4）
 
-[`spike/mygo/`](../../spike/mygo/) 是一次性验证工程，**不在 `go.work`、根模块与 CI 中**，覆盖上表 5 项检查：
+[`spike/mygo/`](../../spike/mygo/) 是一次性验证工程，**不在 `go.work`、根模块与根 CI 中**，由独立 `desktop-spike` workflow 跑自动化检查，覆盖上表 5 项检查：
 
 - 运行方式与逐项判据：[`spike/mygo/SPIKE.md`](../../spike/mygo/SPIKE.md)
 - 结论记录：[`spike/mygo/RESULTS.md`](../../spike/mygo/RESULTS.md)
 - 纯逻辑单测：`spike/mygo/internal/spike`（卡片移动、diff 解析/生成、流式分块）
+- Automated GHA matrix (ubuntu/macos/windows build + headless UI tests; Linux Xvfb launch smoke) covers build/runtime smoke; visual IME/drag/diff/stream/clipboard checks remain manual on macOS/Windows.
 
 | 平台 | 结论 | 日期 / 备注 |
 |---|---|---|

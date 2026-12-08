@@ -2,7 +2,8 @@
 
 Throwaway harness for the desktop UI spike in
 [`docs/architecture/roadmap.md`](../../../docs/architecture/roadmap.md).
-It is an independent Go module: it is not in `go.work`, the root module, or CI.
+It is an independent Go module: it is not in `go.work` or the root module;
+its own `desktop-spike` workflow runs the automated checks.
 
 > **Status: pending human verification.** Nothing here is a pass. The five
 > checks need a person at a real desktop with an IME, a GPU and a clipboard.
@@ -342,6 +343,8 @@ for snapshots.
 What tests cannot cover: candidate-window position, drag feel, scroll frame
 rate, visual highlighting quality, clipboard/desktop integration. Those are
 the human checks.
+
+Automated GHA matrix (ubuntu/macos/windows build + headless UI tests; Linux Xvfb launch smoke) covers build/runtime smoke; visual IME/drag/diff/stream/clipboard checks remain manual on macOS/Windows.
 
 ## Build and test results on this machine
 
