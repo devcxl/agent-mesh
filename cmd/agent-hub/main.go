@@ -178,6 +178,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	fs.StringVar(&cfg.PublicAddr, "public-addr", cfg.PublicAddr, "Public HTTPS/HTTP listen address")
 	fs.BoolVar(&cfg.AllowInsecurePublicHTTP, "allow-insecure-http", cfg.AllowInsecurePublicHTTP, "Allow plain HTTP on public plane (dev/test only)")
 	fs.BoolVar(&cfg.WGEnabled, "wg-enabled", cfg.WGEnabled, "Enable kernel WireGuard peer replay and handshake polling")
+	fs.DurationVar(&cfg.QueueDispatchInterval, "queue-dispatch-interval", cfg.QueueDispatchInterval, "Offline queued-session dispatch interval (0 disables)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -276,6 +277,18 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	depsSvc, err := orchestrator.NewDepsService(pool, orchestrator.WithDepsEventPublisher(boardPublisher))
 	if err != nil {
 		return fmt.Errorf("init deps service: %w", err)
+	}
+	// Offline queued sessions (#22) are claimed by a background dispatcher once
+	// their target device is online. A zero interval disables it entirely.
+	var queueDispatcher *orchestrator.QueueDispatcher
+	if cfg.QueueDispatchInterval > 0 {
+		queueDispatcher, err = orchestrator.NewQueueDispatcher(depsSvc, orchestrator.QueueDispatcherConfig{
+			Interval: cfg.QueueDispatchInterval,
+			Logger:   logger,
+		})
+		if err != nil {
+			return fmt.Errorf("init queue dispatcher: %w", err)
+		}
 	}
 	boardSvc, err := orchestrator.NewBoardService(
 		pool,
@@ -507,6 +520,18 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 			logger.Error("tagging worker exited unexpectedly", slog.Any("error", err))
 		}
 	}()
+
+	// Queue dispatch is fail-open too: claim failures are logged per session and
+	// the loop keeps running; runCtx cancellation is a graceful stop.
+	if queueDispatcher != nil {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			if err := queueDispatcher.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
+				logger.Error("queue dispatcher exited unexpectedly", slog.Any("error", err))
+			}
+		}()
+	}
 
 	if cfg.WGEnabled {
 		bgWG.Add(1)

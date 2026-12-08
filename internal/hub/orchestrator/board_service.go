@@ -1411,6 +1411,7 @@ func (s *BoardService) StartTaskSessionTx(
 	// Dependency gate: the task row is already locked FOR UPDATE, so no edge can
 	// be added between this check and the session claim below.
 	var pending []PendingBoardEvent
+	var startOverride *StartOverride
 	if s.deps != nil {
 		elig, err := s.deps.CheckStartEligibilityTx(ctx, tx, workspaceID, taskID)
 		if err != nil {
@@ -1424,13 +1425,14 @@ func (s *BoardService) StartTaskSessionTx(
 				subtle.ConstantTimeCompare([]byte(msg.GetDependencyOverrideToken()), []byte(elig.OverrideToken)) != 1 {
 				return nil, nil, connect.NewError(connect.CodeFailedPrecondition, ErrStartOverrideTokenMismatch)
 			}
-			_, overrideEvents, err := s.deps.RecordStartOverrideTx(
+			override, overrideEvents, err := s.deps.RecordStartOverrideTx(
 				ctx, tx, workspaceID, taskID,
 				msg.GetDependencyOverrideToken(), msg.GetDependencyOverrideNote(), actor,
 			)
 			if err != nil {
 				return nil, nil, mapTaskGraphError(err)
 			}
+			startOverride = &override
 			pending = append(pending, overrideEvents...)
 		}
 	}
@@ -1441,6 +1443,52 @@ func (s *BoardService) StartTaskSessionTx(
 	}
 	if agentID == nil {
 		agentID = cur.AssigneeAgentID
+	}
+
+	reqWorktreeID, err := parseOptionalUUID(msg.GetWorktreeId(), "worktree_id")
+	if err != nil {
+		return nil, nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	reqPreferredDevID, err := parseOptionalUUID(msg.GetPreferredDeviceId(), "preferred_device_id")
+	if err != nil {
+		return nil, nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+
+	// Offline device routing (#22): when the resolved target device is offline,
+	// persist a queued session instead of claiming execution. An online device
+	// falls through to the existing active-session path unchanged.
+	if s.deps != nil {
+		startReq := StartRequest{
+			TaskID:            taskID,
+			AgentID:           agentID,
+			WorktreeID:        reqWorktreeID,
+			PreferredDeviceID: reqPreferredDevID,
+			Override:          startOverride,
+		}
+		if rawBudget := strings.TrimSpace(msg.GetMaxBudgetUsd()); rawBudget != "" {
+			startReq.MaxBudgetUSD = &rawBudget
+		}
+		route, routeEvents, err := s.deps.PrepareTaskStartTx(ctx, tx, workspaceID, startReq, actor)
+		if err != nil {
+			return nil, nil, mapStartRouteError(err)
+		}
+		pending = append(pending, routeEvents...)
+		if route.Queued {
+			if route.SessionID == nil {
+				return nil, nil, connect.NewError(connect.CodeInternal, errors.New("queued route missing session id"))
+			}
+			pbTask, err := taskRowToProto(ctx, tx, workspaceID, cur)
+			if err != nil {
+				return nil, nil, err
+			}
+			resp := buildQueuedSessionResponse(*route.SessionID, route.Reason, pbTask)
+			if idemKey != "" {
+				if err := s.completeIdempotencyTx(ctx, tx, workspaceID, idemKey, resp); err != nil {
+					return nil, nil, err
+				}
+			}
+			return resp, pending, nil
+		}
 	}
 
 	var defaultBudget pgtype.Numeric
@@ -1475,18 +1523,12 @@ func (s *BoardService) StartTaskSessionTx(
 		}
 	}
 
-	worktreeID, err := parseOptionalUUID(msg.GetWorktreeId(), "worktree_id")
-	if err != nil {
-		return nil, nil, connect.NewError(connect.CodeInvalidArgument, err)
-	}
+	worktreeID := reqWorktreeID
 	if worktreeID == nil {
 		worktreeID = cur.WorktreeID
 	}
 
-	preferredDevID, err := parseOptionalUUID(msg.GetPreferredDeviceId(), "preferred_device_id")
-	if err != nil {
-		return nil, nil, connect.NewError(connect.CodeInvalidArgument, err)
-	}
+	preferredDevID := reqPreferredDevID
 	if preferredDevID == nil {
 		preferredDevID = cur.PreferredDeviceID
 	}
@@ -2826,6 +2868,20 @@ func buildStartSessionResponse(sessionID uuid.UUID, status string, pbTask *taskv
 	return resp
 }
 
+// buildQueuedSessionResponse returns the offline-queue variant of the start
+// response. No execution deadline exists until the dispatcher claims the
+// session, so it is intentionally left unset.
+func buildQueuedSessionResponse(sessionID uuid.UUID, reason string, pbTask *taskv1.Task) *taskv1.StartTaskSessionResponse {
+	return &taskv1.StartTaskSessionResponse{
+		SessionId:       sessionID.String(),
+		SessionStatus:   "queued",
+		Task:            pbTask,
+		Queued:          true,
+		QueuedSessionId: sessionID.String(),
+		QueueReason:     reason,
+	}
+}
+
 func resolveRequiredWorkspaceID(ctxWS *uuid.UUID, bodyWS string) (uuid.UUID, error) {
 	b := strings.TrimSpace(bodyWS)
 	if b != "" {
@@ -2891,6 +2947,30 @@ func mapBoardError(err error) error {
 		}
 	}
 	return connect.NewError(connect.CodeInternal, err)
+}
+
+// mapStartRouteError translates deps queue/routing errors into RPC codes. Start
+// gating runs first, so these mostly surface device/agent routing conflicts.
+func mapStartRouteError(err error) error {
+	var connectErr *connect.Error
+	if errors.As(err, &connectErr) {
+		return connectErr
+	}
+	switch {
+	case errors.Is(err, ErrDepsTaskNotFound):
+		return connect.NewError(connect.CodeNotFound, ErrTaskNotFound)
+	case errors.Is(err, ErrDepsUnauthenticated):
+		return connect.NewError(connect.CodeUnauthenticated, err)
+	case errors.Is(err, ErrDepsWorkspaceMismatch):
+		return connect.NewError(connect.CodePermissionDenied, err)
+	case errors.Is(err, ErrDeviceNotEligible), errors.Is(err, ErrNoEligibleDevice),
+		errors.Is(err, ErrNoAgentAvailable), errors.Is(err, ErrStartBlocked),
+		errors.Is(err, ErrStartOverrideTokenMismatch), errors.Is(err, ErrStartOverrideMissing),
+		errors.Is(err, ErrStartOverrideNotRequired), errors.Is(err, ErrTaskArchived),
+		errors.Is(err, ErrTaskBusy):
+		return connect.NewError(connect.CodeFailedPrecondition, err)
+	}
+	return mapBoardError(err)
 }
 
 func newUUIDv7() uuid.UUID {

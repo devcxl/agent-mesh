@@ -277,6 +277,12 @@ message StartTaskSessionResponse {
   string session_status = 2;
   Task task = 3;
   google.protobuf.Timestamp execution_deadline_at = 4;
+  // Queued dispatch (#22): when the routed device is offline the Hub persists a
+  // sessions.status='queued' row instead of claiming execution. session_id is
+  // the queued session id; queued_session_id mirrors it for explicit clients.
+  bool queued = 5;
+  string queued_session_id = 6;
+  string queue_reason = 7;
 }
 
 message ListTaskEventsRequest {

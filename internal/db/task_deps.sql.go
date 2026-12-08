@@ -810,6 +810,77 @@ func (q *Queries) DepsListDispatchableQueuedSessions(ctx context.Context, arg De
 	return items, nil
 }
 
+const depsListQueueCandidateDevices = `-- name: DepsListQueueCandidateDevices :many
+SELECT
+    d.id,
+    d.status,
+    d.last_seen_at
+FROM devices d
+JOIN device_workspaces dw ON dw.device_id = d.id AND dw.workspace_id = $1
+WHERE dw.access_mode = 'execute'
+  AND d.status = 'offline'
+ORDER BY d.last_seen_at DESC NULLS LAST, d.id ASC
+LIMIT $2::integer
+`
+
+type DepsListQueueCandidateDevicesParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	RowLimit    int32       `json:"row_limit"`
+}
+
+type DepsListQueueCandidateDevicesRow struct {
+	ID         pgtype.UUID        `json:"id"`
+	Status     string             `json:"status"`
+	LastSeenAt pgtype.Timestamptz `json:"last_seen_at"`
+}
+
+func (q *Queries) DepsListQueueCandidateDevices(ctx context.Context, arg DepsListQueueCandidateDevicesParams) ([]DepsListQueueCandidateDevicesRow, error) {
+	rows, err := q.db.Query(ctx, depsListQueueCandidateDevices, arg.WorkspaceID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DepsListQueueCandidateDevicesRow
+	for rows.Next() {
+		var i DepsListQueueCandidateDevicesRow
+		if err := rows.Scan(&i.ID, &i.Status, &i.LastSeenAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const depsListQueuedSessionWorkspaces = `-- name: DepsListQueuedSessionWorkspaces :many
+SELECT DISTINCT workspace_id
+FROM sessions
+WHERE status = 'queued'
+ORDER BY workspace_id ASC
+`
+
+func (q *Queries) DepsListQueuedSessionWorkspaces(ctx context.Context) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, depsListQueuedSessionWorkspaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var workspace_id pgtype.UUID
+		if err := rows.Scan(&workspace_id); err != nil {
+			return nil, err
+		}
+		items = append(items, workspace_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const depsListRoutableDevices = `-- name: DepsListRoutableDevices :many
 SELECT
     d.id,

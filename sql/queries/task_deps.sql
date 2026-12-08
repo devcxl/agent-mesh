@@ -289,3 +289,21 @@ WHERE s.workspace_id = $1
 ORDER BY s.created_at ASC, s.id ASC
 LIMIT sqlc.arg(row_limit)::integer
 FOR UPDATE OF s SKIP LOCKED;
+
+-- name: DepsListQueueCandidateDevices :many
+SELECT
+    d.id,
+    d.status,
+    d.last_seen_at
+FROM devices d
+JOIN device_workspaces dw ON dw.device_id = d.id AND dw.workspace_id = $1
+WHERE dw.access_mode = 'execute'
+  AND d.status = 'offline'
+ORDER BY d.last_seen_at DESC NULLS LAST, d.id ASC
+LIMIT sqlc.arg(row_limit)::integer;
+
+-- name: DepsListQueuedSessionWorkspaces :many
+SELECT DISTINCT workspace_id
+FROM sessions
+WHERE status = 'queued'
+ORDER BY workspace_id ASC;

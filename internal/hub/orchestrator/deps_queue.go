@@ -249,6 +249,44 @@ func (s *DepsService) DispatchQueued(ctx context.Context, workspaceID uuid.UUID,
 	s.publishDepsEvents(ctx, workspaceID, events)
 	return report, nil
 }
+
+// DispatchAllQueued dispatches queued sessions across every workspace that has
+// at least one. The workspace scan runs in a system tx (rls_mode=system) so it
+// can never be widened by request input; each workspace then dispatches in its
+// own system tx. A failing workspace is recorded and does not stop the others.
+func (s *DepsService) DispatchAllQueued(ctx context.Context, limit int) (DispatchReport, error) {
+	report := DispatchReport{}
+	var workspaceIDs []uuid.UUID
+	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := db.New(tx).DepsListQueuedSessionWorkspaces(ctx)
+		if err != nil {
+			return err
+		}
+		workspaceIDs = make([]uuid.UUID, 0, len(rows))
+		for _, id := range rows {
+			workspaceIDs = append(workspaceIDs, uuidFromPG(id))
+		}
+		return nil
+	})
+	if err != nil {
+		return report, err
+	}
+	var errs []error
+	for _, workspaceID := range workspaceIDs {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			errs = append(errs, ctxErr)
+			break
+		}
+		sub, err := s.DispatchQueued(ctx, workspaceID, limit)
+		report.Claimed = append(report.Claimed, sub.Claimed...)
+		report.Failures = append(report.Failures, sub.Failures...)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("workspace %s: %w", workspaceID, err))
+		}
+	}
+	return report, errors.Join(errs...)
+}
+
 func depsResolveRoute(ctx context.Context, q *db.Queries, workspaceID uuid.UUID, task taskRow, req StartRequest) (DeviceRoute, error) {
 	route := DeviceRoute{TaskID: task.ID, Workspace: workspaceID}
 	worktreeID := task.WorktreeID
@@ -302,7 +340,17 @@ func depsResolveRoute(ctx context.Context, q *db.Queries, workspaceID uuid.UUID,
 		return DeviceRoute{}, err
 	}
 	if len(devices) == 0 {
-		return DeviceRoute{}, ErrNoEligibleDevice
+		// No online execute device: queue on an offline execute device so the
+		// background dispatcher can start it when that device reconnects.
+		candidates, err := q.DepsListQueueCandidateDevices(ctx, db.DepsListQueueCandidateDevicesParams{WorkspaceID: pgUUID(workspaceID), RowLimit: 1})
+		if err != nil {
+			return DeviceRoute{}, err
+		}
+		if len(candidates) == 0 {
+			return DeviceRoute{}, ErrNoEligibleDevice
+		}
+		id := uuidFromPG(candidates[0].ID)
+		return DeviceRoute{TaskID: task.ID, Workspace: workspaceID, DeviceID: &id, Source: DeviceSourceAuto, Reason: "device_offline"}, nil
 	}
 	id := uuidFromPG(devices[0].ID)
 	route.DeviceID, route.Source, route.Online = &id, DeviceSourceAuto, true
@@ -343,7 +391,7 @@ func (s *DepsService) queueTaskTx(ctx context.Context, tx pgx.Tx, q *db.Queries,
 	ev, _, err := insertTaskEventTx(ctx, tx, workspaceID, task.ID, actor,
 		taskv1.TaskEventType_TASK_EVENT_TYPE_UPDATED, nil, nil,
 		depsPayload(map[string]any{
-			"kind": DepsEventKindTaskQueued, "task_id": task.ID.String(), "session_id": uuidFromPG(row.ID).String(),
+			"kind": DepsEventKindSessionQueued, "task_id": task.ID.String(), "session_id": uuidFromPG(row.ID).String(),
 			"device_id": uuidPtrToString(route.DeviceID), "reason": route.Reason,
 		}))
 	if err != nil {
