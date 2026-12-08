@@ -388,6 +388,8 @@ func decodeBoardDelta(payload []byte) (*BoardEvent, *BoardSnapshot, error) {
 			if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(probe.Data, &moved); err == nil {
 				event.Move = boardTaskMovedFromProto(&moved)
 			}
+		default:
+			event.Deps = decodeDepsBoardEvent(event.Kind, probe.Data)
 		}
 		if event.Task == nil && event.Move == nil && len(probe.Data) > 0 {
 			var legacyResp taskv1.SubscribeBoardEventsResponse
@@ -425,6 +427,104 @@ func decodeBoardDelta(payload []byte) (*BoardEvent, *BoardSnapshot, error) {
 		event.Kind = protocol.SSEKindSnapshot
 	}
 	return event, nil, nil
+}
+
+// decodeDepsBoardEvent decodes the {type,data} payload of a dependency/review
+// board delta. Unknown kinds and malformed data return nil so callers ignore
+// them rather than failing the stream.
+func decodeDepsBoardEvent(kind string, raw json.RawMessage) *BoardDepsEvent {
+	switch kind {
+	case BoardKindDependenciesChanged, BoardKindReviewRejected, BoardKindReviewResubmitted,
+		BoardKindDecomposed, BoardKindStartOverride:
+	default:
+		return nil
+	}
+	var wire struct {
+		WorkspaceID             string             `json:"workspace_id"`
+		TaskID                  string             `json:"task_id"`
+		ParentTaskID            string             `json:"parent_task_id"`
+		Change                  string             `json:"change"`
+		AddedDependencies       []wireBoardTaskRef `json:"added_dependencies"`
+		RemovedDependencies     []wireBoardTaskRef `json:"removed_dependencies"`
+		RemovedDependencyIDs    []string           `json:"removed_dependency_ids"`
+		Dependencies            []wireBoardTaskRef `json:"dependencies"`
+		Subtasks                []wireBoardTaskRef `json:"subtasks"`
+		SubtaskCount            int                `json:"subtask_count"`
+		UnfinishedDependencies  []wireBoardTaskRef `json:"unfinished_dependencies"`
+		UnfinishedDependencyIDs []string           `json:"unfinished_dependency_ids"`
+		ReviewNote              string             `json:"review_note"`
+		Note                    string             `json:"note"`
+		EdgeCount               int                `json:"edge_count"`
+		GraphVersion            string             `json:"graph_version"`
+		Actor                   wireBoardActor     `json:"actor"`
+		CreatedAt               string             `json:"created_at"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return nil
+	}
+	out := &BoardDepsEvent{
+		Kind:                    kind,
+		WorkspaceID:             wire.WorkspaceID,
+		TaskID:                  wire.TaskID,
+		ParentTaskID:            wire.ParentTaskID,
+		Change:                  wire.Change,
+		Added:                   wireBoardTaskRefs(wire.AddedDependencies),
+		Removed:                 wireBoardTaskRefs(wire.RemovedDependencies),
+		RemovedDependencyIDs:    wire.RemovedDependencyIDs,
+		Dependencies:            wireBoardTaskRefs(wire.Dependencies),
+		Subtasks:                wireBoardTaskRefs(wire.Subtasks),
+		SubtaskCount:            wire.SubtaskCount,
+		Unfinished:              wireBoardTaskRefs(wire.UnfinishedDependencies),
+		UnfinishedDependencyIDs: wire.UnfinishedDependencyIDs,
+		ReviewNote:              wire.ReviewNote,
+		Note:                    wire.Note,
+		EdgeCount:               wire.EdgeCount,
+		GraphVersion:            wire.GraphVersion,
+		Actor: BoardEventActor{
+			ActorType: wire.Actor.ActorType,
+			UserID:    wire.Actor.UserID,
+			DeviceID:  wire.Actor.DeviceID,
+			AgentID:   wire.Actor.AgentID,
+		},
+	}
+	if wire.CreatedAt != "" {
+		if ts, err := time.Parse(time.RFC3339Nano, wire.CreatedAt); err == nil {
+			out.CreatedAt = ts
+		}
+	}
+	return out
+}
+
+type wireBoardTaskRef struct {
+	TaskID         string `json:"task_id"`
+	Title          string `json:"title"`
+	ColumnID       string `json:"column_id"`
+	ColumnCategory string `json:"column_category"`
+	Archived       bool   `json:"archived"`
+}
+
+type wireBoardActor struct {
+	ActorType string `json:"actor_type"`
+	UserID    string `json:"user_id"`
+	DeviceID  string `json:"device_id"`
+	AgentID   string `json:"agent_id"`
+}
+
+func wireBoardTaskRefs(in []wireBoardTaskRef) []BoardTaskRef {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]BoardTaskRef, 0, len(in))
+	for _, ref := range in {
+		out = append(out, BoardTaskRef{
+			TaskID:         ref.TaskID,
+			Title:          ref.Title,
+			ColumnID:       ref.ColumnID,
+			ColumnCategory: ref.ColumnCategory,
+			Archived:       ref.Archived,
+		})
+	}
+	return out
 }
 
 func boardTaskMovedFromProto(m *taskv1.TaskMovedEvent) *BoardTaskMoved {
