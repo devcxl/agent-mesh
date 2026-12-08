@@ -1111,6 +1111,7 @@ func (s *Server) PushMessageBlocks(
 	var acceptedCount int32
 	var forceFlushMessages []uuid.UUID
 	var cachedResp *hubv1.PushMessageBlocksResponse
+	var persistedBlocks []*hubv1.PersistedMessageBlock
 
 	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		cached, hit, err := s.claimIdempotency(ctx, tx, *scope.WorkspaceID, idemKey, "hub.PushMessageBlocks", reqHash)
@@ -1225,12 +1226,57 @@ func (s *Server) PushMessageBlocks(
 			}
 		}
 
+		// Persist block rows in the same transaction so callers (agent-node tool
+		// approvals) can reference real message_blocks.id values. The Flusher still
+		// performs the throttled accumulated upsert afterwards; for non-final
+		// (streaming) deltas we never overwrite already-accumulated content.
+		persistedBlocks = make([]*hubv1.PersistedMessageBlock, 0, len(parsedBlocks))
+		const qUpsertBlock = `
+			INSERT INTO message_blocks (
+				message_id, session_id, workspace_id, seq_index, block_type,
+				content, payload, tool_id, tool_call_id, attachment_id, idempotency_key
+			) VALUES (
+				$1, $2, $3, $4, $5,
+				$6, $7::jsonb, $8, $9, $10, $11
+			)
+			ON CONFLICT (message_id, seq_index) DO UPDATE
+			SET content = CASE WHEN $12 THEN EXCLUDED.content ELSE message_blocks.content END,
+			    payload = CASE WHEN $12 THEN EXCLUDED.payload ELSE message_blocks.payload END,
+			    tool_id = COALESCE(EXCLUDED.tool_id, message_blocks.tool_id),
+			    tool_call_id = COALESCE(EXCLUDED.tool_call_id, message_blocks.tool_call_id),
+			    attachment_id = COALESCE(EXCLUDED.attachment_id, message_blocks.attachment_id)
+			RETURNING id`
+		for _, pb := range parsedBlocks {
+			var toolCallID *string
+			if pb.toolCallID != "" {
+				tc := pb.toolCallID
+				toolCallID = &tc
+			}
+			idem := perBlockIdempotencyKey(idemKey, pb.messageID, pb.seqIndex)
+			var blockID uuid.UUID
+			if err := tx.QueryRow(ctx, qUpsertBlock,
+				pb.messageID, sessionID, *scope.WorkspaceID, pb.seqIndex, string(pb.blockType),
+				pb.content, pb.payloadJSON, pb.toolID, toolCallID, pb.attachmentID, idem,
+				pb.isFinal,
+			).Scan(&blockID); err != nil {
+				return err
+			}
+			persistedBlocks = append(persistedBlocks, &hubv1.PersistedMessageBlock{
+				BlockId:    blockID.String(),
+				MessageId:  pb.messageID.String(),
+				SeqIndex:   pb.seqIndex,
+				IsFinal:    pb.isFinal,
+				ToolCallId: pb.toolCallID,
+			})
+		}
+
 		acceptedCount = int32(len(parsedBlocks))
 		now := s.now().UTC()
 		out := &hubv1.PushMessageBlocksResponse{
-			AcceptedCount: acceptedCount,
-			Deduplicated:  false,
-			PersistedAt:   timestamppb.New(now),
+			AcceptedCount:   acceptedCount,
+			Deduplicated:    false,
+			PersistedAt:     timestamppb.New(now),
+			PersistedBlocks: persistedBlocks,
 		}
 		payload, err := protojson.Marshal(out)
 		if err != nil {

@@ -91,6 +91,15 @@ func (f *fakeSink) all() []OutboundBlock {
 	return out
 }
 
+// BlockIDForToolCall mirrors the production Hub block sink: PushMessageBlocks
+// echoes persisted ids mapped by tool_call_id.
+func (f *fakeSink) BlockIDForToolCall(toolCallID string) (string, bool) {
+	if toolCallID == "" {
+		return "", false
+	}
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("tool-block:"+toolCallID)).String(), true
+}
+
 type fakeLease struct {
 	mu           sync.Mutex
 	token        int64

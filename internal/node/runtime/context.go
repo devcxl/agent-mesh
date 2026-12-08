@@ -74,8 +74,8 @@ type SessionSnapshot struct {
 }
 
 // SessionHistorySource loads the current session snapshot. The production adapter
-// uses the initial snapshot from SubscribeSessionStream because the Hub protocol
-// exposes no dedicated history RPC.
+// uses the initial snapshot from SubscribeSessionStream and falls back to
+// HubControlService.ListMessages pagination when that snapshot is insufficient.
 type SessionHistorySource interface {
 	Snapshot(ctx context.Context) (*SessionSnapshot, error)
 }

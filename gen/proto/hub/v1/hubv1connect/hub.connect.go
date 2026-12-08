@@ -47,6 +47,9 @@ const (
 	// HubControlServiceRenewWorktreeLeaseProcedure is the fully-qualified name of the
 	// HubControlService's RenewWorktreeLease RPC.
 	HubControlServiceRenewWorktreeLeaseProcedure = "/hub.v1.HubControlService/RenewWorktreeLease"
+	// HubControlServiceReleaseWorktreeLeaseProcedure is the fully-qualified name of the
+	// HubControlService's ReleaseWorktreeLease RPC.
+	HubControlServiceReleaseWorktreeLeaseProcedure = "/hub.v1.HubControlService/ReleaseWorktreeLease"
 	// HubControlServiceSessionClaimProcedure is the fully-qualified name of the HubControlService's
 	// SessionClaim RPC.
 	HubControlServiceSessionClaimProcedure = "/hub.v1.HubControlService/SessionClaim"
@@ -65,6 +68,9 @@ const (
 	// HubControlServicePushMessageBlocksProcedure is the fully-qualified name of the
 	// HubControlService's PushMessageBlocks RPC.
 	HubControlServicePushMessageBlocksProcedure = "/hub.v1.HubControlService/PushMessageBlocks"
+	// HubControlServiceListMessagesProcedure is the fully-qualified name of the HubControlService's
+	// ListMessages RPC.
+	HubControlServiceListMessagesProcedure = "/hub.v1.HubControlService/ListMessages"
 	// HubControlServiceSubscribeSessionStreamProcedure is the fully-qualified name of the
 	// HubControlService's SubscribeSessionStream RPC.
 	HubControlServiceSubscribeSessionStreamProcedure = "/hub.v1.HubControlService/SubscribeSessionStream"
@@ -103,6 +109,9 @@ const (
 	// ApprovalServiceListPendingApprovalsProcedure is the fully-qualified name of the ApprovalService's
 	// ListPendingApprovals RPC.
 	ApprovalServiceListPendingApprovalsProcedure = "/hub.v1.ApprovalService/ListPendingApprovals"
+	// ApprovalServiceGetApprovalProcedure is the fully-qualified name of the ApprovalService's
+	// GetApproval RPC.
+	ApprovalServiceGetApprovalProcedure = "/hub.v1.ApprovalService/GetApproval"
 	// ApprovalServiceResolveApprovalProcedure is the fully-qualified name of the ApprovalService's
 	// ResolveApproval RPC.
 	ApprovalServiceResolveApprovalProcedure = "/hub.v1.ApprovalService/ResolveApproval"
@@ -118,12 +127,14 @@ const (
 type HubControlServiceClient interface {
 	AcquireWorktreeLease(context.Context, *connect.Request[v1.AcquireWorktreeLeaseRequest]) (*connect.Response[v1.AcquireWorktreeLeaseResponse], error)
 	RenewWorktreeLease(context.Context, *connect.Request[v1.RenewWorktreeLeaseRequest]) (*connect.Response[v1.RenewWorktreeLeaseResponse], error)
+	ReleaseWorktreeLease(context.Context, *connect.Request[v1.ReleaseWorktreeLeaseRequest]) (*connect.Response[v1.ReleaseWorktreeLeaseResponse], error)
 	SessionClaim(context.Context, *connect.Request[v1.SessionClaimRequest]) (*connect.Response[v1.SessionClaimResponse], error)
 	SessionHeartbeat(context.Context, *connect.Request[v1.SessionHeartbeatRequest]) (*connect.Response[v1.SessionHeartbeatResponse], error)
 	SessionFinish(context.Context, *connect.Request[v1.SessionFinishRequest]) (*connect.Response[v1.SessionFinishResponse], error)
 	ReportDeviceEndpoints(context.Context, *connect.Request[v1.ReportDeviceEndpointsRequest]) (*connect.Response[v1.ReportDeviceEndpointsResponse], error)
 	StreamChat(context.Context) *connect.BidiStreamForClient[v1.StreamChatRequest, v1.StreamChatResponse]
 	PushMessageBlocks(context.Context, *connect.Request[v1.PushMessageBlocksRequest]) (*connect.Response[v1.PushMessageBlocksResponse], error)
+	ListMessages(context.Context, *connect.Request[v1.ListMessagesRequest]) (*connect.Response[v1.ListMessagesResponse], error)
 	SubscribeSessionStream(context.Context, *connect.Request[v1.SubscribeSessionStreamRequest]) (*connect.ServerStreamForClient[v1.SubscribeSessionStreamResponse], error)
 }
 
@@ -148,6 +159,12 @@ func NewHubControlServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			httpClient,
 			baseURL+HubControlServiceRenewWorktreeLeaseProcedure,
 			connect.WithSchema(hubControlServiceMethods.ByName("RenewWorktreeLease")),
+			connect.WithClientOptions(opts...),
+		),
+		releaseWorktreeLease: connect.NewClient[v1.ReleaseWorktreeLeaseRequest, v1.ReleaseWorktreeLeaseResponse](
+			httpClient,
+			baseURL+HubControlServiceReleaseWorktreeLeaseProcedure,
+			connect.WithSchema(hubControlServiceMethods.ByName("ReleaseWorktreeLease")),
 			connect.WithClientOptions(opts...),
 		),
 		sessionClaim: connect.NewClient[v1.SessionClaimRequest, v1.SessionClaimResponse](
@@ -186,6 +203,12 @@ func NewHubControlServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(hubControlServiceMethods.ByName("PushMessageBlocks")),
 			connect.WithClientOptions(opts...),
 		),
+		listMessages: connect.NewClient[v1.ListMessagesRequest, v1.ListMessagesResponse](
+			httpClient,
+			baseURL+HubControlServiceListMessagesProcedure,
+			connect.WithSchema(hubControlServiceMethods.ByName("ListMessages")),
+			connect.WithClientOptions(opts...),
+		),
 		subscribeSessionStream: connect.NewClient[v1.SubscribeSessionStreamRequest, v1.SubscribeSessionStreamResponse](
 			httpClient,
 			baseURL+HubControlServiceSubscribeSessionStreamProcedure,
@@ -199,12 +222,14 @@ func NewHubControlServiceClient(httpClient connect.HTTPClient, baseURL string, o
 type hubControlServiceClient struct {
 	acquireWorktreeLease   *connect.Client[v1.AcquireWorktreeLeaseRequest, v1.AcquireWorktreeLeaseResponse]
 	renewWorktreeLease     *connect.Client[v1.RenewWorktreeLeaseRequest, v1.RenewWorktreeLeaseResponse]
+	releaseWorktreeLease   *connect.Client[v1.ReleaseWorktreeLeaseRequest, v1.ReleaseWorktreeLeaseResponse]
 	sessionClaim           *connect.Client[v1.SessionClaimRequest, v1.SessionClaimResponse]
 	sessionHeartbeat       *connect.Client[v1.SessionHeartbeatRequest, v1.SessionHeartbeatResponse]
 	sessionFinish          *connect.Client[v1.SessionFinishRequest, v1.SessionFinishResponse]
 	reportDeviceEndpoints  *connect.Client[v1.ReportDeviceEndpointsRequest, v1.ReportDeviceEndpointsResponse]
 	streamChat             *connect.Client[v1.StreamChatRequest, v1.StreamChatResponse]
 	pushMessageBlocks      *connect.Client[v1.PushMessageBlocksRequest, v1.PushMessageBlocksResponse]
+	listMessages           *connect.Client[v1.ListMessagesRequest, v1.ListMessagesResponse]
 	subscribeSessionStream *connect.Client[v1.SubscribeSessionStreamRequest, v1.SubscribeSessionStreamResponse]
 }
 
@@ -216,6 +241,11 @@ func (c *hubControlServiceClient) AcquireWorktreeLease(ctx context.Context, req 
 // RenewWorktreeLease calls hub.v1.HubControlService.RenewWorktreeLease.
 func (c *hubControlServiceClient) RenewWorktreeLease(ctx context.Context, req *connect.Request[v1.RenewWorktreeLeaseRequest]) (*connect.Response[v1.RenewWorktreeLeaseResponse], error) {
 	return c.renewWorktreeLease.CallUnary(ctx, req)
+}
+
+// ReleaseWorktreeLease calls hub.v1.HubControlService.ReleaseWorktreeLease.
+func (c *hubControlServiceClient) ReleaseWorktreeLease(ctx context.Context, req *connect.Request[v1.ReleaseWorktreeLeaseRequest]) (*connect.Response[v1.ReleaseWorktreeLeaseResponse], error) {
+	return c.releaseWorktreeLease.CallUnary(ctx, req)
 }
 
 // SessionClaim calls hub.v1.HubControlService.SessionClaim.
@@ -248,6 +278,11 @@ func (c *hubControlServiceClient) PushMessageBlocks(ctx context.Context, req *co
 	return c.pushMessageBlocks.CallUnary(ctx, req)
 }
 
+// ListMessages calls hub.v1.HubControlService.ListMessages.
+func (c *hubControlServiceClient) ListMessages(ctx context.Context, req *connect.Request[v1.ListMessagesRequest]) (*connect.Response[v1.ListMessagesResponse], error) {
+	return c.listMessages.CallUnary(ctx, req)
+}
+
 // SubscribeSessionStream calls hub.v1.HubControlService.SubscribeSessionStream.
 func (c *hubControlServiceClient) SubscribeSessionStream(ctx context.Context, req *connect.Request[v1.SubscribeSessionStreamRequest]) (*connect.ServerStreamForClient[v1.SubscribeSessionStreamResponse], error) {
 	return c.subscribeSessionStream.CallServerStream(ctx, req)
@@ -257,12 +292,14 @@ func (c *hubControlServiceClient) SubscribeSessionStream(ctx context.Context, re
 type HubControlServiceHandler interface {
 	AcquireWorktreeLease(context.Context, *connect.Request[v1.AcquireWorktreeLeaseRequest]) (*connect.Response[v1.AcquireWorktreeLeaseResponse], error)
 	RenewWorktreeLease(context.Context, *connect.Request[v1.RenewWorktreeLeaseRequest]) (*connect.Response[v1.RenewWorktreeLeaseResponse], error)
+	ReleaseWorktreeLease(context.Context, *connect.Request[v1.ReleaseWorktreeLeaseRequest]) (*connect.Response[v1.ReleaseWorktreeLeaseResponse], error)
 	SessionClaim(context.Context, *connect.Request[v1.SessionClaimRequest]) (*connect.Response[v1.SessionClaimResponse], error)
 	SessionHeartbeat(context.Context, *connect.Request[v1.SessionHeartbeatRequest]) (*connect.Response[v1.SessionHeartbeatResponse], error)
 	SessionFinish(context.Context, *connect.Request[v1.SessionFinishRequest]) (*connect.Response[v1.SessionFinishResponse], error)
 	ReportDeviceEndpoints(context.Context, *connect.Request[v1.ReportDeviceEndpointsRequest]) (*connect.Response[v1.ReportDeviceEndpointsResponse], error)
 	StreamChat(context.Context, *connect.BidiStream[v1.StreamChatRequest, v1.StreamChatResponse]) error
 	PushMessageBlocks(context.Context, *connect.Request[v1.PushMessageBlocksRequest]) (*connect.Response[v1.PushMessageBlocksResponse], error)
+	ListMessages(context.Context, *connect.Request[v1.ListMessagesRequest]) (*connect.Response[v1.ListMessagesResponse], error)
 	SubscribeSessionStream(context.Context, *connect.Request[v1.SubscribeSessionStreamRequest], *connect.ServerStream[v1.SubscribeSessionStreamResponse]) error
 }
 
@@ -283,6 +320,12 @@ func NewHubControlServiceHandler(svc HubControlServiceHandler, opts ...connect.H
 		HubControlServiceRenewWorktreeLeaseProcedure,
 		svc.RenewWorktreeLease,
 		connect.WithSchema(hubControlServiceMethods.ByName("RenewWorktreeLease")),
+		connect.WithHandlerOptions(opts...),
+	)
+	hubControlServiceReleaseWorktreeLeaseHandler := connect.NewUnaryHandler(
+		HubControlServiceReleaseWorktreeLeaseProcedure,
+		svc.ReleaseWorktreeLease,
+		connect.WithSchema(hubControlServiceMethods.ByName("ReleaseWorktreeLease")),
 		connect.WithHandlerOptions(opts...),
 	)
 	hubControlServiceSessionClaimHandler := connect.NewUnaryHandler(
@@ -321,6 +364,12 @@ func NewHubControlServiceHandler(svc HubControlServiceHandler, opts ...connect.H
 		connect.WithSchema(hubControlServiceMethods.ByName("PushMessageBlocks")),
 		connect.WithHandlerOptions(opts...),
 	)
+	hubControlServiceListMessagesHandler := connect.NewUnaryHandler(
+		HubControlServiceListMessagesProcedure,
+		svc.ListMessages,
+		connect.WithSchema(hubControlServiceMethods.ByName("ListMessages")),
+		connect.WithHandlerOptions(opts...),
+	)
 	hubControlServiceSubscribeSessionStreamHandler := connect.NewServerStreamHandler(
 		HubControlServiceSubscribeSessionStreamProcedure,
 		svc.SubscribeSessionStream,
@@ -333,6 +382,8 @@ func NewHubControlServiceHandler(svc HubControlServiceHandler, opts ...connect.H
 			hubControlServiceAcquireWorktreeLeaseHandler.ServeHTTP(w, r)
 		case HubControlServiceRenewWorktreeLeaseProcedure:
 			hubControlServiceRenewWorktreeLeaseHandler.ServeHTTP(w, r)
+		case HubControlServiceReleaseWorktreeLeaseProcedure:
+			hubControlServiceReleaseWorktreeLeaseHandler.ServeHTTP(w, r)
 		case HubControlServiceSessionClaimProcedure:
 			hubControlServiceSessionClaimHandler.ServeHTTP(w, r)
 		case HubControlServiceSessionHeartbeatProcedure:
@@ -345,6 +396,8 @@ func NewHubControlServiceHandler(svc HubControlServiceHandler, opts ...connect.H
 			hubControlServiceStreamChatHandler.ServeHTTP(w, r)
 		case HubControlServicePushMessageBlocksProcedure:
 			hubControlServicePushMessageBlocksHandler.ServeHTTP(w, r)
+		case HubControlServiceListMessagesProcedure:
+			hubControlServiceListMessagesHandler.ServeHTTP(w, r)
 		case HubControlServiceSubscribeSessionStreamProcedure:
 			hubControlServiceSubscribeSessionStreamHandler.ServeHTTP(w, r)
 		default:
@@ -362,6 +415,10 @@ func (UnimplementedHubControlServiceHandler) AcquireWorktreeLease(context.Contex
 
 func (UnimplementedHubControlServiceHandler) RenewWorktreeLease(context.Context, *connect.Request[v1.RenewWorktreeLeaseRequest]) (*connect.Response[v1.RenewWorktreeLeaseResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.RenewWorktreeLease is not implemented"))
+}
+
+func (UnimplementedHubControlServiceHandler) ReleaseWorktreeLease(context.Context, *connect.Request[v1.ReleaseWorktreeLeaseRequest]) (*connect.Response[v1.ReleaseWorktreeLeaseResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.ReleaseWorktreeLease is not implemented"))
 }
 
 func (UnimplementedHubControlServiceHandler) SessionClaim(context.Context, *connect.Request[v1.SessionClaimRequest]) (*connect.Response[v1.SessionClaimResponse], error) {
@@ -386,6 +443,10 @@ func (UnimplementedHubControlServiceHandler) StreamChat(context.Context, *connec
 
 func (UnimplementedHubControlServiceHandler) PushMessageBlocks(context.Context, *connect.Request[v1.PushMessageBlocksRequest]) (*connect.Response[v1.PushMessageBlocksResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.PushMessageBlocks is not implemented"))
+}
+
+func (UnimplementedHubControlServiceHandler) ListMessages(context.Context, *connect.Request[v1.ListMessagesRequest]) (*connect.Response[v1.ListMessagesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.ListMessages is not implemented"))
 }
 
 func (UnimplementedHubControlServiceHandler) SubscribeSessionStream(context.Context, *connect.Request[v1.SubscribeSessionStreamRequest], *connect.ServerStream[v1.SubscribeSessionStreamResponse]) error {
@@ -744,6 +805,7 @@ func (UnimplementedStorageServiceHandler) CreateDownloadURL(context.Context, *co
 type ApprovalServiceClient interface {
 	CreateApprovalBatch(context.Context, *connect.Request[v1.CreateApprovalBatchRequest]) (*connect.Response[v1.CreateApprovalBatchResponse], error)
 	ListPendingApprovals(context.Context, *connect.Request[v1.ListPendingApprovalsRequest]) (*connect.Response[v1.ListPendingApprovalsResponse], error)
+	GetApproval(context.Context, *connect.Request[v1.GetApprovalRequest]) (*connect.Response[v1.GetApprovalResponse], error)
 	ResolveApproval(context.Context, *connect.Request[v1.ResolveApprovalRequest]) (*connect.Response[v1.ResolveApprovalResponse], error)
 }
 
@@ -770,6 +832,12 @@ func NewApprovalServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(approvalServiceMethods.ByName("ListPendingApprovals")),
 			connect.WithClientOptions(opts...),
 		),
+		getApproval: connect.NewClient[v1.GetApprovalRequest, v1.GetApprovalResponse](
+			httpClient,
+			baseURL+ApprovalServiceGetApprovalProcedure,
+			connect.WithSchema(approvalServiceMethods.ByName("GetApproval")),
+			connect.WithClientOptions(opts...),
+		),
 		resolveApproval: connect.NewClient[v1.ResolveApprovalRequest, v1.ResolveApprovalResponse](
 			httpClient,
 			baseURL+ApprovalServiceResolveApprovalProcedure,
@@ -783,6 +851,7 @@ func NewApprovalServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 type approvalServiceClient struct {
 	createApprovalBatch  *connect.Client[v1.CreateApprovalBatchRequest, v1.CreateApprovalBatchResponse]
 	listPendingApprovals *connect.Client[v1.ListPendingApprovalsRequest, v1.ListPendingApprovalsResponse]
+	getApproval          *connect.Client[v1.GetApprovalRequest, v1.GetApprovalResponse]
 	resolveApproval      *connect.Client[v1.ResolveApprovalRequest, v1.ResolveApprovalResponse]
 }
 
@@ -796,6 +865,11 @@ func (c *approvalServiceClient) ListPendingApprovals(ctx context.Context, req *c
 	return c.listPendingApprovals.CallUnary(ctx, req)
 }
 
+// GetApproval calls hub.v1.ApprovalService.GetApproval.
+func (c *approvalServiceClient) GetApproval(ctx context.Context, req *connect.Request[v1.GetApprovalRequest]) (*connect.Response[v1.GetApprovalResponse], error) {
+	return c.getApproval.CallUnary(ctx, req)
+}
+
 // ResolveApproval calls hub.v1.ApprovalService.ResolveApproval.
 func (c *approvalServiceClient) ResolveApproval(ctx context.Context, req *connect.Request[v1.ResolveApprovalRequest]) (*connect.Response[v1.ResolveApprovalResponse], error) {
 	return c.resolveApproval.CallUnary(ctx, req)
@@ -805,6 +879,7 @@ func (c *approvalServiceClient) ResolveApproval(ctx context.Context, req *connec
 type ApprovalServiceHandler interface {
 	CreateApprovalBatch(context.Context, *connect.Request[v1.CreateApprovalBatchRequest]) (*connect.Response[v1.CreateApprovalBatchResponse], error)
 	ListPendingApprovals(context.Context, *connect.Request[v1.ListPendingApprovalsRequest]) (*connect.Response[v1.ListPendingApprovalsResponse], error)
+	GetApproval(context.Context, *connect.Request[v1.GetApprovalRequest]) (*connect.Response[v1.GetApprovalResponse], error)
 	ResolveApproval(context.Context, *connect.Request[v1.ResolveApprovalRequest]) (*connect.Response[v1.ResolveApprovalResponse], error)
 }
 
@@ -827,6 +902,12 @@ func NewApprovalServiceHandler(svc ApprovalServiceHandler, opts ...connect.Handl
 		connect.WithSchema(approvalServiceMethods.ByName("ListPendingApprovals")),
 		connect.WithHandlerOptions(opts...),
 	)
+	approvalServiceGetApprovalHandler := connect.NewUnaryHandler(
+		ApprovalServiceGetApprovalProcedure,
+		svc.GetApproval,
+		connect.WithSchema(approvalServiceMethods.ByName("GetApproval")),
+		connect.WithHandlerOptions(opts...),
+	)
 	approvalServiceResolveApprovalHandler := connect.NewUnaryHandler(
 		ApprovalServiceResolveApprovalProcedure,
 		svc.ResolveApproval,
@@ -839,6 +920,8 @@ func NewApprovalServiceHandler(svc ApprovalServiceHandler, opts ...connect.Handl
 			approvalServiceCreateApprovalBatchHandler.ServeHTTP(w, r)
 		case ApprovalServiceListPendingApprovalsProcedure:
 			approvalServiceListPendingApprovalsHandler.ServeHTTP(w, r)
+		case ApprovalServiceGetApprovalProcedure:
+			approvalServiceGetApprovalHandler.ServeHTTP(w, r)
 		case ApprovalServiceResolveApprovalProcedure:
 			approvalServiceResolveApprovalHandler.ServeHTTP(w, r)
 		default:
@@ -856,6 +939,10 @@ func (UnimplementedApprovalServiceHandler) CreateApprovalBatch(context.Context, 
 
 func (UnimplementedApprovalServiceHandler) ListPendingApprovals(context.Context, *connect.Request[v1.ListPendingApprovalsRequest]) (*connect.Response[v1.ListPendingApprovalsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.ApprovalService.ListPendingApprovals is not implemented"))
+}
+
+func (UnimplementedApprovalServiceHandler) GetApproval(context.Context, *connect.Request[v1.GetApprovalRequest]) (*connect.Response[v1.GetApprovalResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.ApprovalService.GetApproval is not implemented"))
 }
 
 func (UnimplementedApprovalServiceHandler) ResolveApproval(context.Context, *connect.Request[v1.ResolveApprovalRequest]) (*connect.Response[v1.ResolveApprovalResponse], error) {

@@ -100,6 +100,13 @@ type BlockSink interface {
 	Push(ctx context.Context, blocks []OutboundBlock) error
 }
 
+// BlockIDSource is optionally implemented by a BlockSink that can resolve the
+// Hub-persisted message_blocks.id for a tool_call_id. The approval path uses it
+// to reference real block rows instead of synthesising placeholder UUIDs.
+type BlockIDSource interface {
+	BlockIDForToolCall(toolCallID string) (string, bool)
+}
+
 // ToolExecutor runs one policy-approved local or MCP tool.
 type ToolExecutor interface {
 	Execute(ctx context.Context, call ToolCall) (ToolResult, error)

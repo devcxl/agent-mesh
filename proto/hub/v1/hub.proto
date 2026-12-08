@@ -9,12 +9,14 @@ option go_package = "github.com/devcxl/agent-mesh/gen/proto/hub/v1;hubv1";
 service HubControlService {
   rpc AcquireWorktreeLease(AcquireWorktreeLeaseRequest) returns (AcquireWorktreeLeaseResponse);
   rpc RenewWorktreeLease(RenewWorktreeLeaseRequest) returns (RenewWorktreeLeaseResponse);
+  rpc ReleaseWorktreeLease(ReleaseWorktreeLeaseRequest) returns (ReleaseWorktreeLeaseResponse);
   rpc SessionClaim(SessionClaimRequest) returns (SessionClaimResponse);
   rpc SessionHeartbeat(SessionHeartbeatRequest) returns (SessionHeartbeatResponse);
   rpc SessionFinish(SessionFinishRequest) returns (SessionFinishResponse);
   rpc ReportDeviceEndpoints(ReportDeviceEndpointsRequest) returns (ReportDeviceEndpointsResponse);
   rpc StreamChat(stream StreamChatRequest) returns (stream StreamChatResponse);
   rpc PushMessageBlocks(PushMessageBlocksRequest) returns (PushMessageBlocksResponse);
+  rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse);
   rpc SubscribeSessionStream(SubscribeSessionStreamRequest) returns (stream SubscribeSessionStreamResponse);
 }
 
@@ -37,6 +39,7 @@ service StorageService {
 service ApprovalService {
   rpc CreateApprovalBatch(CreateApprovalBatchRequest) returns (CreateApprovalBatchResponse);
   rpc ListPendingApprovals(ListPendingApprovalsRequest) returns (ListPendingApprovalsResponse);
+  rpc GetApproval(GetApprovalRequest) returns (GetApprovalResponse);
   rpc ResolveApproval(ResolveApprovalRequest) returns (ResolveApprovalResponse);
 }
 
@@ -114,6 +117,12 @@ enum MessageStatus {
   MESSAGE_STATUS_COMPLETED = 2;
   MESSAGE_STATUS_FAILED = 3;
   MESSAGE_STATUS_ABORTED = 4;
+}
+
+enum ListMessagesDirection {
+  LIST_MESSAGES_DIRECTION_UNSPECIFIED = 0;
+  LIST_MESSAGES_DIRECTION_BACKWARD = 1;
+  LIST_MESSAGES_DIRECTION_FORWARD = 2;
 }
 
 enum SecretType {
@@ -225,6 +234,21 @@ message RenewWorktreeLeaseResponse {
   google.protobuf.Timestamp lease_expires_at = 3;
   google.protobuf.Timestamp execution_deadline_at = 4;
   string reason = 5;
+}
+
+message ReleaseWorktreeLeaseRequest {
+  string session_id = 1;
+  string worktree_id = 2;
+  int64 fencing_token = 3;
+  string idempotency_key = 4;
+}
+
+message ReleaseWorktreeLeaseResponse {
+  // True only when this call actually cleared the matching lease.
+  bool released = 1;
+  // True when the worktree already had no lease (idempotent replay/no-op).
+  bool already_released = 2;
+  string reason = 3;
 }
 
 message SessionClaimRequest {
@@ -433,6 +457,36 @@ message PushMessageBlocksResponse {
   int32 accepted_count = 1;
   bool deduplicated = 2;
   google.protobuf.Timestamp persisted_at = 3;
+  // Persisted block references written in the same transaction as the message
+  // upserts. tool_call_id is echoed so callers (agent-node) can map a tool call
+  // to its real message_blocks.id for approval batches.
+  repeated PersistedMessageBlock persisted_blocks = 4;
+}
+
+// PersistedMessageBlock identifies one message_blocks row after PushMessageBlocks.
+message PersistedMessageBlock {
+  string block_id = 1;
+  string message_id = 2;
+  int32 seq_index = 3;
+  bool is_final = 4;
+  string tool_call_id = 5;
+}
+
+message ListMessagesRequest {
+  string session_id = 1;
+  // Exclusive backward cursor: return messages older than this message id.
+  string before_message_id = 2;
+  // Opaque cursor returned as next_page_token by a previous ListMessages call.
+  string page_token = 3;
+  int32 limit = 4;
+  ListMessagesDirection direction = 5;
+}
+
+message ListMessagesResponse {
+  // Messages are returned in chronological order (oldest first) even when the
+  // request walks backward from the head.
+  repeated SessionMessage messages = 1;
+  string next_page_token = 2;
 }
 
 message MessageBlock {
@@ -446,6 +500,10 @@ message MessageBlock {
   string tool_call_id = 8;
   string attachment_id = 9;
   google.protobuf.Timestamp created_at = 10;
+  // Derived from message_blocks + messages: a block is final once its parent
+  // message is no longer streaming.
+  bool is_final = 11;
+  MessageStatus status = 12;
 }
 
 message SessionMessage {
@@ -753,6 +811,10 @@ message ToolApproval {
   google.protobuf.Timestamp expires_at = 20;
   google.protobuf.Timestamp created_at = 21;
   google.protobuf.Timestamp decided_at = 22;
+  // Task bound to the approval session (empty when the session has no task).
+  string task_id = 23;
+  // Decision derived from status (UNSPECIFIED while pending/expired/cancelled).
+  ApprovalDecision decision = 24;
 }
 
 message ApprovalItemInput {
@@ -791,6 +853,21 @@ message ListPendingApprovalsRequest {
 message ListPendingApprovalsResponse {
   repeated ToolApproval approvals = 1;
   string next_page_token = 2;
+}
+
+message GetApprovalRequest {
+  string approval_id = 1;
+  // Required when the authenticated scope is not already bound to one workspace.
+  optional string workspace_id = 2;
+}
+
+message GetApprovalResponse {
+  // arguments_snapshot_json / modified_arguments_json are redacted at read time.
+  ToolApproval approval = 1;
+  // Number of approvals still pending in the same (session, approval_batch_id).
+  int32 batch_pending_count = 2;
+  // Total approvals in the same batch.
+  int32 batch_total_count = 3;
 }
 
 message ResolveApprovalRequest {

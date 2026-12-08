@@ -13,6 +13,7 @@ type fakeHub struct {
 	nextToken     int64
 	acquireCalls  int
 	renewCalls    int
+	releaseCalls  int
 	forceStale    bool
 	acquireResult *AcquireResult
 	renewReason   string
@@ -56,6 +57,13 @@ func (f *fakeHub) RenewWorktreeLease(_ context.Context, req RenewRequest) (Renew
 		ExecutionDeadlineAt: time.Now().Add(300 * time.Second),
 		Reason:              "renewed",
 	}, nil
+}
+
+func (f *fakeHub) ReleaseWorktreeLease(_ context.Context, _ ReleaseRequest) (ReleaseResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.releaseCalls++
+	return ReleaseResult{Released: true, Reason: "released"}, nil
 }
 
 func newTestGuard(t *testing.T, hub *fakeHub) *Guard {
