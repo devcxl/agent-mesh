@@ -30,6 +30,8 @@ func (s *Shell) View(c *ui.Context) {
 				s.sessionView(c, st)
 			case app.TabApprovals:
 				s.approvalsView(c, st)
+			case app.TabTags:
+				s.tagsView(c, st)
 			default:
 				s.boardView(c, st)
 			}
@@ -47,6 +49,8 @@ func (s *Shell) header(c *ui.Context, st app.State) {
 				title = "会话"
 			case app.TabApprovals:
 				title = "审批"
+			case app.TabTags:
+				title = "标签"
 			}
 			ui.Text(c, title).FontSize(20).Bold()
 			ui.Text(c, st.WorkspaceName(st.CurrentWorkspace)).FontSize(11).TextColor(t.TextMuted)
@@ -68,8 +72,10 @@ func (s *Shell) header(c *ui.Context, st app.State) {
 		idx = 1
 	case app.TabApprovals:
 		idx = 2
+	case app.TabTags:
+		idx = 3
 	}
-	ui.Segmented(c, &idx, "看板", "会话", "审批").OnChange(func() {
+	ui.Segmented(c, &idx, "看板", "会话", "审批", "标签").OnChange(func() {
 		if s.Actions == nil {
 			return
 		}
@@ -78,6 +84,8 @@ func (s *Shell) header(c *ui.Context, st app.State) {
 			s.Actions.SelectTab(app.TabSessions)
 		case 2:
 			s.Actions.SelectTab(app.TabApprovals)
+		case 3:
+			s.Actions.SelectTab(app.TabTags)
 		default:
 			s.Actions.SelectTab(app.TabBoard)
 		}

@@ -39,6 +39,21 @@ type fakeActions struct {
 	resolved           []resolvedApproval
 	filterToggles      int
 	clearFilters       int
+
+	refreshTags    int
+	accepted       []acceptedSuggestion
+	dismissed      []acceptedSuggestion
+	selectedTag    string
+	archivedToggle int
+	upserts        []tagUpsert
+	archives       []tagArchive
+	graphRefresh   string
+	addedDeps      [][2]string
+	removedDeps    [][2]string
+	decomposed     []decomposeCall
+	rejected       []reviewReject
+	resubmitted    []string
+	startOverrides [][2]string
 }
 
 type resolvedApproval struct {
@@ -46,6 +61,32 @@ type resolvedApproval struct {
 	Decision string
 	Args     string
 	Note     string
+}
+
+type acceptedSuggestion struct {
+	TaskID   string
+	RunID    string
+	TagID    string
+	Proposed string
+}
+
+type tagUpsert struct {
+	ID, Name, Description, Color, Parent string
+}
+
+type tagArchive struct {
+	ID      string
+	Archive bool
+}
+
+type decomposeCall struct {
+	TaskID string
+	Specs  []hubclient.SubtaskInput
+}
+
+type reviewReject struct {
+	TaskID string
+	Note   string
 }
 
 func (f *fakeActions) Login(string, string)   {}
@@ -99,6 +140,39 @@ func (f *fakeActions) ResolveApproval(id, decision, modifiedArgumentsJSON, note 
 }
 func (f *fakeActions) ToggleApprovalSessionFilter() { f.filterToggles++ }
 func (f *fakeActions) ClearApprovalFilter()         { f.clearFilters++ }
+
+func (f *fakeActions) RefreshTags() { f.refreshTags++ }
+func (f *fakeActions) AcceptTagSuggestion(taskID, runID, tagID, proposedName string) {
+	f.accepted = append(f.accepted, acceptedSuggestion{TaskID: taskID, RunID: runID, TagID: tagID, Proposed: proposedName})
+}
+func (f *fakeActions) DismissTagSuggestion(taskID, runID, tagID string) {
+	f.dismissed = append(f.dismissed, acceptedSuggestion{TaskID: taskID, RunID: runID, TagID: tagID})
+}
+func (f *fakeActions) SelectTag(tagID string) { f.selectedTag = tagID }
+func (f *fakeActions) ToggleTagsArchived()    { f.archivedToggle++ }
+func (f *fakeActions) UpsertTag(tagID, name, description, color, parentTagID string) {
+	f.upserts = append(f.upserts, tagUpsert{ID: tagID, Name: name, Description: description, Color: color, Parent: parentTagID})
+}
+func (f *fakeActions) ArchiveTag(tagID string, archive bool) {
+	f.archives = append(f.archives, tagArchive{ID: tagID, Archive: archive})
+}
+func (f *fakeActions) RefreshTaskGraph(taskID string) { f.graphRefresh = taskID }
+func (f *fakeActions) AddDependency(taskID, dependsOnTaskID string) {
+	f.addedDeps = append(f.addedDeps, [2]string{taskID, dependsOnTaskID})
+}
+func (f *fakeActions) RemoveDependency(taskID, dependsOnTaskID string) {
+	f.removedDeps = append(f.removedDeps, [2]string{taskID, dependsOnTaskID})
+}
+func (f *fakeActions) DecomposeTask(taskID string, specs []hubclient.SubtaskInput) {
+	f.decomposed = append(f.decomposed, decomposeCall{TaskID: taskID, Specs: specs})
+}
+func (f *fakeActions) RejectReview(taskID, note string) {
+	f.rejected = append(f.rejected, reviewReject{TaskID: taskID, Note: note})
+}
+func (f *fakeActions) ResubmitReview(taskID string) { f.resubmitted = append(f.resubmitted, taskID) }
+func (f *fakeActions) RequestStartOverride(taskID, note string) {
+	f.startOverrides = append(f.startOverrides, [2]string{taskID, note})
+}
 
 func boardSnapshot() hubclient.BoardSnapshot {
 	updated := time.Unix(1700000000, 0)

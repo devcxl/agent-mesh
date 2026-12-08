@@ -61,6 +61,8 @@ func (a *App) clearSession(banner string) {
 		s.PendingApprovals = 0
 		s.Board = BoardState{Source: SourceNone, Kanban: kanban.New()}
 		s.Approvals = ApprovalsState{Source: SourceNone}
+		s.Tags = TagsState{Source: SourceNone}
+		s.TaskGraph = TaskGraphState{}
 		s.Session = SessionState{Source: SourceNone, FollowEnd: true}
 		s.Banner = banner
 	})
@@ -103,6 +105,8 @@ func (a *App) SelectWorkspace(ctx context.Context, workspaceID string) error {
 		s.CurrentWorkspace = workspaceID
 		s.Board = BoardState{Source: SourceNone, Kanban: kanban.New()}
 		s.Approvals = ApprovalsState{Source: SourceNone}
+		s.Tags = TagsState{Source: SourceNone}
+		s.TaskGraph = TaskGraphState{}
 		s.Session = SessionState{Source: SourceNone, FollowEnd: true}
 		s.Tab = TabBoard
 	})
@@ -140,6 +144,9 @@ func (a *App) SetTab(tab Tab) {
 	})
 	if tab == TabApprovals {
 		a.RefreshApprovalsAsync()
+	}
+	if tab == TabTags {
+		a.RefreshTagsAsync()
 	}
 }
 

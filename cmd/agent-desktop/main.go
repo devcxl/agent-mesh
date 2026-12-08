@@ -152,6 +152,8 @@ func build(cfg config, logger *slog.Logger) (*app.App, *platform.Window, error) 
 		Approvals:       hub,
 		ApprovalActions: hub,
 		Checkpoints:     hub,
+		Tagging:         hub,
+		TaskGraph:       hub,
 		Streams:         hub,
 		Node:            node,
 		Cache:           storeAdapter(store),
@@ -226,6 +228,45 @@ func (s *shellActions) CreateTask(columnID, title, description, priority string)
 	s.app.QuickCreateTask(columnID, title, description, priority)
 }
 func (s *shellActions) OpenSession(id string) { s.app.FocusSession(id) }
+
+func (s *shellActions) RefreshTags() { s.app.RefreshTagsAsync() }
+func (s *shellActions) AcceptTagSuggestion(taskID, classifierRunID, tagID, proposedName string) {
+	s.app.AcceptTagSuggestion(hubclient.TagSuggestion{
+		TaskID:          taskID,
+		ClassifierRunID: classifierRunID,
+		TagID:           tagID,
+		ProposedName:    proposedName,
+	})
+}
+func (s *shellActions) DismissTagSuggestion(taskID, classifierRunID, tagID string) {
+	s.app.DismissTagSuggestion(hubclient.TagSuggestion{
+		TaskID:          taskID,
+		ClassifierRunID: classifierRunID,
+		TagID:           tagID,
+	})
+}
+func (s *shellActions) SelectTag(tagID string) { s.app.SelectTag(tagID) }
+func (s *shellActions) ToggleTagsArchived()    { s.app.ToggleTagsArchived() }
+func (s *shellActions) UpsertTag(tagID, name, description, color, parentTagID string) {
+	s.app.UpsertTag(tagID, name, description, color, parentTagID)
+}
+func (s *shellActions) ArchiveTag(tagID string, archive bool) { s.app.ArchiveTag(tagID, archive) }
+
+func (s *shellActions) RefreshTaskGraph(taskID string) { s.app.RefreshTaskGraphAsync(taskID) }
+func (s *shellActions) AddDependency(taskID, dependsOnTaskID string) {
+	s.app.AddDependency(taskID, dependsOnTaskID)
+}
+func (s *shellActions) RemoveDependency(taskID, dependsOnTaskID string) {
+	s.app.RemoveDependency(taskID, dependsOnTaskID)
+}
+func (s *shellActions) DecomposeTask(taskID string, specs []hubclient.SubtaskInput) {
+	s.app.DecomposeTask(taskID, specs)
+}
+func (s *shellActions) RejectReview(taskID, note string) { s.app.RejectReview(taskID, note) }
+func (s *shellActions) ResubmitReview(taskID string)     { s.app.ResubmitReview(taskID) }
+func (s *shellActions) RequestStartOverride(taskID, note string) {
+	s.app.RequestStartOverride(taskID, note)
+}
 
 func (s *shellActions) RefreshSession()                    { s.app.RefreshSession() }
 func (s *shellActions) ReconnectSession()                  { s.app.ReconnectSession() }

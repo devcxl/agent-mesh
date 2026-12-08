@@ -6,7 +6,9 @@ desktop shell for Agent Mesh, built with
 webview). Phase 2 added the kanban board
 ([board section](#what-phase-2-ships-board-18)); this lane adds the live
 session transcript and the approval workspace
-([session/approval section](#what-phase-2b-ships-sessions--approvals-18)).
+([session/approval section](#what-phase-2b-ships-sessions--approvals-18)). Phase 3
+adds the tag suggestion/vocabulary surface and the task graph/review UI
+([phase-3 section](#what-phase-3-ships-tags--task-graph-20-22)).
 
 This directory is an **independent Go module**. It is deliberately not part of
 the repository's `go.work`: the root module never imports MyGo, and the desktop
@@ -123,6 +125,56 @@ module builds on its own toolchain (Go 1.27.4). Always pass `GOWORK=off`.
   `agentmesh://approval/<id>?workspace=<id>` (or
   `agentmesh://workspace/<id>/approval/<id>`) selects the item.
 
+## What phase 3 ships (tags + task graph, #20 #22)
+
+### Tag suggestions and vocabulary (#20)
+
+- **Clients** in `hubclient/tagging.go`: `ListTagSuggestions` (paged),
+  `AcceptTagSuggestion`, `DismissTagSuggestion`, `ListTags` (archived
+  optional), `UpsertTag` and `ArchiveTag` over
+  `taggingv1connect.TaggingService`. `PermissionDenied` is wrapped in
+  `hubclient.ErrPermissionDenied`; `IsOfflineError` classifies network/timeout
+  failures for banners.
+- **Suggestion inbox** (`views/tags.go`): task title, tag chip, confidence and
+  classifier reason. Accept applies the tag; dismiss is offered only for
+  suggestions carrying a `tag_id` (proposed-name suggestions render an “新标签”
+  hint and no dismiss control because the Hub rejects that dismissal).
+- **Vocabulary manager**: lists tags including archived ones, live text filter
+  over name/description, inline create/edit form (name, description,
+  `#RRGGBB` color, parent tag picker) and archive/restore per tag.
+- **App actions** (`app/tag_actions.go`): bounded contexts, idempotency keys,
+  optimistic removal from the inbox, board refresh after accept/dismiss/write,
+  and a read-only guard offline or on cache-backed data.
+- **Board SSE integration** (`app/sync.go`): `tag_added`, `tag_removed` and
+  `tag_dismissed` task events refresh the suggestion/vocabulary lists (and the
+  open task's timeline) instead of relying on a full board reload only.
+- **Tags tab** in the shell segmented control; the panel is read-only offline.
+
+### Task graph, subtasks and review (#22)
+
+- **Clients** in `hubclient/taskgraph.go`: `GetTaskGraph`,
+  `AddTaskDependencies`, `RemoveTaskDependency`, `DecomposeTask`,
+  `RejectReview`, `ResubmitReview`, with `TaskGraph`/`TaskRef` decoded from
+  `task.v1` (dependencies, dependents, subtasks, parent, start gate,
+  unfinished dependencies, override token). `StartTaskSession` now forwards
+  `dependency_override_confirmed/token/note`; a blocked start is wrapped in
+  `hubclient.ErrStartBlocked`.
+- **Task drawer** (`views/task_graph.go`): dependency and dependent lists,
+  subtask list, a candidate picker that adds an edge in one click, per-edge
+  removal, and a decompose dialog (`标题 | 1,2` lines, indexes refer to earlier
+  lines).
+- **Start gate**: while the graph reports unfinished dependencies the drawer
+  shows a blocked panel with the unfinished list, an optional override reason
+  and “忽略依赖并启动”. The ordinary Run button is disabled in that state, so
+  an override always goes through the token-bearing confirmation
+  (`DialogStartOverride`) and the note is audited by the Hub.
+- **Review loop**: a review note draft plus “拒绝审核” (note required) and
+  “重新提交审核”; successful writes patch the board card and refresh the
+  graph/timeline.
+- **App actions** (`app/graph_actions.go`): `SelectTask` loads the graph,
+  writes reuse the offline/permission guards and idempotency keys, and the
+  graph is refreshed again after each mutation and on tag board events.
+
 ## Build and run
 
 ```sh
@@ -197,8 +249,8 @@ cmd/agent-desktop/
     ├── kanban/              pure board state: ordering, selection, filters, optimistic moves, SSE reconcile
     ├── sessions/            pure transcript: block assembler, thinking/signature, diff extraction, milestone state
     ├── approvals/           pure inbox: filters, selection, modified-JSON validation, idempotency, optimistic removal
-    ├── app/                 window-independent state, login/workspace/tab transitions, board/session/approval actions, supervisor
-    └── views/               MyGo views: shell, login, board (+card/detail), session transcript, approvals, node status
+    ├── app/                 window-independent state, login/workspace/tab transitions, board/session/approval/tag/graph actions, supervisor
+    └── views/               MyGo views: shell, login, board (+card/detail), session transcript, approvals, tags, task graph, node status
 ```
 
 Dependency direction is `main → views/app → hubclient/nodeclient/cache →
@@ -320,24 +372,51 @@ Covered without external network or a display server:
   attachment), approval jump, checkpoint dialog, follow controls,
   modified-approve JSON validation, approve/reject actions, redacted arguments,
   offline read-only.
+- `hubclient` (tags/graph): paged suggestions, accept/dismiss request mapping,
+  vocabulary upsert/archive, graph snapshot decoding, dependency add/remove,
+  decompose specs, reject/resubmit, start-gate token/note forwarding,
+  `PermissionDenied`/offline classification.
+- `app` (tags/graph): inbox/vocabulary refresh, accept/dismiss guards and
+  board refresh, offline write guards, vocabulary upsert/archive, graph load
+  on `SelectTask`, dependency add/remove, decompose validation, reject-note
+  requirement, resubmit, start-override dialog token/note, permission banners.
+- `views` (tags/graph): suggestion inbox and accept/dismiss, proposed-name
+  dismissal hidden, vocabulary archive/create form, read-only mode, graph
+  dependency/subtask rendering, add/remove dependency, decompose draft parsing,
+  review reject/resubmit, start-override action, note propagation.
 
 Not testable headlessly: tray/notification visuals, IME, drag feel on real
 hardware, real SSE against a live Hub, GTK/WebView availability.
 
 ## Documented gaps (board phase 2)
 
-- **Tag suggestions** (accept/dismiss) and tag vocabulary management need new
-  RPCs; `task.v1` only exposes tag links on `Task` and the tag list on
-  `GetBoard`. Tracked as the #20 follow-up. The desktop shows tag links and
-  filters on them, but cannot create/rename tags or accept classifier
-  suggestions.
-- **Dependency edges** (add/remove) and the review-reject action need new
-  RPCs; `TaskEventType.REVIEW_REJECTED` exists for the timeline only. Tracked
-  as the #22 follow-up.
 - Only `Task` fields, tag links, parent/children and review note are shown;
   automation JSON, budgets, due dates and metadata are not surfaced.
 - Board writes require a live board stream (`Source == live`); the offline
   cache stays read-only by design.
+
+## Documented gaps (tags + task graph, phase 3)
+
+- **Proposed-name dismissal is unsupported by the schema.** `DismissTagSuggestion`
+  requires a `tag_id` and the Hub answers `InvalidArgument` for allow-new-tag
+  drafts; the UI therefore hides dismiss for them (accept, or wait for the
+  classifier to match an existing tag). Hiding an unsupported proposal needs a
+  Hub-side dismissal record keyed by `classifier_run_id` + proposed name.
+- **Graph data has no stream or list.** `TaskGraph` is refreshed on task
+  selection, after each graph write, after a resolved start and on tag board
+  events; edge changes made by other clients while the drawer stays open are
+  not pushed. A `task_graph` board delta would remove the manual refresh.
+- **Tag vocabulary is not cached offline.** Offline the Tags tab keeps the last
+  live data in memory and is read-only; it is not persisted to SQLite.
+- **Dependency picker is bounded.** It offers up to ten cards from the loaded
+  board (excluding self, existing/target edges and the parent) with no search,
+  and needs the task to be present on the current board.
+- **Decompose is a text draft.** One batch of `标题 | 依赖序号` lines; there is
+  no DAG editor, reordering or per-subtask column/priority picker (the Hub
+  fields exist and default server-side).
+- **Review columns are not enforced client-side.** Reject/resubmit are offered
+  on any task; the Hub decides whether the transition is valid and the desktop
+  surfaces the error as a notice.
 
 ## Documented gaps (session/approval phase 2)
 

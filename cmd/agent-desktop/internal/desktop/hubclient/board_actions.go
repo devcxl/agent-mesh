@@ -150,7 +150,9 @@ func (c *Client) tailPosition(ctx context.Context, workspaceID, columnID, exclud
 }
 
 // StartTaskSession launches an agent session for the task and returns its id.
-func (c *Client) StartTaskSession(ctx context.Context, workspaceID, taskID, agentID, worktreeID, preferredDeviceID, maxBudgetUSD, idempotencyKey string) (StartTaskSessionResult, error) {
+// overrideToken/overrideNote are only sent when the caller repeats a start
+// after the dependency gate wrote a token into the task graph (issue #22).
+func (c *Client) StartTaskSession(ctx context.Context, workspaceID, taskID, agentID, worktreeID, preferredDeviceID, maxBudgetUSD, idempotencyKey, overrideToken, overrideNote string) (StartTaskSessionResult, error) {
 	if err := c.ensureFresh(ctx, false); err != nil {
 		return StartTaskSessionResult{}, err
 	}
@@ -163,11 +165,16 @@ func (c *Client) StartTaskSession(ctx context.Context, workspaceID, taskID, agen
 		MaxBudgetUsd:      maxBudgetUSD,
 		IdempotencyKey:    idempotencyKey,
 	}
+	if strings.TrimSpace(overrideToken) != "" {
+		req.DependencyOverrideConfirmed = true
+		req.DependencyOverrideToken = strings.TrimSpace(overrideToken)
+		req.DependencyOverrideNote = strings.TrimSpace(overrideNote)
+	}
 	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[taskv1.StartTaskSessionResponse], error) {
 		return c.task.StartTaskSession(ctx, c.withAuth(connect.NewRequest(req)))
 	})
 	if err != nil {
-		return StartTaskSessionResult{}, err
+		return StartTaskSessionResult{}, wrapStartError(err)
 	}
 	out := StartTaskSessionResult{
 		SessionID:     resp.GetSessionId(),

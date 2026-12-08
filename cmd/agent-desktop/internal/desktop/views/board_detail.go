@@ -41,6 +41,7 @@ func (s *Shell) boardDetail(c *ui.Context, st app.State, board app.BoardState, c
 					})
 				}
 				s.detailRelations(c, board, card)
+				s.detailGraph(c, st, board, card, readOnly)
 				if card.ReviewNote != "" {
 					ui.Box(c).FillWidth().Padding(8).Radius(6).Border(1, t.Warning).Children(func() {
 						ui.Column(c).Gap(2).Children(func() {
@@ -56,7 +57,7 @@ func (s *Shell) boardDetail(c *ui.Context, st app.State, board app.BoardState, c
 			ui.Text(c, "只读模式：写操作已禁用。").FontSize(10).TextColor(t.TextMuted)
 			return
 		}
-		s.detailActions(c, board, card)
+		s.detailActions(c, st, board, card)
 	})
 }
 
@@ -171,11 +172,16 @@ func (s *Shell) detailEvents(c *ui.Context, st app.State, card *kanban.Card) {
 	}
 }
 
-func (s *Shell) detailActions(c *ui.Context, board app.BoardState, card *kanban.Card) {
+func (s *Shell) detailActions(c *ui.Context, st app.State, board app.BoardState, card *kanban.Card) {
 	t := c.Theme()
+	blocked := st.TaskGraph.TaskID == card.ID && st.TaskGraph.Graph.TaskID != "" && st.TaskGraph.Graph.Blocked()
 	ui.Divider(c)
 	ui.Row(c).Gap(6).Wrap().Children(func() {
-		run := ui.PrimaryButton(c, "使用 Agent 运行").Disabled(card.ActiveSessionID != "")
+		runLabel := "使用 Agent 运行"
+		if blocked {
+			runLabel = "依赖未完成"
+		}
+		run := ui.PrimaryButton(c, runLabel).Disabled(card.ActiveSessionID != "" || blocked)
 		run.OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.RequestRunTask(card.ID)

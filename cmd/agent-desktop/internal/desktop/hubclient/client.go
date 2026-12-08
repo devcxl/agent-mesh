@@ -15,8 +15,46 @@ import (
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
+	"github.com/devcxl/agent-mesh/gen/proto/tagging/v1/taggingv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/task/v1/taskv1connect"
 )
+
+// ErrPermissionDenied marks a write the workspace policy rejected. The Hub
+// answers PermissionDenied when RLS or role checks forbid the operation.
+var ErrPermissionDenied = errors.New("hubclient: permission denied")
+
+// IsPermissionDenied reports whether err is (or wraps) a Connect
+// PermissionDenied response.
+func IsPermissionDenied(err error) bool {
+	return errors.Is(err, ErrPermissionDenied) || connect.CodeOf(err) == connect.CodePermissionDenied
+}
+
+// IsOfflineError reports whether err looks like a network failure rather than a
+// Hub decision: the node is unreachable, the request timed out, or the stream
+// is gone. Callers use it to keep the UI in its last-known read-only state.
+func IsOfflineError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	switch connect.CodeOf(err) {
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeCanceled:
+		return true
+	default:
+		return false
+	}
+}
+
+// wrapAuthError tags a Connect PermissionDenied error with ErrPermissionDenied
+// so the application layer can render a policy error without string matching.
+func wrapAuthError(err error) error {
+	if err != nil && connect.CodeOf(err) == connect.CodePermissionDenied {
+		return fmt.Errorf("%w: %v", ErrPermissionDenied, err)
+	}
+	return err
+}
 
 // Config configures the Hub client.
 type Config struct {
@@ -47,6 +85,8 @@ type Client struct {
 
 	auth       authv1connect.AuthServiceClient
 	task       taskv1connect.TaskBoardServiceClient
+	graph      taskv1connect.TaskGraphServiceClient
+	tagging    taggingv1connect.TaggingServiceClient
 	hub        hubv1connect.HubControlServiceClient
 	approvals  hubv1connect.ApprovalServiceClient
 	checkpoint hubv1connect.CheckpointServiceClient
@@ -98,6 +138,8 @@ func New(cfg Config) (*Client, error) {
 	}
 	c.auth = authv1connect.NewAuthServiceClient(hc, base)
 	c.task = taskv1connect.NewTaskBoardServiceClient(hc, base)
+	c.graph = taskv1connect.NewTaskGraphServiceClient(hc, base)
+	c.tagging = taggingv1connect.NewTaggingServiceClient(hc, base)
 	c.hub = hubv1connect.NewHubControlServiceClient(hc, base)
 	c.approvals = hubv1connect.NewApprovalServiceClient(hc, base)
 	c.checkpoint = hubv1connect.NewCheckpointServiceClient(hc, base)
@@ -115,6 +157,12 @@ func (c *Client) AuthService() authv1connect.AuthServiceClient { return c.auth }
 
 // TaskBoardService exposes the generated board client for future lanes.
 func (c *Client) TaskBoardService() taskv1connect.TaskBoardServiceClient { return c.task }
+
+// TaskGraphService exposes the dependency/subtask/review RPCs (issue #22).
+func (c *Client) TaskGraphService() taskv1connect.TaskGraphServiceClient { return c.graph }
+
+// TaggingService exposes the tag suggestion and vocabulary RPCs (issue #20).
+func (c *Client) TaggingService() taggingv1connect.TaggingServiceClient { return c.tagging }
 
 // HubControlService exposes the generated hub client for future lanes.
 func (c *Client) HubControlService() hubv1connect.HubControlServiceClient { return c.hub }

@@ -18,20 +18,23 @@ import (
 // read-only).
 type BoardActionsAPI interface {
 	MoveTask(ctx context.Context, workspaceID, taskID, targetColumnID, position string, wipOverride bool, idempotencyKey string) (hubclient.MoveTaskResult, error)
-	StartTaskSession(ctx context.Context, workspaceID, taskID, agentID, worktreeID, preferredDeviceID, maxBudgetUSD, idempotencyKey string) (hubclient.StartTaskSessionResult, error)
+	StartTaskSession(ctx context.Context, workspaceID, taskID, agentID, worktreeID, preferredDeviceID, maxBudgetUSD, idempotencyKey, overrideToken, overrideNote string) (hubclient.StartTaskSessionResult, error)
 	ArchiveTask(ctx context.Context, workspaceID, taskID string, unarchive bool, idempotencyKey string) (hubclient.BoardTask, error)
 	ListTaskEvents(ctx context.Context, workspaceID, taskID, pageToken string) (hubclient.TaskEventPage, error)
 	CreateTask(ctx context.Context, in hubclient.CreateTaskInput) (hubclient.BoardTask, error)
 }
 
-// SelectTask opens a card's detail drawer and loads its event timeline.
+// SelectTask opens a card's detail drawer and loads its event timeline and
+// task graph (dependencies, subtasks, review gate).
 func (a *App) SelectTask(taskID string) {
 	a.update(func(s *State) {
 		s.Board.Kanban.Select(taskID)
 		s.Board.Events = TaskEventsState{TaskID: taskID, Loading: taskID != ""}
+		s.TaskGraph = TaskGraphState{TaskID: taskID, Loading: taskID != ""}
 	})
 	if taskID != "" {
 		a.RefreshTaskEventsAsync(taskID)
+		a.RefreshTaskGraphAsync(taskID)
 	}
 }
 
@@ -40,6 +43,7 @@ func (a *App) CloseTaskDetail() {
 	a.update(func(s *State) {
 		s.Board.Kanban.ClearSelection()
 		s.Board.Events = TaskEventsState{}
+		s.TaskGraph = TaskGraphState{}
 	})
 }
 
@@ -193,6 +197,8 @@ func (a *App) ConfirmBoardDialog() {
 		a.moveTask(dialog.TaskID, dialog.TargetColumnID, dialog.BeforeTaskID, true)
 	case DialogRunTask:
 		a.startTaskSession(dialog)
+	case DialogStartOverride:
+		a.startTaskSession(dialog)
 	case DialogArchiveTask:
 		a.archiveTask(dialog.TaskID)
 	}
@@ -207,10 +213,14 @@ func (a *App) startTaskSession(dialog BoardDialog) {
 	go func() {
 		ctx, cancel := a.actionContext(45 * time.Second)
 		defer cancel()
-		res, err := a.boardActions.StartTaskSession(ctx, workspaceID, dialog.TaskID, dialog.AgentID, dialog.WorktreeID, dialog.PreferredDeviceID, "", idempotencyKey)
+		res, err := a.boardActions.StartTaskSession(ctx, workspaceID, dialog.TaskID, dialog.AgentID, dialog.WorktreeID, dialog.PreferredDeviceID, "", idempotencyKey, dialog.OverrideToken, dialog.OverrideNote)
 		if err != nil {
 			a.update(func(s *State) {
-				s.Banner = "启动会话失败：" + describeBoardError(err)
+				if hubclient.IsStartBlocked(err) {
+					s.Banner = "任务被未完成依赖阻塞；请确认覆盖后再试。"
+				} else {
+					s.Banner = "启动会话失败：" + describeBoardError(err)
+				}
 				s.LastError = describeBoardError(err)
 			})
 			return
@@ -219,10 +229,12 @@ func (a *App) startTaskSession(dialog BoardDialog) {
 		a.update(func(s *State) {
 			s.Board.Kanban.ApplyTask(res.Task)
 			upsertSnapshotTask(&s.Board.Snapshot, res.Task)
+			s.TaskGraph.OverrideNote = ""
 			snap = s.Board.Snapshot
 			s.Banner = "已启动会话 " + res.SessionID
 		})
 		a.persistBoard(snap)
+		a.RefreshTaskGraphAsync(dialog.TaskID)
 		a.FocusSession(res.SessionID)
 	}()
 }

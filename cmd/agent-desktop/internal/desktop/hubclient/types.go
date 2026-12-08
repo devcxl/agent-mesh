@@ -1,10 +1,10 @@
 // Package hubclient talks to the Hub control plane over ConnectRPC and SSE.
 //
-// It owns three concerns: the authenticated Connect clients (auth, task board,
-// approvals, checkpoints), the token store with transparent refresh, and the
-// SSE subscriptions for session streams and workspace boards. Views never
-// import this package directly; the application layer maps wire types to view
-// state.
+// It owns four concerns: the authenticated Connect clients (auth, task board,
+// task graph, tagging, approvals, checkpoints), the token store with
+// transparent refresh, the SSE subscriptions for session streams and workspace
+// boards, and the error classification (permission/offline) the app renders.
+// Views read the mapped types through app.State; they never perform RPCs.
 package hubclient
 
 import (

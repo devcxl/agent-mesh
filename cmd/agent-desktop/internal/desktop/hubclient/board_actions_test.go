@@ -28,6 +28,7 @@ type boardStub struct {
 	eventReq   *taskv1.ListTaskEventsRequest
 	createReq  *taskv1.CreateTaskRequest
 	moveErr    error
+	startErr   error
 }
 
 func (b *boardStub) ListTasks(_ context.Context, req *connect.Request[taskv1.ListTasksRequest]) (*connect.Response[taskv1.ListTasksResponse], error) {
@@ -61,6 +62,9 @@ func (b *boardStub) StartTaskSession(_ context.Context, req *connect.Request[tas
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.startReq = req.Msg
+	if b.startErr != nil {
+		return nil, b.startErr
+	}
 	return connect.NewResponse(&taskv1.StartTaskSessionResponse{
 		SessionId:           "s-9",
 		SessionStatus:       "running",
@@ -186,7 +190,7 @@ func TestStartArchiveEventsAndCreateMapping(t *testing.T) {
 	c := newBoardStubClient(t, stub)
 	ctx := context.Background()
 
-	start, err := c.StartTaskSession(ctx, "ws-1", "t1", "agent-1", "wt-1", "dev-1", "5.000000", "idem-start")
+	start, err := c.StartTaskSession(ctx, "ws-1", "t1", "agent-1", "wt-1", "dev-1", "5.000000", "idem-start", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

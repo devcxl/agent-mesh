@@ -20,6 +20,8 @@ type fakeBoardActions struct {
 	lastOverride    bool
 	startCalls      int
 	startErr        error
+	overrideToken   string
+	overrideNote    string
 	archiveCalls    int
 	archiveErr      error
 	events          hubclient.TaskEventPage
@@ -46,10 +48,11 @@ func (f *fakeBoardActions) MoveTask(_ context.Context, _, taskID, targetColumnID
 	return res, nil
 }
 
-func (f *fakeBoardActions) StartTaskSession(_ context.Context, _, taskID, _, _, _, _, _ string) (hubclient.StartTaskSessionResult, error) {
+func (f *fakeBoardActions) StartTaskSession(_ context.Context, _, taskID, _, _, _, _, _, overrideToken, overrideNote string) (hubclient.StartTaskSessionResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.startCalls++
+	f.overrideToken, f.overrideNote = overrideToken, overrideNote
 	if f.startErr != nil {
 		return hubclient.StartTaskSessionResult{}, f.startErr
 	}
@@ -90,6 +93,18 @@ func (f *fakeBoardActions) CreateTask(_ context.Context, in hubclient.CreateTask
 		return f.created, nil
 	}
 	return hubclient.BoardTask{ID: "t-new", ColumnID: in.ColumnID, Title: in.Title}, nil
+}
+
+func (f *fakeBoardActions) startOverride() (string, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.overrideToken, f.overrideNote
+}
+
+func (f *fakeBoardActions) startCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.startCalls
 }
 
 func (f *fakeBoardActions) snapshot() (int, string, bool) {

@@ -26,6 +26,7 @@ const (
 	TabBoard     Tab = "board"
 	TabSessions  Tab = "sessions"
 	TabApprovals Tab = "approvals"
+	TabTags      Tab = "tags"
 )
 
 // Workspace is a workspace entry in the switcher.
@@ -76,6 +77,8 @@ const (
 	DialogArchiveTask BoardDialogKind = "archive-task"
 	// DialogWIPOverride confirms exceeding a column's WIP limit.
 	DialogWIPOverride BoardDialogKind = "wip-override"
+	// DialogStartOverride confirms starting despite unfinished dependencies.
+	DialogStartOverride BoardDialogKind = "start-override"
 )
 
 // BoardDialog is the data behind the board's confirmation panel.
@@ -90,7 +93,47 @@ type BoardDialog struct {
 	BeforeTaskID      string
 	WIPLimit          int
 	WIPCount          int
+	OverrideToken     string
+	OverrideNote      string
 }
+
+// TagsState is the tag review surface from issue #20: the classifier inbox and
+// the workspace vocabulary manager.
+type TagsState struct {
+	Suggestions     []hubclient.TagSuggestion
+	Vocabulary      []hubclient.Tag
+	IncludeArchived bool
+	Filter          string
+	Selected        string
+	Notice          string
+	Loading         bool
+	Source          Source
+	LoadedAt        time.Time
+	Err             string
+}
+
+// TaskGraphState is the dependency/review snapshot for the task open in the
+// detail drawer (issue #22). ReviewNote and OverrideNote are the drafts the
+// drawer submits; they are app state so headless tests can seed them.
+type TaskGraphState struct {
+	TaskID       string
+	Graph        hubclient.TaskGraph
+	Loading      bool
+	Err          string
+	Notice       string
+	ReviewNote   string
+	OverrideNote string
+	LoadedAt     time.Time
+}
+
+// TagsReadOnly reports that tag writes are disabled: offline, or showing a
+// cached vocabulary. A fresh workspace starts at SourceNone, which is still
+// writable once loaded.
+func (s State) TagsReadOnly() bool { return s.Offline || s.Tags.Source == SourceCache }
+
+// TaskGraphReadOnly reports that dependency/review writes are disabled when
+// the app is offline.
+func (s State) TaskGraphReadOnly() bool { return s.Offline }
 
 // SessionState is the session panel's view state. The transcript, streaming
 // flags and checkpoint restore dialog are phase 2 additions; the cursor and
@@ -187,6 +230,8 @@ type State struct {
 	Board            BoardState
 	Session          SessionState
 	Approvals        ApprovalsState
+	Tags             TagsState
+	TaskGraph        TaskGraphState
 	UpdatedAt        time.Time
 }
 
@@ -231,6 +276,12 @@ func cloneState(s State) State {
 		out.Board.Dialog = &dialog
 	}
 	out.Approvals.Items = append([]hubclient.Approval(nil), s.Approvals.Items...)
+	out.Tags.Suggestions = append([]hubclient.TagSuggestion(nil), s.Tags.Suggestions...)
+	out.Tags.Vocabulary = append([]hubclient.Tag(nil), s.Tags.Vocabulary...)
+	out.TaskGraph.Graph.Dependencies = append([]hubclient.TaskRef(nil), s.TaskGraph.Graph.Dependencies...)
+	out.TaskGraph.Graph.Dependents = append([]hubclient.TaskRef(nil), s.TaskGraph.Graph.Dependents...)
+	out.TaskGraph.Graph.Subtasks = append([]hubclient.TaskRef(nil), s.TaskGraph.Graph.Subtasks...)
+	out.TaskGraph.Graph.Unfinished = append([]hubclient.TaskRef(nil), s.TaskGraph.Graph.Unfinished...)
 	out.Session.Blocks = cloneBlocks(s.Session.Blocks)
 	out.Session.Messages = append([]sessions.Message(nil), s.Session.Messages...)
 	out.Session.Checkpoints = append([]CheckpointRef(nil), s.Session.Checkpoints...)

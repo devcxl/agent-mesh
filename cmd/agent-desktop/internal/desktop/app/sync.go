@@ -7,6 +7,8 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/approvals"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+
+	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
 )
 
 // refreshWorkspace reloads the board and approvals from the Hub. Failures mark
@@ -97,6 +99,36 @@ func (a *App) applyBoardEvent(event hubclient.BoardEvent) {
 		snap = s.Board.Snapshot
 	})
 	a.persistBoard(snap)
+	a.handleTagBoardEvent(event)
+}
+
+// handleTagBoardEvent refreshes tasks/tags when the board stream reports a tag
+// mutation (issue #20). The event itself carries only the audit row; the new
+// link/vocabulary state is authoritative on the Hub.
+func (a *App) handleTagBoardEvent(event hubclient.BoardEvent) {
+	if event.Proto == nil {
+		return
+	}
+	taskEvent := event.Proto.GetTaskEvent().GetEvent()
+	if taskEvent == nil {
+		return
+	}
+	switch taskEvent.GetEventType() {
+	case taskv1.TaskEventType_TASK_EVENT_TYPE_TAG_ADDED,
+		taskv1.TaskEventType_TASK_EVENT_TYPE_TAG_REMOVED,
+		taskv1.TaskEventType_TASK_EVENT_TYPE_TAG_DISMISSED:
+	default:
+		return
+	}
+	a.refreshTagsQuiet()
+	taskID := taskEvent.GetTaskId()
+	a.mu.Lock()
+	selected := a.state.Board.Kanban.Selected
+	a.mu.Unlock()
+	if selected != "" && (taskID == "" || selected == taskID) {
+		a.RefreshTaskEventsAsync(selected)
+		a.RefreshTaskGraphAsync(selected)
+	}
 }
 
 // patchSnapshotTaskMove applies a moved delta to the cached snapshot; the

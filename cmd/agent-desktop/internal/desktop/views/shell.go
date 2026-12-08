@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 )
 
 // BoardModel lets the board panel read state from a richer model in later
@@ -51,6 +52,24 @@ type Actions interface {
 	CreateTask(columnID, title, description, priority string)
 	OpenSession(sessionID string)
 
+	// Tag review (issue #20).
+	RefreshTags()
+	AcceptTagSuggestion(taskID, classifierRunID, tagID, proposedName string)
+	DismissTagSuggestion(taskID, classifierRunID, tagID string)
+	SelectTag(tagID string)
+	ToggleTagsArchived()
+	UpsertTag(tagID, name, description, color, parentTagID string)
+	ArchiveTag(tagID string, archive bool)
+
+	// Task graph and review (issue #22).
+	RefreshTaskGraph(taskID string)
+	AddDependency(taskID, dependsOnTaskID string)
+	RemoveDependency(taskID, dependsOnTaskID string)
+	DecomposeTask(taskID string, specs []hubclient.SubtaskInput)
+	RejectReview(taskID, note string)
+	ResubmitReview(taskID string)
+	RequestStartOverride(taskID, note string)
+
 	// Session actions.
 	RefreshSession()
 	ReconnectSession()
@@ -97,6 +116,19 @@ type Shell struct {
 	createPriority int
 	createTitle    string
 	createDesc     string
+
+	tagFilter      string
+	tagEditingID   string
+	tagName        string
+	tagDescription string
+	tagColor       string
+	tagParentID    string
+
+	graphTaskID   string
+	reviewNote    string
+	overrideNote  string
+	decomposeOpen bool
+	decomposeText string
 }
 
 func (s *Shell) currentBoard(st app.State) app.BoardState {

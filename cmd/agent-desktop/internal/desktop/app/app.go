@@ -46,6 +46,27 @@ type CheckpointAPI interface {
 	RestoreCheckpoint(ctx context.Context, workspaceID, sessionID, checkpointID string, fencingToken int64, createSafetySnapshot bool, idempotencyKey string) (hubclient.RestoreCheckpointResult, error)
 }
 
+// TaggingAPI is the tag review surface (issue #20): suggestion inbox and
+// vocabulary.
+type TaggingAPI interface {
+	ListTagSuggestions(ctx context.Context, workspaceID, taskID string) ([]hubclient.TagSuggestion, error)
+	AcceptTagSuggestion(ctx context.Context, workspaceID, taskID, classifierRunID, tagID, proposedName, idempotencyKey string) (hubclient.SuggestionAcceptResult, error)
+	DismissTagSuggestion(ctx context.Context, workspaceID, taskID, tagID, classifierRunID, reason, idempotencyKey string) (hubclient.SuggestionDismissResult, error)
+	ListTags(ctx context.Context, workspaceID string, includeArchived bool) ([]hubclient.Tag, error)
+	UpsertTag(ctx context.Context, in hubclient.UpsertTagInput) (hubclient.UpsertTagResult, error)
+	ArchiveTag(ctx context.Context, workspaceID, tagID string, archive bool, idempotencyKey string) (hubclient.Tag, error)
+}
+
+// TaskGraphAPI is the dependency/subtask/review surface (issue #22).
+type TaskGraphAPI interface {
+	GetTaskGraph(ctx context.Context, workspaceID, taskID string) (hubclient.TaskGraph, error)
+	AddTaskDependencies(ctx context.Context, workspaceID, taskID string, dependsOn []string, idempotencyKey string) (hubclient.TaskGraph, []string, []string, error)
+	RemoveTaskDependency(ctx context.Context, workspaceID, taskID, dependsOnTaskID, idempotencyKey string) (hubclient.TaskGraph, error)
+	DecomposeTask(ctx context.Context, in hubclient.DecomposeInput) (hubclient.TaskGraph, []hubclient.TaskRef, error)
+	RejectReview(ctx context.Context, workspaceID, taskID, note, idempotencyKey string) (hubclient.RejectReviewResult, error)
+	ResubmitReview(ctx context.Context, workspaceID, taskID, idempotencyKey string) (hubclient.BoardTask, error)
+}
+
 // StreamAPI is the SSE surface: the workspace board and typed session streams.
 type StreamAPI interface {
 	StreamBoard(ctx context.Context, workspaceID, lastEventID string, cfg hubclient.StreamConfig, h hubclient.BoardHandlers) error
@@ -79,6 +100,8 @@ type Options struct {
 	Approvals          ApprovalsAPI
 	ApprovalActions    ApprovalActionsAPI
 	Checkpoints        CheckpointAPI
+	Tagging            TaggingAPI
+	TaskGraph          TaskGraphAPI
 	Streams            StreamAPI
 	Node               NodeAPI
 	Cache              CacheAPI
@@ -99,6 +122,8 @@ type App struct {
 	approvals          ApprovalsAPI
 	approvalActions    ApprovalActionsAPI
 	checkpoints        CheckpointAPI
+	tagging            TaggingAPI
+	taskGraph          TaskGraphAPI
 	streams            StreamAPI
 	node               NodeAPI
 	cache              CacheAPI
@@ -144,6 +169,8 @@ func New(opts Options) *App {
 		approvals:          opts.Approvals,
 		approvalActions:    opts.ApprovalActions,
 		checkpoints:        opts.Checkpoints,
+		tagging:            opts.Tagging,
+		taskGraph:          opts.TaskGraph,
 		streams:            opts.Streams,
 		node:               opts.Node,
 		cache:              opts.Cache,
@@ -162,6 +189,7 @@ func New(opts Options) *App {
 			Approvals: ApprovalsState{
 				Source: SourceNone,
 			},
+			Tags:    TagsState{Source: SourceNone},
 			Session: SessionState{Source: SourceNone, FollowEnd: true},
 		},
 	}

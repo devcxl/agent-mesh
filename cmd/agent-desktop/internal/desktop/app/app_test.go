@@ -53,17 +53,26 @@ func (f *fakeAuth) ListWorkspaces(context.Context) ([]hubclient.Workspace, error
 }
 
 type fakeBoard struct {
+	mu    sync.Mutex
 	snap  hubclient.BoardSnapshot
 	err   error
 	calls int
 }
 
 func (f *fakeBoard) FetchBoard(context.Context, string) (hubclient.BoardSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls++
 	if f.err != nil {
 		return hubclient.BoardSnapshot{}, f.err
 	}
 	return f.snap, nil
+}
+
+func (f *fakeBoard) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
 }
 
 type fakeApprovals struct {
