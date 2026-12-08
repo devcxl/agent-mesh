@@ -656,6 +656,10 @@ func TestMidStreamCancelAbortsAndEstimatesCost(t *testing.T) {
 
 func TestLLMGWPostgresRLSAndBillingIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
+	// This test stores a real vault secret (random throwaway KEK, version "v1"). Hold the
+	// global secrets lock for its lifetime so a concurrent vault KEK rotation cannot try to
+	// re-encrypt it and abort with a GCM authentication failure.
+	db.LockSecretsGlobal(t, sysPool)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
