@@ -246,7 +246,19 @@ func (s *DepsService) AddDependenciesTx(ctx context.Context, tx pgx.Tx, workspac
 		if err != nil {
 			return DependencyChange{}, nil, err
 		}
-		events = append(events, depsTaskEventBoardEvent(ev))
+		// Exactly one typed delta per committed mutation; the durable task_events
+		// row above stays for audit/replay and is not re-emitted as a board delta.
+		events = append(events, s.depsBoardEvent(workspaceID, DepsBoardKindDependenciesChanged, DepsBoardEventPayload{
+			TaskID:       taskID.String(),
+			Change:       DepsBoardChangeAdded,
+			Added:        depsBoardRefsAdded(change.Edges, change.Added),
+			Dependencies: depsBoardRefsFromRefs(change.Edges),
+			EdgeCount:    len(change.Edges),
+			GraphVersion: depsGraphVersion(taskID, change.Edges),
+			EventID:      ev.GetId(),
+			Actor:        depsBoardActorFromBoard(actor),
+			CreatedAt:    depsEventTimestamp(ev),
+		}))
 	}
 	return change, events, nil
 }
@@ -280,6 +292,10 @@ func (s *DepsService) RemoveDependencyTx(ctx context.Context, tx pgx.Tx, workspa
 	if _, err := depsGetTask(ctx, q, workspaceID, taskID); err != nil {
 		return DependencyChange{}, nil, err
 	}
+	before, err := depsListRefs(ctx, q, workspaceID, taskID)
+	if err != nil {
+		return DependencyChange{}, nil, err
+	}
 	rows, err := q.DepsDeleteDependency(ctx, db.DepsDeleteDependencyParams{
 		WorkspaceID: pgUUID(workspaceID), TaskID: pgUUID(taskID), DependsOnTaskID: pgUUID(dependsOn),
 	})
@@ -295,6 +311,13 @@ func (s *DepsService) RemoveDependencyTx(ctx context.Context, tx pgx.Tx, workspa
 	if err2 != nil {
 		return DependencyChange{}, nil, err2
 	}
+	removedRefs := make([]DepsBoardRef, 0, 1)
+	for _, ref := range before {
+		if ref.TaskID == dependsOn {
+			removedRefs = append(removedRefs, depsBoardRefsFromRefs([]DependencyRef{ref})...)
+			break
+		}
+	}
 	ev, _, err := insertTaskEventTx(ctx, tx, workspaceID, taskID, actor,
 		taskv1.TaskEventType_TASK_EVENT_TYPE_UPDATED, nil, nil,
 		depsPayload(map[string]any{
@@ -307,7 +330,18 @@ func (s *DepsService) RemoveDependencyTx(ctx context.Context, tx pgx.Tx, workspa
 	if err != nil {
 		return DependencyChange{}, nil, err
 	}
-	return change, []PendingBoardEvent{depsTaskEventBoardEvent(ev)}, nil
+	return change, []PendingBoardEvent{s.depsBoardEvent(workspaceID, DepsBoardKindDependenciesChanged, DepsBoardEventPayload{
+		TaskID:               taskID.String(),
+		Change:               DepsBoardChangeRemoved,
+		RemovedDependencyIDs: uuidStrings(change.Removed),
+		Removed:              removedRefs,
+		Dependencies:         depsBoardRefsFromRefs(change.Edges),
+		EdgeCount:            len(change.Edges),
+		GraphVersion:         depsGraphVersion(taskID, change.Edges),
+		EventID:              ev.GetId(),
+		Actor:                depsBoardActorFromBoard(actor),
+		CreatedAt:            depsEventTimestamp(ev),
+	})}, nil
 }
 
 // ListDependencies returns direct prerequisites.
@@ -425,7 +459,17 @@ func (s *DepsService) RejectReviewTx(ctx context.Context, tx pgx.Tx, workspaceID
 		return ReviewRejection{}, nil, err
 	}
 	out := ReviewRejection{TaskID: taskID, ReviewNote: clean, EventID: uuidFromString(ev.GetId()), Prompt: prompt, ContextJSON: contextJSON}
-	return out, []PendingBoardEvent{depsTaskUpsertedBoardEvent(pb), depsTaskEventBoardEvent(ev)}, nil
+	return out, []PendingBoardEvent{
+		depsTaskUpsertedBoardEvent(pb),
+		s.depsBoardEvent(workspaceID, DepsBoardKindReviewRejected, DepsBoardEventPayload{
+			TaskID:       taskID.String(),
+			ParentTaskID: rc.ParentTaskID,
+			ReviewNote:   clean,
+			EventID:      ev.GetId(),
+			Actor:        depsBoardActorFromBoard(actor),
+			CreatedAt:    depsEventTimestamp(ev),
+		}),
+	}, nil
 }
 
 // ResubmitForReview clears review_note after the feedback has been addressed.
@@ -477,7 +521,15 @@ func (s *DepsService) ResubmitForReviewTx(ctx context.Context, tx pgx.Tx, worksp
 	if err != nil {
 		return nil, err
 	}
-	return []PendingBoardEvent{depsTaskUpsertedBoardEvent(pb), depsTaskEventBoardEvent(ev)}, nil
+	return []PendingBoardEvent{
+		depsTaskUpsertedBoardEvent(pb),
+		s.depsBoardEvent(workspaceID, DepsBoardKindReviewResubmitted, DepsBoardEventPayload{
+			TaskID:    taskID.String(),
+			EventID:   ev.GetId(),
+			Actor:     depsBoardActorFromBoard(actor),
+			CreatedAt: depsEventTimestamp(ev),
+		}),
+	}, nil
 }
 
 // lockDepsTaskTx takes the row lock that serialises dependency mutations with

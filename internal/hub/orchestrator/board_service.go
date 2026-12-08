@@ -199,10 +199,14 @@ func SystemActor() BoardActor {
 }
 
 // PendingBoardEvent represents an event ready to be published to BoardEventPublisher after tx commit.
+// Payload carries a pre-encoded {type,data} JSON envelope for typed board
+// deltas (dependency/review events, issue #44) that do not fit the proto oneof;
+// when set, Response is ignored.
 type PendingBoardEvent struct {
 	Kind     string
 	Cursor   protocol.Cursor
 	Response *taskv1.SubscribeBoardEventsResponse
+	Payload  json.RawMessage
 }
 
 // BoardService implements taskv1connect.TaskBoardServiceHandler and exposes transactional
@@ -2119,7 +2123,7 @@ func (s *BoardService) PublishEvents(ctx context.Context, workspaceID uuid.UUID,
 		return
 	}
 	for _, ev := range events {
-		sseEvt, err := boardResponseToSSEEvent(workspaceID, ev.Kind, ev.Cursor, ev.Response)
+		sseEvt, err := pendingBoardEventToSSEEvent(workspaceID, ev)
 		if err != nil {
 			continue
 		}

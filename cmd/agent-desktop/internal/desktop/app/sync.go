@@ -7,6 +7,7 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/approvals"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/internal/protocol"
 
 	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
 )
@@ -100,6 +101,7 @@ func (a *App) applyBoardEvent(event hubclient.BoardEvent) {
 	})
 	a.persistBoard(snap)
 	a.handleTagBoardEvent(event)
+	a.handleDepsBoardEvent(event)
 }
 
 // handleTagBoardEvent refreshes tasks/tags when the board stream reports a tag
@@ -227,12 +229,23 @@ func (a *App) startBoardStream(workspaceID string) {
 	ctx, cancel := context.WithCancel(a.rootCtx)
 	a.boardCancel = cancel
 	lastEventID := a.state.Board.LastEventID
+	// Cursors are per-topic: a new workspace stream restarts its own broker
+	// sequence, so the dependency replay guard starts fresh.
+	a.depsCursor = protocol.Cursor{}
 	a.mu.Unlock()
 
 	handlers := hubclient.BoardHandlers{
 		OnSnapshot: func(snap hubclient.BoardSnapshot) {
 			a.applyBoardSnapshot(snap, false)
 			a.persistBoard(snap)
+			// A snapshot resumes after a replay gap; the selected task's graph
+			// may have changed while disconnected, so refresh it once.
+			a.mu.Lock()
+			selected := a.state.Board.Kanban.Selected
+			a.mu.Unlock()
+			if selected != "" {
+				a.scheduleGraphRefresh(selected)
+			}
 		},
 		OnEvent:  a.applyBoardEvent,
 		OnCursor: a.setBoardCursor,
@@ -275,6 +288,7 @@ func (a *App) cancelBoardStream() {
 
 func (a *App) cancelStreams() {
 	a.cancelBoardStream()
+	a.graphSync.Stop()
 	a.mu.Lock()
 	cancel := a.sessionCancel
 	a.sessionCancel = nil

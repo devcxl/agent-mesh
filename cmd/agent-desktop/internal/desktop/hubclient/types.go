@@ -81,15 +81,101 @@ type BoardTaskMoved struct {
 	Position     string
 }
 
+// Typed dependency/review board delta kinds (issue #44). The Hub sends them in
+// the shared {type,data} envelope with underscore-separated type names, which
+// decodeBoardDelta normalises to the dotted form below.
+const (
+	BoardKindDependenciesChanged = "task.dependencies.changed"
+	BoardKindReviewRejected      = "task.review.rejected"
+	BoardKindReviewResubmitted   = "task.review.resubmitted"
+	BoardKindDecomposed          = "task.decomposed"
+	BoardKindStartOverride       = "task.start.override"
+)
+
+// BoardTaskRef is one dependency or subtask endpoint in a dependency delta.
+type BoardTaskRef struct {
+	TaskID         string
+	Title          string
+	ColumnID       string
+	ColumnCategory string
+	Archived       bool
+}
+
+// BoardEventActor identifies who triggered a dependency/review delta.
+type BoardEventActor struct {
+	ActorType string
+	UserID    string
+	DeviceID  string
+	AgentID   string
+}
+
+// BoardDepsEvent is the decoded data object of a dependency/review board delta.
+// Only the fields relevant to Kind are populated.
+type BoardDepsEvent struct {
+	Kind                    string
+	WorkspaceID             string
+	TaskID                  string
+	ParentTaskID            string
+	Change                  string
+	Added                   []BoardTaskRef
+	Removed                 []BoardTaskRef
+	RemovedDependencyIDs    []string
+	Dependencies            []BoardTaskRef
+	Subtasks                []BoardTaskRef
+	SubtaskCount            int
+	Unfinished              []BoardTaskRef
+	UnfinishedDependencyIDs []string
+	ReviewNote              string
+	Note                    string
+	EdgeCount               int
+	GraphVersion            string
+	Actor                   BoardEventActor
+	CreatedAt               time.Time
+}
+
+// Affects reports whether a change to the delta's task should refresh the graph
+// of taskID. An edge mutation on another task still affects taskID when taskID
+// is one of that task's endpoints (it gains/loses a dependent).
+func (d BoardDepsEvent) Affects(taskID string) bool {
+	if taskID == "" {
+		return false
+	}
+	if d.TaskID == taskID || d.ParentTaskID == taskID {
+		return true
+	}
+	for _, ref := range d.Added {
+		if ref.TaskID == taskID {
+			return true
+		}
+	}
+	for _, ref := range d.Dependencies {
+		if ref.TaskID == taskID {
+			return true
+		}
+	}
+	for _, ref := range d.Removed {
+		if ref.TaskID == taskID {
+			return true
+		}
+	}
+	for _, id := range d.RemovedDependencyIDs {
+		if id == taskID {
+			return true
+		}
+	}
+	return false
+}
+
 // BoardEvent is a typed wrapper over task.v1.SubscribeBoardEventsResponse, the
 // payload of every non-snapshot board delta (orchestrator/board_events.go).
 // Task is set for upserts (so callers need not reach into Proto), Move for
-// task.moved deltas.
+// task.moved deltas, and Deps for typed dependency/review deltas (#44).
 type BoardEvent struct {
 	EventID string
 	Kind    string
 	Task    *taskv1.Task
 	Move    *BoardTaskMoved
+	Deps    *BoardDepsEvent
 	Proto   *taskv1.SubscribeBoardEventsResponse
 }
 

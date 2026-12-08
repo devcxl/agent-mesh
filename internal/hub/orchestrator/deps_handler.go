@@ -86,16 +86,18 @@ func (s *TaskGraphHandler) AddTaskDependencies(
 	var resp *taskv1.AddTaskDependenciesResponse
 	var pending []PendingBoardEvent
 	var idemKey string
+	var replayed bool
 	err = db.WithScopeTx(ctx, s.deps.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		idemKey = strings.TrimSpace(req.Msg.GetIdempotencyKey())
 		if idemKey != "" {
 			cached := &taskv1.AddTaskDependenciesResponse{}
-			replayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "task_graph.add_dependencies",
+			wasReplayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "task_graph.add_dependencies",
 				req.Msg, cached, s.deps.now(), defaultTaskGraphIdempotencyTTL)
 			if err != nil {
 				return err
 			}
-			if replayed {
+			if wasReplayed {
+				replayed = true
 				resp = cached
 				return nil
 			}
@@ -122,7 +124,7 @@ func (s *TaskGraphHandler) AddTaskDependencies(
 	if err != nil {
 		return nil, mapTaskGraphError(err)
 	}
-	if idemKey == "" {
+	if !replayed {
 		s.deps.publishDepsEvents(ctx, workspaceID, pending)
 	}
 	return connect.NewResponse(resp), nil
@@ -149,16 +151,18 @@ func (s *TaskGraphHandler) RemoveTaskDependency(
 	var resp *taskv1.RemoveTaskDependencyResponse
 	var pending []PendingBoardEvent
 	var idemKey string
+	var replayed bool
 	err = db.WithScopeTx(ctx, s.deps.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		idemKey = strings.TrimSpace(req.Msg.GetIdempotencyKey())
 		if idemKey != "" {
 			cached := &taskv1.RemoveTaskDependencyResponse{}
-			replayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "task_graph.remove_dependency",
+			wasReplayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "task_graph.remove_dependency",
 				req.Msg, cached, s.deps.now(), defaultTaskGraphIdempotencyTTL)
 			if err != nil {
 				return err
 			}
-			if replayed {
+			if wasReplayed {
+				replayed = true
 				resp = cached
 				return nil
 			}
@@ -181,7 +185,7 @@ func (s *TaskGraphHandler) RemoveTaskDependency(
 	if err != nil {
 		return nil, mapTaskGraphError(err)
 	}
-	if idemKey == "" {
+	if !replayed {
 		s.deps.publishDepsEvents(ctx, workspaceID, pending)
 	}
 	return connect.NewResponse(resp), nil
@@ -232,16 +236,18 @@ func (s *TaskGraphHandler) DecomposeTask(
 	var resp *taskv1.DecomposeTaskResponse
 	var pending []PendingBoardEvent
 	var idemKey string
+	var replayed bool
 	err = db.WithScopeTx(ctx, s.deps.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		idemKey = strings.TrimSpace(req.Msg.GetIdempotencyKey())
 		if idemKey != "" {
 			cached := &taskv1.DecomposeTaskResponse{}
-			replayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "task_graph.decompose_task",
+			wasReplayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "task_graph.decompose_task",
 				req.Msg, cached, s.deps.now(), defaultTaskGraphIdempotencyTTL)
 			if err != nil {
 				return err
 			}
-			if replayed {
+			if wasReplayed {
+				replayed = true
 				resp = cached
 				return nil
 			}
@@ -267,7 +273,7 @@ func (s *TaskGraphHandler) DecomposeTask(
 	if err != nil {
 		return nil, mapTaskGraphError(err)
 	}
-	if idemKey == "" {
+	if !replayed {
 		s.deps.publishDepsEvents(ctx, workspaceID, pending)
 	}
 	return connect.NewResponse(resp), nil
@@ -285,16 +291,18 @@ func (s *TaskGraphHandler) RejectReview(
 	var resp *taskv1.RejectReviewResponse
 	var pending []PendingBoardEvent
 	var idemKey string
+	var replayed bool
 	err = db.WithScopeTx(ctx, s.deps.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		idemKey = strings.TrimSpace(req.Msg.GetIdempotencyKey())
 		if idemKey != "" {
 			cached := &taskv1.RejectReviewResponse{}
-			replayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "task_graph.reject_review",
+			wasReplayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "task_graph.reject_review",
 				req.Msg, cached, s.deps.now(), defaultTaskGraphIdempotencyTTL)
 			if err != nil {
 				return err
 			}
-			if replayed {
+			if wasReplayed {
+				replayed = true
 				resp = cached
 				return nil
 			}
@@ -325,7 +333,7 @@ func (s *TaskGraphHandler) RejectReview(
 	if err != nil {
 		return nil, mapTaskGraphError(err)
 	}
-	if idemKey == "" {
+	if !replayed {
 		s.deps.publishDepsEvents(ctx, workspaceID, pending)
 	}
 	return connect.NewResponse(resp), nil
@@ -343,16 +351,18 @@ func (s *TaskGraphHandler) ResubmitReview(
 	var resp *taskv1.ResubmitReviewResponse
 	var pending []PendingBoardEvent
 	var idemKey string
+	var replayed bool
 	err = db.WithScopeTx(ctx, s.deps.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		idemKey = strings.TrimSpace(req.Msg.GetIdempotencyKey())
 		if idemKey != "" {
 			cached := &taskv1.ResubmitReviewResponse{}
-			replayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "task_graph.resubmit_review",
+			wasReplayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "task_graph.resubmit_review",
 				req.Msg, cached, s.deps.now(), defaultTaskGraphIdempotencyTTL)
 			if err != nil {
 				return err
 			}
-			if replayed {
+			if wasReplayed {
+				replayed = true
 				resp = cached
 				return nil
 			}
@@ -379,7 +389,7 @@ func (s *TaskGraphHandler) ResubmitReview(
 	if err != nil {
 		return nil, mapTaskGraphError(err)
 	}
-	if idemKey == "" {
+	if !replayed {
 		s.deps.publishDepsEvents(ctx, workspaceID, pending)
 	}
 	return connect.NewResponse(resp), nil
