@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -274,11 +275,12 @@ func TestControlPlaneLoop(t *testing.T) {
 		t.Fatalf("ListMessages returned %d messages, want 3", len(messages.Msg.GetMessages()))
 	}
 
-	// 6. Approval batch: create, list, resolve approved + modified.
-	batchResp, err := clients.approval.CreateApprovalBatch(ctx, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
-		WorkspaceId: workspaceID,
-		SessionId:   sessionID,
-		TtlSeconds:  300,
+	// 6. Approval batch: create, list, resolve approved + modified with idempotency keys.
+	createReq := &hubv1.CreateApprovalBatchRequest{
+		WorkspaceId:    workspaceID,
+		SessionId:      sessionID,
+		TtlSeconds:     300,
+		IdempotencyKey: "e2e-create-approval-batch",
 		Items: []*hubv1.ApprovalItemInput{
 			{
 				MessageBlockId:        blockIDs[0],
@@ -293,13 +295,25 @@ func TestControlPlaneLoop(t *testing.T) {
 				RiskReason:            "destructive shell command",
 			},
 		},
-	}))
+	}
+	batchResp, err := clients.approval.CreateApprovalBatch(ctx, connect.NewRequest(createReq))
 	if err != nil {
 		t.Fatalf("CreateApprovalBatch: %v", err)
 	}
 	batchID := batchResp.Msg.GetApprovalBatchId()
 	if batchID == "" || len(batchResp.Msg.GetApprovals()) != 2 {
 		t.Fatalf("CreateApprovalBatch batch=%q approvals=%d", batchID, len(batchResp.Msg.GetApprovals()))
+	}
+	// Replaying the identical create request returns the same batch without new rows.
+	replayedBatch, err := clients.approval.CreateApprovalBatch(ctx, connect.NewRequest(createReq))
+	if err != nil {
+		t.Fatalf("CreateApprovalBatch replay: %v", err)
+	}
+	if replayedBatch.Msg.GetApprovalBatchId() != batchID ||
+		len(replayedBatch.Msg.GetApprovals()) != 2 ||
+		replayedBatch.Msg.GetApprovals()[0].GetId() != batchResp.Msg.GetApprovals()[0].GetId() ||
+		replayedBatch.Msg.GetApprovals()[1].GetId() != batchResp.Msg.GetApprovals()[1].GetId() {
+		t.Fatalf("create replay diverged: first=%s replay=%s", batchID, replayedBatch.Msg.GetApprovalBatchId())
 	}
 	approvalIDs := []string{}
 
@@ -320,36 +334,83 @@ func TestControlPlaneLoop(t *testing.T) {
 	}
 
 	modifiedArgs := `{"command":"echo modified"}`
-	approvedResp, err := clients.approval.ResolveApproval(ctx, connect.NewRequest(&hubv1.ResolveApprovalRequest{
-		WorkspaceId:  workspaceID,
-		ApprovalId:   approvalIDs[0],
-		Decision:     hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED,
-		DecisionNote: "looks safe",
-	}))
+	approveReq := &hubv1.ResolveApprovalRequest{
+		WorkspaceId:    workspaceID,
+		ApprovalId:     approvalIDs[0],
+		Decision:       hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED,
+		DecisionNote:   "looks safe",
+		IdempotencyKey: "e2e-resolve-approved",
+	}
+	approvedResp, err := clients.approval.ResolveApproval(ctx, connect.NewRequest(approveReq))
 	if err != nil {
 		t.Fatalf("ResolveApproval(approved): %v", err)
 	}
 	if got := approvedResp.Msg.GetApproval().GetStatus(); got != hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED {
 		t.Fatalf("approved status = %v, want APPROVED", got)
 	}
-	modifiedResp, err := clients.approval.ResolveApproval(ctx, connect.NewRequest(&hubv1.ResolveApprovalRequest{
+	if !approvedResp.Msg.GetWonCas() || approvedResp.Msg.GetRemainingPendingInBatch() != 1 {
+		t.Fatalf("approved response = %+v, want won CAS with 1 remaining", approvedResp.Msg)
+	}
+	// Replaying the same key + request returns the recorded decision, not a new CAS.
+	approvedReplay, err := clients.approval.ResolveApproval(ctx, connect.NewRequest(approveReq))
+	if err != nil {
+		t.Fatalf("ResolveApproval(approved) replay: %v", err)
+	}
+	if !approvedReplay.Msg.GetWonCas() ||
+		approvedReplay.Msg.GetApproval().GetStatus() != approvedResp.Msg.GetApproval().GetStatus() ||
+		approvedReplay.Msg.GetRemainingPendingInBatch() != approvedResp.Msg.GetRemainingPendingInBatch() ||
+		!approvedReplay.Msg.GetApproval().GetDecidedAt().AsTime().Equal(approvedResp.Msg.GetApproval().GetDecidedAt().AsTime()) {
+		t.Fatalf("approved replay diverged: first=%+v replay=%+v", approvedResp.Msg, approvedReplay.Msg)
+	}
+
+	// Concurrent duplicate submissions for the same approval must decide once.
+	modifiedReq := &hubv1.ResolveApprovalRequest{
 		WorkspaceId:           workspaceID,
 		ApprovalId:            approvalIDs[1],
 		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
 		ModifiedArgumentsJson: modifiedArgs,
 		DecisionNote:          "scope reduced",
-	}))
-	if err != nil {
-		t.Fatalf("ResolveApproval(modified): %v", err)
+		IdempotencyKey:        "e2e-resolve-modified",
 	}
-	if got := modifiedResp.Msg.GetApproval().GetStatus(); got != hubv1.ApprovalStatus_APPROVAL_STATUS_MODIFIED_APPROVED {
-		t.Fatalf("modified status = %v, want MODIFIED_APPROVED", got)
+	type resolveOutcome struct {
+		resp *connect.Response[hubv1.ResolveApprovalResponse]
+		err  error
 	}
-	if got := modifiedResp.Msg.GetApproval().GetModifiedArgumentsJson(); got == "" {
-		t.Fatal("modified approval did not persist modified arguments")
+	modResults := make(chan resolveOutcome, 2)
+	var modWG sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		modWG.Add(1)
+		go func() {
+			defer modWG.Done()
+			resp, err := clients.approval.ResolveApproval(ctx, connect.NewRequest(modifiedReq))
+			modResults <- resolveOutcome{resp: resp, err: err}
+		}()
 	}
-	if modifiedResp.Msg.GetRemainingPendingInBatch() != 0 {
-		t.Fatalf("remaining_pending_in_batch = %d, want 0", modifiedResp.Msg.GetRemainingPendingInBatch())
+	modWG.Wait()
+	close(modResults)
+
+	var modifiedResp *hubv1.ResolveApprovalResponse
+	for out := range modResults {
+		if out.err != nil {
+			t.Fatalf("ResolveApproval(modified) concurrent: %v", out.err)
+		}
+		msg := out.resp.Msg
+		if got := msg.GetApproval().GetStatus(); got != hubv1.ApprovalStatus_APPROVAL_STATUS_MODIFIED_APPROVED {
+			t.Fatalf("modified status = %v, want MODIFIED_APPROVED", got)
+		}
+		if msg.GetApproval().GetModifiedArgumentsJson() == "" {
+			t.Fatal("modified approval did not persist modified arguments")
+		}
+		if msg.GetRemainingPendingInBatch() != 0 {
+			t.Fatalf("remaining_pending_in_batch = %d, want 0", msg.GetRemainingPendingInBatch())
+		}
+		if modifiedResp == nil {
+			modifiedResp = msg
+			continue
+		}
+		if !msg.GetApproval().GetDecidedAt().AsTime().Equal(modifiedResp.GetApproval().GetDecidedAt().AsTime()) {
+			t.Fatalf("concurrent same-key decisions diverged: %+v vs %+v", modifiedResp, msg)
+		}
 	}
 
 	// Resolution publishes a status resume on the session stream.

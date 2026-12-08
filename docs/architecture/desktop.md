@@ -203,5 +203,6 @@ GOWORK=off CGO_ENABLED=0 go test -count=1 ./internal/desktop/hubclient -run Test
 - 每个用例通过 `auth.Bootstrap` 创建独立 owner/workspace/board，并在 `t.Cleanup` 中删除，可与其他包并行；
 - 局限：E2E 使用 `httptest` 承载双平面 handler，不覆盖 TLS/ACME、WireGuard 内核与桌面原生 UI；
   节点控制 RPC（PushMessageBlocks/SessionFinish）走内网平面，桌面生产环境由 WSS 隧道承载。
-- 已知问题：#40 引入的审批幂等键首次调用会返回 `Already in progress`（`approval.claimIdempotency` 未区分
-  首次插入），E2E 因此对审批创建/决策省略 `idempotency_key`，待单独修复。
+- 审批写 RPC（`CreateApprovalBatch` / `ResolveApproval`）与桌面决策路径均携带 `idempotency_key`；
+  E2E 断言首次调用真实执行、重放返回同一条决策（相同 `decided_at`、不重复触发 wakeup），
+  并发同键请求仅产生一次决策（语义见 `internal/hub/idempotency`）。
