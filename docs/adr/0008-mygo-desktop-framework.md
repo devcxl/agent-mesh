@@ -20,9 +20,10 @@
 桌面端采用 **MyGo 原生 UI（`ui` 包）**：
 
 - 主窗口不引入 Web 前端栈，看板、会话、审批、Diff 全部用 Go 视图函数实现；
-- 使用 MyGo 桌面 API：托盘、系统通知、深链接、系统 secrets、命令面板、跟随系统主题；
-- 使用 MyGo 打包链（`go tool mygo build`）产出 macOS `.app/.dmg`、Windows 安装器、Linux `.deb/.rpm`；
-- 通过 `internal/desktop/platform` 适配层隔离 MyGo API，锁定版本，降低框架演进带来的迁移成本；
+- 使用 MyGo 桌面 API：托盘、系统通知、深链接、系统 secrets、跟随系统主题（命令面板为规划中能力，尚未接入）；
+- 使用 MyGo 打包链（`go tool mygo build`）产出 macOS `.app/.dmg`、Windows 安装器、Linux `.deb/.rpm`；当前 CI 只做 `GOWORK=off` 交叉编译，未接入原生打包与发布流水线（[#52](https://github.com/devcxl/agent-mesh/issues/52)）；
+- 通过 `cmd/agent-desktop/internal/desktop/platform` 适配层隔离 MyGo API，锁定版本，降低框架演进带来的迁移成本；
+- `cmd/agent-desktop` 保持独立 `go.mod` 并**刻意不列入** `go.work`：根模块 `go build ./...` 只构建服务端，桌面端在 CI 中以 `GOWORK=off` 单独构建/测试；
 - WebView 窗口作为可选能力保留（未来嵌入第三方网页/富文档），V1 不启用。
 
 ## 后果

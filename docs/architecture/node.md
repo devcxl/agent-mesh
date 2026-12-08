@@ -5,9 +5,9 @@
 `agent-node` 是编译为**跨平台单二进制**（macOS / Linux / Windows）的本地执行守护进程，同时具备双重身份：
 
 - **执行器**：运行 Agent 状态机、调用模型、执行工具；
-- **内网服务端**：在 WireGuard 内网 IP 上暴露 A2A 委托服务与 MCP 宿主，接受其他设备 AI 的调用。
+- **内网服务端（opt-in）**：显式开启 `--a2a-listen` 后，在 WireGuard 内网 IP 上暴露 A2A 委托服务与 MCP 宿主，接受其他设备 AI 的调用。
 
-节点不直接写数据库：所有状态变更经 Hub 的 ConnectRPC 完成；节点本地只保留可重建的只读缓存。
+节点不直接写数据库：所有状态变更经 Hub 的 ConnectRPC 完成。节点本地的只读缓存（SQLite/JSON）与流式环形上报缓冲仍属**规划中**，尚未实现；当前已实现的是 WireGuard DNS 重解析与断线重连。
 
 ## 2. 模块划分
 
@@ -32,8 +32,8 @@ internal/node/
 
 - 节点 WireGuard 配置永远只有 **1 个 Peer**（Hub），`AllowedIPs = 10.66.0.0/16`，不劫持默认公网流量；
 - `PersistentKeepalive = 25` 秒；
-- 内置定时 DNS 刷新器（30 秒周期）：Hub 换机改 A 记录后自动重连；
-- 启动时把最近一次拉取的 Peer 表与 `agents`/`tools` 配置缓存到本地（SQLite 或 JSON），保证 Hub 临时重启期间已建立的直连与本地离线模型可用；缓存只读，不允许离线写状态。
+- 内置定时 DNS 刷新器（30 秒周期，已实现）：Hub 换机改 A 记录后自动重连；
+- **规划中**：启动时把最近一次拉取的 Peer 表与 `agents`/`tools` 配置缓存到本地（SQLite 或 JSON），保证 Hub 临时重启期间已建立的直连与本地离线模型可用；缓存只读，不允许离线写状态。当前节点不持久化该缓存。
 
 ### 2.2 `lease` — Worktree 租约与 Fencing 守卫
 
@@ -84,7 +84,7 @@ PrepareContext → CallLLM → ParseBlocks → GuardPolicy
 
 - **PrepareContext**：沿 `sessions.head_message_id` 回溯活跃分支，保持静态前缀顺序，**保护 `tool_use`/`tool_result` 配对不被压缩切分**，完整保留 `thinking` 签名（Anthropic `signature` / Gemini `thought_signature`）；
 - **CallLLM**：**云端模型统一经内网 RPC 走 Hub `llmgw` 代理**（API Key 永不下发到 Node）；仅内网本地 Ollama/vLLM 按授权直连；
-- **ParseBlocks**：流式解析并推送 Hub，Node 保留短时环形上报缓冲以抵御 Hub 滚动重启断连（幂等重传）；
+- **ParseBlocks**：流式解析并推送 Hub；**规划中**的 Node 短时环形上报缓冲用于抵御 Hub 滚动重启断连（幂等重传），当前未实现；
 - **GuardPolicy**：并行 `tool_use` 归组到同一 `approval_batch_id`，全部决断后唤醒；崩溃恢复遇悬空 `tool_use` 补写 `interrupted` synthetic `tool_result`；
 - **预算与结算**：真实计费由 Hub `llmgw` 核算（`NUMERIC(18,6)`）并经 `message_cost_settle`（`messages.settled_at` CAS）幂等结算；触达 `max_budget_usd` 立即停机；
 - **任务联动**：会话携带 `task_id` 时，经 `session_execution_claim` 原子认领；执行中通过 `session_execution_heartbeat`（或租约续期）推进持久化期限；开始 / 等待审批 / 终态回报 Hub；终态必须走 `session_execution_finish`（携带执行 epoch），由 Hub 在同一事务释放任务并写 `task_events`。旧 run 的重复/迟到回报不会释放或终止新 run；
@@ -98,9 +98,10 @@ PrepareContext → CallLLM → ParseBlocks → GuardPolicy
 - 任务取消时按 **PGID / Linux cgroup v2 / Windows Job Objects** 清理全部子进程树；
 - 大输出超 32KB 自动截断并**脱敏后**上传对象存储。
 
-### 2.7 `a2a` — 内网委托服务端
+### 2.7 `a2a` — 内网委托服务端（opt-in）
 
-- 在 `wg_ip:7443` 暴露 ConnectRPC A2A 服务，强制校验 Hub 签发的短时效 **Delegation Ticket（JWT，`ticket_jti` / `workspace_id` / `budget_limit_usd` / `exp`）** + `device_workspaces` 作用域；
+- 默认**关闭**入站 A2A；仅当以 `agent-node --a2a-listen 10.66.0.2:7444`（必须是本机 WireGuard 内网地址）显式开启时，才在该端口暴露 ConnectRPC A2A 服务。Hub 自身仍固定监听 `10.66.0.1:7443`；
+- 强制校验 Hub 签发的短时效 **Delegation Ticket（JWT，`ticket_jti` / `workspace_id` / `budget_limit_usd` / `exp`）** + `device_workspaces` 作用域；
 - 启动时注册本机能力卡、`max_concurrent_sessions` 与 GPU 信息；
 - 执行期间调用 `delegation_lease_heartbeat` 维持 60s 租约（20s 心跳），完成后回传 `output_payload` 与代码变更补丁。
 

@@ -25,20 +25,21 @@
 - **为什么 Node 保留两种模式**：主力机需要宿主机网络栈可见 `10.66.0.0/16`（浏览器预览、SSH）；容器/受限环境无法改路由，只能用 netstack 进程内方案。
 - **分类器适配**：`internal/llm/classify/systemone` 同时对接 TypeSafe 官方 API 与 OpenCode Console 的 System One 端点（wire-compatible）；`jev-1.13-free` 作为开发默认，付费 Jev / Gemini Decision 作为生产 fallback；OpenCode Chat 与 Gemini 走 `llm_structured` 适配器。
 - **为什么桌面端选 MyGo**：原生 UI 无 webview，启动与内存开销低；看板拖拽、虚拟化列表、Code editor / Diff viewer、Markdown 流式渲染都是内置控件；纯 Go 无 cgo，单仓库共享类型与协议。取舍详见 [ADR-0008](../adr/0008-mygo-desktop-framework.md)。
-- **Go 工具链与 `go.work` 解耦**：MyGo 要求 Go 1.27.3+，采用 `go.work` 将 `cmd/agent-desktop` 拆分为独立 `go.mod`，服务端根模块（`agent-hub` / `agent-node` / `agent-cli`）不引入 `mygo` 依赖（见 [实施路线图](roadmap.md)）。
+- **Go 工具链与 `go.work` 解耦**：MyGo 要求 Go 1.27.3+，`cmd/agent-desktop` 拆分为独立 `go.mod`，并**刻意不列入** `go.work`——根模块 `go build ./...` 只构建服务端；桌面子模块在 CI 中以 `GOWORK=off` 单独构建/测试（`GOOS=linux/windows/darwin` 交叉编译，无原生打包矩阵，见 [#52](https://github.com/devcxl/agent-mesh/issues/52)）。服务端根模块（`agent-hub` / `agent-node` / `agent-cli`）不引入 `mygo` 依赖（见[实施路线图](roadmap.md)）。
 - **为什么用 ConnectRPC**：节点间需要双向流式 gRPC；Web/移动端/桌面端希望直接 HTTPS + JSON/SSE 而不额外搭 gRPC-Gateway。
 
 ## 3. Monorepo 目录结构
 
 ```text
 agent-mesh/
-├── go.work                    # 串联服务端根模块与桌面端模块
+├── go.work                    # 仅列出服务端根模块（桌面端独立模块不列入）
 ├── go.mod                     # 根模块（不含 mygo）
 ├── cmd/
 │   ├── agent-hub/             # 公网控制面 + WireGuard 控制器 + LLM Gateway
 │   ├── agent-node/            # 各设备执行守护进程
-│   ├── agent-desktop/         # 独立 go.mod（Go 1.27.3+）：MyGo 桌面端
-│   └── agent-cli/             # bootstrap / invite / revoke 与终端交互
+│   ├── agent-desktop/         # 独立 go.mod（Go 1.27.3+，GOWORK=off 构建）：MyGo 桌面端
+│   │   └── internal/desktop/  # app / platform / views / kanban / tags 视图 / sessions / approvals / cache / nodeclient / hubclient
+│   └── agent-cli/             # bootstrap / token / revoke 与终端交互
 ├── web/                       # 极简 Web / PWA 轻客户端（审批收件箱 + 只读浏览，go:embed 托管）
 ├── tests/db/                  # PostgreSQL 迁移升级与契约测试（check_scope/execution/queue/auth_rls）
 ├── proto/
@@ -52,7 +53,7 @@ agent-mesh/
 │   └── queries/               # sqlc 查询（Lease 抢占、审批幂等、混合检索、看板排序）
 ├── internal/
 │   ├── db/                    # sqlc 自动生成的数据访问层
-│   ├── hub/
+│   ├── hub/                   # 14 个包
 │   │   ├── auth/              # users / RBAC / Access JWT / Refresh Rotation / bootstrap
 │   │   ├── wgrelay/           # wgctrl-go 热管理 + nftables（table inet agent_mesh）+ IPAM
 │   │   ├── vault/             # AES-256-GCM + AAD 凭证库与 KEK 轮换
@@ -64,7 +65,9 @@ agent-mesh/
 │   │   ├── storage/           # S3/R2 预签名、上传确认与 storage_objects 引用计数 GC
 │   │   ├── memory/            # memory_extraction_runs 队列 worker 与 HNSW iterative_scan 检索
 │   │   ├── tagging/           # 标签自动分类 worker（00007 + 00008 dismiss 过滤与熔断）
-│   │   └── builtin/           # 内置工具目录、Hub 执行器、幂等键与授权校验
+│   │   ├── builtin/           # 内置工具目录、Hub 执行器、幂等键与授权校验
+│   │   ├── catalog/           # 模型供应商 / 模型目录管理 RPC 与计价解析
+│   │   └── idempotency/       # hub_idempotency_keys 幂等执行封装
 │   ├── node/
 │   │   ├── wgclient/          # TUN / netstack 双模 + DNS 重解析
 │   │   ├── lease/             # 租约续期与 Fencing 守卫
@@ -74,17 +77,6 @@ agent-mesh/
 │   │   ├── runtime/           # Agent 状态机、压缩水位、预算
 │   │   ├── toolhost/          # 内置工具 + MCP 宿主 + 进程组清理
 │   │   └── a2a/               # 内网委托服务端与能力上报
-│   ├── desktop/
-│   │   ├── app/               # MyGo 窗口 / 托盘 / 通知 / 深链接 / 单实例
-│   │   ├── platform/          # MyGo API 隔离适配层（降低 v0.11.x 变更影响）
-│   │   ├── views/             # ui.View 页面（状态驱动）
-│   │   ├── kanban/            # 看板状态机、拖拽、乐观更新与事件对账
-│   │   ├── tags/              # 标签词表管理、筛选、分类建议确认与拒绝反馈
-│   │   ├── sessions/          # 会话流渲染与分支切换
-│   │   ├── approvals/         # 审批收件箱
-│   │   ├── cache/             # 只读 SQLite 缓存
-│   │   ├── nodeclient/        # 本地 node UDS / Named Pipe RPC 客户端
-│   │   └── hubclient/         # Hub HTTPS / SSE（Last-Event-ID）客户端
 │   ├── llm/
 │   │   ├── chat/              # Anthropic / OpenAI / Gemini / Ollama 对话适配
 │   │   └── classify/          # TypeSafe System One / Gemini / OpenCode 标签分类器
@@ -108,8 +100,9 @@ go build -o bin/agent-hub  ./cmd/agent-hub
 go build -o bin/agent-node ./cmd/agent-node
 go build -o bin/agent-cli  ./cmd/agent-cli
 
-# 构建桌面端（MyGo 打包链，在 cmd/agent-desktop 目录执行；需要 Go 1.27.3+）
-(cd cmd/agent-desktop && go tool mygo build)
+# 构建桌面端（独立模块；需要 Go 1.27.3+）
+(cd cmd/agent-desktop && GOWORK=off CGO_ENABLED=0 go build ./...)
+(cd cmd/agent-desktop && GOWORK=off go tool mygo build)
 
 # 跨平台编译（Linux / macOS，关闭 CGO）
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/agent-node
@@ -120,6 +113,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/agent-node
 - 配置一律走环境变量或配置文件，密钥只经 `vault` / KMS 与系统 secrets，不进仓库与日志；
 - 已有数据库先按[数据库升级说明](../database/migrations.md)核验版本并演练恢复，不对业务库直接重放历史 SQL；
 - `sqlc` 查询命名统一为 `-- name: <Method> :one|:many|:exec`，与 Go 方法一一对应；
+- 桌面端在 CI 中随 Ubuntu 作业以 `GOWORK=off` 交叉编译 Linux/Windows/macOS，不做原生打包矩阵（原生安装包跟踪 [#52](https://github.com/devcxl/agent-mesh/issues/52)）；
 - Proto 变更遵循向后兼容（新增字段 optional，不复用 tag）；
 - 所有 RPC 带 `context.Context` 超时；禁止无界重试与异常吞噬；
-- 桌面端 UI 逻辑（`internal/desktop/views`）保持无窗口可测试，业务状态机与 MyGo API 解耦。
+- 桌面端 UI 逻辑（`cmd/agent-desktop/internal/desktop/views`，标签界面在 `views/tags.go`、Hub 标签客户端在 `hubclient/tagging.go`）保持无窗口可测试，业务状态机与 MyGo API 解耦。

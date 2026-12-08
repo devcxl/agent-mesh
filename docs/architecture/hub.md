@@ -15,12 +15,12 @@
 |---|---|---|---|
 | WireGuard | `0.0.0.0:443/UDP`（`wg0`） | WireGuard | 全设备星型隧道；选 443/UDP 以穿透企业网对 51820 的封锁（**禁用 HTTP/3 QUIC、不可过 Cloudflare Proxy**） |
 | 内网 RPC | `10.66.0.1:7443` | ConnectRPC（gRPC） | 节点心跳/租约、云端 LLM 代理流、任务下发、流式 BlockDelta、A2A 转发 |
-| 公网接入 | `0.0.0.0:443/TCP` | HTTPS / WSS | 一次性入网注册、短效 JWT 网关（ACME TLS + 限流 + 请求体上限）、SSE（`Last-Event-ID`）、审批回执；Phase 3 增 WSS 降级 |
+| 公网接入 | `0.0.0.0:443/TCP` | HTTPS / WSS | 一次性入网注册、短效 JWT 网关（ACME TLS + 限流 + 请求体上限）、SSE（`Last-Event-ID`）、审批回执；443/TCP WSS 弱网降级已交付（[#24](https://github.com/devcxl/agent-mesh/issues/24)） |
 | 管理面 | 仅本机回环或 SSH 隧道 | — | 运维 CLI，不暴露公网 |
 
 业务 API 默认只监听 WireGuard 内网地址，公网仅两个受限入口。
 
-## 3. 内部模块（12 个包）
+## 3. 内部模块（14 个包）
 
 所有业务数据库查询均经 `internal/db.WithScopeTx` 在事务内注入 `SET LOCAL` RLS 上下文（连接池使用非 superuser、`NOBYPASSRLS` 角色 `agent_mesh_app`），遗漏注入即默认拒绝（Fail-Closed，见 [ADR-0014](../adr/0014-composite-fk-and-rls-isolation.md)）。
 
@@ -104,7 +104,10 @@
 
 - 启动时以 `builtin_key` 幂等 upsert 全局 `tools`；向模型下发 `node` 侧工具时与 `devices.supported_builtin_keys` 取交集防版本漂移；
 - 强制校验 `idempotency_key`（`hub_idempotency_keys`）、`fencing_token`、`agent_tools` 授权与 RLS 作用域；
-- `session_create` 纳入深度/防环/预算；`session_cancel` 仅限后代会话；`agent_create`/`agent_update` 禁止提权与修改全局 Agent。
+- `session_create` 纳入深度/防环/预算；`session_cancel` 仅限后代会话；`agent_create`/`agent_update` 禁止提权与修改全局 Agent；
+- 当前目录共 21 个可执行 key，见[内置工具目录](builtin-tools.md#3-已实现工具目录21-个-builtin_key)。
+
+另有两个支撑包：`catalog`（模型供应商/模型目录 RPC 与计价解析）与 `idempotency`（`hub_idempotency_keys` 幂等执行封装），合计 **14 个内部包**。
 
 ## 4. 状态与自愈
 
@@ -124,4 +127,4 @@ Hub 的所有状态都在 PostgreSQL 与对象存储中，进程本身无状态�
 | 权限 | 进程不以完整 root 常驻，systemd 仅授予 **`CAP_NET_ADMIN` + `CAP_NET_BIND_SERVICE`**（绑定 443/TCP 与 443/UDP） |
 | 数据库 | PostgreSQL 16+（`NOBYPASSRLS` 应用角色 + `FORCE RLS`）+ pgvector 0.8+；连续 WAL 归档（`pgBackRest`/`WAL-G`） |
 | 密钥 | Hub WireGuard 私钥 + Vault KEK 离线加密备份，与数据库备份分开保管 |
-| 可观测 | `log/slog` + OpenTelemetry，串联「用户提问 → 主 Agent → 内网 RPC → 子 Agent → 工具调用」全链路 Trace |
+| 可观测 | `log/slog` + `internal/obs` 库与 OTel Collector 配置；运行时全链路接线仍待完成（[#48](https://github.com/devcxl/agent-mesh/issues/48)），当前不以端到端 Trace 作为已交付能力 |
