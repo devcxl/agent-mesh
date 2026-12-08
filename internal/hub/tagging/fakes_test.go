@@ -14,6 +14,37 @@ import (
 
 // fakeStore is an in-memory Store for unit tests. It records transition calls so
 // assertions can verify the worker never calls a provider after a lost lease.
+type fakeTaggingMetrics struct {
+	mu      sync.Mutex
+	backlog []int64
+	runs    []string
+	costs   []float64
+}
+
+func (m *fakeTaggingMetrics) RecordQueueBacklog(_ context.Context, _, _ string, size int64) {
+	m.mu.Lock()
+	m.backlog = append(m.backlog, size)
+	m.mu.Unlock()
+}
+
+func (m *fakeTaggingMetrics) RecordClassificationRun(_ context.Context, model, outcome string) {
+	m.mu.Lock()
+	m.runs = append(m.runs, model+"/"+outcome)
+	m.mu.Unlock()
+}
+
+func (m *fakeTaggingMetrics) RecordClassificationCost(_ context.Context, model, outcome string, usd float64) {
+	m.mu.Lock()
+	m.costs = append(m.costs, usd)
+	m.mu.Unlock()
+}
+
+func (m *fakeTaggingMetrics) snapshot() (backlog []int64, runs []string, costs []float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]int64(nil), m.backlog...), append([]string(nil), m.runs...), append([]float64(nil), m.costs...)
+}
+
 type fakeStore struct {
 	mu sync.Mutex
 

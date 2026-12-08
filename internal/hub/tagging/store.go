@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/catalog"
 	"github.com/devcxl/agent-mesh/internal/llm/classify"
 )
 
@@ -244,11 +245,13 @@ func (s *pgStore) Models(ctx context.Context, modelIDs []uuid.UUID) ([]ModelConf
 		}
 		byID := make(map[uuid.UUID]ModelConfig, len(rows))
 		for _, row := range rows {
+			pricing, _ := decodeModelPricing(row.PricingPer1m)
 			byID[pgToUUID(row.ID)] = ModelConfig{
 				ModelID:          pgToUUID(row.ID),
 				ProviderID:       pgToUUID(row.ProviderID),
 				ModelCode:        row.ModelCode,
 				Capabilities:     row.Capabilities,
+				Pricing:          pricing,
 				ProviderType:     row.ProviderType,
 				BaseURL:          row.BaseUrl,
 				SecretID:         pgToUUIDPtr(row.SecretID),
@@ -392,6 +395,17 @@ func (s *pgStore) RecordPolicySuccess(ctx context.Context, policyID uuid.UUID) e
 	return db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return db.New(tx).TaggingResetPolicyCircuit(ctx, uuidToPG(policyID))
 	})
+}
+
+// decodeModelPricing decodes the models.pricing_per_1m JSON into fixed-point
+// micro-dollar pricing. Malformed pricing degrades to zero cost instead of
+// failing classification.
+func decodeModelPricing(raw []byte) (catalog.ModelPricingMicros, error) {
+	pb, err := catalog.DecodePricingJSON(raw)
+	if err != nil {
+		return catalog.ModelPricingMicros{}, err
+	}
+	return catalog.ParseModelPricing(pb)
 }
 
 // ResolveDeviceEndpoint mirrors the llmgw resolution for providers bound to a

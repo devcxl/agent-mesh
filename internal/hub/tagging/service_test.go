@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/devcxl/agent-mesh/internal/hub/catalog"
 	"github.com/devcxl/agent-mesh/internal/llm/classify"
 )
 
@@ -66,6 +67,62 @@ func TestEnqueueDelegatesToPermanentQueue(t *testing.T) {
 	}
 	if _, err := service.Enqueue(context.Background(), taskA, ""); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected invalid input for empty trigger, got %v", err)
+	}
+}
+
+func TestClassifyRunRecordsRunsAndCost(t *testing.T) {
+	store := allowedStore(t)
+	models := store.models
+	models[0].Pricing = catalog.ModelPricingMicros{InputUSD: 1_000_000, OutputUSD: 2_000_000}
+	store.models = models
+	adapter := &fakeAdapter{kind: classify.KindOllama, result: classify.Result{
+		Suggestions: []classify.Suggestion{{TagID: tagBackend, TagName: "backend", Confidence: 0.9}},
+		TokenUsage:  classify.TokenUsage{InputTokens: 10, OutputTokens: 4},
+	}}
+	metrics := &fakeTaggingMetrics{}
+	service, err := NewService(ServiceConfig{
+		Store:        store,
+		Adapters:     adapterFactory(adapter),
+		LeaseSeconds: DefaultLeaseSeconds,
+		Sleep:        func(context.Context, time.Duration) error { return nil },
+		Metrics:      metrics,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	outcome, err := service.ClassifyRun(context.Background(), testRun(snapshotFor(t, taskA, policyA, modelA, nil)))
+	if err != nil || outcome != OutcomeSucceeded {
+		t.Fatalf("ClassifyRun: outcome=%s err=%v", outcome, err)
+	}
+
+	_, runs, costs := metrics.snapshot()
+	if len(runs) != 1 || runs[0] != "llama3:8b/succeeded" {
+		t.Fatalf("runs = %v, want [llama3:8b/succeeded]", runs)
+	}
+	if len(costs) != 1 {
+		t.Fatalf("costs = %v, want one cost sample", costs)
+	}
+	const wantCost = 0.000018 // 10*$1/M + 4*$2/M
+	if diff := costs[0] - wantCost; diff < -1e-12 || diff > 1e-12 {
+		t.Fatalf("cost = %v, want %v", costs[0], wantCost)
+	}
+}
+
+func TestWorkerRecordsClaimedBacklog(t *testing.T) {
+	store := allowedStore(t)
+	metrics := &fakeTaggingMetrics{}
+	service := newTestService(t, store, adapterFactory(&fakeAdapter{kind: classify.KindOllama}))
+	worker, err := NewWorker(WorkerConfig{Service: service, Store: store, Metrics: metrics})
+	if err != nil {
+		t.Fatalf("NewWorker: %v", err)
+	}
+	if _, err := worker.ProcessOnce(context.Background()); err != nil {
+		t.Fatalf("ProcessOnce: %v", err)
+	}
+	backlog, _, _ := metrics.snapshot()
+	if len(backlog) != 1 || backlog[0] != 0 {
+		t.Fatalf("backlog samples = %v, want [0]", backlog)
 	}
 }
 
