@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -42,6 +43,21 @@ import (
 // release builds inject the git tag.
 var version = "dev"
 
+// buildVersion prefers the ldflags version, then the module version recorded by
+// debug.ReadBuildInfo, then "dev". It is shared by the version subcommand and
+// the telemetry resource so both report the same build.
+func buildVersion() string {
+	if v := strings.TrimSpace(version); v != "" && v != "dev" {
+		return v
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if v := strings.TrimSpace(info.Main.Version); v != "" && v != "(devel)" {
+			return v
+		}
+	}
+	return version
+}
+
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -63,7 +79,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		case "serve":
 			args = args[1:]
 		case "version", "--version":
-			fmt.Fprintln(stdout, version)
+			fmt.Fprintln(stdout, buildVersion())
 			return 0
 		case "help", "-h", "--help":
 			printUsage(stdout)
