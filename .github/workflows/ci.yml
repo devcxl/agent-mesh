@@ -18,6 +18,7 @@ env:
   SQLC_VERSION: v1.31.1
   PROTOC_GEN_GO_VERSION: v1.36.12
   PROTOC_GEN_CONNECT_GO_VERSION: v1.21.1
+  GITLEAKS_VERSION: "8.28.0"
   PGHOST: 127.0.0.1
   PGPORT: "5432"
   PGUSER: agent_mesh
@@ -50,6 +51,23 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # 秘密扫描：下载官方 release 二进制（公开仓库可用，不依赖付费 license/GitHub
+      # Secret Scanning）。配置见 .gitleaks.toml，仅放行合成测试夹具与 WAL-G 模板
+      # 占位符；任何真实凭据命中都会以非零退出码让本 job 失败。
+      - name: Secret scan (gitleaks)
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "/tmp/${archive}" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          tar -xzf "/tmp/${archive}" -C /tmp gitleaks
+          /tmp/gitleaks dir . \
+            --config .gitleaks.toml \
+            --redact \
+            --verbose \
+            --no-banner \
+            --exit-code 1
 
       - name: Set up Go
         uses: actions/setup-go@v5
