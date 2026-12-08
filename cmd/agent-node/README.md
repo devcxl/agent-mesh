@@ -4,6 +4,30 @@ The node runtime executes one Hub session turn on a device: acquire a fenced
 worktree lease, stream LLM output, execute policy-approved tools, request human
 approval, persist message blocks, and finish the session.
 
+## Local service (`/healthz`, `/v1/status`)
+
+`agent-node` exposes a loopback-only service on the Unix socket / Windows named
+pipe configured by `AGENT_MESH_NODE_SOCKET`:
+
+- `GET /healthz` — unauthenticated, minimal `{"status":"ok"}`; used for
+  reachability only.
+- `GET /v1/status` — requires `Authorization: Bearer <token>`; the token is
+  written to `<state-dir>/local-service.token` with mode `0600` (state dir
+  `0700`) on startup and re-read by the desktop client.
+
+`/v1/status` reports `node_id` (optional `AGENT_MESH_NODE_ID`), `version`,
+`protocol` (plus legacy `protocol_version`), `state`, `started_at`,
+`uptime_seconds`, `session_id`, `lease_session_id`, `lease_owner_id`,
+`fencing_token`, `last_error`, and `wg_handshake_at`.
+
+- `version` comes from `-ldflags "-X main.version=<v>"`, falling back to
+  `debug.ReadBuildInfo`.
+- `uptime_seconds` is computed from process start when the response is written.
+- `wg_handshake_at` (RFC3339) is sampled every 10s from
+  `wg show <iface> latest-handshakes` only when `--wg-enabled` is set. Nodes
+  that cannot observe a WireGuard handshake omit the field; it is never filled
+  with a synthetic timestamp.
+
 ## Hub RPCs used
 
 | Runtime need | Hub RPC |

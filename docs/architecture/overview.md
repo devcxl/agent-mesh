@@ -53,7 +53,7 @@ flowchart TB
     CLI -->|"HTTPS / WSS"| GW
     WEB -->|"HTTPS + 系统推送"| GW
     DESK -->|"HTTPS / SSE"| GW
-    DESK -.->|"loopback ConnectRPC"| NA
+    DESK -.->|"HTTP over UDS / Named Pipe"| NA
     NA <-->|"WireGuard 隧道"| WG
     NB <-->|"WireGuard 隧道"| WG
     NA <-->|"A2A（经 Hub 内核转发）"| NB
@@ -71,7 +71,7 @@ flowchart TB
 | 外部接入 | 公网 `443/TCP` | 一次性入网注册、移动端/Web/桌面端短效 Access JWT + Refresh Rotation 网关、SSE（`Last-Event-ID`）、审批回执 | 强制 TLS（ACME）+ 限流；通知走 Web Push / Webhook / ntfy / Bark / IM（脱敏摘要） |
 | 大体积数据 | 端侧 ↔ 对象存储（预签名 URL） | 用户附件、工具大输出、Checkpoint Diff、`git bundle`、双向 Git Patch | 短时效 URL、按 `workspaces/<id>/blobs/<sha256>` 隔离、上传确认状态机与引用计数 GC |
 
-移动端**不强绑 WireGuard**：审批与查看对话走公网 HTTPS + 自托管推送通道（Web Push / Webhook / ntfy / Bark / IM），规避 iOS/Android 后台冻结 UDP 隧道与原生推送证书限制；桌面端与本地 `agent-node` 通过 **Unix Domain Socket（`0600`）/ Windows Named Pipe + 随机 Token** 协作，防止同机进程与浏览器 CSRF 越权。
+移动端**不强绑 WireGuard**：审批与查看对话走公网 HTTPS + 自托管推送通道（Web Push / Webhook / ntfy / Bark / IM），规避 iOS/Android 后台冻结 UDP 隧道与原生推送证书限制；桌面端与本地 `agent-node` 通过 **Unix Domain Socket（`0600`）/ Windows Named Pipe** 上的**普通 HTTP** 协作：未认证的 `GET /healthz` 与 Bearer Token 认证的 `GET /v1/status` 两个端点，用于健康检查与状态快照。当前没有租约、预览或目录选择等本地端点；也没有桌面端代管/自动拉起 node 进程的能力（跟踪 [#50](https://github.com/devcxl/agent-mesh/issues/50)），同机进程与浏览器 CSRF 越权由 UDS 权限与随机 Token 阻断。
 
 ## 5. 角色与职责
 
@@ -79,8 +79,8 @@ flowchart TB
 |---|---|---|
 | `agent-hub` | 公网 VPS（单台 2C4G 起步） | 唯一的元数据与状态写入口；WireGuard 组网与 ACL；审批状态机；委派编排与预算熔断；任务看板 CRUD 与自动流转；记忆提炼；对象存储预签名 |
 | `agent-node` | 每台电脑 / GPU 主机 / 服务器 | 本地 Agent 执行循环；Worktree 租约与 Git 快照；工具与 MCP 宿主；沙箱执行；A2A 服务端；WireGuard 双模接入 |
-| `agent-desktop` | 与本地 `agent-node` 同机的桌面设备 | MyGo 原生 UI：任务看板、会话与 Diff 审阅、审批收件箱；监督本地 node 进程；托盘与系统通知 |
-| `agent-cli` | 任意终端 | 入网邀请（`invite`）、吊销（`revoke`）、运维与调试 |
+| `agent-desktop` | 与本地 `agent-node` 同机的桌面设备 | MyGo 原生 UI：任务看板、会话与 Diff 审阅、审批收件箱；通过 UDS/Named Pipe 读取本地 node 状态；监督/自动拉起 node 进程为规划中（[#50](https://github.com/devcxl/agent-mesh/issues/50)）；托盘与系统通知 |
+| `agent-cli` | 任意终端 | 入网令牌（`node token`）、入网（`node join`）、吊销（`revoke`）、授权（`grant`）与运维调试 |
 | Web / Mobile | 浏览器 / 手机 | 只读/轻交互：会话查看、流式订阅、审批决策、看板浏览 |
 
 ## 6. 关键决策索引

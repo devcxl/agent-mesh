@@ -1,6 +1,6 @@
 # agent-mesh 设计文档
 
-本目录描述多端协同 AI Coding Agent 工作台的设计。数据库契约以 [`sql/migrations/`](../sql/migrations/)（`00001`~`00008`）按版本顺序执行后的结果为准；部署前阅读[数据库升级说明](database/migrations.md)。
+本目录描述多端协同 AI Coding Agent 工作台的架构与数据库契约。数据库契约以 [`sql/migrations/`](../sql/migrations/)（`00001`~`00009`）按版本顺序执行后的结果为准；部署前阅读[数据库升级说明](database/migrations.md)。
 
 ## 阅读顺序
 

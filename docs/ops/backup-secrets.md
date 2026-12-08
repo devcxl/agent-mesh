@@ -59,7 +59,7 @@ sha256sum wg0.key.age vault-kek.age > checksums.sha256
 
 - KEK 生成后**先在 Hub 上配置并验证**一次 secret 的加密/解密往返，再把离线副本封存。
 - `key_version` 与 `AGENT_MESH_VAULT_KEK_VERSION` 必须一致，否则旧密文无法解密。
-- 不要把 KEK 写进 `hub.env` 的版本库副本、日志或工单。
+- 部署时只通过 systemd `EnvironmentFile`（或容器 env）注入 `AGENT_MESH_VAULT_KEK` 系列变量；不要把 KEK 写进 `hub.env` 的版本库副本、日志或工单。
 
 ## 4. 恢复取用流程
 
@@ -67,16 +67,19 @@ sha256sum wg0.key.age vault-kek.age > checksums.sha256
 2. 写入运行态位置：
    ```bash
    install -m 0600 -o root -g root wg0.key /etc/wireguard/wg0.key
-   # KEK 通过 systemd EnvironmentFile 注入，不写进命令行
-   install -m 0600 -o root -g root vault-kek.b64 /etc/agent-mesh/vault-kek.b64
+   # KEK 写入 root-only 的 EnvironmentFile（KEY=VALUE），不写进命令行、不落地为裸文件
+   install -m 0600 -o root -g root hub.env /etc/agent-mesh/hub.env
    ```
-3. `hub.env` 中只引用文件，不内联明文：
+3. `hub.env` 只存放环境变量（不引用裸密钥文件）：
    ```ini
-   AGENT_MESH_VAULT_KEK_FILE=/etc/agent-mesh/vault-kek.b64
+   # Service 单元使用 EnvironmentFile=/etc/agent-mesh/hub.env；
+   # 真实值只写进 root-only (0600) 的 hub.env。
+   AGENT_MESH_VAULT_KEK=<32 字节 AES-256，hex/base64>
+   AGENT_MESH_VAULT_KEK_PREVIOUS=<轮换期旧 KEK，可选>
+   AGENT_MESH_VAULT_KEK_VERSION=<主 KEK 版本，默认 v1>
    AGENT_MESH_HUB_WG_PUBLIC_KEY=<公钥，可公开>
    ```
-   （若二进制只接受 `AGENT_MESH_VAULT_KEK` 环境变量，用
-   `EnvironmentFile` 在 root-only 文件中设置，并在进程启动后清理临时文件。）
+   Vault 只从环境变量读取（`AGENT_MESH_VAULT_KEK` / `_PREVIOUS` / `_VERSION`）；systemd 用 `EnvironmentFile` 或容器 env 注入，不要写进命令行或版本库。写入后 `shred -u` 第 1 步解出的临时明文。
 4. 启动后验证：`ListSecretsMetadata` 能返回元数据、`CreateSecret`→解密往返成功；
    `wg show wg0` 有 peer 且节点握手成功。
 5. 取用记录归档；临时明文 `shred -u`。

@@ -1,0 +1,366 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
+)
+
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func newFakeClock() *fakeClock {
+	return &fakeClock{t: time.Unix(1_700_000_000, 0).UTC()}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+type fakeProc struct {
+	pid   int
+	exit  chan error
+	mu    sync.Mutex
+	stops int
+	waits int
+}
+
+func (p *fakeProc) Pid() int { return p.pid }
+
+func (p *fakeProc) Wait() error {
+	p.mu.Lock()
+	p.waits++
+	p.mu.Unlock()
+	return <-p.exit
+}
+
+func (p *fakeProc) Stop() error {
+	p.mu.Lock()
+	p.stops++
+	p.mu.Unlock()
+	return nil
+}
+
+type fakeRunner struct {
+	mu    sync.Mutex
+	procs []*fakeProc
+	err   error
+	paths []string
+	args  [][]string
+}
+
+func (r *fakeRunner) Start(_ context.Context, path string, args, _ []string) (NodeProcess, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return nil, r.err
+	}
+	p := &fakeProc{pid: 100 + len(r.procs), exit: make(chan error, 1)}
+	r.procs = append(r.procs, p)
+	r.paths = append(r.paths, path)
+	r.args = append(r.args, append([]string(nil), args...))
+	return p, nil
+}
+
+func (r *fakeRunner) started() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.procs)
+}
+
+func (r *fakeRunner) last() *fakeProc {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.procs) == 0 {
+		return nil
+	}
+	return r.procs[len(r.procs)-1]
+}
+
+func newSupervisorApp(node *fakeNode, runner *fakeRunner, clock *fakeClock, launch NodeLaunchConfig) *App {
+	if launch.Path == "" {
+		launch.Path = "/opt/agent-mesh/agent-node"
+	}
+	return New(Options{
+		Node:         node,
+		NodeRunner:   runner,
+		NodeLaunch:   launch,
+		Now:          clock.Now,
+		PollInterval: time.Hour,
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+}
+
+func autostartConfig() NodeLaunchConfig {
+	return NodeLaunchConfig{
+		Enabled:     true,
+		Path:        "/opt/agent-mesh/agent-node",
+		Args:        []string{"--workspace-id", "ws-1"},
+		BackoffMin:  time.Second,
+		BackoffMax:  30 * time.Second,
+		MaxAttempts: 3,
+	}
+}
+
+func TestSupervisorObservesHealthyNodeWithoutStarting(t *testing.T) {
+	node := &fakeNode{
+		health: nodeclient.Health{Status: "ok"},
+		status: nodeclient.Status{State: "running", Protocol: "v1", FencingToken: 3},
+	}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	a := newSupervisorApp(node, runner, clock, autostartConfig())
+
+	a.pollNode(context.Background())
+
+	if runner.started() != 0 {
+		t.Fatalf("started %d nodes, want 0 for an already healthy node", runner.started())
+	}
+	st := a.State()
+	if !st.Node.Reachable || st.Node.Supervised || st.Node.SupervisorPhase != "" {
+		t.Fatalf("node = %+v, want reachable and not supervised", st.Node)
+	}
+}
+
+func TestSupervisorStartsWhenNodeOffline(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	a := newSupervisorApp(node, runner, clock, autostartConfig())
+
+	a.pollNode(context.Background())
+
+	if runner.started() != 1 {
+		t.Fatalf("started = %d, want 1", runner.started())
+	}
+	if got := runner.paths[0]; got != "/opt/agent-mesh/agent-node" {
+		t.Fatalf("path = %q", got)
+	}
+	if got := runner.args[0]; len(got) != 2 || got[0] != "--workspace-id" {
+		t.Fatalf("args = %v", got)
+	}
+	st := a.State()
+	if !st.Node.Supervised || st.Node.SupervisorPhase != supervisorStarting {
+		t.Fatalf("node = %+v, want starting+supervised", st.Node)
+	}
+}
+
+func TestSupervisorDisabledNeverStarts(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	launch := autostartConfig()
+	launch.Enabled = false
+	a := newSupervisorApp(node, runner, clock, launch)
+
+	a.pollNode(context.Background())
+
+	if runner.started() != 0 {
+		t.Fatalf("started = %d, want 0 when autostart is disabled", runner.started())
+	}
+	if st := a.State(); st.Node.SupervisorPhase != "" {
+		t.Fatalf("supervisor phase = %q, want empty", st.Node.SupervisorPhase)
+	}
+}
+
+func TestSupervisorBacksOffAndRetries(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	a := newSupervisorApp(node, runner, clock, autostartConfig())
+
+	a.pollNode(context.Background())
+	if runner.started() != 1 {
+		t.Fatalf("first start = %d", runner.started())
+	}
+	proc := runner.last()
+	a.handleNodeExit(nodeExit{pid: proc.Pid(), err: errors.New("exit status 1")})
+
+	st := a.State()
+	if st.Node.SupervisorPhase != supervisorBackoff || st.Node.Attempts != 1 {
+		t.Fatalf("node after crash = %+v", st.Node)
+	}
+
+	// Before the 1s backoff elapses the supervisor must not start again.
+	a.pollNode(context.Background())
+	if runner.started() != 1 {
+		t.Fatalf("started %d during backoff, want 1", runner.started())
+	}
+
+	clock.Advance(time.Second)
+	a.pollNode(context.Background())
+	if runner.started() != 2 {
+		t.Fatalf("started = %d after backoff, want 2", runner.started())
+	}
+
+	// Second failure waits 2s, demonstrating exponential growth.
+	a.handleNodeExit(nodeExit{pid: runner.last().Pid(), err: errors.New("exit status 1")})
+	clock.Advance(time.Second)
+	a.pollNode(context.Background())
+	if runner.started() != 2 {
+		t.Fatalf("started during 2s backoff, want 2")
+	}
+	clock.Advance(time.Second)
+	a.pollNode(context.Background())
+	if runner.started() != 3 {
+		t.Fatalf("started = %d after 2s backoff, want 3", runner.started())
+	}
+}
+
+func TestSupervisorGivesUpAfterMaxAttempts(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	launch := autostartConfig()
+	launch.MaxAttempts = 2
+	a := newSupervisorApp(node, runner, clock, launch)
+
+	for i := 0; i < launch.MaxAttempts; i++ {
+		a.pollNode(context.Background())
+		if runner.started() != i+1 {
+			t.Fatalf("start %d = %d", i+1, runner.started())
+		}
+		a.handleNodeExit(nodeExit{pid: runner.last().Pid(), err: fmt.Errorf("crash %d", i)})
+		clock.Advance(launch.BackoffMax)
+	}
+
+	st := a.State()
+	if st.Node.SupervisorPhase != supervisorGaveUp {
+		t.Fatalf("phase = %q, want gave-up", st.Node.SupervisorPhase)
+	}
+	clock.Advance(time.Hour)
+	a.pollNode(context.Background())
+	if runner.started() != launch.MaxAttempts {
+		t.Fatalf("started = %d after give-up, want %d", runner.started(), launch.MaxAttempts)
+	}
+	if st := a.State(); st.Node.LastError == "" {
+		t.Fatal("give-up must surface an error")
+	}
+}
+
+func TestSupervisorDoesNotRestartCleanExit(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	a := newSupervisorApp(node, runner, clock, autostartConfig())
+
+	a.pollNode(context.Background())
+	a.handleNodeExit(nodeExit{pid: runner.last().Pid(), err: nil})
+
+	st := a.State()
+	if st.Node.SupervisorPhase != supervisorExited {
+		t.Fatalf("phase = %q, want exited", st.Node.SupervisorPhase)
+	}
+	clock.Advance(time.Hour)
+	a.pollNode(context.Background())
+	if runner.started() != 1 {
+		t.Fatalf("started = %d after clean exit, want 1", runner.started())
+	}
+}
+
+func TestSupervisorDoesNotRestartAuthFailure(t *testing.T) {
+	node := &fakeNode{
+		health:    nodeclient.Health{Status: "ok"},
+		statusErr: fmt.Errorf("%w: node rejected the local token", nodeclient.ErrNoToken),
+	}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	a := newSupervisorApp(node, runner, clock, autostartConfig())
+
+	a.pollNode(context.Background())
+
+	if runner.started() != 0 {
+		t.Fatalf("started = %d, want 0 on auth failure", runner.started())
+	}
+	st := a.State()
+	if st.Node.SupervisorPhase != supervisorAuthFailed {
+		t.Fatalf("phase = %q, want auth-failed", st.Node.SupervisorPhase)
+	}
+	if st.Node.LastError == "" {
+		t.Fatal("auth failure must be user-visible")
+	}
+
+	clock.Advance(time.Hour)
+	a.pollNode(context.Background())
+	if runner.started() != 0 {
+		t.Fatalf("started = %d after auth failure, want 0", runner.started())
+	}
+}
+
+func TestSupervisorStartErrorBacksOff(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{err: errors.New("exec: permission denied")}
+	clock := newFakeClock()
+	a := newSupervisorApp(node, runner, clock, autostartConfig())
+
+	a.pollNode(context.Background())
+
+	st := a.State()
+	if st.Node.SupervisorPhase != supervisorBackoff || st.Node.Attempts != 1 {
+		t.Fatalf("node = %+v", st.Node)
+	}
+	if st.Node.LastError == "" {
+		t.Fatal("start failure must be visible")
+	}
+	if runner.started() != 0 {
+		t.Fatalf("started = %d", runner.started())
+	}
+}
+
+func TestSupervisorHealthyResetsAttempts(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	a := newSupervisorApp(node, runner, clock, autostartConfig())
+
+	a.pollNode(context.Background())
+	a.handleNodeExit(nodeExit{pid: runner.last().Pid(), err: errors.New("crash")})
+
+	node.err = nil
+	node.health = nodeclient.Health{Status: "ok"}
+	node.status = nodeclient.Status{State: "running", Protocol: "v1"}
+	a.pollNode(context.Background())
+
+	st := a.State()
+	if !st.Node.Reachable || st.Node.Attempts != 0 || st.Node.SupervisorPhase != "" {
+		t.Fatalf("node = %+v, want healthy with reset supervisor", st.Node)
+	}
+}
+
+func TestSupervisorStopsOwnedChildOnShutdown(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	a := newSupervisorApp(node, runner, clock, autostartConfig())
+
+	a.pollNode(context.Background())
+	proc := runner.last()
+	a.stopManagedNode()
+
+	proc.mu.Lock()
+	stops := proc.stops
+	proc.mu.Unlock()
+	if stops != 1 {
+		t.Fatalf("Stop calls = %d, want 1", stops)
+	}
+	if a.nodeRun.proc != nil {
+		t.Fatal("owned process must be cleared after stop")
+	}
+}

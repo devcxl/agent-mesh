@@ -1,6 +1,7 @@
 package views
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -42,6 +43,9 @@ func (s *Shell) nodeStatus(c *ui.Context, node app.NodeState) {
 				color = t.Success
 			}
 			ui.Text(c, label).FontSize(12).Bold().TextColor(color)
+			if node.Supervised {
+				ui.Text(c, "桌面端托管").FontSize(10).TextColor(t.TextMuted)
+			}
 		})
 		if node.State != "" {
 			ui.Text(c, "状态 "+node.State).FontSize(11).TextColor(t.TextMuted)
@@ -49,20 +53,57 @@ func (s *Shell) nodeStatus(c *ui.Context, node app.NodeState) {
 		if node.Protocol != "" {
 			ui.Text(c, "协议 "+node.Protocol).FontSize(11).TextColor(t.TextMuted)
 		}
-		version := node.Version
-		if version == "" {
-			version = "未上报"
+		if node.Version != "" {
+			ui.Text(c, "版本 "+node.Version).FontSize(11).TextColor(t.TextMuted)
 		}
-		ui.Text(c, "版本 "+version).FontSize(11).TextColor(t.TextMuted)
-		wg := node.WGHandshake
-		if wg == "" {
-			wg = "未上报"
+		if node.Reachable {
+			wg := node.WGHandshake
+			if wg == "" {
+				wg = "未建立"
+			}
+			ui.Text(c, "WG 握手 "+wg).FontSize(11).TextColor(t.TextMuted)
 		}
-		ui.Text(c, "WG 握手 "+wg).FontSize(11).TextColor(t.TextMuted)
+		if lease := node.LeaseSessionID; lease != "" {
+			ui.Text(c, "租约会话 "+lease).FontSize(11).TextColor(t.TextMuted)
+		}
+		if node.FencingToken > 0 {
+			ui.Text(c, fmt.Sprintf("Fencing %d", node.FencingToken)).FontSize(11).TextColor(t.TextMuted)
+		}
+		if node.Reachable && node.UptimeSeconds > 0 {
+			ui.Text(c, "运行 "+formatUptime(node.UptimeSeconds)).FontSize(11).TextColor(t.TextMuted)
+		}
+		if node.AutostartEnabled || node.SupervisorPhase != "" {
+			ui.Text(c, "自动启动："+supervisorLabel(node)).FontSize(11).TextColor(t.TextMuted)
+		}
 		if node.LastError != "" {
 			ui.Text(c, node.LastError).FontSize(10).TextColor(t.Danger).Wrap()
 		}
 	})
+}
+
+func supervisorLabel(node app.NodeState) string {
+	switch node.SupervisorPhase {
+	case "starting":
+		return "启动中"
+	case "running":
+		return "运行中"
+	case "backoff":
+		if node.Attempts > 0 {
+			return fmt.Sprintf("异常退出，退避重试（第 %d 次）", node.Attempts)
+		}
+		return "异常退出，退避重试"
+	case "gave-up":
+		return "重试已达上限，已停止自动重启"
+	case "exited":
+		return "已退出（不再自动重启）"
+	case "auth-failed":
+		return "本地令牌失败，不重启"
+	default:
+		if node.AutostartEnabled {
+			return "已启用，等待节点"
+		}
+		return "已禁用"
+	}
 }
 
 func (s *Shell) offlineBanner(c *ui.Context, st app.State) {
@@ -76,4 +117,24 @@ func (s *Shell) offlineBanner(c *ui.Context, st app.State) {
 			}
 		})
 	})
+}
+
+func formatUptime(seconds int64) string {
+	if seconds < 0 {
+		seconds = 0
+	}
+	d := seconds / 86400
+	h := (seconds % 86400) / 3600
+	m := (seconds % 3600) / 60
+	sec := seconds % 60
+	switch {
+	case d > 0:
+		return fmt.Sprintf("%dd %dh %dm", d, h, m)
+	case h > 0:
+		return fmt.Sprintf("%dh %dm", h, m)
+	case m > 0:
+		return fmt.Sprintf("%dm %ds", m, sec)
+	default:
+		return fmt.Sprintf("%ds", sec)
+	}
 }

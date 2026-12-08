@@ -200,17 +200,31 @@ type ApprovalsState struct {
 	Err      string
 }
 
-// NodeState is the local agent-node supervisor state.
+// NodeState is the local agent-node supervisor state: what /v1/status reports
+// plus what the desktop supervisor did about it.
 type NodeState struct {
-	Reachable    bool
-	State        string
-	Version      string
-	Protocol     string
-	WGHandshake  string
-	SessionID    string
-	FencingToken int64
-	LastError    string
-	CheckedAt    time.Time
+	Reachable      bool
+	State          string
+	Version        string
+	Protocol       string
+	WGHandshake    string
+	NodeID         string
+	SessionID      string
+	LeaseSessionID string
+	FencingToken   int64
+	UptimeSeconds  int64
+	// Supervised reports that the running node is the child process this
+	// desktop instance started (as opposed to an externally started node).
+	Supervised bool
+	// SupervisorPhase is the autostart state machine phase: "", "starting",
+	// "backoff", "gave-up", "exited" or "auth-failed".
+	SupervisorPhase string
+	// AutostartEnabled mirrors the explicit AGENT_MESH_NODE_AUTOSTART config.
+	AutostartEnabled bool
+	// Attempts counts consecutive failed starts/restarts.
+	Attempts  int
+	LastError string
+	CheckedAt time.Time
 }
 
 // State is a snapshot of the application state. Callers may read it but must
@@ -310,12 +324,15 @@ func cloneBlocks(blocks []sessions.Block) []sessions.Block {
 
 func nodeStateFromStatus(st nodeclient.Status) NodeState {
 	return NodeState{
-		Reachable:    true,
-		State:        st.State,
-		Version:      st.Version,
-		Protocol:     st.Protocol,
-		WGHandshake:  st.WGHandshake,
-		SessionID:    st.SessionID,
-		FencingToken: st.FencingToken,
+		Reachable:      true,
+		State:          st.State,
+		Version:        st.Version,
+		Protocol:       st.ProtocolVersionString(),
+		WGHandshake:    st.WGHandshakeAt,
+		NodeID:         st.NodeID,
+		SessionID:      st.SessionID,
+		LeaseSessionID: st.LeaseSessionID,
+		FencingToken:   st.FencingToken,
+		UptimeSeconds:  st.UptimeSeconds,
 	}
 }

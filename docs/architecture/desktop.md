@@ -7,7 +7,7 @@
 - **任务看板**：每个工作空间一个看板，拖拽卡片驱动任务流转；
 - **会话工作区**：流式消息、思考链、工具调用与代码 Diff 审阅；
 - **审批收件箱**：桌面通知 + 托盘角标，手机不在身边时也可处理高危操作；
-- **本地执行监督**：拉起并守护同机 `agent-node` 进程，展示其健康状态。
+- **本地执行监督**：通过 loopback `/v1/status` 观察同机 `agent-node` 的健康、版本、协议、WireGuard 握手、租约与运行时长；只有在用户显式配置后才会拉起并守护该进程（默认仅观察，不隐藏启动）。
 
 桌面端与 Web/Mobile 共用同一套 ConnectRPC 协议，Hub 仍是唯一写入口。
 
@@ -51,9 +51,15 @@ flowchart LR
     WG --- Hub
 ```
 
-- 桌面端**不直接读写文件系统、不直接执行命令**，与本地 `agent-node` 通过 **Unix Domain Socket（`0600` + `SO_PEERCRED`）/ Windows Named Pipe + 启动随机 Token** 通信（防同机进程与浏览器 CSRF）；
-- **单一事实流（避免双流竞态）**：会话消息流与状态变更统一以 **Hub SSE（带 `Last-Event-ID`）** 为准；本地 UDS 仅负责节点健康、WireGuard 握手、本地租约状态与本机目录选择/Diff 预览；
-- `agent-desktop` 负责监督本地 node：启动、健康检查、版本握手、异常重启提示；
+- 桌面端**不直接读写用户文件、不执行任意命令**；与本地 `agent-node` 通过 **Unix Domain Socket（`0600` + `SO_PEERCRED`）/ Windows Named Pipe + 启动随机 Token** 通信（防同机进程与浏览器 CSRF）。唯一例外是用户在显式配置后授权桌面端启动的 `agent-node` 子进程（见下）；
+- **单一事实流（避免双流竞态）**：会话消息流与状态变更统一以 **Hub SSE（带 `Last-Event-ID`）** 为准；本地 UDS 仅负责节点健康、版本/协议、WireGuard 握手时间、租约与运行时长，以及本机目录选择/Diff 预览；
+- **本地 node 监督**：
+  - **默认仅观察**：每 5s 调用 `/healthz` 与 `/v1/status`，把状态映射到节点面板；不启动任何进程；
+  - **可选自动启动**：仅当显式设置 `AGENT_MESH_NODE_AUTOSTART=1`（或 `--node-autostart`）**且** `AGENT_MESH_NODE_BIN`/`--node-bin` 给出绝对路径时才启用；额外参数用 `AGENT_MESH_NODE_ARGS` 或重复的 `--node-arg`。子进程继承桌面端环境，不经 shell；
+  - **单实例**：启动前必须先观察到 `/healthz` 失败；已有健康节点时绝不启动第二个，`agent-node` 自身的 worktree 本地锁作为第二道防线；
+  - **重启策略**：异常退出按指数退避（1s→2s→…→30s 封顶）重试，默认最多 5 次，达上限后停止并在面板显示原因；正常退出（exit 0）与本地令牌失败（缺失/0600 不满足/401）**永不重启**；
+  - **退出清理**：窗口关闭时对自有子进程发送 SIGINT（Windows 回退为 Kill），不触碰外部启动的 node；
+  - 所有启动/重启/失败事件写入结构化 slog，面板显示当前阶段（启动中 / 退避重试 / 已放弃 / 已退出 / 令牌失败）；
 - 单实例运行（MyGo 单实例 API），通过 `agentmesh://workspace/<id>/task/<id>` 深链接聚焦对应看板卡片；
 - 托盘常驻 + 系统通知：审批待办、会话完成、node 掉线。
 
@@ -126,7 +132,10 @@ internal/desktop/
 - **乐观更新**：拖拽先本地生效，Hub 事件到达后对账，失败则回滚并提示；
 - **冲突处理**：任务移动带版本号（`updated_at` + 服务端条件更新），并发拖拽以服务端最终状态为准；
 - **离线只读**：缓存最近看板、会话与审批快照，断网时可浏览但不能写入（与 ADR-0002 一致）；
-- **本地 node 状态**：健康、WireGuard 握手、当前租约直接来自 loopback RPC。
+- **本地 node 状态**：`/healthz`（免鉴权、最小响应）判定可达性；`/v1/status`（Bearer token，来自 0600 令牌文件）提供 `node_id`、`version`、`protocol`（兼容旧键 `protocol_version`）、`state`、`started_at`、`uptime_seconds`、`wg_handshake_at`、`session_id`、`lease_session_id`、`fencing_token`、`lease_owner_id` 与 `last_error`。
+  - `wg_handshake_at` 仅在节点确能观察到 WireGuard 握手（内核/用户态 `wg show latest-handshakes`）时上报；无法观察时字段留空，桌面端显示「未建立」，**不使用合成时间戳伪装健康**；
+  - `uptime_seconds` 由节点在响应时按进程启动时间计算，不由客户端推算；
+  - 面板在字段存在时直接展示，不再出现「未上报」占位；离线时只显示可达性、监督阶段与错误。
 
 ## 7. MyGo 能力映射
 
