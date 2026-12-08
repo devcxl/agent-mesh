@@ -22,6 +22,10 @@ import (
 	"github.com/devcxl/agent-mesh/gen/proto/enrollment/v1/enrollmentv1connect"
 )
 
+// version is set at build time with -ldflags "-X main.version=<version>";
+// release builds inject the git tag.
+var version = "dev"
+
 type cliConfig struct {
 	HubURL       string `json:"hub_url"`
 	AccessToken  string `json:"access_token"`
@@ -73,6 +77,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = runMemberCmd(ctx, rest, stdout, stderr)
 	case "node":
 		err = runNodeCmd(ctx, rest, stdout, stderr)
+	case "version", "--version":
+		fmt.Fprintln(stdout, version)
+		return 0
 	case "help", "-h", "--help":
 		printUsage(stdout)
 		return 0
@@ -107,6 +114,7 @@ Commands:
   workspace   Manage workspaces (create, list)
   member      Manage workspace members (upsert, remove)
   node        Manage WireGuard mesh nodes & device workspace access (token, join, revoke, grant, ungrant)
+  version     Print the build version
 
 Environment variables:
   AGENT_MESH_HUB_URL        Hub ConnectRPC base URL (default http://127.0.0.1:8443)

@@ -27,7 +27,18 @@ import (
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
+// version is set at build time with -ldflags "-X main.version=<version>";
+// release builds inject the git tag.
+var version = "dev"
+
 func main() {
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "version", "--version", "-version":
+			fmt.Println(version)
+			return
+		}
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	os.Exit(run(ctx, os.Args[1:], os.Stderr))
