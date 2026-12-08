@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,22 +15,23 @@ import (
 )
 
 type fakeTagging struct {
-	mu           sync.Mutex
-	suggestions  []hubclient.TagSuggestion
-	tags         []hubclient.Tag
-	listErr      error
-	acceptErr    error
-	dismissErr   error
-	upsertErr    error
-	archiveErr   error
-	acceptCalls  int
-	dismissCalls int
-	upsertCalls  int
-	archiveCalls int
-	lastAccept   string
-	lastDismiss  string
-	lastUpsert   hubclient.UpsertTagInput
-	lastArchive  struct {
+	mu                  sync.Mutex
+	suggestions         []hubclient.TagSuggestion
+	tags                []hubclient.Tag
+	listErr             error
+	acceptErr           error
+	dismissErr          error
+	upsertErr           error
+	archiveErr          error
+	acceptCalls         int
+	dismissCalls        int
+	upsertCalls         int
+	archiveCalls        int
+	lastAccept          string
+	lastDismiss         string
+	lastDismissProposed string
+	lastUpsert          hubclient.UpsertTagInput
+	lastArchive         struct {
 		ID      string
 		Archive bool
 	}
@@ -44,7 +46,7 @@ func (f *fakeTagging) ListTagSuggestions(context.Context, string, string) ([]hub
 	return append([]hubclient.TagSuggestion(nil), f.suggestions...), nil
 }
 
-func (f *fakeTagging) AcceptTagSuggestion(_ context.Context, _, _, _, tagID, _, _ string) (hubclient.SuggestionAcceptResult, error) {
+func (f *fakeTagging) AcceptTagSuggestion(_ context.Context, _, _, _, tagID, proposedName, _ string) (hubclient.SuggestionAcceptResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.acceptCalls++
@@ -52,23 +54,24 @@ func (f *fakeTagging) AcceptTagSuggestion(_ context.Context, _, _, _, tagID, _, 
 	if f.acceptErr != nil {
 		return hubclient.SuggestionAcceptResult{}, f.acceptErr
 	}
-	f.suggestions = dropFakeSuggestion(f.suggestions, tagID)
+	f.suggestions = dropFakeSuggestion(f.suggestions, tagID, proposedName)
 	return hubclient.SuggestionAcceptResult{
 		TaskID: "t1", TagID: "tag-1", TagName: "bug", TagCreated: true,
 		Tag: hubclient.Tag{ID: "tag-1", Name: "bug"},
 	}, nil
 }
 
-func (f *fakeTagging) DismissTagSuggestion(_ context.Context, _, _, tagID, _, _, _ string) (hubclient.SuggestionDismissResult, error) {
+func (f *fakeTagging) DismissTagSuggestion(_ context.Context, _, _, tagID, proposedName, _, _, _ string) (hubclient.SuggestionDismissResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.dismissCalls++
 	f.lastDismiss = tagID
+	f.lastDismissProposed = proposedName
 	if f.dismissErr != nil {
 		return hubclient.SuggestionDismissResult{}, f.dismissErr
 	}
-	f.suggestions = dropFakeSuggestion(f.suggestions, tagID)
-	return hubclient.SuggestionDismissResult{Dismissed: true, ClassifierLinkRemoved: true}, nil
+	f.suggestions = dropFakeSuggestion(f.suggestions, tagID, proposedName)
+	return hubclient.SuggestionDismissResult{Dismissed: true, ClassifierLinkRemoved: tagID != ""}, nil
 }
 
 func (f *fakeTagging) ListTags(context.Context, string, bool) ([]hubclient.Tag, error) {
@@ -102,10 +105,10 @@ func (f *fakeTagging) ArchiveTag(_ context.Context, _, tagID string, archive boo
 	return hubclient.Tag{ID: tagID, Name: "bug", Archived: archive}, nil
 }
 
-func dropFakeSuggestion(list []hubclient.TagSuggestion, tagID string) []hubclient.TagSuggestion {
+func dropFakeSuggestion(list []hubclient.TagSuggestion, tagID, proposedName string) []hubclient.TagSuggestion {
 	out := list[:0]
 	for _, s := range list {
-		if s.TagID == tagID {
+		if (tagID != "" && s.TagID == tagID) || (proposedName != "" && strings.EqualFold(s.ProposedName, proposedName)) {
 			continue
 		}
 		out = append(out, s)
@@ -123,6 +126,12 @@ func (f *fakeTagging) dismissedTag() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.lastDismiss
+}
+
+func (f *fakeTagging) dismissedProposed() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastDismissProposed
 }
 
 func (f *fakeTagging) upsertInput() hubclient.UpsertTagInput {
@@ -236,15 +245,23 @@ func TestDismissTagSuggestion(t *testing.T) {
 	}
 }
 
-func TestDismissProposedSuggestionNeverCallsHub(t *testing.T) {
-	tagging := &fakeTagging{}
+func TestDismissProposedSuggestionCallsHub(t *testing.T) {
+	tagging := &fakeTagging{
+		suggestions: []hubclient.TagSuggestion{{TaskID: "t1", ClassifierRunID: "run-1", ProposedName: "release"}},
+	}
 	a := newTagApp(tagging, nil, &fakeBoardActions{})
+	a.RefreshTagsAsync()
+	waitFor(t, "seeded", func() bool { return len(a.State().Tags.Suggestions) == 1 })
 	a.DismissTagSuggestion(hubclient.TagSuggestion{TaskID: "t1", ClassifierRunID: "run-1", ProposedName: "release"})
-	if _, dismiss, _, _ := tagging.counts(); dismiss != 0 {
+	waitFor(t, "dismissed", func() bool { return len(a.State().Tags.Suggestions) == 0 })
+	if _, dismiss, _, _ := tagging.counts(); dismiss != 1 {
 		t.Fatalf("dismiss calls = %d", dismiss)
 	}
+	if got := tagging.dismissedProposed(); got != "release" {
+		t.Fatalf("dismissed proposed name = %q", got)
+	}
 	if got := a.State().Tags.Notice; got == "" {
-		t.Fatal("expected unsupported notice")
+		t.Fatal("expected dismissal notice")
 	}
 }
 

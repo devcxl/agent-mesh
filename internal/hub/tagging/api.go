@@ -3,7 +3,6 @@ package tagging
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -41,8 +40,6 @@ var (
 	ErrTagNotFound = errors.New("tagging api: tag not found")
 	// ErrTagArchived rejects accepting a tag that was archived after classification.
 	ErrTagArchived = errors.New("tagging api: tag is archived")
-	// ErrUnsupportedProposal rejects proposed-name dismissals in v1.
-	ErrUnsupportedProposal = errors.New("tagging api: dismissing a proposed-name suggestion is not supported in v1; accept it or hide it in the UI")
 )
 
 // APIConfig wires the tagging review RPC surface.
@@ -216,6 +213,20 @@ func (a *API) AcceptTagSuggestion(
 		}); err != nil {
 			return err
 		}
+		if stored.TagID == uuid.Nil {
+			// Accepting a draft must clear the negative feedback keyed by the
+			// normalized proposed name, otherwise the row could keep hiding a
+			// future suggestion for the same name.
+			proposed, err := normalizeProposedName(firstNonEmptyString(stored.ProposedName, proposedName))
+			if err != nil {
+				return err
+			}
+			if _, err := q.TaggingDeleteProposedDismissal(ctx, db.TaggingDeleteProposedDismissalParams{
+				WorkspaceID: uuidToPG(workspaceID), TaskID: uuidToPG(taskID), ProposedName: proposed,
+			}); err != nil {
+				return err
+			}
+		}
 		if err := q.TaggingUpsertClassifierLink(ctx, db.TaggingUpsertClassifierLinkParams{
 			TaskID:           uuidToPG(taskID),
 			TagID:            tag.ID,
@@ -274,8 +285,10 @@ func (a *API) AcceptTagSuggestion(
 	return connect.NewResponse(resp), nil
 }
 
-// DismissTagSuggestion records negative feedback and removes a classifier link
-// if one exists. Proposed-name drafts cannot be dismissed in v1.
+// DismissTagSuggestion records negative feedback for exactly one target:
+// an existing vocabulary tag (tag_id) or an allow_new_tag_suggestions draft
+// (proposed_name). A classifier link is removed only for tag ids; a draft has
+// no link to remove.
 func (a *API) DismissTagSuggestion(
 	ctx context.Context,
 	req *connect.Request[taggingv1.DismissTagSuggestionRequest],
@@ -292,8 +305,9 @@ func (a *API) DismissTagSuggestion(
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	if tagID == nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, ErrUnsupportedProposal)
+	proposedName, err := resolveDismissTarget(tagID, req.Msg.GetProposedName())
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 	runID, err := optionalUUIDField(req.Msg.GetClassifierRunId(), "classifier_run_id")
 	if err != nil {
@@ -318,13 +332,6 @@ func (a *API) DismissTagSuggestion(
 			}
 		}
 		q := db.New(tx)
-		tag, err := q.TaggingTagByID(ctx, db.TaggingTagByIDParams{ID: uuidToPG(*tagID), WorkspaceID: uuidToPG(workspaceID)})
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrTagNotFound
-			}
-			return err
-		}
 		if runID != nil {
 			if _, err := q.TaggingRunForTask(ctx, db.TaggingRunForTaskParams{
 				ID: uuidToPG(*runID), TaskID: uuidToPG(taskID), WorkspaceID: uuidToPG(workspaceID),
@@ -332,38 +339,69 @@ func (a *API) DismissTagSuggestion(
 				return err
 			}
 		}
-		if err := q.TaggingUpsertDismissal(ctx, db.TaggingUpsertDismissalParams{
-			WorkspaceID:        uuidToPG(workspaceID),
-			TaskID:             uuidToPG(taskID),
-			TagID:              uuidToPG(*tagID),
-			DismissedByUserID:  uuidPtrToPG(scope.UserID),
-			DismissedFromRunID: uuidPtrToPG(runID),
-			Reason:             optionalTrimmedString(req.Msg.GetReason()),
-		}); err != nil {
-			return err
-		}
-		removed, err := q.TaggingDeleteClassifierLink(ctx, db.TaggingDeleteClassifierLinkParams{
-			WorkspaceID: uuidToPG(workspaceID), TaskID: uuidToPG(taskID), TagID: uuidToPG(*tagID),
-		})
-		if err != nil {
-			return err
-		}
-		if removed > 0 {
-			ev, err := appendTaskEvent(ctx, tx, workspaceID, taskID, scope,
-				taskv1.TaskEventType_TASK_EVENT_TYPE_TAG_REMOVED,
-				map[string]any{
-					"kind": "tag_removed", "task_id": taskID.String(),
-					"tag_id": tagID.String(), "tag_name": tag.Name, "source": "classifier",
-				})
+		var (
+			tagName     string
+			linkRemoved bool
+		)
+		if tagID != nil {
+			tag, err := q.TaggingTagByID(ctx, db.TaggingTagByIDParams{ID: uuidToPG(*tagID), WorkspaceID: uuidToPG(workspaceID)})
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return ErrTagNotFound
+				}
+				return err
+			}
+			tagName = tag.Name
+			if err := q.TaggingUpsertDismissal(ctx, db.TaggingUpsertDismissalParams{
+				WorkspaceID:        uuidToPG(workspaceID),
+				TaskID:             uuidToPG(taskID),
+				TagID:              uuidToPG(*tagID),
+				DismissedByUserID:  uuidPtrToPG(scope.UserID),
+				DismissedFromRunID: uuidPtrToPG(runID),
+				Reason:             optionalTrimmedString(req.Msg.GetReason()),
+			}); err != nil {
+				return err
+			}
+			removed, err := q.TaggingDeleteClassifierLink(ctx, db.TaggingDeleteClassifierLinkParams{
+				WorkspaceID: uuidToPG(workspaceID), TaskID: uuidToPG(taskID), TagID: uuidToPG(*tagID),
+			})
 			if err != nil {
 				return err
 			}
-			events = append(events, ev)
+			if removed > 0 {
+				linkRemoved = true
+				ev, err := appendTaskEvent(ctx, tx, workspaceID, taskID, scope,
+					taskv1.TaskEventType_TASK_EVENT_TYPE_TAG_REMOVED,
+					map[string]any{
+						"kind": "tag_removed", "task_id": taskID.String(),
+						"tag_id": tagID.String(), "tag_name": tag.Name, "source": "classifier",
+					})
+				if err != nil {
+					return err
+				}
+				events = append(events, ev)
+			}
+		} else {
+			tagName = proposedName
+			if err := q.TaggingUpsertProposedDismissal(ctx, db.TaggingUpsertProposedDismissalParams{
+				WorkspaceID:        uuidToPG(workspaceID),
+				TaskID:             uuidToPG(taskID),
+				ProposedName:       proposedName,
+				DismissedByUserID:  uuidPtrToPG(scope.UserID),
+				DismissedFromRunID: uuidPtrToPG(runID),
+				Reason:             optionalTrimmedString(req.Msg.GetReason()),
+			}); err != nil {
+				return err
+			}
 		}
 		dismissedPayload := map[string]any{
 			"kind": "tag_dismissed", "task_id": taskID.String(),
-			"tag_id": tagID.String(), "tag_name": tag.Name,
-			"reason": req.Msg.GetReason(),
+			"tag_name": tagName, "reason": req.Msg.GetReason(),
+		}
+		if tagID != nil {
+			dismissedPayload["tag_id"] = tagID.String()
+		} else {
+			dismissedPayload["proposed_name"] = proposedName
 		}
 		if runID != nil {
 			dismissedPayload["classifier_run_id"] = runID.String()
@@ -374,7 +412,7 @@ func (a *API) DismissTagSuggestion(
 			return err
 		}
 		events = append(events, ev)
-		resp = &taggingv1.DismissTagSuggestionResponse{Dismissed: true, ClassifierLinkRemoved: removed > 0}
+		resp = &taggingv1.DismissTagSuggestionResponse{Dismissed: true, ClassifierLinkRemoved: linkRemoved}
 		if idemKey != "" {
 			return idempotency.Complete(ctx, tx, workspaceID, idemKey, resp)
 		}
@@ -408,15 +446,11 @@ func (a *API) resolveAcceptedTag(ctx context.Context, tx pgx.Tx, workspaceID uui
 		}
 		return tag, false, nil
 	}
-	name := strings.TrimSpace(stored.ProposedName)
-	if name == "" {
-		name = requestedName
+	name, err := normalizeProposedName(firstNonEmptyString(stored.ProposedName, requestedName))
+	if err != nil {
+		return db.TaskTag{}, false, err
 	}
-	name = strings.TrimSpace(name)
-	if name == "" || len(name) > maxTagNameLen {
-		return db.TaskTag{}, false, fmt.Errorf("%w: proposed tag name must be 1..%d characters", ErrInvalidInput, maxTagNameLen)
-	}
-	if existing, err := q.TaggingTagByName(ctx, db.TaggingTagByNameParams{WorkspaceID: uuidToPG(workspaceID), Name: name}); err == nil {
+	if existing, err := q.TaggingTagByNormalizedName(ctx, db.TaggingTagByNormalizedNameParams{WorkspaceID: uuidToPG(workspaceID), Name: name}); err == nil {
 		if !existing.IsArchived {
 			return existing, false, nil
 		}

@@ -238,13 +238,22 @@ func TestAPIListAcceptDismissIntegration(t *testing.T) {
 		t.Fatalf("tag_dismissed events = %d", n)
 	}
 
-	// Proposed-name dismissals are unsupported in v1.
+	// Exactly one target is required.
 	_, err = api.DismissTagSuggestion(ctx, connect.NewRequest(&taggingv1.DismissTagSuggestionRequest{
 		WorkspaceId: f.workspaceID.String(),
 		TaskId:      f.taskID.String(),
 	}))
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("proposed dismiss code = %v", connect.CodeOf(err))
+		t.Fatalf("neither-target dismiss code = %v", connect.CodeOf(err))
+	}
+	_, err = api.DismissTagSuggestion(ctx, connect.NewRequest(&taggingv1.DismissTagSuggestionRequest{
+		WorkspaceId:  f.workspaceID.String(),
+		TaskId:       f.taskID.String(),
+		TagId:        f.tagBackend.String(),
+		ProposedName: "infra",
+	}))
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("both-target dismiss code = %v", connect.CodeOf(err))
 	}
 
 	// Accepted tags no longer appear as suggestions.
@@ -258,6 +267,163 @@ func TestAPIListAcceptDismissIntegration(t *testing.T) {
 		if s.GetTagId() == f.tagBackend.String() || s.GetProposedName() == "infra" {
 			t.Fatalf("resolved suggestion still listed: %+v", s)
 		}
+	}
+}
+
+func TestAPIProposedNameDismissalIntegration(t *testing.T) {
+	api, sysPool, appPool, f := newAPITestHarness(t)
+	ctx := context.Background()
+
+	listProposed := func() map[string]int {
+		t.Helper()
+		resp, err := api.ListTagSuggestions(ctx, connect.NewRequest(&taggingv1.ListTagSuggestionsRequest{
+			WorkspaceId: f.workspaceID.String(),
+		}))
+		if err != nil {
+			t.Fatalf("ListTagSuggestions: %v", err)
+		}
+		counts := make(map[string]int)
+		for _, suggestion := range resp.Msg.GetSuggestions() {
+			if suggestion.GetProposedName() == "infra" {
+				counts[suggestion.GetTaskId()]++
+			}
+		}
+		return counts
+	}
+
+	if got := listProposed()[f.taskID.String()]; got != 1 {
+		t.Fatalf("initial infra suggestions for task = %d", got)
+	}
+
+	// Normalization: padding and case collapse to the stored lower-case name.
+	dismissed, err := api.DismissTagSuggestion(ctx, connect.NewRequest(&taggingv1.DismissTagSuggestionRequest{
+		WorkspaceId:  f.workspaceID.String(),
+		TaskId:       f.taskID.String(),
+		ProposedName: "  INFRA ",
+		Reason:       "not a tag",
+	}))
+	if err != nil {
+		t.Fatalf("dismiss proposed: %v", err)
+	}
+	if !dismissed.Msg.GetDismissed() || dismissed.Msg.GetClassifierLinkRemoved() {
+		t.Fatalf("dismiss response: %+v", dismissed.Msg)
+	}
+	if n := countScalar(t, sysPool, `SELECT count(*)
+		FROM task_tag_dismissals
+		WHERE task_id=$1 AND tag_id IS NULL AND proposed_name='infra'`, f.taskID); n != 1 {
+		t.Fatalf("proposed dismissal rows = %d", n)
+	}
+	if got := listProposed()[f.taskID.String()]; got != 0 {
+		t.Fatalf("dismissed proposed suggestion still listed: %d", got)
+	}
+
+	// A re-classification pass writes a fresh run; the dismissal still hides the
+	// proposal because listing joins the dismissal on the normalized name.
+	var policyID uuid.UUID
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT id FROM tag_classification_policies WHERE workspace_id=$1`, f.workspaceID).Scan(&policyID)
+	}); err != nil {
+		t.Fatalf("load policy: %v", err)
+	}
+	reclassifiedRun := uuid.New()
+	reclassified, _ := json.Marshal([]map[string]any{
+		{"tag_name": "infra", "proposed_name": "INFRA", "confidence": 0.68, "reason": "deploy"},
+	})
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO tag_classification_runs
+			(id, workspace_id, policy_id, task_id, status, input_hash, suggestions, finished_at)
+			VALUES ($1, $2, $3, $4, 'succeeded', $5, $6, now())`,
+			reclassifiedRun, f.workspaceID, policyID, f.taskID, uuid.NewString(), reclassified)
+		return err
+	}); err != nil {
+		t.Fatalf("insert reclassified run: %v", err)
+	}
+	if got := listProposed()[f.taskID.String()]; got != 0 {
+		t.Fatalf("re-classified proposed suggestion leaked past dismissal: %d", got)
+	}
+
+	// Dismissal is per task: the same proposed name on another task stays visible.
+	otherTask := uuid.New()
+	otherRun := uuid.New()
+	otherSuggestions, _ := json.Marshal([]map[string]any{
+		{"tag_name": "infra", "proposed_name": "infra", "confidence": 0.61, "reason": "infra work"},
+	})
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO tasks (id, board_id, workspace_id, column_id, title, description, priority, position)
+			VALUES ($1, $2, $3, $4, 'Second tag API task', 'same proposal', 'P2', 1001)`,
+			otherTask, f.boardID, f.workspaceID, f.columnID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO tag_classification_runs
+			(id, workspace_id, policy_id, task_id, status, input_hash, suggestions, finished_at)
+			VALUES ($1, $2, $3, $4, 'succeeded', $5, $6, now())`,
+			otherRun, f.workspaceID, policyID, otherTask, uuid.NewString(), otherSuggestions)
+		return err
+	}); err != nil {
+		t.Fatalf("insert second task/run: %v", err)
+	}
+	counts := listProposed()
+	if counts[f.taskID.String()] != 0 || counts[otherTask.String()] != 1 {
+		t.Fatalf("cross-task leakage: %+v", counts)
+	}
+
+	// Accepting the draft creates/reuses the tag and clears the proposed-name
+	// dismissal for that task only.
+	accepted, err := api.AcceptTagSuggestion(ctx, connect.NewRequest(&taggingv1.AcceptTagSuggestionRequest{
+		WorkspaceId:     f.workspaceID.String(),
+		TaskId:          f.taskID.String(),
+		ClassifierRunId: reclassifiedRun.String(),
+		ProposedName:    "infra",
+		IdempotencyKey:  "accept-infra-after-dismiss",
+	}))
+	if err != nil {
+		t.Fatalf("accept proposed: %v", err)
+	}
+	if !accepted.Msg.GetTagCreated() || accepted.Msg.GetTag().GetName() != "infra" {
+		t.Fatalf("accept response: %+v", accepted.Msg)
+	}
+	if n := countScalar(t, sysPool, `SELECT count(*)
+		FROM task_tag_dismissals WHERE task_id=$1 AND tag_id IS NULL`, f.taskID); n != 0 {
+		t.Fatalf("proposed dismissal not cleared on accept: %d", n)
+	}
+	counts = listProposed()
+	if counts[f.taskID.String()] != 0 || counts[otherTask.String()] != 1 {
+		t.Fatalf("post-accept listing: %+v", counts)
+	}
+
+	// RLS: the same application role cannot write a dismissal for a workspace
+	// the principal is not a member of, even when the task id is valid.
+	otherBoard, otherColumn, otherTag := uuid.New(), uuid.New(), uuid.New()
+	otherWSTask := uuid.New()
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO task_boards (id, workspace_id, name)
+			VALUES ($1, $2, 'other tag api board')`, otherBoard, f.otherWSID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO task_columns (id, board_id, workspace_id, name, category, position, is_default)
+			VALUES ($1, $2, $3, 'Ready', 'ready', 1000, true)`, otherColumn, otherBoard, f.otherWSID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO tasks (id, board_id, workspace_id, column_id, title, priority, position)
+			VALUES ($1, $2, $3, $4, 'other workspace task', 'P2', 1000)`,
+			otherWSTask, otherBoard, f.otherWSID, otherColumn); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO task_tags (id, workspace_id, name) VALUES ($1, $2, 'other-ws-proposal')`,
+			otherTag, f.otherWSID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed other-workspace fixture: %v", err)
+	}
+	user, otherWS := f.userID, f.otherWSID
+	err = db.WithScopeTx(ctx, appPool, db.Scope{UserID: &user, WorkspaceID: &otherWS},
+		func(ctx context.Context, tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx, `INSERT INTO task_tag_dismissals (workspace_id, task_id, proposed_name)
+				VALUES ($1, $2, 'leak')`, f.otherWSID, otherWSTask)
+			return execErr
+		})
+	if err == nil {
+		t.Fatal("expected RLS denial writing a dismissal to another workspace")
 	}
 }
 

@@ -291,11 +291,34 @@ func (q *Queries) TaggingDeleteDismissal(ctx context.Context, arg TaggingDeleteD
 	return result.RowsAffected(), nil
 }
 
+const taggingDeleteProposedDismissal = `-- name: TaggingDeleteProposedDismissal :execrows
+DELETE FROM task_tag_dismissals
+WHERE workspace_id = $1::uuid
+  AND task_id = $2::uuid
+  AND tag_id IS NULL
+  AND lower(proposed_name) = lower(btrim($3::text))
+`
+
+type TaggingDeleteProposedDismissalParams struct {
+	WorkspaceID  pgtype.UUID `json:"workspace_id"`
+	TaskID       pgtype.UUID `json:"task_id"`
+	ProposedName string      `json:"proposed_name"`
+}
+
+func (q *Queries) TaggingDeleteProposedDismissal(ctx context.Context, arg TaggingDeleteProposedDismissalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taggingDeleteProposedDismissal, arg.WorkspaceID, arg.TaskID, arg.ProposedName)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const taggingDismissedTagIDs = `-- name: TaggingDismissedTagIDs :many
 SELECT tag_id
 FROM task_tag_dismissals
 WHERE workspace_id = $1::uuid
   AND task_id = $2::uuid
+  AND tag_id IS NOT NULL
 `
 
 type TaggingDismissedTagIDsParams struct {
@@ -595,6 +618,17 @@ WHERE t.archived_at IS NULL
           WHERE lk.workspace_id = l.workspace_id
             AND lk.task_id = l.task_id
             AND lower(g.name) = lower(s.element->>'proposed_name')
+      )
+  )
+  AND (
+      COALESCE(s.element->>'tag_id', '') <> ''
+      OR NOT EXISTS (
+          SELECT 1 FROM task_tag_dismissals d
+          WHERE d.workspace_id = l.workspace_id
+            AND d.task_id = l.task_id
+            AND d.tag_id IS NULL
+            AND d.proposed_name <> ''
+            AND lower(d.proposed_name) = lower(btrim(COALESCE(s.element->>'proposed_name', '')))
       )
   )
 ORDER BY COALESCE(l.finished_at, l.created_at) DESC, l.task_id, s.ord
@@ -1127,6 +1161,41 @@ func (q *Queries) TaggingTagByName(ctx context.Context, arg TaggingTagByNamePara
 	return i, err
 }
 
+const taggingTagByNormalizedName = `-- name: TaggingTagByNormalizedName :one
+SELECT id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at
+FROM task_tags
+WHERE workspace_id = $1::uuid
+  AND lower(name) = lower($2::text)
+ORDER BY created_at, id
+LIMIT 1
+`
+
+type TaggingTagByNormalizedNameParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	Name        string      `json:"name"`
+}
+
+// Case-insensitive lookup for proposed-name acceptance. The vocabulary unique
+// key is case-sensitive, so this deliberately returns a deterministic row
+// (oldest first) when legacy data contains both "Bug" and "bug".
+func (q *Queries) TaggingTagByNormalizedName(ctx context.Context, arg TaggingTagByNormalizedNameParams) (TaskTag, error) {
+	row := q.db.QueryRow(ctx, taggingTagByNormalizedName, arg.WorkspaceID, arg.Name)
+	var i TaskTag
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Description,
+		&i.Color,
+		&i.ParentTagID,
+		&i.IsArchived,
+		&i.Metadata,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const taggingTaskRow = `-- name: TaggingTaskRow :one
 SELECT id, workspace_id, board_id, column_id, title, archived_at
 FROM tasks
@@ -1302,7 +1371,7 @@ INSERT INTO task_tag_dismissals (
     $5::uuid,
     $6::text
 )
-ON CONFLICT (task_id, tag_id) DO UPDATE
+ON CONFLICT (task_id, tag_id) WHERE tag_id IS NOT NULL DO UPDATE
 SET dismissed_by_user_id = EXCLUDED.dismissed_by_user_id,
     dismissed_from_run_id = EXCLUDED.dismissed_from_run_id,
     reason = EXCLUDED.reason
@@ -1322,6 +1391,49 @@ func (q *Queries) TaggingUpsertDismissal(ctx context.Context, arg TaggingUpsertD
 		arg.WorkspaceID,
 		arg.TaskID,
 		arg.TagID,
+		arg.DismissedByUserID,
+		arg.DismissedFromRunID,
+		arg.Reason,
+	)
+	return err
+}
+
+const taggingUpsertProposedDismissal = `-- name: TaggingUpsertProposedDismissal :exec
+INSERT INTO task_tag_dismissals (
+    workspace_id, task_id, proposed_name, dismissed_by_user_id, dismissed_from_run_id, reason
+) VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::text,
+    $4::uuid,
+    $5::uuid,
+    $6::text
+)
+ON CONFLICT (task_id, lower(proposed_name))
+    WHERE tag_id IS NULL AND proposed_name <> ''
+DO UPDATE
+SET dismissed_by_user_id = EXCLUDED.dismissed_by_user_id,
+    dismissed_from_run_id = EXCLUDED.dismissed_from_run_id,
+    reason = EXCLUDED.reason
+`
+
+type TaggingUpsertProposedDismissalParams struct {
+	WorkspaceID        pgtype.UUID `json:"workspace_id"`
+	TaskID             pgtype.UUID `json:"task_id"`
+	ProposedName       string      `json:"proposed_name"`
+	DismissedByUserID  pgtype.UUID `json:"dismissed_by_user_id"`
+	DismissedFromRunID pgtype.UUID `json:"dismissed_from_run_id"`
+	Reason             *string     `json:"reason"`
+}
+
+// proposed_name is already trimmed + lower-cased by the API layer; the CHECK
+// constraint rejects any non-normalized direct write. Conflict inference uses
+// the partial functional unique index from 00010.
+func (q *Queries) TaggingUpsertProposedDismissal(ctx context.Context, arg TaggingUpsertProposedDismissalParams) error {
+	_, err := q.db.Exec(ctx, taggingUpsertProposedDismissal,
+		arg.WorkspaceID,
+		arg.TaskID,
+		arg.ProposedName,
 		arg.DismissedByUserID,
 		arg.DismissedFromRunID,
 		arg.Reason,

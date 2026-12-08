@@ -419,13 +419,17 @@ func (x *AcceptTagSuggestionResponse) GetTagCreated() bool {
 }
 
 type DismissTagSuggestionRequest struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	WorkspaceId     string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	TaskId          string                 `protobuf:"bytes,2,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	TagId           string                 `protobuf:"bytes,3,opt,name=tag_id,json=tagId,proto3" json:"tag_id,omitempty"`
-	ClassifierRunId string                 `protobuf:"bytes,4,opt,name=classifier_run_id,json=classifierRunId,proto3" json:"classifier_run_id,omitempty"`
-	Reason          string                 `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
-	IdempotencyKey  string                 `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	TaskId      string                 `protobuf:"bytes,2,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	// Exactly one of tag_id or proposed_name must be set. tag_id targets an
+	// existing vocabulary tag; proposed_name targets an allow_new_tag_suggestions
+	// draft (normalized to trimmed lower-case by the Hub).
+	TagId           string `protobuf:"bytes,3,opt,name=tag_id,json=tagId,proto3" json:"tag_id,omitempty"`
+	ClassifierRunId string `protobuf:"bytes,4,opt,name=classifier_run_id,json=classifierRunId,proto3" json:"classifier_run_id,omitempty"`
+	Reason          string `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
+	IdempotencyKey  string `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	ProposedName    string `protobuf:"bytes,7,opt,name=proposed_name,json=proposedName,proto3" json:"proposed_name,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -498,6 +502,13 @@ func (x *DismissTagSuggestionRequest) GetReason() string {
 func (x *DismissTagSuggestionRequest) GetIdempotencyKey() string {
 	if x != nil {
 		return x.IdempotencyKey
+	}
+	return ""
+}
+
+func (x *DismissTagSuggestionRequest) GetProposedName() string {
+	if x != nil {
+		return x.ProposedName
 	}
 	return ""
 }
@@ -957,14 +968,15 @@ const file_tagging_v1_tagging_proto_rawDesc = "" +
 	"\x04link\x18\x01 \x01(\v2\x14.task.v1.TaskTagLinkR\x04link\x12\"\n" +
 	"\x03tag\x18\x02 \x01(\v2\x10.task.v1.TaskTagR\x03tag\x12\x1f\n" +
 	"\vtag_created\x18\x03 \x01(\bR\n" +
-	"tagCreated\"\xdd\x01\n" +
+	"tagCreated\"\x82\x02\n" +
 	"\x1bDismissTagSuggestionRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x15\n" +
 	"\x06tag_id\x18\x03 \x01(\tR\x05tagId\x12*\n" +
 	"\x11classifier_run_id\x18\x04 \x01(\tR\x0fclassifierRunId\x12\x16\n" +
 	"\x06reason\x18\x05 \x01(\tR\x06reason\x12'\n" +
-	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\"t\n" +
+	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\x12#\n" +
+	"\rproposed_name\x18\a \x01(\tR\fproposedName\"t\n" +
 	"\x1cDismissTagSuggestionResponse\x12\x1c\n" +
 	"\tdismissed\x18\x01 \x01(\bR\tdismissed\x126\n" +
 	"\x17classifier_link_removed\x18\x02 \x01(\bR\x15classifierLinkRemoved\"_\n" +

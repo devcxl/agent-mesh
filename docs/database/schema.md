@@ -1,6 +1,6 @@
 # 数据库设计（PostgreSQL 16+ / pgvector）
 
-> 唯一事实来源：[按版本顺序应用的 goose 迁移](../../sql/migrations/)（`00001`~`00009`）。本文描述最新版本，不是逐条重放的建库脚本。带数据升级见[数据库升级说明](migrations.md)。
+> 唯一事实来源：[按版本顺序应用的 goose 迁移](../../sql/migrations/)（`00001`~`00010`）。本文描述最新版本，不是逐条重放的建库脚本。带数据升级见[数据库升级说明](migrations.md)。
 
 四个核心写入与隔离契约：[同域复合外键（00005）](scope-integrity.md)、[执行生命周期与结算（00006）](execution-lifecycle.md)、[分类队列（00007）](classification-queue.md)、[身份 RBAC / RLS / 租约对账（00008 · ADR-0012~0015）](../adr/0014-composite-fk-and-rls-isolation.md)。
 
@@ -465,3 +465,13 @@ SELECT * FROM branch ORDER BY depth DESC;
 - `app_can_read_workspace(uuid)` / `app_can_write_workspace(uuid)` / `app_is_workspace_admin(uuid)` 由 `SECURITY INVOKER` 改为 `SECURITY DEFINER`，切断「策略 → 助手 → 同一策略」的递归链，避免应用角色访问其他设备已授权工作空间时触发 SQLSTATE 54001（`stack depth limit exceeded`）；
 - **部署要求**：迁移角色必须拥有超级用户或 `BYPASSRLS`（本项目为 `agent_mesh`），使函数所有者能绕过 `FORCE ROW LEVEL SECURITY`；若以无 `BYPASSRLS` 的普通角色执行，递归会重新出现；
 - 不新增/删除表（仍为 37 张），不改业务字段；`search_path` 仍固定为 `public, pg_temp`，助手只读成员关系并返回布尔值，不泄露行数据。
+
+## 12. `00010` 新提案标签的 dismiss（`task_tag_dismissals` 双身份）
+
+对应迁移：[00010_tag_dismissals_proposed_name.sql](../../sql/migrations/00010_tag_dismissals_proposed_name.sql)。
+
+- `task_tag_dismissals.tag_id` 改为可空，新增 `proposed_name TEXT`；`chk_task_tag_dismissals_identity` 要求二者恰好一个有效（`(tag_id IS NOT NULL) <> (proposed_name IS NOT NULL AND proposed_name <> '')`）；
+- `proposed_name` 只存 trim + lower-case 形式，`chk_task_tag_dismissals_proposed_name_normalized` 拒绝未归一化或超过 64 字符的直接写入；
+- 唯一性按目标类型拆分：`(task_id, tag_id) WHERE tag_id IS NOT NULL` 与 `(task_id, lower(proposed_name)) WHERE tag_id IS NULL AND proposed_name <> ''`；原有 `(workspace_id, tag_id)` 索引保留，另增 `(workspace_id, lower(proposed_name))`；
+- 00008 的复合外键、工作空间 RLS 与 `workspace_id` 不可变触发器继续生效；`tag_id IS NULL` 行只受任务/工作空间外键约束；
+- Down 无法表示提案名行，会先删除这些行再恢复 `tag_id NOT NULL` 与 `(task_id, tag_id)` 主键；`tag_id` 拒绝记录不受影响。
