@@ -34,6 +34,9 @@ type fakeActions struct {
 	followEnd          *bool
 	restoreRequests    []string
 	restoreConfirms    int
+	checkpointOpened   int
+	checkpointRefresh  int
+	checkpointSelected []app.CheckpointRef
 	approvalRefreshed  int
 	selectedApproval   string
 	resolved           []resolvedApproval
@@ -125,6 +128,15 @@ func (f *fakeActions) ScrollSessionToEnd() {
 	f.followEnd = &follow
 }
 func (f *fakeActions) MarkSessionRead() {}
+func (f *fakeActions) OpenCheckpointPicker() {
+	f.checkpointOpened++
+}
+func (f *fakeActions) RefreshCheckpoints() {
+	f.checkpointRefresh++
+}
+func (f *fakeActions) SelectCheckpointForRestore(ref app.CheckpointRef) {
+	f.checkpointSelected = append(f.checkpointSelected, ref)
+}
 func (f *fakeActions) RequestRestoreCheckpoint(id string) {
 	f.restoreRequests = append(f.restoreRequests, id)
 }
@@ -145,8 +157,8 @@ func (f *fakeActions) RefreshTags() { f.refreshTags++ }
 func (f *fakeActions) AcceptTagSuggestion(taskID, runID, tagID, proposedName string) {
 	f.accepted = append(f.accepted, acceptedSuggestion{TaskID: taskID, RunID: runID, TagID: tagID, Proposed: proposedName})
 }
-func (f *fakeActions) DismissTagSuggestion(taskID, runID, tagID string) {
-	f.dismissed = append(f.dismissed, acceptedSuggestion{TaskID: taskID, RunID: runID, TagID: tagID})
+func (f *fakeActions) DismissTagSuggestion(taskID, runID, tagID, proposedName string) {
+	f.dismissed = append(f.dismissed, acceptedSuggestion{TaskID: taskID, RunID: runID, TagID: tagID, Proposed: proposedName})
 }
 func (f *fakeActions) SelectTag(tagID string) { f.selectedTag = tagID }
 func (f *fakeActions) ToggleTagsArchived()    { f.archivedToggle++ }

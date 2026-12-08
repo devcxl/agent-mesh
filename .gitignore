@@ -1,0 +1,46 @@
+# ============================================================================
+# Secrets and key material — never commit real credentials.
+# Template/example files are re-included explicitly at the bottom.
+# ============================================================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*_rsa
+*_ed25519
+*.kdbx
+vault-kek*
+
+# ============================================================================
+# Build output and local artifacts
+# ============================================================================
+bin/
+dist/
+build/
+*.exe
+# Go test binaries (`go test -c`) and profiles/coverage dumps.
+*.test
+*.out
+*.prof
+coverage.*
+# Local tool caches and dependency trees.
+.ruff_cache/
+node_modules/
+# Nested git worktrees created for parallel work; never part of the repo.
+.worktrees/
+
+# ============================================================================
+# Logs and OS/editor noise
+# ============================================================================
+*.log
+.DS_Store
+Thumbs.db
+
+# ============================================================================
+# Intentional tracked templates/configs (keep unignored for clarity)
+# ============================================================================
+!deploy/backup/wal-g.env.example
+!web/config.json

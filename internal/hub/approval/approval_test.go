@@ -32,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
@@ -70,6 +71,30 @@ type memApproval struct {
 	status      string
 	expiresAt   time.Time
 	createdAt   time.Time
+}
+
+type fakeApprovalMetrics struct {
+	mu        sync.Mutex
+	latencies []float64
+	pending   []int64
+}
+
+func (m *fakeApprovalMetrics) RecordApprovalLatency(_ context.Context, _ string, seconds float64) {
+	m.mu.Lock()
+	m.latencies = append(m.latencies, seconds)
+	m.mu.Unlock()
+}
+
+func (m *fakeApprovalMetrics) RecordApprovalPending(_ context.Context, pending int64) {
+	m.mu.Lock()
+	m.pending = append(m.pending, pending)
+	m.mu.Unlock()
+}
+
+func (m *fakeApprovalMetrics) snapshot() (latencies []float64, pending []int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]float64(nil), m.latencies...), append([]int64(nil), m.pending...)
 }
 
 type memStore struct {
@@ -163,6 +188,7 @@ func (m *memStore) CreateApprovalBatch(_ context.Context, p approval.CreateBatch
 			ExpectedGitTreeSha:    treeSHA,
 			ExpectedFencingToken:  p.ExpectedFencingToken,
 			ApprovalBatchId:       p.ApprovalBatchID.String(),
+			CreatedAt:             timestamppb.New(now),
 		}
 		batchCopy := p.ApprovalBatchID
 		m.approvals[it.ID] = &memApproval{
@@ -326,6 +352,7 @@ func (m *memStore) ResolveApproval(_ context.Context, p approval.ResolveParams) 
 		if p.DecidedByDeviceID != nil {
 			a.proto.DecidedByDeviceId = p.DecidedByDeviceID.String()
 		}
+		a.proto.DecidedAt = timestamppb.New(now)
 	}
 
 	var remaining int32
@@ -633,6 +660,63 @@ func TestServiceValidationAndDeviceRejection(t *testing.T) {
 		WorkspaceId: protoString(otherWS.String()),
 	})); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("expected CodePermissionDenied on workspace mismatch, got %v", err)
+	}
+}
+
+func TestResolveApprovalRecordsLatencyAndPending(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	now := fixedNow
+	store := newMemStore(func() time.Time { return now })
+	metrics := &fakeApprovalMetrics{}
+	svc, err := approval.NewService(approval.ServiceConfig{
+		Store:   store,
+		Metrics: metrics,
+		Now:     func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	wsID := uuid.New()
+	sessID := uuid.New()
+	userID := uuid.New()
+	store.sessions[sessID] = &memSession{id: sessID, workspaceID: wsID, status: "active"}
+	principalCtx := auth.ContextWithPrincipal(context.Background(), auth.Principal{
+		UserID:      &userID,
+		WorkspaceID: &wsID,
+		UserRole:    "owner",
+		IsUser:      true,
+	})
+
+	createResp, err := svc.CreateApprovalBatch(principalCtx, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
+		WorkspaceId: wsID.String(),
+		SessionId:   sessID.String(),
+		TtlSeconds:  600,
+		Items: []*hubv1.ApprovalItemInput{{
+			MessageBlockId:        uuid.NewString(),
+			ToolName:              "bash",
+			ArgumentsSnapshotJson: `{"command":"echo hi"}`,
+		}},
+	}))
+	if err != nil {
+		t.Fatalf("CreateApprovalBatch: %v", err)
+	}
+
+	now = fixedNow.Add(30 * time.Second)
+	if _, err := svc.ResolveApproval(principalCtx, connect.NewRequest(&hubv1.ResolveApprovalRequest{
+		WorkspaceId: wsID.String(),
+		ApprovalId:  createResp.Msg.Approvals[0].Id,
+		Decision:    hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED,
+	})); err != nil {
+		t.Fatalf("ResolveApproval: %v", err)
+	}
+
+	latencies, pending := metrics.snapshot()
+	if len(latencies) != 1 || latencies[0] != 30 {
+		t.Fatalf("latencies = %v, want [30]", latencies)
+	}
+	if len(pending) != 2 || pending[0] != 1 || pending[1] != 0 {
+		t.Fatalf("pending = %v, want [1 0]", pending)
 	}
 }
 

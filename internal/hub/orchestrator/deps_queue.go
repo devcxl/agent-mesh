@@ -223,6 +223,10 @@ func (s *DepsService) DispatchQueued(ctx context.Context, workspaceID uuid.UUID,
 		if err != nil {
 			return err
 		}
+		report.Backlog = len(rows)
+		if s.queueObserver != nil {
+			s.queueObserver(ctx, "session_dispatch", "queued", int64(len(rows)))
+		}
 		for _, row := range rows {
 			sub, err := tx.Begin(ctx)
 			if err != nil {
@@ -280,9 +284,13 @@ func (s *DepsService) DispatchAllQueued(ctx context.Context, limit int) (Dispatc
 		sub, err := s.DispatchQueued(ctx, workspaceID, limit)
 		report.Claimed = append(report.Claimed, sub.Claimed...)
 		report.Failures = append(report.Failures, sub.Failures...)
+		report.Backlog += sub.Backlog
 		if err != nil {
 			errs = append(errs, fmt.Errorf("workspace %s: %w", workspaceID, err))
 		}
+	}
+	if s.queueObserver != nil && len(workspaceIDs) > 1 {
+		s.queueObserver(ctx, "session_dispatch", "queued", int64(report.Backlog))
 	}
 	return report, errors.Join(errs...)
 }

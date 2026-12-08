@@ -98,6 +98,12 @@ type HubClient interface {
 	ReleaseWorktreeLease(ctx context.Context, req ReleaseRequest) (ReleaseResult, error)
 }
 
+// Metrics receives lease lifecycle signals. Implementations must be cheap and
+// non-blocking; a nil Metrics disables recording.
+type Metrics interface {
+	RecordActiveLease(ctx context.Context, leaseKind string, active int64)
+}
+
 // Config configures a Guard.
 type Config struct {
 	Client                  HubClient
@@ -109,6 +115,7 @@ type Config struct {
 	RenewInterval           time.Duration
 	Now                     func() time.Time
 	OnError                 func(error)
+	Metrics                 Metrics
 }
 
 // Guard tracks a single worktree lease epoch for this process.
@@ -246,8 +253,8 @@ func (g *Guard) Acquire(ctx context.Context) (int64, error) {
 	}
 
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	if res.FencingToken <= g.fencingToken {
+		g.mu.Unlock()
 		return 0, fmt.Errorf("%w: current=%d received=%d", ErrStaleFencingToken, g.fencingToken, res.FencingToken)
 	}
 	g.held = true
@@ -256,7 +263,10 @@ func (g *Guard) Acquire(ctx context.Context) (int64, error) {
 	g.executionDeadline = res.ExecutionDeadlineAt
 	g.lastRenew = g.now()
 	g.lastErr = nil
-	return g.fencingToken, nil
+	token := g.fencingToken
+	g.mu.Unlock()
+	g.recordActive(ctx, 1)
+	return token, nil
 }
 
 // Renew extends the current lease epoch. The Hub must echo the same fencing token.
@@ -299,6 +309,7 @@ func (g *Guard) Renew(ctx context.Context) (int64, error) {
 		g.lastErr = nil
 	}
 	g.mu.Unlock()
+	g.recordActive(ctx, 1)
 	return token, nil
 }
 
@@ -317,6 +328,9 @@ func (g *Guard) Release(ctx context.Context) error {
 	g.executionDeadline = time.Time{}
 	g.mu.Unlock()
 
+	if wasHeld {
+		g.recordActive(ctx, 0)
+	}
 	if !wasHeld || g.cfg.Client == nil {
 		return nil
 	}
@@ -401,6 +415,13 @@ func (g *Guard) recordError(err error) {
 	g.mu.Lock()
 	g.lastErr = err
 	g.mu.Unlock()
+}
+
+func (g *Guard) recordActive(ctx context.Context, active int64) {
+	if g.cfg.Metrics == nil {
+		return
+	}
+	g.cfg.Metrics.RecordActiveLease(ctx, "worktree", active)
 }
 
 // NewOwnerID returns a process-unique lease owner id of the form

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/devcxl/agent-mesh/internal/db"
 )
@@ -86,6 +87,13 @@ func WithOnReconcile(fn func(ctx context.Context, stats ReconcileStats)) Option 
 	}
 }
 
+// WithTracer overrides the tracer used for reconciliation spans.
+func WithTracer(tracer trace.Tracer) Option {
+	return func(r *Reaper) {
+		r.tracer = tracer
+	}
+}
+
 // WithReconcileFunc overrides reconciliation execution. It is intended for deterministic
 // unit tests that exercise Start/interval/cancellation without a database.
 func WithReconcileFunc(fn func(ctx context.Context) (ReconcileStats, error)) Option {
@@ -103,6 +111,7 @@ type Reaper struct {
 	logger            *slog.Logger
 	onReconcile       func(ctx context.Context, stats ReconcileStats)
 	reconcileFn       func(ctx context.Context) (ReconcileStats, error)
+	tracer            trace.Tracer
 }
 
 // New constructs a Reaper backed by pool.
@@ -133,6 +142,11 @@ func New(pool *pgxpool.Pool, opts ...Option) (*Reaper, error) {
 
 // ReconcileOnce executes hub_startup_reconcile(limit, leaseGraceSeconds) inside db.WithSystemTx.
 func (r *Reaper) ReconcileOnce(ctx context.Context) (ReconcileStats, error) {
+	if r.tracer != nil {
+		var span trace.Span
+		ctx, span = r.tracer.Start(ctx, "hub.reaper.reconcile")
+		defer span.End()
+	}
 	if r.reconcileFn != nil {
 		stats, err := r.reconcileFn(ctx)
 		if err != nil {

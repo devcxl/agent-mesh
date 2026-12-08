@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -163,12 +164,52 @@ func optionalUUIDField(raw, field string) (*uuid.UUID, error) {
 	return &id, nil
 }
 
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 func optionalTrimmedString(raw string) *string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil
 	}
 	return &trimmed
+}
+
+// normalizeProposedName is the single normalization point for draft tag names.
+// 00010 stores only the trimmed lower-case form so "Bug " and "bug" are one
+// dismissal target; the database CHECK constraint enforces the same invariant.
+func normalizeProposedName(raw string) (string, error) {
+	name := strings.ToLower(strings.TrimSpace(raw))
+	if name == "" {
+		return "", fmt.Errorf("%w: proposed_name must not be empty", ErrInvalidInput)
+	}
+	if utf8.RuneCountInString(name) > maxTagNameLen {
+		return "", fmt.Errorf("%w: proposed_name must be at most %d characters", ErrInvalidInput, maxTagNameLen)
+	}
+	return name, nil
+}
+
+// resolveDismissTarget enforces the exactly-one-of contract for dismissals.
+// It returns the normalized proposed name; tagID is returned unchanged.
+func resolveDismissTarget(tagID *uuid.UUID, rawProposedName string) (string, error) {
+	hasTag := tagID != nil
+	hasName := strings.TrimSpace(rawProposedName) != ""
+	if hasTag == hasName {
+		if hasTag {
+			return "", fmt.Errorf("%w: tag_id and proposed_name are mutually exclusive", ErrInvalidInput)
+		}
+		return "", fmt.Errorf("%w: tag_id or proposed_name is required", ErrInvalidInput)
+	}
+	if hasTag {
+		return "", nil
+	}
+	return normalizeProposedName(rawProposedName)
 }
 
 // normalizeConfidence renders a stored numeric as the fixed 3-decimal string

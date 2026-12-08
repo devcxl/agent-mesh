@@ -91,6 +91,58 @@ func newPlatformRunner() Runner {
 	return &windowsRestrictedRunner{}
 }
 
+// Launch enforces the Windows launch policy and dispatches to the AppContainer or
+// legacy Job Object runner. High-risk tools fail closed when AppContainer cannot be
+// applied (#42).
+func (r *windowsRestrictedRunner) Launch(ctx context.Context, req LaunchRequest) (*Result, error) {
+	policy := req.Policy
+	risk := policy.Risk
+	if !policy.RiskSet {
+		risk = ClassifyWindowsToolRisk(policy.ToolName, req.Spec.Args)
+	}
+	mode := policy.AppContainerMode
+	if mode == "" {
+		mode = AppContainerAuto
+	}
+	caps := policy.Capabilities
+	if !caps.Platform {
+		// The caller did not pass the startup snapshot; probe lazily so a direct
+		// caller still gets real AppContainer enforcement.
+		caps = PlatformWindowsCapabilities()
+	}
+
+	plan := DecideWindowsLaunch(caps, mode, risk, policy.AllowLowRiskFallback)
+	switch plan.Action {
+	case LaunchViaAppContainer:
+		res, err := runAppContainer(ctx, req.Config, req.Spec)
+		if err == nil {
+			return res, nil
+		}
+		degraded := caps
+		degraded.AppContainer = false
+		retry := DecideWindowsLaunch(degraded, mode, risk, policy.AllowLowRiskFallback)
+		if retry.Action == LaunchViaLegacy {
+			return r.Run(ctx, req.Config, req.Spec)
+		}
+		return nil, &AppContainerUnavailableError{
+			ToolName: policy.ToolName,
+			Mode:     mode,
+			Risk:     risk,
+			Reason:   retry.Reason,
+			Cause:    err,
+		}
+	case LaunchViaLegacy:
+		return r.Run(ctx, req.Config, req.Spec)
+	default:
+		return nil, &AppContainerUnavailableError{
+			ToolName: policy.ToolName,
+			Mode:     mode,
+			Risk:     risk,
+			Reason:   plan.Reason,
+		}
+	}
+}
+
 func (r *windowsRestrictedRunner) Run(ctx context.Context, cfg Config, spec CommandSpec) (*Result, error) {
 	if strings.TrimSpace(spec.Command) == "" {
 		return nil, errors.New("Command is required")

@@ -20,15 +20,14 @@ import (
 type taggingStub struct {
 	taggingv1connect.UnimplementedTaggingServiceHandler
 
-	mu       sync.Mutex
-	lists    []*taggingv1.ListTagSuggestionsRequest
-	accept   *taggingv1.AcceptTagSuggestionRequest
-	dismiss  *taggingv1.DismissTagSuggestionRequest
-	tagList  *taggingv1.ListTagsRequest
-	upsert   *taggingv1.UpsertTagRequest
-	archive  *taggingv1.ArchiveTagRequest
-	deny     bool
-	proposal int
+	mu      sync.Mutex
+	lists   []*taggingv1.ListTagSuggestionsRequest
+	accept  *taggingv1.AcceptTagSuggestionRequest
+	dismiss *taggingv1.DismissTagSuggestionRequest
+	tagList *taggingv1.ListTagsRequest
+	upsert  *taggingv1.UpsertTagRequest
+	archive *taggingv1.ArchiveTagRequest
+	deny    bool
 }
 
 func (s *taggingStub) ListTagSuggestions(_ context.Context, req *connect.Request[taggingv1.ListTagSuggestionsRequest]) (*connect.Response[taggingv1.ListTagSuggestionsResponse], error) {
@@ -78,10 +77,7 @@ func (s *taggingStub) DismissTagSuggestion(_ context.Context, req *connect.Reque
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.dismiss = req.Msg
-	if s.proposal > 0 && req.Msg.GetTagId() == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("dismissing a proposed-name suggestion is not supported"))
-	}
-	return connect.NewResponse(&taggingv1.DismissTagSuggestionResponse{Dismissed: true, ClassifierLinkRemoved: true}), nil
+	return connect.NewResponse(&taggingv1.DismissTagSuggestionResponse{Dismissed: true, ClassifierLinkRemoved: req.Msg.GetTagId() != ""}), nil
 }
 
 func (s *taggingStub) ListTags(_ context.Context, req *connect.Request[taggingv1.ListTagsRequest]) (*connect.Response[taggingv1.ListTagsResponse], error) {
@@ -143,7 +139,7 @@ func TestListTagSuggestionsPaginates(t *testing.T) {
 	if got[0].DisplayName() != "bug" || !got[0].CanDismiss() || got[0].Confidence != "0.900" {
 		t.Fatalf("first = %+v", got[0])
 	}
-	if got[1].DisplayName() != "release" || got[1].CanDismiss() {
+	if got[1].DisplayName() != "release" || !got[1].CanDismiss() {
 		t.Fatalf("proposed suggestion = %+v", got[1])
 	}
 	if len(stub.lists) != 2 || stub.lists[1].GetPageToken() != "p2" {
@@ -166,29 +162,28 @@ func TestAcceptTagSuggestionSendsFields(t *testing.T) {
 	}
 }
 
-func TestDismissProposedSuggestionIsInvalidArgument(t *testing.T) {
-	c := newTaggingClient(t, &taggingStub{proposal: 1})
-	_, err := c.DismissTagSuggestion(context.Background(), "ws-1", "t1", "", "run-1", "", "")
-	if !isInvalidArgument(err) {
-		t.Fatalf("expected invalid argument, got %v", err)
-	}
-}
-
-func isInvalidArgument(err error) bool {
-	return connect.CodeOf(err) == connect.CodeInvalidArgument
-}
-
 func TestDismissTagSuggestionMapsResult(t *testing.T) {
 	stub := &taggingStub{}
 	c := newTaggingClient(t, stub)
-	res, err := c.DismissTagSuggestion(context.Background(), "ws-1", "t1", "tag-1", "run-1", "not relevant", "idem-2")
+	res, err := c.DismissTagSuggestion(context.Background(), "ws-1", "t1", "tag-1", "", "run-1", "not relevant", "idem-2")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !res.Dismissed || !res.ClassifierLinkRemoved {
 		t.Fatalf("result = %+v", res)
 	}
-	if stub.dismiss.GetReason() != "not relevant" || stub.dismiss.GetTagId() != "tag-1" {
+	if stub.dismiss.GetReason() != "not relevant" || stub.dismiss.GetTagId() != "tag-1" || stub.dismiss.GetProposedName() != "" {
+		t.Fatalf("request = %+v", stub.dismiss)
+	}
+}
+
+func TestDismissProposedSuggestionSendsName(t *testing.T) {
+	stub := &taggingStub{}
+	c := newTaggingClient(t, stub)
+	if _, err := c.DismissTagSuggestion(context.Background(), "ws-1", "t1", "", "  Release ", "run-1", "", "idem-3"); err != nil {
+		t.Fatal(err)
+	}
+	if stub.dismiss.GetTagId() != "" || stub.dismiss.GetProposedName() != "Release" {
 		t.Fatalf("request = %+v", stub.dismiss)
 	}
 }

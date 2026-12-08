@@ -25,7 +25,8 @@ type WorkerConfig struct {
 	// ReapLimit bounds expired-lease reconciliation per call.
 	ReapLimit int
 
-	Logger *slog.Logger
+	Logger  *slog.Logger
+	Metrics Metrics
 }
 
 // Worker drains tag_classification_runs with claim tokens and per-run heartbeats.
@@ -38,6 +39,7 @@ type Worker struct {
 	interval  time.Duration
 	reapLimit int
 	logger    *slog.Logger
+	metrics   Metrics
 }
 
 // ProcessStats summarises one drain iteration.
@@ -108,6 +110,7 @@ func NewWorker(cfg WorkerConfig) (*Worker, error) {
 		interval:  interval,
 		reapLimit: reapLimit,
 		logger:    logger,
+		metrics:   cfg.Metrics,
 	}, nil
 }
 
@@ -155,6 +158,9 @@ func (w *Worker) ProcessOnce(ctx context.Context) (ProcessStats, error) {
 	runs, err := w.store.ClaimRuns(ctx, w.workerID, w.batchSize, int(w.lease/time.Second))
 	if err != nil {
 		return ProcessStats{}, err
+	}
+	if w.metrics != nil {
+		w.metrics.RecordQueueBacklog(ctx, "tag_classification", "running", int64(len(runs)))
 	}
 	stats := ProcessStats{Claimed: len(runs)}
 	for _, run := range runs {

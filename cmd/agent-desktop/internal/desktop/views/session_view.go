@@ -154,21 +154,26 @@ func (s *Shell) checkpointBar(c *ui.Context, st app.State, session app.SessionSt
 	readOnly := st.SessionReadOnly()
 	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 		ui.Text(c, "检查点").FontSize(10).TextColor(t.TextMuted)
-		ui.TextInput(c, &s.checkpointInput).Placeholder("输入 checkpoint ID（Hub 无列表 RPC）").Width(320).Disabled(readOnly)
-		ui.Button(c, "恢复检查点").Disabled(readOnly).OnClick(func() {
+		ui.PrimaryButton(c, "选择检查点").Disabled(readOnly).OnClick(func() {
+			if s.Actions != nil {
+				s.Actions.OpenCheckpointPicker()
+			}
+		})
+		ui.TextInput(c, &s.checkpointInput).Placeholder("或输入 checkpoint ID").Width(300).Disabled(readOnly)
+		ui.Button(c, "按 ID 恢复").Disabled(readOnly).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.RequestRestoreCheckpoint(s.checkpointInput)
 			}
 		})
 		for _, ref := range session.Checkpoints {
-			id := ref.ID
+			ref := ref
 			label := ref.Label
 			if label == "" {
-				label = shortID(id)
+				label = shortID(ref.ID)
 			}
 			ui.Button(c, "↺ "+label).Disabled(readOnly).OnClick(func() {
 				if s.Actions != nil {
-					s.Actions.RequestRestoreCheckpoint(id)
+					s.Actions.SelectCheckpointForRestore(ref)
 				}
 			})
 		}
@@ -177,14 +182,21 @@ func (s *Shell) checkpointBar(c *ui.Context, st app.State, session app.SessionSt
 
 func (s *Shell) restoreDialog(c *ui.Context, st app.State, session app.SessionState) {
 	dialog := session.Restore
+	if dialog.Step == app.RestoreStepPick {
+		s.checkpointPicker(c, st, session)
+		return
+	}
 	t := c.Theme()
 	title := "恢复检查点？"
-	body := fmt.Sprintf("将把会话与工作区重置到检查点 %s 的状态。未提交的改动会被覆盖，此操作不可撤销。", shortID(dialog.CheckpointID))
+	body := fmt.Sprintf("将把会话与工作区重置到检查点 %s 的状态。未提交的改动会被覆盖，此操作不可撤销。", checkpointDisplayName(dialog))
 	button := "继续"
 	if dialog.Step >= app.RestoreStepConfirm {
 		title = "最终确认：不可撤销"
-		body = fmt.Sprintf("确认把会话 %s 恢复到检查点 %s？工作区文件与对话分支都会被重写。", shortID(session.SessionID), shortID(dialog.CheckpointID))
+		body = fmt.Sprintf("确认把会话 %s 恢复到检查点 %s？工作区文件与对话分支都会被重写。", shortID(session.SessionID), checkpointDisplayName(dialog))
 		button = "确认恢复"
+	}
+	if meta := checkpointMetaLine(dialog.Selected); meta != "" {
+		body += " " + meta
 	}
 	if dialog.FencingToken > 0 {
 		body += fmt.Sprintf(" fencing token：%d。", dialog.FencingToken)
@@ -213,6 +225,149 @@ func (s *Shell) restoreDialog(c *ui.Context, st app.State, session app.SessionSt
 			})
 		})
 	})
+}
+
+// checkpointPicker renders the selectable checkpoint list with a refresh
+// action and a manual-id fallback. Selecting an entry advances to the first
+// destructive confirmation.
+func (s *Shell) checkpointPicker(c *ui.Context, st app.State, session app.SessionState) {
+	t := c.Theme()
+	dialog := session.Restore
+	readOnly := st.SessionReadOnly()
+	refs := session.Checkpoints
+	if s.checkpointList == nil {
+		s.checkpointList = &ui.ListState{}
+	}
+	list := s.checkpointList
+	list.Key = func(i int) any {
+		if i >= 0 && i < len(refs) {
+			return refs[i].ID
+		}
+		return i
+	}
+
+	ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(t.Surface).Border(1, t.Accent).Children(func() {
+		ui.Column(c).Gap(8).Children(func() {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "选择检查点").FontSize(12).Bold()
+				ui.Button(c, "刷新列表").Disabled(readOnly || session.CheckpointsLoading).OnClick(func() {
+					if s.Actions != nil {
+						s.Actions.RefreshCheckpoints()
+					}
+				})
+				if session.CheckpointsLoading {
+					ui.Badge(c, "加载中…").FontSize(10).TextColor(t.TextMuted)
+				} else if !session.CheckpointsLoadedAt.IsZero() {
+					ui.Text(c, "· 已加载 "+session.CheckpointsLoadedAt.Format("15:04:05")).FontSize(10).TextColor(t.TextMuted)
+				}
+				ui.Box(c).Grow(1)
+				ui.Button(c, "关闭").OnClick(func() {
+					if s.Actions != nil {
+						s.Actions.CancelRestoreCheckpoint()
+					}
+				})
+			})
+			if session.CheckpointsErr != "" {
+				ui.Text(c, session.CheckpointsErr).FontSize(10).TextColor(t.Danger).Wrap()
+			}
+			if dialog.Error != "" {
+				ui.Text(c, dialog.Error).FontSize(10).TextColor(t.Danger).Wrap()
+			}
+			if len(refs) == 0 {
+				ui.Text(c, "该会话暂无检查点。可在下方直接输入 checkpoint ID。").FontSize(10).TextColor(t.TextMuted).Wrap()
+			} else {
+				ui.Box(c).FillWidth().Height(200).Radius(6).Border(1, t.Border).Children(func() {
+					ui.List(c, list, len(refs), func(i int) {
+						s.checkpointRow(c, st, refs[i])
+					}).Grow(1).FillWidth().Padding(2)
+				})
+			}
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Text(c, "或手动输入 ID").FontSize(10).TextColor(t.TextMuted)
+				ui.TextInput(c, &s.checkpointInput).Placeholder("checkpoint ID").Width(320).Disabled(readOnly)
+				ui.Button(c, "使用此 ID").Disabled(readOnly).OnClick(func() {
+					if s.Actions != nil {
+						s.Actions.RequestRestoreCheckpoint(s.checkpointInput)
+					}
+				})
+			})
+		})
+	})
+}
+
+func (s *Shell) checkpointRow(c *ui.Context, st app.State, ref app.CheckpointRef) {
+	t := c.Theme()
+	readOnly := st.SessionReadOnly()
+	label := ref.Label
+	if label == "" {
+		label = "检查点 " + shortID(ref.ID)
+	}
+	box := ui.Box(c).Key("checkpoint-"+ref.ID).FillWidth().Padding(8).Radius(6).
+		Background(t.Background).Border(1, t.Border)
+	if !readOnly {
+		box.OnClick(func() {
+			if s.Actions != nil {
+				s.Actions.SelectCheckpointForRestore(ref)
+			}
+		})
+	}
+	box.Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+			ui.Text(c, label).FontSize(11).Bold()
+			if ref.IsSafetySnapshot {
+				ui.Badge(c, "安全快照").FontSize(9).TextColor(t.Warning)
+			}
+			if ref.FromApproval {
+				ui.Badge(c, "待审批").FontSize(9).TextColor(t.Accent)
+			}
+			if ref.GitBranchName != "" {
+				ui.Badge(c, ref.GitBranchName).FontSize(9)
+			}
+			if ref.GitTreeSHA != "" {
+				ui.Text(c, "tree "+shortID(ref.GitTreeSHA)).FontSize(9).TextColor(t.TextMuted)
+			}
+			ui.Box(c).Grow(1)
+			if !ref.CreatedAt.IsZero() {
+				ui.Text(c, ref.CreatedAt.Local().Format("01-02 15:04:05")).FontSize(9).TextColor(t.TextMuted)
+			}
+			if !readOnly {
+				ui.Button(c, "恢复此检查点").OnClick(func() {
+					if s.Actions != nil {
+						s.Actions.SelectCheckpointForRestore(ref)
+					}
+				})
+			}
+		})
+	})
+}
+
+// checkpointDisplayName prefers the selected checkpoint's label over its raw id.
+func checkpointDisplayName(dialog *app.RestoreDialog) string {
+	if dialog.Selected.Label != "" && dialog.Selected.ID == dialog.CheckpointID {
+		return dialog.Selected.Label
+	}
+	return shortID(dialog.CheckpointID)
+}
+
+// checkpointMetaLine summarizes the selected checkpoint's repo context.
+func checkpointMetaLine(ref app.CheckpointRef) string {
+	if ref.ID == "" {
+		return ""
+	}
+	parts := make([]string, 0, 3)
+	if ref.GitBranchName != "" {
+		parts = append(parts, "分支 "+ref.GitBranchName)
+	}
+	if ref.GitTreeSHA != "" {
+		parts = append(parts, "tree "+shortID(ref.GitTreeSHA))
+	}
+	if !ref.CreatedAt.IsZero() {
+		parts = append(parts, "创建于 "+ref.CreatedAt.Local().Format("2006-01-02 15:04:05"))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, "，") + "。"
 }
 
 func (s *Shell) sessionBlocks(c *ui.Context, st app.State, session app.SessionState) {
