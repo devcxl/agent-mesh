@@ -6,13 +6,18 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/devcxl/agent-mesh/internal/node/toolhost/mcp"
+	"github.com/devcxl/agent-mesh/internal/node/wgclient"
 )
 
 // MCPConfig is the on-disk MCP server catalog.
@@ -49,6 +54,22 @@ type Config struct {
 	WGAssignedIP    string
 	WGMeshCIDR      string
 	WGInterfaceName string
+
+	// Weak-network control-plane fallback over the Hub public 443/TCP WSS tunnel.
+	FallbackURL               string
+	FallbackPath              string
+	FallbackAllowInsecureHTTP bool
+	FallbackHandshakeTimeout  time.Duration
+	FallbackProbeInterval     time.Duration
+	FallbackRecoveryInterval  time.Duration
+	FallbackFailoverThreshold int
+
+	// Opt-in inbound A2A delegation endpoint (#21). Empty A2AListen disables it.
+	// A2ATicketKey is the shared HS256 key the Hub signs Delegation Tickets with;
+	// A2ARoot is the node-local root for bare repos/worktrees.
+	A2AListen    string
+	A2ARoot      string
+	A2ATicketKey string
 }
 
 // LoadConfig parses flags and environment variables.
@@ -76,6 +97,18 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 		WGAssignedIP:            envOr("AGENT_MESH_WG_ASSIGNED_IP", ""),
 		WGMeshCIDR:              envOr("AGENT_MESH_WG_MESH_CIDR", "10.66.0.0/16"),
 		WGInterfaceName:         envOr("AGENT_MESH_WG_INTERFACE", ""),
+
+		FallbackURL:               envOr("AGENT_MESH_FALLBACK_URL", ""),
+		FallbackPath:              envOr("AGENT_MESH_FALLBACK_PATH", wgclient.TunnelDefaultPath),
+		FallbackAllowInsecureHTTP: envBool("AGENT_MESH_FALLBACK_INSECURE_HTTP", false),
+		FallbackHandshakeTimeout:  envDuration("AGENT_MESH_FALLBACK_HANDSHAKE_TIMEOUT", 30*time.Second),
+		FallbackProbeInterval:     envDuration("AGENT_MESH_FALLBACK_PROBE_INTERVAL", 5*time.Second),
+		FallbackRecoveryInterval:  envDuration("AGENT_MESH_FALLBACK_RECOVERY_INTERVAL", 30*time.Second),
+		FallbackFailoverThreshold: envInt("AGENT_MESH_FALLBACK_FAILOVER_THRESHOLD", 2),
+
+		A2AListen:    envOr("AGENT_MESH_A2A_LISTEN", ""),
+		A2ARoot:      envOr("AGENT_MESH_A2A_ROOT", ""),
+		A2ATicketKey: envOr("AGENT_MESH_A2A_TICKET_KEY", ""),
 	}
 
 	fs := flag.NewFlagSet("agent-node", flag.ContinueOnError)
@@ -104,6 +137,16 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	fs.StringVar(&cfg.WGAssignedIP, "wg-assigned-ip", cfg.WGAssignedIP, "Assigned mesh IPv4")
 	fs.StringVar(&cfg.WGMeshCIDR, "wg-mesh-cidr", cfg.WGMeshCIDR, "Mesh CIDR")
 	fs.StringVar(&cfg.WGInterfaceName, "wg-interface", cfg.WGInterfaceName, "WireGuard interface name")
+	fs.StringVar(&cfg.FallbackURL, "fallback-url", cfg.FallbackURL, "Hub public origin for the 443/TCP WSS control-plane fallback (empty disables fallback)")
+	fs.StringVar(&cfg.FallbackPath, "fallback-path", cfg.FallbackPath, "WSS tunnel endpoint path")
+	fs.BoolVar(&cfg.FallbackAllowInsecureHTTP, "fallback-insecure-http", cfg.FallbackAllowInsecureHTTP, "Allow plaintext ws:// for the fallback tunnel (tests/dev only)")
+	fs.DurationVar(&cfg.FallbackHandshakeTimeout, "fallback-handshake-timeout", cfg.FallbackHandshakeTimeout, "WireGuard handshake age after which the node fails over")
+	fs.DurationVar(&cfg.FallbackProbeInterval, "fallback-probe-interval", cfg.FallbackProbeInterval, "Direct-plane health sampling interval")
+	fs.DurationVar(&cfg.FallbackRecoveryInterval, "fallback-recovery-interval", cfg.FallbackRecoveryInterval, "Initial UDP recovery probe interval while in fallback")
+	fs.IntVar(&cfg.FallbackFailoverThreshold, "fallback-failover-threshold", cfg.FallbackFailoverThreshold, "Consecutive unhealthy samples before failing over")
+	fs.StringVar(&cfg.A2AListen, "a2a-listen", cfg.A2AListen, "Opt-in inbound A2A delegation listen address host:port (empty disables; WG plane only)")
+	fs.StringVar(&cfg.A2ARoot, "a2a-root", cfg.A2ARoot, "Node-local root for A2A bare repos/worktrees (default: <state-dir>/a2a)")
+	fs.StringVar(&cfg.A2ATicketKey, "a2a-ticket-key", cfg.A2ATicketKey, "Shared HS256 key for Hub-issued Delegation Tickets (prefer AGENT_MESH_A2A_TICKET_KEY)")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
@@ -112,6 +155,9 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 
 	cfg.HubURL = strings.TrimRight(strings.TrimSpace(cfg.HubURL), "/")
 	cfg.TokenPath = filepath.Join(cfg.StateDir, "local-service.token")
+	if strings.TrimSpace(cfg.A2ARoot) == "" {
+		cfg.A2ARoot = filepath.Join(cfg.StateDir, "a2a")
+	}
 	if strings.TrimSpace(cfg.Token) == "" && strings.TrimSpace(cfg.TokenFile) != "" {
 		data, err := os.ReadFile(cfg.TokenFile)
 		if err != nil {
@@ -160,6 +206,66 @@ func (c *Config) Validate() error {
 	if c.ExecutionTimeoutSeconds < 30 || c.ExecutionTimeoutSeconds > 86400 {
 		return errors.New("agent-node: execution timeout seconds must be between 30 and 86400")
 	}
+	if err := c.validateFallback(); err != nil {
+		return err
+	}
+	if err := c.validateA2A(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateA2A enforces the opt-in contract: an empty listen address leaves the
+// inbound A2A endpoint inert, and enabling it requires the shared ticket key.
+func (c *Config) validateA2A() error {
+	addr := strings.TrimSpace(c.A2AListen)
+	if addr == "" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || strings.TrimSpace(port) == "" || strings.TrimSpace(host) == "" {
+		return fmt.Errorf("agent-node: a2a listen address must be host:port, got %q", addr)
+	}
+	if len(c.A2ATicketKey) < minA2ATicketKeyLen {
+		return fmt.Errorf("agent-node: A2A requires AGENT_MESH_A2A_TICKET_KEY of at least %d bytes", minA2ATicketKeyLen)
+	}
+	return nil
+}
+
+// minA2ATicketKeyLen mirrors the strength of the Hub JWT signing key: HS256 keys
+// shorter than 128 bits are brute-forceable, and tickets authorize command
+// execution on this node.
+const minA2ATicketKeyLen = 16
+
+func (c *Config) validateFallback() error {
+	if c.FallbackURL == "" {
+		return nil
+	}
+	parsed, err := url.Parse(c.FallbackURL)
+	if err != nil {
+		return fmt.Errorf("agent-node: invalid fallback url: %w", err)
+	}
+	switch parsed.Scheme {
+	case "https":
+	case "http":
+		if !c.FallbackAllowInsecureHTTP {
+			return errors.New("agent-node: fallback url must use https (set --fallback-insecure-http only for tests)")
+		}
+	default:
+		return fmt.Errorf("agent-node: unsupported fallback url scheme %q", parsed.Scheme)
+	}
+	if parsed.Host == "" {
+		return errors.New("agent-node: fallback url must include a host")
+	}
+	if !strings.HasPrefix(c.FallbackPath, "/") {
+		return errors.New("agent-node: fallback path must start with /")
+	}
+	if c.FallbackHandshakeTimeout <= 0 || c.FallbackProbeInterval <= 0 || c.FallbackRecoveryInterval <= 0 {
+		return errors.New("agent-node: fallback intervals must be positive")
+	}
+	if c.FallbackFailoverThreshold < 1 {
+		return errors.New("agent-node: fallback failover threshold must be >= 1")
+	}
 	return nil
 }
 
@@ -200,6 +306,35 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+func envBool(key string, fallback bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }
 
 func defaultStateDir() string {

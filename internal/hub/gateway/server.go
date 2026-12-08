@@ -56,6 +56,12 @@ type ServerConfig struct {
 	HeartbeatInterval  time.Duration
 	Now                func() time.Time
 	Logger             *slog.Logger
+
+	// OnSessionCompleted is an optional post-commit hook fired after a session
+	// successfully transitions to a terminal state. It must be non-blocking:
+	// implementations are expected to hand off work asynchronously, and any
+	// failure there must never fail SessionFinish.
+	OnSessionCompleted func(ctx context.Context, sessionID uuid.UUID)
 }
 
 // Server implements hubv1connect.HubControlServiceHandler and hubv1connect.CheckpointServiceHandler,
@@ -71,6 +77,7 @@ type Server struct {
 	heartbeatInterval  time.Duration
 	now                func() time.Time
 	logger             *slog.Logger
+	onSessionCompleted func(ctx context.Context, sessionID uuid.UUID)
 }
 
 var (
@@ -131,6 +138,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		heartbeatInterval:  hbInterval,
 		now:                nowFn,
 		logger:             logger,
+		onSessionCompleted: cfg.OnSessionCompleted,
 	}, nil
 }
 
@@ -775,6 +783,12 @@ func (s *Server) SessionFinish(
 				Status:    newStatusStr,
 			})
 			_, _ = s.broker.PublishWorkspaceBoardEvent(scope.WorkspaceID.String(), "session_"+newStatusStr, raw)
+		}
+		// Post-commit completion hook (e.g. durable memory enqueue). The hook is
+		// contractually non-blocking and fail-open: memory extraction must never
+		// affect the SessionFinish outcome.
+		if s.onSessionCompleted != nil {
+			s.onSessionCompleted(ctx, sessionID)
 		}
 	}
 	return connect.NewResponse(resp), nil

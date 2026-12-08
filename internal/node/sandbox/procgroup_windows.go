@@ -5,6 +5,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -12,11 +13,16 @@ import (
 	"syscall"
 )
 
-// ProcController manages Windows process-group isolation and tree termination fallback.
-type ProcController struct{}
+// ProcController manages Windows process-tree isolation. Children are placed in a kill-on-close
+// Job Object so the entire tree dies with agent-node; `taskkill /T /F` remains the fallback when
+// job assignment is denied (for example when agent-node already runs inside a non-breakaway job).
+type ProcController struct {
+	job       *jobObject
+	attachErr error
+}
 
 // Configure isolates the child into a new Windows process group.
-func (ProcController) Configure(cmd *exec.Cmd) {
+func (p *ProcController) Configure(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
 	}
@@ -26,13 +32,57 @@ func (ProcController) Configure(cmd *exec.Cmd) {
 	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
 }
 
-// KillTree terminates the process tree on Windows using taskkill /T /F with fallback to Process.Kill.
-func (ProcController) KillTree(cmd *exec.Cmd) error {
-	if cmd == nil || cmd.Process == nil || cmd.Process.Pid <= 0 {
+// Attach places the started process and all of its descendants into a kill-on-close Job Object.
+// Failure is non-fatal: KillTree falls back to `taskkill /T /F`.
+func (p *ProcController) Attach(cmd *exec.Cmd) {
+	if p == nil || cmd == nil || cmd.Process == nil || cmd.Process.Pid <= 0 {
+		return
+	}
+	job, err := newKillOnCloseJobObject()
+	if err != nil {
+		p.attachErr = err
+		return
+	}
+	if err := job.assignPID(cmd.Process.Pid); err != nil {
+		p.attachErr = err
+		_ = job.close()
+		return
+	}
+	p.job = job
+}
+
+// AttachError reports why Job Object containment was unavailable, if it was.
+func (p *ProcController) AttachError() error {
+	if p == nil {
 		return nil
 	}
-	_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
-	return cmd.Process.Kill()
+	return p.attachErr
+}
+
+// KillTree terminates the whole process tree: TerminateJobObject when the Job Object is active,
+// then `taskkill /T /F`, then a direct Process.Kill as the last resort.
+func (p *ProcController) KillTree(cmd *exec.Cmd) error {
+	var errs []error
+	if p != nil && p.job != nil {
+		if err := p.job.terminate(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if cmd != nil && cmd.Process != nil && cmd.Process.Pid > 0 {
+		_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
+		errs = append(errs, cmd.Process.Kill())
+	}
+	return errors.Join(errs...)
+}
+
+// Release closes the Job Object handle. With JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE this also
+// terminates any descendant that outlived the direct child.
+func (p *ProcController) Release() {
+	if p == nil || p.job == nil {
+		return
+	}
+	_ = p.job.close()
+	p.job = nil
 }
 
 type windowsRestrictedRunner struct{}
@@ -74,12 +124,14 @@ func (r *windowsRestrictedRunner) Run(ctx context.Context, cfg Config, spec Comm
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
-	var pc ProcController
+	pc := &ProcController{}
 	pc.Configure(cmd)
 
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	pc.Attach(cmd)
+	defer pc.Release()
 
 	done := make(chan error, 1)
 	go func() {
@@ -114,6 +166,9 @@ func (r *windowsRestrictedRunner) Run(ctx context.Context, cfg Config, spec Comm
 		if killed {
 			res.ExitCode = -1
 			return res, runCtx.Err()
+		}
+		if attachErr := pc.AttachError(); attachErr != nil {
+			return res, fmt.Errorf("sandbox: process exited with %w (job object unavailable: %v)", waitErr, attachErr)
 		}
 		return res, waitErr
 	}

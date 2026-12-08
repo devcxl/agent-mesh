@@ -22,6 +22,7 @@ import (
 	"golang.org/x/crypto/acme/autocert"
 	"golang.org/x/time/rate"
 
+	a2av1connect "github.com/devcxl/agent-mesh/gen/proto/a2a/v1/a2av1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/enrollment/v1/enrollmentv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
@@ -52,10 +53,18 @@ type ServerDeps struct {
 	NotificationChannelService authv1connect.NotificationChannelServiceHandler
 	TaskBoardService           taskv1connect.TaskBoardServiceHandler
 	BuiltinToolService         toolv1connect.BuiltinToolServiceHandler
+	DelegationService          a2av1connect.DelegationServiceHandler
 	LocalStorageHandler        http.Handler
 	GatewayServer              *Server
 	WebFS                      fs.FS
 	Interceptors               []connect.Interceptor
+	// WSSTunnelAuthenticator enables the 443/TCP WSS control-plane fallback tunnel on the
+	// public plane when non-nil. The tunnel backend is the internal WireGuard-plane mux so
+	// tunneled RPCs observe identical handlers, interceptors and db.Scope semantics.
+	WSSTunnelAuthenticator TunnelAuthenticator
+	// WSSTunnelConfig optionally overrides tunnel defaults. Backend and Authenticator are
+	// always set by the dual-plane server.
+	WSSTunnelConfig *TunnelConfig
 }
 
 // DualPlaneConfig configures the internal WireGuard plane and public HTTPS/TLS plane.
@@ -179,6 +188,12 @@ func NewDualPlaneServer(cfg DualPlaneConfig, deps ServerDeps) (*DualPlaneServer,
 		mountBoth(taskv1connect.NewTaskBoardServiceHandler(deps.TaskBoardService, handlerOpts...))
 	}
 
+	// A2A delegation (#21). Tickets are self-authenticating (HS256) and the global
+	// auth interceptor still applies, so both planes can host the same handler.
+	if deps.DelegationService != nil {
+		mountBoth(a2av1connect.NewDelegationServiceHandler(deps.DelegationService, handlerOpts...))
+	}
+
 	if deps.HubControlService != nil {
 		hubPath, hubHandler := hubv1connect.NewHubControlServiceHandler(deps.HubControlService, handlerOpts...)
 		internalMux.Handle(hubPath, hubHandler)
@@ -202,6 +217,22 @@ func NewDualPlaneServer(cfg DualPlaneConfig, deps ServerDeps) (*DualPlaneServer,
 	if deps.LocalStorageHandler != nil {
 		mountBoth("/objects", deps.LocalStorageHandler)
 		mountBoth("/objects/", deps.LocalStorageHandler)
+	}
+
+	// Weak-network 443/TCP WSS control-plane fallback: mounted only when an authenticator is
+	// configured, so the public plane is unchanged by default.
+	if deps.WSSTunnelAuthenticator != nil {
+		tunnelCfg := TunnelConfig{}
+		if deps.WSSTunnelConfig != nil {
+			tunnelCfg = *deps.WSSTunnelConfig
+		}
+		tunnelCfg.Backend = http.Handler(internalMux)
+		tunnelCfg.Authenticator = deps.WSSTunnelAuthenticator
+		tunnelHandler, tunnelErr := NewTunnelHandler(tunnelCfg)
+		if tunnelErr != nil {
+			return nil, tunnelErr
+		}
+		publicMux.Handle(TunnelPath, tunnelHandler)
 	}
 
 	// Static PWA / Web light-client fallback on public plane.

@@ -1,0 +1,466 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	a2av1 "github.com/devcxl/agent-mesh/gen/proto/a2a/v1"
+	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/protocol"
+)
+
+func TestValidateDelegationDepth(t *testing.T) {
+	for _, depth := range []int{1, 2, 5} {
+		if err := ValidateDelegationDepth(depth); err != nil {
+			t.Fatalf("depth %d rejected: %v", depth, err)
+		}
+	}
+	for _, depth := range []int{0, -1, 6} {
+		if err := ValidateDelegationDepth(depth); !errors.Is(err, ErrDelegationDepthExceeded) {
+			t.Fatalf("depth %d: got %v, want ErrDelegationDepthExceeded", depth, err)
+		}
+	}
+}
+
+func TestValidateCallChainAcyclic(t *testing.T) {
+	parent := uuid.New()
+	a := uuid.New()
+	b := uuid.New()
+
+	if err := ValidateCallChain(parent, []uuid.UUID{a, b}); err != nil {
+		t.Fatalf("valid chain rejected: %v", err)
+	}
+	if err := ValidateCallChain(parent, []uuid.UUID{a, a}); !errors.Is(err, ErrDelegationCallChainCycle) {
+		t.Fatalf("duplicate: got %v", err)
+	}
+	if err := ValidateCallChain(parent, []uuid.UUID{a, parent}); !errors.Is(err, ErrDelegationCallChainCycle) {
+		t.Fatalf("parent-in-chain: got %v", err)
+	}
+	if err := ValidateCallChain(parent, []uuid.UUID{uuid.Nil}); !errors.Is(err, ErrDelegationCallChainCycle) {
+		t.Fatalf("nil element: got %v", err)
+	}
+}
+
+func TestCanonicalCallChain(t *testing.T) {
+	parent := uuid.New()
+	ancestor := uuid.New()
+	chain, err := CanonicalCallChain(parent, []uuid.UUID{ancestor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []uuid.UUID{ancestor, parent}
+	if len(chain) != 2 || chain[0] != want[0] || chain[1] != want[1] {
+		t.Fatalf("chain = %v, want %v", chain, want)
+	}
+	if !ClaimedCallChainMatches(nil, chain) {
+		t.Fatal("empty claimed chain must be accepted")
+	}
+	if !ClaimedCallChainMatches(chain, chain) {
+		t.Fatal("matching chain rejected")
+	}
+	if ClaimedCallChainMatches([]uuid.UUID{ancestor}, chain) {
+		t.Fatal("prefix chain must be rejected")
+	}
+}
+
+func TestDelegationTicketIssueVerify(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	now := time.Now().UTC()
+	issuer, err := NewHMACTicketIssuer(key, "kid-1", WithHMACTicketIssuerClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := DelegationTicketClaims{
+		RegisteredClaims: jwtRegisteredClaims(uuid.New(), uuid.New()),
+		WorkspaceID:      uuid.NewString(),
+		DelegationID:     uuid.NewString(),
+		ParentSessionID:  uuid.NewString(),
+		SourceDeviceID:   uuid.NewString(),
+		TargetDeviceID:   uuid.NewString(),
+		TargetAgentID:    uuid.NewString(),
+		BudgetLimitUSD:   "1.000000",
+		CallChain:        []string{uuid.NewString()},
+		DelegationDepth:  1,
+	}
+	token, exp, err := issuer.Issue(claims, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exp.After(now) {
+		t.Fatalf("exp %v not after now %v", exp, now)
+	}
+	got, err := issuer.Verify(token)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if got.DelegationID != claims.DelegationID || got.WorkspaceID != claims.WorkspaceID {
+		t.Fatalf("claims mismatch: %+v", got)
+	}
+
+	expiredIssuer, _ := NewHMACTicketIssuer(key, "kid-1", WithHMACTicketIssuerClock(func() time.Time { return now.Add(2 * time.Minute) }))
+	if _, err := expiredIssuer.Verify(token); !errors.Is(err, ErrDelegationTicketInvalid) {
+		t.Fatalf("expired ticket: got %v, want ErrDelegationTicketInvalid", err)
+	}
+}
+
+func TestNormalizeHelpers(t *testing.T) {
+	if mode, err := NormalizeCollaborationMode(""); err != nil || mode != "delegate" {
+		t.Fatalf("empty mode = %q, %v", mode, err)
+	}
+	if _, err := NormalizeCollaborationMode("nope"); err == nil {
+		t.Fatal("invalid mode accepted")
+	}
+	if err := detectCaseCollisions([]string{"src/A.go", "src/a.go"}); err == nil {
+		t.Fatal("case collision not detected")
+	}
+	if err := detectCaseCollisions([]string{"src/A.go", "src/B.go"}); err != nil {
+		t.Fatalf("false positive: %v", err)
+	}
+	if err := validateCommitSHA("abc1234"); err != nil {
+		t.Fatalf("valid sha rejected: %v", err)
+	}
+	if err := validateCommitSHA("zzzzzzz"); err == nil {
+		t.Fatal("invalid sha accepted")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// DB integration (skips when DATABASE_URL is unset)
+// ---------------------------------------------------------------------------
+
+type delegationFixtures struct {
+	userID       uuid.UUID
+	workspaceID  uuid.UUID
+	execDeviceID uuid.UUID
+	roDeviceID   uuid.UUID
+	providerID   uuid.UUID
+	modelID      uuid.UUID
+	sourceAgent  uuid.UUID
+	targetAgent  uuid.UUID
+	parentSess   uuid.UUID
+}
+
+func seedDelegationFixtures(t *testing.T, sysPool *pgxpool.Pool, maxConcurrent int) delegationFixtures {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	f := delegationFixtures{
+		userID:       uuid.New(),
+		workspaceID:  uuid.New(),
+		execDeviceID: uuid.New(),
+		roDeviceID:   uuid.New(),
+		providerID:   uuid.New(),
+		modelID:      uuid.New(),
+		sourceAgent:  uuid.New(),
+		targetAgent:  uuid.New(),
+		parentSess:   uuid.New(),
+	}
+	if maxConcurrent <= 0 {
+		maxConcurrent = 4
+	}
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO users (id, email, display_name, system_role)
+			VALUES ($1, $2, 'Delegation Owner', 'owner')`,
+			f.userID, "deleg-"+f.userID.String()+"@example.invalid"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO workspaces (id, name, owner_user_id, workspace_mode, max_concurrent_sessions)
+			VALUES ($1, 'delegation-ws', $2, 'personal', 10)`,
+			f.workspaceID, f.userID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'owner')`,
+			f.workspaceID, f.userID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO devices (id, device_fingerprint, name, device_type, owner_user_id, max_concurrent_sessions)
+			VALUES ($1, $3, 'exec-node', 'server_node', $5, $6),
+			       ($2, $4, 'ro-node', 'desktop', $5, 4)`,
+			f.execDeviceID, f.roDeviceID,
+			"fp-exec-"+f.execDeviceID.String(), "fp-ro-"+f.roDeviceID.String(),
+			f.userID, maxConcurrent); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO device_workspaces (device_id, workspace_id, access_mode)
+			VALUES ($1, $3, 'execute'), ($2, $3, 'read_only')`,
+			f.execDeviceID, f.roDeviceID, f.workspaceID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO model_providers (id, name, provider_type, base_url)
+			VALUES ($1, $2, 'openai_compatible', 'https://example.invalid')`,
+			f.providerID, "prov-"+f.providerID.String()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO models (id, provider_id, model_code, display_name, context_window, max_output_tokens)
+			VALUES ($1, $2, 'm1', 'M1', 8192, 2048)`,
+			f.modelID, f.providerID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO agents (id, workspace_id, name, model_id, is_default)
+			VALUES ($1, $3, 'source-agent', $4, false), ($2, $3, 'target-agent', $4, true)`,
+			f.sourceAgent, f.targetAgent, f.workspaceID, f.modelID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO sessions (id, workspace_id, agent_id, device_id, max_budget_usd, status, session_depth, call_chain)
+			VALUES ($1, $2, $3, $4, 5.0000, 'active', 0, '{}')`,
+			f.parentSess, f.workspaceID, f.sourceAgent, f.execDeviceID); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed delegation fixtures: %v", err)
+	}
+
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = db.WithSystemTx(cleanCtx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, _ = tx.Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, f.workspaceID)
+			_, _ = tx.Exec(ctx, `DELETE FROM models WHERE id = $1`, f.modelID)
+			_, _ = tx.Exec(ctx, `DELETE FROM model_providers WHERE id = $1`, f.providerID)
+			_, _ = tx.Exec(ctx, `DELETE FROM devices WHERE id = ANY($1)`, []uuid.UUID{f.execDeviceID, f.roDeviceID})
+			_, _ = tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, f.userID)
+			return nil
+		})
+	})
+	return f
+}
+
+func newTestDelegationService(t *testing.T, pool *pgxpool.Pool) (*DelegationService, *HMACTicketIssuer) {
+	t.Helper()
+	issuer, err := NewHMACTicketIssuer([]byte("0123456789abcdef0123456789abcdef"), "kid-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := NewDelegationService(pool, issuer, WithDelegationClock(time.Now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc, issuer
+}
+
+func issueReq(f delegationFixtures, deviceID uuid.UUID, budget string) *a2av1.IssueTicketRequest {
+	return &a2av1.IssueTicketRequest{
+		WorkspaceId:      f.workspaceID.String(),
+		ParentSessionId:  f.parentSess.String(),
+		TargetAgentId:    f.targetAgent.String(),
+		TargetDeviceId:   deviceID.String(),
+		BudgetLimitUsd:   budget,
+		TimeoutSeconds:   600,
+		DelegationDepth:  1,
+		InputPayloadJson: `{"prompt":"do work"}`,
+		BaseCommitSha:    "abc1234",
+	}
+}
+
+func scopeCtx(f delegationFixtures) context.Context {
+	user := f.userID
+	ws := f.workspaceID
+	return WithScope(context.Background(), db.Scope{UserID: &user, WorkspaceID: &ws})
+}
+
+func TestDelegationIssueTicketAndCancelIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 4)
+	svc, issuer := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	resp, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000")))
+	if err != nil {
+		t.Fatalf("IssueTicket: %v", err)
+	}
+	if resp.Msg.GetDelegationId() == "" || resp.Msg.GetTicket() == "" {
+		t.Fatalf("missing ticket: %+v", resp.Msg)
+	}
+	if resp.Msg.GetReservedBudgetUsd() != "1.000000" {
+		t.Fatalf("reserved = %q", resp.Msg.GetReservedBudgetUsd())
+	}
+	claims, err := issuer.Verify(resp.Msg.GetTicket())
+	if err != nil {
+		t.Fatalf("verify issued ticket: %v", err)
+	}
+	if claims.DelegationID != resp.Msg.GetDelegationId() || claims.WorkspaceID != f.workspaceID.String() {
+		t.Fatalf("ticket claims mismatch: %+v", claims)
+	}
+
+	assertReserved := func(want string) {
+		t.Helper()
+		var reserved pgtype.Numeric
+		if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT reserved_budget_usd FROM sessions WHERE id = $1`, f.parentSess).Scan(&reserved)
+		}); err != nil {
+			t.Fatalf("read reserved: %v", err)
+		}
+		got, err := numericString(reserved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("reserved_budget_usd = %s, want %s", got, want)
+		}
+	}
+	assertReserved("1.000000")
+
+	// Over-budget reservation must fail atomically.
+	if _, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "5.000000"))); err == nil {
+		t.Fatal("expected budget reservation failure")
+	}
+	assertReserved("1.000000")
+
+	// Cancel releases the reservation.
+	cancelResp, err := svc.Cancel(ctx, connect.NewRequest(&a2av1.CancelRequest{
+		DelegationId: resp.Msg.GetDelegationId(),
+		Ticket:       resp.Msg.GetTicket(),
+		WorkspaceId:  f.workspaceID.String(),
+		Reason:       "user cancelled",
+		Propagate:    true,
+	}))
+	if err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if !cancelResp.Msg.GetCancelled() || cancelResp.Msg.GetCancelledCount() != 1 {
+		t.Fatalf("unexpected cancel response: %+v", cancelResp.Msg)
+	}
+	if cancelResp.Msg.GetReleasedBudgetUsd() != "1.000000" {
+		t.Fatalf("released = %q", cancelResp.Msg.GetReleasedBudgetUsd())
+	}
+	assertReserved("0.000000")
+}
+
+func TestDelegationExecuteAccessAndConcurrencyIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 1)
+	svc, _ := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	// read_only device is rejected.
+	if _, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.roDeviceID, "1.000000"))); err == nil {
+		t.Fatal("expected read_only device to be rejected")
+	}
+
+	first, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000")))
+	if err != nil {
+		t.Fatalf("first IssueTicket: %v", err)
+	}
+	// max_concurrent_sessions=1, so the second active delegation is rejected.
+	if _, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000"))); err == nil {
+		t.Fatal("expected concurrency limit rejection")
+	}
+
+	// Complete the first delegation to free capacity.
+	if _, err := svc.RegisterReturnArtifact(ctx, db.Scope{UserID: &f.userID, WorkspaceID: &f.workspaceID}, ReturnArtifactParams{
+		WorkspaceID:     f.workspaceID,
+		DelegationID:    uuid.MustParse(first.Msg.GetDelegationId()),
+		Status:          "completed",
+		MergeStatus:     "applied",
+		ReturnCommitSHA: "abc1234",
+		OutputPayload:   []byte(`{"ok":true}`),
+	}); err != nil {
+		t.Fatalf("RegisterReturnArtifact: %v", err)
+	}
+	if _, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000"))); err != nil {
+		t.Fatalf("IssueTicket after completion: %v", err)
+	}
+}
+
+func TestDelegationHeartbeatClaimIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 4)
+	svc, _ := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	issued, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000")))
+	if err != nil {
+		t.Fatalf("IssueTicket: %v", err)
+	}
+
+	hb, err := svc.Heartbeat(ctx, connect.NewRequest(&a2av1.HeartbeatRequest{
+		DelegationId: issued.Msg.GetDelegationId(),
+		Ticket:       issued.Msg.GetTicket(),
+		WorkspaceId:  f.workspaceID.String(),
+		LeaseOwnerId: "node-test",
+		LeaseSeconds: 60,
+	}))
+	if err != nil {
+		t.Fatalf("Heartbeat claim: %v", err)
+	}
+	if !hb.Msg.GetRenewed() || hb.Msg.GetClaimToken() == "" {
+		t.Fatalf("claim heartbeat: %+v", hb.Msg)
+	}
+	if hb.Msg.GetStatus() != a2av1.DelegationStatus_DELEGATION_STATUS_RUNNING {
+		t.Fatalf("status = %v, want RUNNING", hb.Msg.GetStatus())
+	}
+
+	renew, err := svc.Heartbeat(ctx, connect.NewRequest(&a2av1.HeartbeatRequest{
+		DelegationId: issued.Msg.GetDelegationId(),
+		Ticket:       issued.Msg.GetTicket(),
+		WorkspaceId:  f.workspaceID.String(),
+		ClaimToken:   hb.Msg.GetClaimToken(),
+		LeaseOwnerId: "node-test",
+		LeaseSeconds: 60,
+	}))
+	if err != nil {
+		t.Fatalf("Heartbeat renew: %v", err)
+	}
+	if !renew.Msg.GetRenewed() || renew.Msg.GetLeaseExpiresAt() == nil {
+		t.Fatalf("renew heartbeat: %+v", renew.Msg)
+	}
+}
+
+func TestDelegationReturnArtifactConflictIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 4)
+	svc, _ := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	issued, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000")))
+	if err != nil {
+		t.Fatalf("IssueTicket: %v", err)
+	}
+	delegationID := uuid.MustParse(issued.Msg.GetDelegationId())
+
+	scope := db.Scope{UserID: &f.userID, WorkspaceID: &f.workspaceID}
+	row, err := svc.RegisterReturnArtifact(ctx, scope, ReturnArtifactParams{
+		WorkspaceID:     f.workspaceID,
+		DelegationID:    delegationID,
+		Status:          "completed",
+		MergeStatus:     "applied",
+		ReturnCommitSHA: "deadbee",
+		CaseCollision:   true,
+	})
+	if err != nil {
+		t.Fatalf("RegisterReturnArtifact: %v", err)
+	}
+	if row.MergeStatus != "conflict" {
+		t.Fatalf("merge_status = %q, want conflict", row.MergeStatus)
+	}
+	if row.ReturnCommitSha == nil || *row.ReturnCommitSha != "deadbee" {
+		t.Fatalf("return_commit_sha = %v", row.ReturnCommitSha)
+	}
+}
+
+func numericString(n pgtype.Numeric) (string, error) {
+	amt, err := protocol.FromPGNumeric(n)
+	if err != nil {
+		return "", err
+	}
+	return amt.String(), nil
+}

@@ -1,0 +1,220 @@
+syntax = "proto3";
+
+package a2a.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/devcxl/agent-mesh/gen/proto/a2a/v1;a2av1";
+
+// DelegationService is the cross-device multi-AI delegation (A2A) contract.
+//
+// The Hub owns IssueTicket / Heartbeat / Converge and return-artifact
+// registration; agent nodes own SubmitTask / FetchReturnArtifact / Cancel.
+// Every node-facing RPC carries a short-lived Delegation Ticket JWT that the
+// receiving node must verify (signature, exp, issuer, audience) before acting.
+service DelegationService {
+  // IssueTicket creates an agent_delegations row, atomically reserves budget on
+  // the parent session via session_budget_reserve, and returns a short-lived
+  // Delegation Ticket JWT scoped to the target workspace/device.
+  rpc IssueTicket(IssueTicketRequest) returns (IssueTicketResponse);
+
+  // SubmitTask hands the delegated task (and optional git bundle/patch artifact
+  // reference) to the target node after ticket verification.
+  rpc SubmitTask(SubmitTaskRequest) returns (SubmitTaskResponse);
+
+  // Heartbeat renews the delegation lease (60s lease, 20s interval) and renews
+  // the remote ticket if still within the deadline.
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+
+  // FetchReturnArtifact fetches the B -> A return commit/patch artifact metadata
+  // once the target node has finished the delegated task.
+  rpc FetchReturnArtifact(FetchReturnArtifactRequest) returns (FetchReturnArtifactResponse);
+
+  // Cancel propagates cancellation along the call_chain and terminates the
+  // remote process tree on the executing node.
+  rpc Cancel(CancelRequest) returns (CancelResponse);
+
+  // Converge runs lifecycle convergence for expired leases/deadlines, retrying
+  // or timing out delegations and auto-releasing reserved budget. Hub/system only.
+  rpc Converge(ConvergeRequest) returns (ConvergeResponse);
+}
+
+enum DelegationStatus {
+  DELEGATION_STATUS_UNSPECIFIED = 0;
+  DELEGATION_STATUS_PENDING = 1;
+  DELEGATION_STATUS_DISPATCHED = 2;
+  DELEGATION_STATUS_RUNNING = 3;
+  DELEGATION_STATUS_WAITING_APPROVAL = 4;
+  DELEGATION_STATUS_COMPLETED = 5;
+  DELEGATION_STATUS_FAILED = 6;
+  DELEGATION_STATUS_TIMED_OUT = 7;
+  DELEGATION_STATUS_CANCELLED = 8;
+}
+
+enum MergeStatus {
+  MERGE_STATUS_UNSPECIFIED = 0;
+  MERGE_STATUS_NONE = 1;
+  MERGE_STATUS_PENDING = 2;
+  MERGE_STATUS_APPLIED = 3;
+  MERGE_STATUS_CONFLICT = 4;
+  MERGE_STATUS_REJECTED = 5;
+}
+
+enum CollaborationMode {
+  COLLABORATION_MODE_UNSPECIFIED = 0;
+  COLLABORATION_MODE_DELEGATE = 1;
+  COLLABORATION_MODE_HANDOFF = 2;
+  COLLABORATION_MODE_CONSULT = 3;
+  COLLABORATION_MODE_BROADCAST = 4;
+}
+
+enum GitArtifactKind {
+  GIT_ARTIFACT_KIND_UNSPECIFIED = 0;
+  GIT_ARTIFACT_KIND_BUNDLE = 1;
+  GIT_ARTIFACT_KIND_PATCH = 2;
+}
+
+// GitArtifactRef identifies an uploaded git bundle / binary patch attachment.
+message GitArtifactRef {
+  string attachment_id = 1;
+  GitArtifactKind kind = 2;
+  string filename = 3;
+  int64 size_bytes = 4;
+  string sha256 = 5;
+  string base_commit_sha = 6;
+  string head_commit_sha = 7;
+  string metadata_json = 8;
+}
+
+message IssueTicketRequest {
+  string workspace_id = 1;
+  string parent_session_id = 2;
+  string target_agent_id = 3;
+  string target_device_id = 4;
+  optional string target_endpoint_id = 5;
+  CollaborationMode collaboration_mode = 6;
+  // Fixed-point USD string with up to 6 decimal places.
+  string budget_limit_usd = 7;
+  int32 timeout_seconds = 8;
+  // Ancestor session IDs used for cycle detection; must not contain parent_session_id.
+  repeated string call_chain = 9;
+  // Requested depth; must be <= 5 and consistent with the parent session depth.
+  int32 delegation_depth = 10;
+  string input_payload_json = 11;
+  // Optional base commit for bidirectional git sync.
+  string base_commit_sha = 12;
+  string idempotency_key = 13;
+}
+
+message IssueTicketResponse {
+  string delegation_id = 1;
+  // Short-lived Delegation Ticket JWT.
+  string ticket = 2;
+  string ticket_jti = 3;
+  google.protobuf.Timestamp ticket_expires_at = 4;
+  google.protobuf.Timestamp deadline_at = 5;
+  // Fixed-point USD string reserved on the parent session.
+  string reserved_budget_usd = 6;
+  DelegationStatus status = 7;
+  int32 delegation_depth = 8;
+  repeated string call_chain = 9;
+}
+
+message SubmitTaskRequest {
+  string delegation_id = 1;
+  // Short-lived Delegation Ticket JWT issued by the Hub.
+  string ticket = 2;
+  string workspace_id = 3;
+  string parent_session_id = 4;
+  optional string child_session_id = 5;
+  string target_agent_id = 6;
+  string task_title = 7;
+  string task_prompt = 8;
+  string base_commit_sha = 9;
+  GitArtifactRef input_artifact = 10;
+  string input_payload_json = 11;
+  repeated string call_chain = 12;
+  int32 delegation_depth = 13;
+  // Fixed-point USD string; the target must not exceed this budget.
+  string budget_limit_usd = 14;
+  google.protobuf.Timestamp deadline_at = 15;
+  string idempotency_key = 16;
+}
+
+message SubmitTaskResponse {
+  bool accepted = 1;
+  string delegation_id = 2;
+  string child_session_id = 3;
+  DelegationStatus status = 4;
+  string reason = 5;
+  google.protobuf.Timestamp accepted_at = 6;
+}
+
+message HeartbeatRequest {
+  string delegation_id = 1;
+  string ticket = 2;
+  string workspace_id = 3;
+  string claim_token = 4;
+  string lease_owner_id = 5;
+  int32 lease_seconds = 6;
+}
+
+message HeartbeatResponse {
+  bool renewed = 1;
+  google.protobuf.Timestamp lease_expires_at = 2;
+  string reason = 3;
+  DelegationStatus status = 4;
+  // Claim token generated by the Hub on the first heartbeat; nodes must echo it.
+  string claim_token = 5;
+}
+
+message FetchReturnArtifactRequest {
+  string delegation_id = 1;
+  string ticket = 2;
+  string workspace_id = 3;
+}
+
+message FetchReturnArtifactResponse {
+  bool ready = 1;
+  string delegation_id = 2;
+  DelegationStatus status = 3;
+  string return_commit_sha = 4;
+  string return_git_sync_ref = 5;
+  GitArtifactRef return_artifact = 6;
+  MergeStatus merge_status = 7;
+  string reason = 8;
+}
+
+message CancelRequest {
+  string delegation_id = 1;
+  string ticket = 2;
+  string workspace_id = 3;
+  string reason = 4;
+  // When true, cancellation is propagated to every descendant delegation
+  // linked through call_chain.
+  bool propagate = 5;
+}
+
+message CancelResponse {
+  bool cancelled = 1;
+  int32 cancelled_count = 2;
+  repeated string cancelled_delegation_ids = 3;
+  // Fixed-point USD string released back to parent sessions.
+  string released_budget_usd = 4;
+  string reason = 5;
+}
+
+message ConvergeRequest {
+  int32 limit = 1;
+}
+
+message ConvergeResult {
+  string delegation_id = 1;
+  DelegationStatus new_status = 2;
+  // Fixed-point USD string released back to the parent session.
+  string released_budget_usd = 3;
+}
+
+message ConvergeResponse {
+  repeated ConvergeResult results = 1;
+}
