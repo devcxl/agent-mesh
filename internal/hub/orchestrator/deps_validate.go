@@ -230,6 +230,9 @@ type DispatchFailure struct {
 type DispatchReport struct {
 	Claimed  []DispatchResult  `json:"claimed"`
 	Failures []DispatchFailure `json:"failures"`
+	// Backlog is the number of dispatchable queued sessions observed before
+	// claiming in this pass. It is telemetry-only and not part of the wire shape.
+	Backlog int `json:"-"`
 }
 
 // ReviewContext is injected into the next session started for a rejected task.
