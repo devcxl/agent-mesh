@@ -460,6 +460,9 @@ func assertPGSQLState(t *testing.T, err error, wantState string) {
 
 func TestRLSIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
+	// The fixtures below store real `secrets` rows; hold the global secrets lock for
+	// their lifetime so a concurrent vault KEK rotation cannot trip over them.
+	db.LockSecretsGlobal(t, sysPool)
 	f := seedRLSFixtures(t, sysPool)
 	ctx := context.Background()
 

@@ -344,6 +344,9 @@ func assertSQLState(t *testing.T, err error, want string) {
 
 func TestVaultRLSAndRotationIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
+	// RotateKEK re-encrypts every secret in the database, so no other package's secrets
+	// may be live while this test runs (see db.LockSecretsGlobal).
+	db.LockSecretsGlobal(t, sysPool)
 	f := seedVaultFixtures(t, sysPool)
 	ctx := context.Background()
 

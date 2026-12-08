@@ -12,6 +12,42 @@ import (
 
 const testAppRole = "agent_mesh_app"
 
+// secretsGlobalLockKey guards the global `secrets` table across test packages.
+// Go runs packages in parallel against one shared database, and vault key rotation
+// (vault.Service.RotateKEK) re-encrypts *every* secret in the database. Fixtures from
+// other packages are encrypted with unrelated throwaway keys, so rotation would abort
+// with a GCM authentication failure while those rows are live. Every test that keeps
+// `secrets` rows alive must hold this lock for as long as the rows exist.
+const secretsGlobalLockKey = "agent_mesh_test:secrets:global"
+
+// LockSecretsGlobal takes a session-level advisory lock for the remainder of the test.
+// It must be called before the test inserts into `secrets`; the matching unlock runs in
+// t.Cleanup, which fires after fixture cleanup (cleanups run last-in-first-out).
+func LockSecretsGlobal(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire connection for %s lock: %v", secretsGlobalLockKey, err)
+	}
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1))`, secretsGlobalLockKey); err != nil {
+		conn.Release()
+		t.Fatalf("acquire %s lock: %v", secretsGlobalLockKey, err)
+	}
+
+	t.Cleanup(func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtext($1))`, secretsGlobalLockKey); err != nil {
+			t.Errorf("release %s lock: %v", secretsGlobalLockKey, err)
+		}
+		conn.Release()
+	})
+}
+
 // OpenTestPools opens a superuser/owner pool (sysPool) from DATABASE_URL for fixture setup
 // and cleanup, and a dedicated NOSUPERUSER NOBYPASSRLS pool (appPool) connected as agent_mesh_app
 // to genuinely exercise PostgreSQL FORCE ROW LEVEL SECURITY.
