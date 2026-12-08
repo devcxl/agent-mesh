@@ -81,6 +81,30 @@ type fakeCheckpoints struct {
 		key                            string
 	}
 	err error
+
+	list      hubclient.ListCheckpointsResult
+	listCalls int
+	listArgs  struct {
+		workspace, session string
+	}
+	listErr error
+}
+
+func (f *fakeCheckpoints) ListCheckpoints(_ context.Context, workspaceID, sessionID, _ string, _ bool, _ int32, _ string) (hubclient.ListCheckpointsResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listCalls++
+	f.listArgs.workspace, f.listArgs.session = workspaceID, sessionID
+	if f.listErr != nil {
+		return hubclient.ListCheckpointsResult{}, f.listErr
+	}
+	return f.list, nil
+}
+
+func (f *fakeCheckpoints) listSnapshot() (int, string, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listCalls, f.listArgs.workspace, f.listArgs.session
 }
 
 func (f *fakeCheckpoints) RestoreCheckpoint(_ context.Context, workspaceID, sessionID, checkpointID string, fencingToken int64, safety bool, key string) (hubclient.RestoreCheckpointResult, error) {
@@ -276,5 +300,104 @@ func TestCheckpointRestoreRejectsWhenOffline(t *testing.T) {
 	}
 	if a.State().Session.Err == "" {
 		t.Fatal("offline restore should explain itself")
+	}
+}
+
+func TestCheckpointPickerLoadsAndSelects(t *testing.T) {
+	created := time.Unix(1700000000, 0).UTC()
+	checkpoints := &fakeCheckpoints{list: hubclient.ListCheckpointsResult{
+		Checkpoints: []hubclient.Checkpoint{
+			{ID: "cp-2", Label: "after fix", GitBranchName: "feat/x", GitTreeSHA: "tree2", CreatedAt: created},
+			{ID: "cp-1", Label: "auto-safety", IsSafetySnapshot: true, CreatedAt: created.Add(-time.Minute)},
+		},
+		NextPageToken: "next",
+	}}
+	streams := &fakeStreams{}
+	a := New(Options{
+		Auth:        &fakeAuth{workspaces: []hubclient.Workspace{{ID: "ws-1"}}},
+		Board:       &fakeBoard{},
+		Approvals:   &fakeApprovals{},
+		Streams:     streams,
+		Checkpoints: checkpoints,
+		Cache:       newFakeCache(),
+		Now:         func() time.Time { return time.Unix(1000, 0) },
+	})
+	a.Start(context.Background())
+	defer a.Stop()
+	if err := a.Login(context.Background(), "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	a.update(func(s *State) { s.Node.FencingToken = 9 })
+	a.FocusSession("s1")
+
+	a.OpenCheckpointPicker()
+	if st := a.State().Session.Restore; st == nil || st.Step != RestoreStepPick {
+		t.Fatalf("picker dialog = %+v", st)
+	}
+	waitFor(t, "checkpoint list", func() bool {
+		st := a.State()
+		return !st.Session.CheckpointsLoading && len(st.Session.Checkpoints) == 2
+	})
+	waitFor(t, "list call", func() bool {
+		calls, _, session := checkpoints.listSnapshot()
+		return calls == 1 && session == "s1"
+	})
+	st := a.State()
+	if st.Session.CheckpointSessionID != "s1" || st.Session.CheckpointsLoadedAt.IsZero() {
+		t.Fatalf("checkpoint list scoping = %+v", st.Session)
+	}
+	// Hub order is preserved: newest first.
+	if st.Session.Checkpoints[0].ID != "cp-2" || st.Session.Checkpoints[1].ID != "cp-1" {
+		t.Fatalf("checkpoint order = %+v", st.Session.Checkpoints)
+	}
+	if st.Session.Checkpoints[1].Label != "auto-safety" || !st.Session.Checkpoints[1].IsSafetySnapshot {
+		t.Fatalf("safety checkpoint metadata = %+v", st.Session.Checkpoints[1])
+	}
+
+	// Selecting a listed checkpoint advances to the warning step and keeps the
+	// double-confirm + fencing-token contract.
+	a.SelectCheckpointForRestore(st.Session.Checkpoints[0])
+	st = a.State()
+	if st.Session.Restore == nil || st.Session.Restore.Step != RestoreStepWarn ||
+		st.Session.Restore.CheckpointID != "cp-2" || st.Session.Restore.FencingToken != 9 {
+		t.Fatalf("selected dialog = %+v", st.Session.Restore)
+	}
+	a.ConfirmRestoreCheckpoint() // warn -> confirm
+	a.ConfirmRestoreCheckpoint() // confirm -> execute
+	waitFor(t, "restore call", func() bool {
+		calls, _, _ := checkpoints.snapshot()
+		return calls == 1
+	})
+	_, fencing, checkpoint := checkpoints.snapshot()
+	if fencing != 9 || checkpoint != "cp-2" {
+		t.Fatalf("restore args fencing=%d checkpoint=%q", fencing, checkpoint)
+	}
+}
+
+func TestCheckpointPickerManualIDFallback(t *testing.T) {
+	checkpoints := &fakeCheckpoints{listErr: errors.New("hub down")}
+	streams := &fakeStreams{}
+	a := New(Options{
+		Auth: &fakeAuth{workspaces: []hubclient.Workspace{{ID: "ws-1"}}}, Board: &fakeBoard{},
+		Approvals: &fakeApprovals{}, Streams: streams, Checkpoints: checkpoints, Cache: newFakeCache(),
+	})
+	a.Start(context.Background())
+	defer a.Stop()
+	if err := a.Login(context.Background(), "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	a.FocusSession("s1")
+	a.OpenCheckpointPicker()
+	waitFor(t, "list error", func() bool { return a.State().Session.CheckpointsErr != "" })
+
+	// The picker stays open with an empty list; a typed id still opens the
+	// destructive confirmation.
+	a.RequestRestoreCheckpoint("manual-cp")
+	st := a.State()
+	if st.Session.Restore == nil || st.Session.Restore.Step != RestoreStepWarn {
+		t.Fatalf("manual restore dialog = %+v", st.Session.Restore)
+	}
+	if st.Session.Restore.CheckpointID != "manual-cp" {
+		t.Fatalf("manual id = %q", st.Session.Restore.CheckpointID)
 	}
 }

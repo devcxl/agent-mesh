@@ -223,8 +223,19 @@ func (a *App) mirrorSessionApprovalsLocked() {
 	pending := pendingApprovalItems(a.inbox.Items)
 	a.session.LinkApprovals(pending)
 	sessionID := a.state.Session.SessionID
-	refs := make([]CheckpointRef, 0, 2)
+	refs := make([]CheckpointRef, 0, 2+len(a.state.Session.CheckpointList))
 	seen := map[string]bool{}
+	// Listed checkpoints first (newest first from the Hub) ...
+	if a.state.Session.CheckpointSessionID == sessionID {
+		for _, cp := range a.state.Session.CheckpointList {
+			if cp.ID == "" || seen[cp.ID] {
+				continue
+			}
+			seen[cp.ID] = true
+			refs = append(refs, cp)
+		}
+	}
+	// ... then approval-pinned checkpoints the list did not already cover.
 	for _, item := range pending {
 		if item.SessionID != sessionID || item.CheckpointID == "" || seen[item.CheckpointID] {
 			continue
@@ -246,6 +257,11 @@ func (a *App) mirrorSessionApprovalsLocked() {
 	prev := a.state.Session
 	a.state.Session = sessionStateFrom(snapshot, prev)
 	a.state.Session.Checkpoints = refs
+	a.state.Session.CheckpointList = prev.CheckpointList
+	a.state.Session.CheckpointSessionID = prev.CheckpointSessionID
+	a.state.Session.CheckpointsLoading = prev.CheckpointsLoading
+	a.state.Session.CheckpointsErr = prev.CheckpointsErr
+	a.state.Session.CheckpointsLoadedAt = prev.CheckpointsLoadedAt
 	a.state.Session.Source = prev.Source
 	a.state.Session.LastEventID = prev.LastEventID
 	a.state.Session.FollowEnd = prev.FollowEnd
