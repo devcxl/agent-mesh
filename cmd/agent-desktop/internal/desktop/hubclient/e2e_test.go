@@ -3,6 +3,7 @@ package hubclient
 import (
 	"context"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -221,6 +222,72 @@ func TestHubClientAgainstInProcessHub(t *testing.T) {
 	})
 	blockIDs := persistedBlockIDs(t, toolPush)
 	recv(t, resumedDeltas, "tool delta")
+
+	// Concurrent duplicate block pushes must execute exactly once: the loser
+	// waits for the winner's claim and replays its recorded response.
+	concurrentMsgID := uuid.NewString()
+	type pushOutcome struct {
+		resp *connect.Response[hubv1.PushMessageBlocksResponse]
+		err  error
+	}
+	pushResults := make(chan pushOutcome, 2)
+	var pushWG sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		pushWG.Add(1)
+		go func() {
+			defer pushWG.Done()
+			req := desktopAuth(control, ws, &hubv1.PushMessageBlocksRequest{
+				SessionId:      started.SessionID,
+				IdempotencyKey: "desktop-e2e-push-concurrent",
+				Blocks: []*hubv1.MessageBlockInput{{
+					MessageId:       concurrentMsgID,
+					SeqIndex:        0,
+					BlockType:       hubv1.BlockType_BLOCK_TYPE_TEXT,
+					Content:         "concurrent desktop duplicate",
+					IsFinal:         true,
+					MessageRole:     hubv1.MessageRole_MESSAGE_ROLE_ASSISTANT,
+					MessageStatus:   hubv1.MessageStatus_MESSAGE_STATUS_COMPLETED,
+					ParentMessageId: missedMsgID,
+				}},
+			})
+			resp, err := control.HubControlService().PushMessageBlocks(ctx, req)
+			pushResults <- pushOutcome{resp: resp, err: err}
+		}()
+	}
+	pushWG.Wait()
+	close(pushResults)
+
+	var concurrentBlockID string
+	deduplicated := 0
+	for out := range pushResults {
+		if out.err != nil {
+			t.Fatalf("concurrent same-key PushMessageBlocks: %v", out.err)
+		}
+		if out.resp.Msg.GetAcceptedCount() != 1 || len(out.resp.Msg.GetPersistedBlocks()) != 1 {
+			t.Fatalf("concurrent push = %+v, want one accepted/persisted block", out.resp.Msg)
+		}
+		gotID := out.resp.Msg.GetPersistedBlocks()[0].GetBlockId()
+		if concurrentBlockID == "" {
+			concurrentBlockID = gotID
+		} else if gotID != concurrentBlockID {
+			t.Fatalf("concurrent persisted block id diverged: %s != %s", gotID, concurrentBlockID)
+		}
+		if out.resp.Msg.GetDeduplicated() {
+			deduplicated++
+		}
+	}
+	if deduplicated != 1 {
+		t.Fatalf("concurrent push deduplicated outcomes = %d, want exactly 1", deduplicated)
+	}
+	var concurrentBlocks int
+	if err := hub.SysPool.QueryRow(ctx,
+		`SELECT count(*) FROM message_blocks WHERE message_id = $1`,
+		concurrentMsgID).Scan(&concurrentBlocks); err != nil {
+		t.Fatalf("count concurrent push blocks: %v", err)
+	}
+	if concurrentBlocks != 1 {
+		t.Fatalf("concurrent same-key push persisted %d blocks, want 1", concurrentBlocks)
+	}
 
 	batchReq := desktopAuth(client, ws, &hubv1.CreateApprovalBatchRequest{
 		WorkspaceId:    ws,
