@@ -1,0 +1,540 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
+	"github.com/devcxl/agent-mesh/internal/db"
+)
+
+const (
+	defaultDepsQueueLimit      = 50
+	maxDepsQueueLimit          = 500
+	defaultDepsSessionTimeoutS = int32(300)
+)
+
+// ErrNoAgentAvailable is returned when a queued session cannot resolve an agent.
+var ErrNoAgentAvailable = errors.New("orchestrator: no agent available to queue task")
+
+// DepsService owns the #22 backend slice: dependency DAG mutations, subtask
+// decomposition, start gating/override, review-reject feedback, device routing
+// and the offline queued-session dispatch queue. It intentionally does not
+// touch BoardService; consolidation calls the *Tx variants from board/session
+// start paths and injects its BoardEventPublisher.
+type DepsService struct {
+	pool           *pgxpool.Pool
+	publisher      BoardEventPublisher
+	scopeExtractor ScopeExtractor
+	now            func() time.Time
+}
+
+// DepsServiceOption configures DepsService.
+type DepsServiceOption func(*DepsService)
+
+// WithDepsEventPublisher injects the board event publisher (gateway.PubSub or InMemory).
+func WithDepsEventPublisher(pub BoardEventPublisher) DepsServiceOption {
+	return func(s *DepsService) {
+		if pub != nil {
+			s.publisher = pub
+		}
+	}
+}
+
+// WithDepsScopeExtractor overrides how db.Scope is resolved from ctx.
+func WithDepsScopeExtractor(fn ScopeExtractor) DepsServiceOption {
+	return func(s *DepsService) {
+		if fn != nil {
+			s.scopeExtractor = fn
+		}
+	}
+}
+
+// WithDepsClock overrides time.Now (deterministic tests).
+func WithDepsClock(now func() time.Time) DepsServiceOption {
+	return func(s *DepsService) {
+		if now != nil {
+			s.now = now
+		}
+	}
+}
+
+// NewDepsService constructs the dependency/orchestration service.
+func NewDepsService(pool *pgxpool.Pool, opts ...DepsServiceOption) (*DepsService, error) {
+	if pool == nil {
+		return nil, db.ErrNilPool
+	}
+	s := &DepsService{
+		pool:           pool,
+		publisher:      NewInMemoryBoardEventPublisher(defaultSubscriberBuffer),
+		scopeExtractor: ScopeFromContext,
+		now:            time.Now,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s, nil
+}
+
+// Publisher returns the configured board publisher.
+func (s *DepsService) Publisher() BoardEventPublisher { return s.publisher }
+
+// actorFromScope builds the mutation actor for a scoped request. Devices act as
+// agents on the board, users as themselves.
+func (s *DepsService) actorFromScope(scope db.Scope) BoardActor {
+	actor := BoardActor{UserID: scope.UserID, DeviceID: scope.DeviceID}
+	switch {
+	case scope.UserID != nil:
+		actor.ActorType = taskv1.ActorType_ACTOR_TYPE_USER
+	case scope.DeviceID != nil:
+		actor.ActorType = taskv1.ActorType_ACTOR_TYPE_AGENT
+	default:
+		actor.ActorType = taskv1.ActorType_ACTOR_TYPE_SYSTEM
+	}
+	return actor
+}
+
+func (s *DepsService) scopedWorkspace(ctx context.Context, workspaceID uuid.UUID) (db.Scope, error) {
+	scope, ok := s.scopeExtractor(ctx)
+	if !ok || (scope.UserID == nil && scope.DeviceID == nil) {
+		return db.Scope{}, ErrDepsUnauthenticated
+	}
+	if workspaceID == uuid.Nil {
+		if scope.WorkspaceID == nil || *scope.WorkspaceID == uuid.Nil {
+			return db.Scope{}, db.ErrMissingWorkspaceID
+		}
+		return scope, nil
+	}
+	if scope.WorkspaceID != nil && *scope.WorkspaceID != workspaceID {
+		return db.Scope{}, ErrDepsWorkspaceMismatch
+	}
+	scope.WorkspaceID = &workspaceID
+	return scope, nil
+}
+
+// resolveReviewWorkspace supports the exact RejectReview signature by using the
+// ctx workspace when present, otherwise a system read to bind the RLS GUC.
+func (s *DepsService) resolveReviewWorkspace(ctx context.Context, taskID uuid.UUID) (uuid.UUID, db.Scope, error) {
+	scope, ok := s.scopeExtractor(ctx)
+	if !ok || (scope.UserID == nil && scope.DeviceID == nil) {
+		return uuid.Nil, db.Scope{}, ErrDepsUnauthenticated
+	}
+	if scope.WorkspaceID != nil && *scope.WorkspaceID != uuid.Nil {
+		return *scope.WorkspaceID, scope, nil
+	}
+	var ws uuid.UUID
+	if err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT workspace_id FROM tasks WHERE id = $1`, taskID).Scan(&ws)
+	}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, db.Scope{}, ErrDepsTaskNotFound
+		}
+		return uuid.Nil, db.Scope{}, err
+	}
+	scope.WorkspaceID = &ws
+	return ws, scope, nil
+}
+
+// ---------------------------------------------------------------------------
+// Dependencies
+// ---------------------------------------------------------------------------
+
+// AddDependencies appends dependency edges for taskID. IDs are deduplicated,
+// sorted and inserted deterministically; cycles are rejected by the DB trigger.
+func (s *DepsService) AddDependencies(ctx context.Context, workspaceID, taskID uuid.UUID, dependsOn []uuid.UUID, actor BoardActor) (DependencyChange, error) {
+	scope, err := s.scopedWorkspace(ctx, workspaceID)
+	if err != nil {
+		return DependencyChange{}, err
+	}
+	var change DependencyChange
+	var events []PendingBoardEvent
+	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		var txErr error
+		change, events, txErr = s.AddDependenciesTx(ctx, tx, workspaceID, taskID, dependsOn, actor)
+		return txErr
+	})
+	if err != nil {
+		return DependencyChange{}, err
+	}
+	s.publishDepsEvents(ctx, workspaceID, events)
+	return change, nil
+}
+
+// AddDependenciesTx executes the mutation inside an existing scoped tx.
+func (s *DepsService) AddDependenciesTx(ctx context.Context, tx pgx.Tx, workspaceID, taskID uuid.UUID, dependsOn []uuid.UUID, actor BoardActor) (DependencyChange, []PendingBoardEvent, error) {
+	ids, err := NormalizeDependencyIDs(taskID, dependsOn)
+	if err != nil {
+		return DependencyChange{}, nil, err
+	}
+	// Lock the task row: StartTaskSession holds the same lock while it checks
+	// eligibility and claims the session, so an edge can never slip in between.
+	if err := lockDepsTaskTx(ctx, tx, workspaceID, taskID); err != nil {
+		return DependencyChange{}, nil, err
+	}
+	q := db.New(tx)
+	task, err := depsGetTask(ctx, q, workspaceID, taskID)
+	if err != nil {
+		return DependencyChange{}, nil, err
+	}
+	if task.ArchivedAt.Valid {
+		return DependencyChange{}, nil, ErrTaskArchived
+	}
+	change := DependencyChange{TaskID: taskID, Added: []uuid.UUID{}, Removed: []uuid.UUID{}, Skipped: []uuid.UUID{}}
+	if len(ids) > 0 {
+		pgIDs := make([]pgtype.UUID, 0, len(ids))
+		for _, id := range ids {
+			pgIDs = append(pgIDs, pgUUID(id))
+		}
+		count, err := q.DepsCountTasksInWorkspace(ctx, db.DepsCountTasksInWorkspaceParams{WorkspaceID: pgUUID(workspaceID), TaskIds: pgIDs})
+		if err != nil {
+			return DependencyChange{}, nil, err
+		}
+		if count != int64(len(ids)) {
+			return DependencyChange{}, nil, ErrDependencyNotFound
+		}
+	}
+	for _, id := range ids {
+		rows, err := q.DepsInsertDependency(ctx, db.DepsInsertDependencyParams{
+			WorkspaceID: pgUUID(workspaceID), TaskID: pgUUID(taskID), DependsOnTaskID: pgUUID(id),
+		})
+		if err != nil {
+			return DependencyChange{}, nil, ClassifyDepsDBError(err)
+		}
+		if rows == 0 {
+			change.Skipped = append(change.Skipped, id)
+		} else {
+			change.Added = append(change.Added, id)
+		}
+	}
+	change.Edges, err = depsListRefs(ctx, q, workspaceID, taskID)
+	if err != nil {
+		return DependencyChange{}, nil, err
+	}
+	var events []PendingBoardEvent
+	if len(change.Added) > 0 {
+		ev, _, err := insertTaskEventTx(ctx, tx, workspaceID, taskID, actor,
+			taskv1.TaskEventType_TASK_EVENT_TYPE_UPDATED, nil, nil,
+			depsPayload(map[string]any{
+				"kind":       DepsEventKindDependenciesAdded,
+				"task_id":    taskID.String(),
+				"added":      uuidStrings(change.Added),
+				"skipped":    uuidStrings(change.Skipped),
+				"edge_count": len(change.Edges),
+				"summary":    fmt.Sprintf("added %d dependency edge(s)", len(change.Added)),
+			}))
+		if err != nil {
+			return DependencyChange{}, nil, err
+		}
+		events = append(events, depsTaskEventBoardEvent(ev))
+	}
+	return change, events, nil
+}
+
+// RemoveDependency deletes one edge.
+func (s *DepsService) RemoveDependency(ctx context.Context, workspaceID, taskID, dependsOn uuid.UUID, actor BoardActor) (DependencyChange, error) {
+	scope, err := s.scopedWorkspace(ctx, workspaceID)
+	if err != nil {
+		return DependencyChange{}, err
+	}
+	var change DependencyChange
+	var events []PendingBoardEvent
+	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		var txErr error
+		change, events, txErr = s.RemoveDependencyTx(ctx, tx, workspaceID, taskID, dependsOn, actor)
+		return txErr
+	})
+	if err != nil {
+		return DependencyChange{}, err
+	}
+	s.publishDepsEvents(ctx, workspaceID, events)
+	return change, nil
+}
+
+// RemoveDependencyTx deletes one edge inside an existing scoped tx.
+func (s *DepsService) RemoveDependencyTx(ctx context.Context, tx pgx.Tx, workspaceID, taskID, dependsOn uuid.UUID, actor BoardActor) (DependencyChange, []PendingBoardEvent, error) {
+	if err := lockDepsTaskTx(ctx, tx, workspaceID, taskID); err != nil {
+		return DependencyChange{}, nil, err
+	}
+	q := db.New(tx)
+	if _, err := depsGetTask(ctx, q, workspaceID, taskID); err != nil {
+		return DependencyChange{}, nil, err
+	}
+	rows, err := q.DepsDeleteDependency(ctx, db.DepsDeleteDependencyParams{
+		WorkspaceID: pgUUID(workspaceID), TaskID: pgUUID(taskID), DependsOnTaskID: pgUUID(dependsOn),
+	})
+	if err != nil {
+		return DependencyChange{}, nil, err
+	}
+	if rows == 0 {
+		return DependencyChange{}, nil, ErrDependencyNotFound
+	}
+	change := DependencyChange{TaskID: taskID, Removed: []uuid.UUID{dependsOn}}
+	var err2 error
+	change.Edges, err2 = depsListRefs(ctx, q, workspaceID, taskID)
+	if err2 != nil {
+		return DependencyChange{}, nil, err2
+	}
+	ev, _, err := insertTaskEventTx(ctx, tx, workspaceID, taskID, actor,
+		taskv1.TaskEventType_TASK_EVENT_TYPE_UPDATED, nil, nil,
+		depsPayload(map[string]any{
+			"kind":       DepsEventKindDependenciesRemoved,
+			"task_id":    taskID.String(),
+			"removed":    uuidStrings(change.Removed),
+			"edge_count": len(change.Edges),
+			"summary":    "removed 1 dependency edge",
+		}))
+	if err != nil {
+		return DependencyChange{}, nil, err
+	}
+	return change, []PendingBoardEvent{depsTaskEventBoardEvent(ev)}, nil
+}
+
+// ListDependencies returns direct prerequisites.
+func (s *DepsService) ListDependencies(ctx context.Context, workspaceID, taskID uuid.UUID) ([]DependencyRef, error) {
+	scope, err := s.scopedWorkspace(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	var out []DependencyRef
+	err = db.WithScopeReadOnlyTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		var txErr error
+		out, txErr = depsListRefs(ctx, db.New(tx), workspaceID, taskID)
+		return txErr
+	})
+	return out, err
+}
+
+// ListDependents returns tasks that directly depend on taskID.
+func (s *DepsService) ListDependents(ctx context.Context, workspaceID, taskID uuid.UUID) ([]DependencyRef, error) {
+	scope, err := s.scopedWorkspace(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	var out []DependencyRef
+	err = db.WithScopeReadOnlyTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := db.New(tx).DepsListDependents(ctx, db.DepsListDependentsParams{DependsOnTaskID: pgUUID(taskID), WorkspaceID: pgUUID(workspaceID)})
+		if err != nil {
+			return err
+		}
+		out = make([]DependencyRef, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, DependencyRef{TaskID: uuidFromPG(r.TaskID), Title: r.Title, ColumnID: uuidFromPG(r.ColumnID), ColumnCategory: r.ColumnCategory, Archived: r.ArchivedAt.Valid})
+		}
+		return nil
+	})
+	return out, err
+}
+
+// ---------------------------------------------------------------------------
+// Review reject / resubmit loop
+// ---------------------------------------------------------------------------
+
+// RejectReview writes review_note + review_rejected event and returns the
+// prompt/context to inject when the task is started again.
+func (s *DepsService) RejectReview(ctx context.Context, taskID uuid.UUID, note string, actor BoardActor) (ReviewRejection, error) {
+	workspaceID, scope, err := s.resolveReviewWorkspace(ctx, taskID)
+	if err != nil {
+		return ReviewRejection{}, err
+	}
+	var out ReviewRejection
+	var events []PendingBoardEvent
+	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		var txErr error
+		out, events, txErr = s.RejectReviewTx(ctx, tx, workspaceID, taskID, note, actor)
+		return txErr
+	})
+	if err != nil {
+		return ReviewRejection{}, err
+	}
+	s.publishDepsEvents(ctx, workspaceID, events)
+	return out, nil
+}
+
+// RejectReviewTx is the consolidation hook for the review-column reject path.
+func (s *DepsService) RejectReviewTx(ctx context.Context, tx pgx.Tx, workspaceID, taskID uuid.UUID, note string, actor BoardActor) (ReviewRejection, []PendingBoardEvent, error) {
+	clean, err := NormalizeReviewNote(note)
+	if err != nil {
+		return ReviewRejection{}, nil, err
+	}
+	task, err := getTaskForUpdateTx(ctx, tx, workspaceID, taskID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ReviewRejection{}, nil, ErrDepsTaskNotFound
+		}
+		return ReviewRejection{}, nil, err
+	}
+	if task.ArchivedAt != nil {
+		return ReviewRejection{}, nil, ErrTaskArchived
+	}
+	q := db.New(tx)
+	if _, err := q.DepsUpdateReviewNote(ctx, db.DepsUpdateReviewNoteParams{ID: pgUUID(taskID), WorkspaceID: pgUUID(workspaceID), ReviewNote: &clean}); err != nil {
+		return ReviewRejection{}, nil, err
+	}
+	rc := ReviewContext{
+		TaskID: taskID, TaskTitle: task.Title, ReviewNote: clean,
+		RejectedAt:  s.now().UTC().Format(time.RFC3339Nano),
+		Instruction: "Address this feedback, keep unrelated work unchanged, then re-submit the task for review.",
+	}
+	if task.ParentTaskID != nil {
+		rc.ParentTaskID = task.ParentTaskID.String()
+	}
+	if latest, err := q.DepsLatestSessionForTask(ctx, db.DepsLatestSessionForTaskParams{WorkspaceID: pgUUID(workspaceID), TaskID: pgUUID(taskID)}); err == nil {
+		rc.PreviousSession = uuidFromPG(latest.ID).String()
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return ReviewRejection{}, nil, err
+	}
+	prompt := BuildReviewRejectionPrompt(rc)
+	contextJSON, err := NewReviewContext(rc)
+	if err != nil {
+		return ReviewRejection{}, nil, err
+	}
+	task.ActiveSessionID = nil
+	pb, err := taskRowToProto(ctx, tx, workspaceID, task)
+	if err != nil {
+		return ReviewRejection{}, nil, err
+	}
+	pb.ReviewNote = clean
+	ev, _, err := insertTaskEventTx(ctx, tx, workspaceID, taskID, actor,
+		taskv1.TaskEventType_TASK_EVENT_TYPE_REVIEW_REJECTED, nil, nil,
+		depsPayload(map[string]any{
+			"kind": "review_rejected", "task_id": taskID.String(), "review_note": clean,
+			"next_session_prompt": prompt, "context": rc, "previous_session_id": rc.PreviousSession,
+		}))
+	if err != nil {
+		return ReviewRejection{}, nil, err
+	}
+	out := ReviewRejection{TaskID: taskID, ReviewNote: clean, EventID: uuidFromString(ev.GetId()), Prompt: prompt, ContextJSON: contextJSON}
+	return out, []PendingBoardEvent{depsTaskUpsertedBoardEvent(pb), depsTaskEventBoardEvent(ev)}, nil
+}
+
+// ResubmitForReview clears review_note after the feedback has been addressed.
+func (s *DepsService) ResubmitForReview(ctx context.Context, taskID uuid.UUID, actor BoardActor) error {
+	workspaceID, scope, err := s.resolveReviewWorkspace(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	var events []PendingBoardEvent
+	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		var txErr error
+		events, txErr = s.ResubmitForReviewTx(ctx, tx, workspaceID, taskID, actor)
+		return txErr
+	})
+	if err != nil {
+		return err
+	}
+	s.publishDepsEvents(ctx, workspaceID, events)
+	return nil
+}
+
+// ResubmitForReviewTx clears review_note inside an existing scoped tx.
+func (s *DepsService) ResubmitForReviewTx(ctx context.Context, tx pgx.Tx, workspaceID, taskID uuid.UUID, actor BoardActor) ([]PendingBoardEvent, error) {
+	task, err := getTaskForUpdateTx(ctx, tx, workspaceID, taskID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrDepsTaskNotFound
+		}
+		return nil, err
+	}
+	if task.ReviewNote == nil {
+		return nil, nil
+	}
+	rows, err := db.New(tx).DepsClearReviewNote(ctx, db.DepsClearReviewNoteParams{ID: pgUUID(taskID), WorkspaceID: pgUUID(workspaceID)})
+	if err != nil {
+		return nil, err
+	}
+	if rows == 0 {
+		return nil, nil
+	}
+	task.ReviewNote = nil
+	ev, _, err := insertTaskEventTx(ctx, tx, workspaceID, taskID, actor,
+		taskv1.TaskEventType_TASK_EVENT_TYPE_UPDATED, nil, nil,
+		depsPayload(map[string]any{"kind": DepsEventKindReviewResubmitted, "task_id": taskID.String(), "summary": "review note cleared"}))
+	if err != nil {
+		return nil, err
+	}
+	pb, err := taskRowToProto(ctx, tx, workspaceID, task)
+	if err != nil {
+		return nil, err
+	}
+	return []PendingBoardEvent{depsTaskUpsertedBoardEvent(pb), depsTaskEventBoardEvent(ev)}, nil
+}
+
+// lockDepsTaskTx takes the row lock that serialises dependency mutations with
+// the start gate in StartTaskSessionTx (which uses getTaskForUpdateTx).
+func lockDepsTaskTx(ctx context.Context, tx pgx.Tx, workspaceID, taskID uuid.UUID) error {
+	var id uuid.UUID
+	err := tx.QueryRow(ctx,
+		`SELECT id FROM tasks WHERE id = $1 AND workspace_id = $2 FOR UPDATE`,
+		taskID, workspaceID,
+	).Scan(&id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrDepsTaskNotFound
+		}
+		return err
+	}
+	return nil
+}
+
+func depsGetTask(ctx context.Context, q *db.Queries, workspaceID, taskID uuid.UUID) (db.DepsGetTaskRow, error) {
+	row, err := q.DepsGetTask(ctx, db.DepsGetTaskParams{ID: pgUUID(taskID), WorkspaceID: pgUUID(workspaceID)})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return db.DepsGetTaskRow{}, ErrDepsTaskNotFound
+		}
+		return db.DepsGetTaskRow{}, err
+	}
+	return row, nil
+}
+
+func depsListRefs(ctx context.Context, q *db.Queries, workspaceID, taskID uuid.UUID) ([]DependencyRef, error) {
+	rows, err := q.DepsListDependencies(ctx, db.DepsListDependenciesParams{TaskID: pgUUID(taskID), WorkspaceID: pgUUID(workspaceID)})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DependencyRef, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, DependencyRef{TaskID: uuidFromPG(r.TaskID), Title: r.Title, ColumnID: uuidFromPG(r.ColumnID), ColumnCategory: r.ColumnCategory, Archived: r.ArchivedAt.Valid})
+	}
+	return out, nil
+}
+
+func pgUUID(id uuid.UUID) pgtype.UUID { return pgtype.UUID{Bytes: id, Valid: true} }
+
+func nullableUUID(id *uuid.UUID) pgtype.UUID {
+	if id == nil {
+		return pgtype.UUID{}
+	}
+	return pgUUID(*id)
+}
+
+func nullableUUIDPtr(id *uuid.UUID) pgtype.UUID { return nullableUUID(id) }
+
+func uuidFromPG(id pgtype.UUID) uuid.UUID {
+	if !id.Valid {
+		return uuid.Nil
+	}
+	return uuid.UUID(id.Bytes)
+}
+
+func uuidPtrFromPG(id pgtype.UUID) *uuid.UUID {
+	if !id.Valid {
+		return nil
+	}
+	v := uuidFromPG(id)
+	return &v
+}
+
+func uuidFromString(raw string) uuid.UUID {
+	id, _ := uuid.Parse(raw)
+	return id
+}

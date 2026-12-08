@@ -1,0 +1,349 @@
+package tagging
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	taggingv1 "github.com/devcxl/agent-mesh/gen/proto/tagging/v1"
+	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
+	"github.com/devcxl/agent-mesh/internal/db"
+)
+
+type apiFixture struct {
+	userID      uuid.UUID
+	workspaceID uuid.UUID
+	otherWSID   uuid.UUID
+	boardID     uuid.UUID
+	columnID    uuid.UUID
+	taskID      uuid.UUID
+	tagBackend  uuid.UUID
+	tagFrontend uuid.UUID
+	otherTag    uuid.UUID
+	runID       uuid.UUID
+}
+
+func seedAPIFixture(t *testing.T, sysPool *pgxpool.Pool) *apiFixture {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	token := uuid.NewString()
+	f := &apiFixture{
+		userID: uuid.New(), workspaceID: uuid.New(), otherWSID: uuid.New(),
+		boardID: uuid.New(), columnID: uuid.New(), taskID: uuid.New(),
+		tagBackend: uuid.New(), tagFrontend: uuid.New(), otherTag: uuid.New(), runID: uuid.New(),
+	}
+	err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Tag API User')`,
+			f.userID, "tag-api-"+token+"@example.invalid"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO workspaces (id, name, owner_user_id) VALUES ($1, $2, $3), ($4, $5, $3)`,
+			f.workspaceID, "tag-api-ws-"+token, f.userID, f.otherWSID, "tag-api-other-"+token); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'owner')`,
+			f.workspaceID, f.userID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO task_boards (id, workspace_id, name) VALUES ($1, $2, $3)`,
+			f.boardID, f.workspaceID, "tag-api-board-"+token); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO task_columns (id, board_id, workspace_id, name, category, position, is_default)
+			VALUES ($1, $2, $3, 'Ready', 'ready', 1000, true)`, f.columnID, f.boardID, f.workspaceID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO tasks (id, board_id, workspace_id, column_id, title, description, priority, position)
+			VALUES ($1, $2, $3, $4, 'Tag API task', 'classify me', 'P2', 1000)`,
+			f.taskID, f.boardID, f.workspaceID, f.columnID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO task_tags (id, workspace_id, name, description) VALUES
+			($1, $4, 'backend', 'server side'), ($2, $4, 'frontend', 'ui'), ($3, $5, 'other-ws-tag', 'x')`,
+			f.tagBackend, f.tagFrontend, f.otherTag, f.workspaceID, f.otherWSID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO tag_classification_policies (id, workspace_id, classifier_kind, strategy)
+			VALUES ($1, $2, 'llm_structured', 'json_multi_label')`, uuid.New(), f.workspaceID); err != nil {
+			return err
+		}
+		var policyID uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT id FROM tag_classification_policies WHERE workspace_id = $1`, f.workspaceID).Scan(&policyID); err != nil {
+			return err
+		}
+		suggestions := []map[string]any{
+			{"tag_id": f.tagBackend.String(), "tag_name": "backend", "confidence": 0.93, "reason": "API"},
+			{"tag_name": "infra", "proposed_name": "infra", "confidence": 0.71, "reason": "deploy"},
+		}
+		raw, _ := json.Marshal(suggestions)
+		if _, err := tx.Exec(ctx, `INSERT INTO tag_classification_runs
+			(id, workspace_id, policy_id, task_id, status, input_hash, suggestions, finished_at)
+			VALUES ($1, $2, $3, $4, 'succeeded', $5, $6, now())`,
+			f.runID, f.workspaceID, policyID, f.taskID, uuid.NewString(), raw); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed api fixture: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cleanupCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cleanupCancel()
+		if err := db.WithSystemTx(cleanCtx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM workspaces WHERE id = ANY($1)`, []uuid.UUID{f.workspaceID, f.otherWSID})
+			return err
+		}); err != nil {
+			t.Logf("cleanup api fixture: %v", err)
+		}
+	})
+	return f
+}
+
+func (f *apiFixture) scope() db.Scope {
+	user, ws := f.userID, f.workspaceID
+	return db.Scope{UserID: &user, WorkspaceID: &ws}
+}
+
+func newAPITestHarness(t *testing.T) (*API, *pgxpool.Pool, *pgxpool.Pool, *apiFixture) {
+	t.Helper()
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedAPIFixture(t, sysPool)
+	api, err := NewAPI(APIConfig{
+		Pool: appPool,
+		ScopeExtractor: func(context.Context) (db.Scope, bool) {
+			return f.scope(), true
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewAPI: %v", err)
+	}
+	return api, sysPool, appPool, f
+}
+
+func TestAPIListAcceptDismissIntegration(t *testing.T) {
+	api, sysPool, _, f := newAPITestHarness(t)
+	ctx := context.Background()
+
+	list, err := api.ListTagSuggestions(ctx, connect.NewRequest(&taggingv1.ListTagSuggestionsRequest{
+		WorkspaceId: f.workspaceID.String(),
+	}))
+	if err != nil {
+		t.Fatalf("ListTagSuggestions: %v", err)
+	}
+	if len(list.Msg.GetSuggestions()) != 2 {
+		t.Fatalf("suggestions = %d, want 2", len(list.Msg.GetSuggestions()))
+	}
+	if got := list.Msg.GetSuggestions()[0].GetConfidence(); got != "0.930" {
+		t.Fatalf("confidence = %q", got)
+	}
+	if list.Msg.GetSuggestions()[0].GetSource() != taskv1.TagSource_TAG_SOURCE_CLASSIFIER {
+		t.Fatal("source not classifier")
+	}
+
+	// Seed a dismissal so accept must clear it.
+	if _, err := api.DismissTagSuggestion(ctx, connect.NewRequest(&taggingv1.DismissTagSuggestionRequest{
+		WorkspaceId:     f.workspaceID.String(),
+		TaskId:          f.taskID.String(),
+		TagId:           f.tagFrontend.String(),
+		ClassifierRunId: f.runID.String(),
+	})); err != nil {
+		t.Fatalf("dismiss frontend: %v", err)
+	}
+
+	acceptReq := &taggingv1.AcceptTagSuggestionRequest{
+		WorkspaceId:     f.workspaceID.String(),
+		TaskId:          f.taskID.String(),
+		ClassifierRunId: f.runID.String(),
+		TagId:           f.tagBackend.String(),
+		IdempotencyKey:  "accept-backend-1",
+	}
+	first, err := api.AcceptTagSuggestion(ctx, connect.NewRequest(acceptReq))
+	if err != nil {
+		t.Fatalf("accept backend: %v", err)
+	}
+	if first.Msg.GetLink().GetSource() != taskv1.TagSource_TAG_SOURCE_CLASSIFIER || first.Msg.GetTagCreated() {
+		t.Fatalf("unexpected accept response: %+v", first.Msg)
+	}
+	// Replay must not duplicate the event or link.
+	replay, err := api.AcceptTagSuggestion(ctx, connect.NewRequest(acceptReq))
+	if err != nil {
+		t.Fatalf("accept replay: %v", err)
+	}
+	if replay.Msg.GetLink().GetTagId() != first.Msg.GetLink().GetTagId() {
+		t.Fatalf("replay link mismatch: %+v", replay.Msg)
+	}
+	if n := countScalar(t, sysPool, `SELECT count(*) FROM task_events WHERE task_id=$1 AND event_type='tag_added'`, f.taskID); n != 1 {
+		t.Fatalf("tag_added events = %d", n)
+	}
+	if n := countScalar(t, sysPool, `SELECT count(*) FROM task_tag_links WHERE task_id=$1`, f.taskID); n != 1 {
+		t.Fatalf("links = %d", n)
+	}
+	var applied string
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT array_to_string(applied_tag_ids, ',') FROM tag_classification_runs WHERE id=$1`, f.runID).Scan(&applied)
+	}); err != nil {
+		t.Fatalf("load applied: %v", err)
+	}
+	if applied != f.tagBackend.String() {
+		t.Fatalf("applied_tag_ids = %q", applied)
+	}
+	if n := countScalar(t, sysPool, `SELECT count(*) FROM task_tag_dismissals WHERE task_id=$1`, f.taskID); n != 1 {
+		t.Fatalf("frontend dismissal should remain, got %d", n)
+	}
+
+	// Accepting the drafted proposal creates the tag.
+	created, err := api.AcceptTagSuggestion(ctx, connect.NewRequest(&taggingv1.AcceptTagSuggestionRequest{
+		WorkspaceId:     f.workspaceID.String(),
+		TaskId:          f.taskID.String(),
+		ClassifierRunId: f.runID.String(),
+		ProposedName:    "infra",
+		IdempotencyKey:  "accept-infra-1",
+	}))
+	if err != nil {
+		t.Fatalf("accept proposed: %v", err)
+	}
+	if !created.Msg.GetTagCreated() || created.Msg.GetTag().GetName() != "infra" {
+		t.Fatalf("proposed accept: %+v", created.Msg)
+	}
+
+	// Dismissing a classifier link removes it and writes both events.
+	removed, err := api.DismissTagSuggestion(ctx, connect.NewRequest(&taggingv1.DismissTagSuggestionRequest{
+		WorkspaceId:     f.workspaceID.String(),
+		TaskId:          f.taskID.String(),
+		TagId:           f.tagBackend.String(),
+		ClassifierRunId: f.runID.String(),
+		Reason:          "not relevant",
+	}))
+	if err != nil {
+		t.Fatalf("dismiss backend: %v", err)
+	}
+	if !removed.Msg.GetDismissed() || !removed.Msg.GetClassifierLinkRemoved() {
+		t.Fatalf("dismiss response: %+v", removed.Msg)
+	}
+	if n := countScalar(t, sysPool, `SELECT count(*) FROM task_tag_links WHERE task_id=$1 AND tag_id=$2`, f.taskID, f.tagBackend); n != 0 {
+		t.Fatalf("classifier link not removed: %d", n)
+	}
+	if n := countScalar(t, sysPool, `SELECT count(*) FROM task_events WHERE task_id=$1 AND event_type='tag_removed'`, f.taskID); n != 1 {
+		t.Fatalf("tag_removed events = %d", n)
+	}
+	if n := countScalar(t, sysPool, `SELECT count(*) FROM task_events WHERE task_id=$1 AND event_type='tag_dismissed'`, f.taskID); n != 2 {
+		t.Fatalf("tag_dismissed events = %d", n)
+	}
+
+	// Proposed-name dismissals are unsupported in v1.
+	_, err = api.DismissTagSuggestion(ctx, connect.NewRequest(&taggingv1.DismissTagSuggestionRequest{
+		WorkspaceId: f.workspaceID.String(),
+		TaskId:      f.taskID.String(),
+	}))
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("proposed dismiss code = %v", connect.CodeOf(err))
+	}
+
+	// Accepted tags no longer appear as suggestions.
+	list, err = api.ListTagSuggestions(ctx, connect.NewRequest(&taggingv1.ListTagSuggestionsRequest{
+		WorkspaceId: f.workspaceID.String(),
+	}))
+	if err != nil {
+		t.Fatalf("list after accept: %v", err)
+	}
+	for _, s := range list.Msg.GetSuggestions() {
+		if s.GetTagId() == f.tagBackend.String() || s.GetProposedName() == "infra" {
+			t.Fatalf("resolved suggestion still listed: %+v", s)
+		}
+	}
+}
+
+func TestAPIVocabularyAndRLSIntegration(t *testing.T) {
+	api, sysPool, appPool, f := newAPITestHarness(t)
+	ctx := context.Background()
+
+	tags, err := api.ListTags(ctx, connect.NewRequest(&taggingv1.ListTagsRequest{WorkspaceId: f.workspaceID.String()}))
+	if err != nil || len(tags.Msg.GetTags()) != 2 {
+		t.Fatalf("ListTags: %v %d", err, len(tags.Msg.GetTags()))
+	}
+
+	beforeVersion := countScalar(t, sysPool, `SELECT tag_vocab_version FROM workspaces WHERE id=$1`, f.workspaceID)
+	upsert, err := api.UpsertTag(ctx, connect.NewRequest(&taggingv1.UpsertTagRequest{
+		WorkspaceId:    f.workspaceID.String(),
+		Name:           "payments",
+		Description:    "billing",
+		Color:          "#112233",
+		MetadataJson:   `{"owner":"fin"}`,
+		IdempotencyKey: "upsert-payments",
+	}))
+	if err != nil {
+		t.Fatalf("UpsertTag: %v", err)
+	}
+	if !upsert.Msg.GetCreated() || upsert.Msg.GetTag().GetName() != "payments" {
+		t.Fatalf("upsert response: %+v", upsert.Msg)
+	}
+	tagID := upsert.Msg.GetTag().GetId()
+	if after := countScalar(t, sysPool, `SELECT tag_vocab_version FROM workspaces WHERE id=$1`, f.workspaceID); after <= beforeVersion {
+		t.Fatalf("tag_vocab_version did not bump: %d -> %d", beforeVersion, after)
+	}
+
+	update, err := api.UpsertTag(ctx, connect.NewRequest(&taggingv1.UpsertTagRequest{
+		WorkspaceId: f.workspaceID.String(),
+		TagId:       tagID,
+		Name:        "payments",
+		Description: "billing v2",
+		Color:       "#445566",
+	}))
+	if err != nil || update.Msg.GetCreated() || update.Msg.GetTag().GetDescription() != "billing v2" {
+		t.Fatalf("update: %v %+v", err, update.Msg)
+	}
+
+	archived, err := api.ArchiveTag(ctx, connect.NewRequest(&taggingv1.ArchiveTagRequest{
+		WorkspaceId: f.workspaceID.String(), TagId: tagID, Archive: true,
+	}))
+	if err != nil || !archived.Msg.GetTag().GetIsArchived() {
+		t.Fatalf("archive: %v %+v", err, archived.Msg)
+	}
+	tags, _ = api.ListTags(ctx, connect.NewRequest(&taggingv1.ListTagsRequest{WorkspaceId: f.workspaceID.String()}))
+	if len(tags.Msg.GetTags()) != 2 {
+		t.Fatalf("archived tag leaked into default list: %d", len(tags.Msg.GetTags()))
+	}
+	tags, _ = api.ListTags(ctx, connect.NewRequest(&taggingv1.ListTagsRequest{
+		WorkspaceId: f.workspaceID.String(), IncludeArchived: true,
+	}))
+	if len(tags.Msg.GetTags()) != 3 {
+		t.Fatalf("include_archived list = %d", len(tags.Msg.GetTags()))
+	}
+
+	// Cross-workspace request is rejected before touching RLS.
+	_, err = api.UpsertTag(ctx, connect.NewRequest(&taggingv1.UpsertTagRequest{
+		WorkspaceId: f.otherWSID.String(), Name: "nope", Color: "#000000",
+	}))
+	if connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("cross-workspace upsert code = %v (%v)", connect.CodeOf(err), err)
+	}
+	// RLS also denies a directly scoped write into the other workspace.
+	otherUser, otherWS := f.userID, f.otherWSID
+	err = db.WithScopeTx(ctx, appPool, db.Scope{UserID: &otherUser, WorkspaceID: &otherWS},
+		func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO task_tags (workspace_id, name) VALUES ($1, $2)`, f.otherWSID, "denied")
+			return err
+		})
+	if err == nil {
+		t.Fatal("expected RLS denial writing to another workspace")
+	}
+}
+
+func countScalar(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int64 {
+	t.Helper()
+	var n int64
+	if err := db.WithSystemTx(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, query, args...).Scan(&n)
+	}); err != nil {
+		t.Fatalf("count query: %v", err)
+	}
+	return n
+}

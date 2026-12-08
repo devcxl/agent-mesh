@@ -1,0 +1,120 @@
+syntax = "proto3";
+
+package tagging.v1;
+
+import "google/protobuf/timestamp.proto";
+import "task/v1/task.proto";
+
+option go_package = "github.com/devcxl/agent-mesh/gen/proto/tagging/v1;taggingv1";
+
+// TaggingService exposes the desktop review surface for tag auto-classification
+// (issue #20): pending suggestions, accept/dismiss decisions, and the workspace
+// tag vocabulary. The classification worker itself lives behind the durable
+// tag_classification_runs queue and is not part of this API.
+service TaggingService {
+  rpc ListTagSuggestions(ListTagSuggestionsRequest) returns (ListTagSuggestionsResponse);
+  rpc AcceptTagSuggestion(AcceptTagSuggestionRequest) returns (AcceptTagSuggestionResponse);
+  rpc DismissTagSuggestion(DismissTagSuggestionRequest) returns (DismissTagSuggestionResponse);
+  rpc ListTags(ListTagsRequest) returns (ListTagsResponse);
+  rpc UpsertTag(UpsertTagRequest) returns (UpsertTagResponse);
+  rpc ArchiveTag(ArchiveTagRequest) returns (ArchiveTagResponse);
+}
+
+// TagSuggestion is one pending classifier proposal for a task. tag_id is set
+// when the classifier matched an existing vocabulary tag; proposed_name is set
+// only for allow_new_tag_suggestions drafts.
+message TagSuggestion {
+  string workspace_id = 1;
+  string task_id = 2;
+  string task_title = 3;
+  string classifier_run_id = 4;
+  string tag_id = 5;
+  string tag_name = 6;
+  string proposed_name = 7;
+  string reason = 8;
+  // Fixed-point confidence string in [0.000, 1.000].
+  string confidence = 9;
+  task.v1.TagSource source = 10;
+  google.protobuf.Timestamp classified_at = 11;
+}
+
+message ListTagSuggestionsRequest {
+  string workspace_id = 1;
+  // Optional filter; empty lists suggestions for every task in the workspace.
+  string task_id = 2;
+  int32 page_size = 3;
+  string page_token = 4;
+}
+
+message ListTagSuggestionsResponse {
+  repeated TagSuggestion suggestions = 1;
+  string next_page_token = 2;
+}
+
+message AcceptTagSuggestionRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  string classifier_run_id = 3;
+  // Existing vocabulary tag to accept. Empty when accepting a proposed_name.
+  string tag_id = 4;
+  // Proposed name for allow_new_tag_suggestions drafts (creates/reuses a tag).
+  string proposed_name = 5;
+  string idempotency_key = 6;
+}
+
+message AcceptTagSuggestionResponse {
+  task.v1.TaskTagLink link = 1;
+  task.v1.TaskTag tag = 2;
+  bool tag_created = 3;
+}
+
+message DismissTagSuggestionRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  string tag_id = 3;
+  string classifier_run_id = 4;
+  string reason = 5;
+  string idempotency_key = 6;
+}
+
+message DismissTagSuggestionResponse {
+  bool dismissed = 1;
+  bool classifier_link_removed = 2;
+}
+
+message ListTagsRequest {
+  string workspace_id = 1;
+  bool include_archived = 2;
+}
+
+message ListTagsResponse {
+  repeated task.v1.TaskTag tags = 1;
+}
+
+message UpsertTagRequest {
+  string workspace_id = 1;
+  // Empty creates (or updates by name); non-empty updates that tag in place.
+  string tag_id = 2;
+  string name = 3;
+  string description = 4;
+  string color = 5;
+  string parent_tag_id = 6;
+  string metadata_json = 7;
+  string idempotency_key = 8;
+}
+
+message UpsertTagResponse {
+  task.v1.TaskTag tag = 1;
+  bool created = 2;
+}
+
+message ArchiveTagRequest {
+  string workspace_id = 1;
+  string tag_id = 2;
+  bool archive = 3;
+  string idempotency_key = 4;
+}
+
+message ArchiveTagResponse {
+  task.v1.TaskTag tag = 1;
+}

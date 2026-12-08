@@ -32,6 +32,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
 	"github.com/devcxl/agent-mesh/internal/hub/reaper"
 	"github.com/devcxl/agent-mesh/internal/hub/storage"
+	"github.com/devcxl/agent-mesh/internal/hub/tagging"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/hub/wgrelay"
 	"github.com/devcxl/agent-mesh/web"
@@ -268,7 +269,24 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("init llm gateway: %w", err)
 	}
-	boardSvc, err := orchestrator.NewBoardService(pool)
+	// Tagging + dependency orchestration share one board publisher so desktop
+	// subscribers observe tag/dependency/review deltas from every surface.
+	boardPublisher := orchestrator.NewInMemoryBoardEventPublisher(0)
+	var tagEnqueue func(ctx context.Context, taskID uuid.UUID, trigger string)
+	depsSvc, err := orchestrator.NewDepsService(pool, orchestrator.WithDepsEventPublisher(boardPublisher))
+	if err != nil {
+		return fmt.Errorf("init deps service: %w", err)
+	}
+	boardSvc, err := orchestrator.NewBoardService(
+		pool,
+		orchestrator.WithBoardEventPublisher(boardPublisher),
+		orchestrator.WithBoardDependencyService(depsSvc),
+		orchestrator.WithBoardTaskChangeHook(func(ctx context.Context, taskID uuid.UUID, trigger string) {
+			if tagEnqueue != nil {
+				tagEnqueue(ctx, taskID, trigger)
+			}
+		}),
+	)
 	if err != nil {
 		return fmt.Errorf("init board service: %w", err)
 	}
@@ -276,6 +294,32 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("init builtin tool executor: %w", err)
 	}
+
+	// 5a. Wire tag auto-classification (#20): durable worker + review RPC API.
+	// The worker is fail-open and drains tag_classification_runs in the
+	// background; create/update hooks enqueue runs after commit.
+	tagStore := tagging.NewStore(pool)
+	tagSvc, err := tagging.NewService(tagging.ServiceConfig{
+		Store:   tagStore,
+		Secrets: vaultSvc,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init tagging service: %w", err)
+	}
+	tagWorker, err := tagging.NewWorker(tagging.WorkerConfig{Service: tagSvc, Logger: logger})
+	if err != nil {
+		return fmt.Errorf("init tagging worker: %w", err)
+	}
+	tagAPI, err := tagging.NewAPI(tagging.APIConfig{
+		Pool:           pool,
+		Publisher:      boardPublisher,
+		ScopeExtractor: auth.ScopeFromContext,
+	})
+	if err != nil {
+		return fmt.Errorf("init tagging api: %w", err)
+	}
+	tagEnqueue = newTaggingEnqueueHook(tagWorker, logger)
 
 	// 5b. Wire long-term memory (Wave 6): memory_search/memory_write builtins plus
 	// the durable extraction worker. DeterministicExtractor is the safe,
@@ -408,6 +452,8 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 			ApprovalService:            approvalSvc,
 			NotificationChannelService: approvalSvc,
 			TaskBoardService:           boardSvc,
+			TaggingService:             tagAPI,
+			TaskGraphService:           orchestrator.NewTaskGraphHandler(depsSvc),
 			BuiltinToolService:         builtinExec,
 			DelegationService:          delegationSvc,
 			LocalStorageHandler:        localHandler,
@@ -449,6 +495,16 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		defer bgWG.Done()
 		if err := memoryWorker.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
 			logger.Error("memory extraction worker exited unexpectedly", slog.Any("error", err))
+		}
+	}()
+
+	// Tag classification is fail-open: an unexpected exit is logged but never
+	// takes the Hub down; runCtx cancellation stops it gracefully.
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		if err := tagWorker.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
+			logger.Error("tagging worker exited unexpectedly", slog.Any("error", err))
 		}
 	}()
 
@@ -541,6 +597,48 @@ func newMemoryEnqueueHook(worker *memory.Worker, logger *slog.Logger) memoryEnqu
 				}
 				logger.Warn("memory enqueue failed",
 					slog.String("session_id", sessionID.String()), slog.Any("error", err))
+			}
+		}()
+	}
+}
+
+// taggingEnqueueConcurrency bounds detached classification enqueues so a burst
+// of task mutations cannot spawn unbounded DB work.
+const taggingEnqueueConcurrency = 4
+
+// taggingEnqueueTimeout caps one enqueue's DB work.
+const taggingEnqueueTimeout = 15 * time.Second
+
+// newTaggingEnqueueHook adapts the tagging worker into BoardService's
+// post-commit task-change callback. It is fail-open and never blocks the RPC.
+func newTaggingEnqueueHook(worker *tagging.Worker, logger *slog.Logger) func(ctx context.Context, taskID uuid.UUID, trigger string) {
+	sem := make(chan struct{}, taggingEnqueueConcurrency)
+	return func(ctx context.Context, taskID uuid.UUID, trigger string) {
+		if worker == nil || taskID == uuid.Nil {
+			return
+		}
+		select {
+		case sem <- struct{}{}:
+		default:
+			logger.Warn("tagging enqueue saturated; dropping trigger",
+				slog.String("task_id", taskID.String()), slog.String("trigger", trigger))
+			return
+		}
+		enqueueCtx := context.WithoutCancel(ctx)
+		go func() {
+			defer func() { <-sem }()
+			defer func() {
+				if r := recover(); r != nil {
+					logger.Error("tagging enqueue panicked",
+						slog.String("task_id", taskID.String()), slog.Any("panic", r))
+				}
+			}()
+			ctx, cancel := context.WithTimeout(enqueueCtx, taggingEnqueueTimeout)
+			defer cancel()
+			if _, err := worker.Enqueue(ctx, taskID, tagging.Trigger(trigger)); err != nil {
+				logger.Warn("tagging enqueue failed",
+					slog.String("task_id", taskID.String()),
+					slog.String("trigger", trigger), slog.Any("error", err))
 			}
 		}()
 	}
