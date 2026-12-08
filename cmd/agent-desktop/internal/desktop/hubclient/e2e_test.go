@@ -222,21 +222,34 @@ func TestHubClientAgainstInProcessHub(t *testing.T) {
 	blockIDs := persistedBlockIDs(t, toolPush)
 	recv(t, resumedDeltas, "tool delta")
 
-	batchResp, err := client.ApprovalService().CreateApprovalBatch(ctx, desktopAuth(client, ws, &hubv1.CreateApprovalBatchRequest{
-		WorkspaceId: ws,
-		SessionId:   started.SessionID,
-		TtlSeconds:  300,
+	batchReq := desktopAuth(client, ws, &hubv1.CreateApprovalBatchRequest{
+		WorkspaceId:    ws,
+		SessionId:      started.SessionID,
+		TtlSeconds:     300,
+		IdempotencyKey: "desktop-e2e-approval-batch",
 		Items: []*hubv1.ApprovalItemInput{
 			{MessageBlockId: blockIDs[0], ToolName: "bash", ArgumentsSnapshotJson: `{"command":"echo hi"}`},
 			{MessageBlockId: blockIDs[1], ToolName: "bash", ArgumentsSnapshotJson: `{"command":"rm -rf build"}`},
 		},
-	}))
+	})
+	batchResp, err := client.ApprovalService().CreateApprovalBatch(ctx, batchReq)
 	if err != nil {
 		t.Fatalf("CreateApprovalBatch: %v", err)
 	}
 	batchID := batchResp.Msg.GetApprovalBatchId()
 	if len(batchResp.Msg.GetApprovals()) != 2 {
 		t.Fatalf("approval batch size = %d, want 2", len(batchResp.Msg.GetApprovals()))
+	}
+	// Replaying the identical request returns the recorded batch without new approvals.
+	replayedBatch, err := client.ApprovalService().CreateApprovalBatch(ctx, batchReq)
+	if err != nil {
+		t.Fatalf("CreateApprovalBatch replay: %v", err)
+	}
+	if replayedBatch.Msg.GetApprovalBatchId() != batchID ||
+		len(replayedBatch.Msg.GetApprovals()) != 2 ||
+		replayedBatch.Msg.GetApprovals()[0].GetId() != batchResp.Msg.GetApprovals()[0].GetId() ||
+		replayedBatch.Msg.GetApprovals()[1].GetId() != batchResp.Msg.GetApprovals()[1].GetId() {
+		t.Fatalf("create replay diverged: first=%s replay=%s", batchID, replayedBatch.Msg.GetApprovalBatchId())
 	}
 
 	pending, err := client.ListPendingApprovals(ctx, ws)
@@ -253,14 +266,23 @@ func TestHubClientAgainstInProcessHub(t *testing.T) {
 		t.Fatalf("pending approvals for batch = %d, want 2", len(ids))
 	}
 
-	resolved, err := client.ResolveApproval(ctx, ws, ids[0], "approved", "", "")
+	resolved, err := client.ResolveApproval(ctx, ws, ids[0], "approved", "", "desktop-e2e-resolve-approved")
 	if err != nil {
 		t.Fatalf("ResolveApproval(approved): %v", err)
 	}
 	if !resolved.WonCAS {
 		t.Fatal("ResolveApproval(approved) did not win CAS")
 	}
-	modified, err := client.ResolveApproval(ctx, ws, ids[1], "modified", `{"command":"echo modified"}`, "")
+	// The desktop always sends a key, so a retried decision must replay, not fail.
+	replayedResolve, err := client.ResolveApproval(ctx, ws, ids[0], "approved", "", "desktop-e2e-resolve-approved")
+	if err != nil {
+		t.Fatalf("ResolveApproval(approved) replay: %v", err)
+	}
+	if !replayedResolve.WonCAS || replayedResolve.Approval.Status != resolved.Approval.Status ||
+		!replayedResolve.Approval.DecidedAt.Equal(resolved.Approval.DecidedAt) {
+		t.Fatalf("resolved replay diverged: first=%+v replay=%+v", resolved, replayedResolve)
+	}
+	modified, err := client.ResolveApproval(ctx, ws, ids[1], "modified", `{"command":"echo modified"}`, "desktop-e2e-resolve-modified")
 	if err != nil {
 		t.Fatalf("ResolveApproval(modified): %v", err)
 	}

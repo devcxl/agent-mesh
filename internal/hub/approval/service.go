@@ -33,6 +33,7 @@ import (
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/node/policy"
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -431,6 +432,9 @@ func (s *Service) CreateApprovalBatch(
 		})
 	}
 
+	// The fingerprint covers only client-supplied fields: batch_id is generated
+	// when omitted, so hashing the generated value would make an identical retry
+	// look like a different request.
 	reqHashParts := []string{
 		"CreateApprovalBatch",
 		wsID.String(),
@@ -438,7 +442,7 @@ func (s *Service) CreateApprovalBatch(
 		uuidPtrString(checkpointID),
 		treeSHA,
 		strconv.FormatInt(fencingToken, 10),
-		batchID.String(),
+		strings.TrimSpace(msg.GetApprovalBatchId()),
 		strconv.FormatInt(int64(msg.GetTtlSeconds()), 10),
 	}
 	for _, it := range prepared {
@@ -1043,7 +1047,7 @@ func (s *pgxStore) CreateApprovalBatch(ctx context.Context, p CreateBatchParams)
 		}
 
 		if p.IdempotencyKey != "" {
-			cached, hit, err := claimIdempotency(ctx, tx, p.WorkspaceID, p.IdempotencyKey, "approval.CreateApprovalBatch", p.RequestHash, s.now().UTC(), s.idempotencyTTL)
+			cached, hit, err := idempotency.AcquireHashed(ctx, tx, p.WorkspaceID, p.IdempotencyKey, "approval.CreateApprovalBatch", p.RequestHash, s.now().UTC(), s.idempotencyTTL)
 			if err != nil {
 				return err
 			}
@@ -1132,7 +1136,7 @@ func (s *pgxStore) CreateApprovalBatch(ctx context.Context, p CreateBatchParams)
 			if err != nil {
 				return err
 			}
-			if err := completeIdempotency(ctx, tx, p.WorkspaceID, p.IdempotencyKey, payload); err != nil {
+			if err := idempotency.CompletePayload(ctx, tx, p.WorkspaceID, p.IdempotencyKey, payload); err != nil {
 				return err
 			}
 		}
@@ -1293,7 +1297,7 @@ func (s *pgxStore) ResolveApproval(ctx context.Context, p ResolveParams) (*Resol
 		}
 
 		if p.IdempotencyKey != "" {
-			cached, hit, err := claimIdempotency(ctx, tx, p.WorkspaceID, p.IdempotencyKey, "approval.ResolveApproval", p.RequestHash, s.now().UTC(), s.idempotencyTTL)
+			cached, hit, err := idempotency.AcquireHashed(ctx, tx, p.WorkspaceID, p.IdempotencyKey, "approval.ResolveApproval", p.RequestHash, s.now().UTC(), s.idempotencyTTL)
 			if err != nil {
 				return err
 			}
@@ -1528,7 +1532,7 @@ func (s *pgxStore) ResolveApproval(ctx context.Context, p ResolveParams) (*Resol
 			if err != nil {
 				return err
 			}
-			if err := completeIdempotency(ctx, tx, p.WorkspaceID, p.IdempotencyKey, payload); err != nil {
+			if err := idempotency.CompletePayload(ctx, tx, p.WorkspaceID, p.IdempotencyKey, payload); err != nil {
 				return err
 			}
 		}
@@ -1574,7 +1578,7 @@ func (s *pgxStore) CreateNotificationChannel(ctx context.Context, p CreateChanne
 			}
 
 			if p.IdempotencyKey != "" {
-				cached, hit, err := claimIdempotency(ctx, tx, *p.WorkspaceID, p.IdempotencyKey, "notify.CreateNotificationChannel", p.RequestHash, s.now().UTC(), s.idempotencyTTL)
+				cached, hit, err := idempotency.AcquireHashed(ctx, tx, *p.WorkspaceID, p.IdempotencyKey, "notify.CreateNotificationChannel", p.RequestHash, s.now().UTC(), s.idempotencyTTL)
 				if err != nil {
 					return err
 				}
@@ -1650,7 +1654,7 @@ func (s *pgxStore) CreateNotificationChannel(ctx context.Context, p CreateChanne
 			if err != nil {
 				return err
 			}
-			if err := completeIdempotency(ctx, tx, *p.WorkspaceID, p.IdempotencyKey, payload); err != nil {
+			if err := idempotency.CompletePayload(ctx, tx, *p.WorkspaceID, p.IdempotencyKey, payload); err != nil {
 				return err
 			}
 		}
@@ -2407,76 +2411,6 @@ func lookupToolPolicyMetadata(ctx context.Context, tx pgx.Tx, wsID uuid.UUID, to
 		}
 	}
 	return nil, nil, nil
-}
-
-func claimIdempotency(
-	ctx context.Context,
-	tx pgx.Tx,
-	wsID uuid.UUID,
-	key string,
-	operation string,
-	requestHash string,
-	now time.Time,
-	ttl time.Duration,
-) (json.RawMessage, bool, error) {
-	expiresAt := now.UTC().Add(ttl)
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO hub_idempotency_keys (
-			workspace_id, idempotency_key, operation, request_hash, status, expires_at
-		) VALUES ($1, $2, $3, $4, 'in_progress', $5)
-		ON CONFLICT (workspace_id, idempotency_key) DO NOTHING`,
-		wsID, key, operation, requestHash, expiresAt,
-	); err != nil {
-		return nil, false, err
-	}
-
-	var existingOp, existingHash, status string
-	var payload []byte
-	var existingExpires time.Time
-	if err := tx.QueryRow(ctx, `
-		SELECT operation, request_hash, status, response_payload, expires_at
-		FROM hub_idempotency_keys
-		WHERE workspace_id = $1 AND idempotency_key = $2
-		FOR UPDATE`,
-		wsID, key,
-	).Scan(&existingOp, &existingHash, &status, &payload, &existingExpires); err != nil {
-		return nil, false, err
-	}
-
-	if !existingExpires.After(now.UTC()) || status == "failed" {
-		if _, err := tx.Exec(ctx, `
-			UPDATE hub_idempotency_keys
-			SET operation = $3,
-			    request_hash = $4,
-			    status = 'in_progress',
-			    response_payload = NULL,
-			    expires_at = $5
-			WHERE workspace_id = $1 AND idempotency_key = $2`,
-			wsID, key, operation, requestHash, expiresAt,
-		); err != nil {
-			return nil, false, err
-		}
-		return nil, false, nil
-	}
-
-	if existingOp != operation || existingHash != requestHash {
-		return nil, false, connect.NewError(connect.CodeAlreadyExists, errors.New("idempotency_key already used for a different request"))
-	}
-	if status == "completed" && len(payload) > 0 {
-		return payload, true, nil
-	}
-	return nil, false, connect.NewError(connect.CodeAlreadyExists, errors.New("idempotent request is already in progress"))
-}
-
-func completeIdempotency(ctx context.Context, tx pgx.Tx, wsID uuid.UUID, key string, payload []byte) error {
-	_, err := tx.Exec(ctx, `
-		UPDATE hub_idempotency_keys
-		SET status = 'completed',
-		    response_payload = $3
-		WHERE workspace_id = $1 AND idempotency_key = $2`,
-		wsID, key, payload,
-	)
-	return err
 }
 
 type approvalRow struct {
