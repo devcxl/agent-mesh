@@ -20,6 +20,12 @@ func newPlatformRunner() Runner {
 	return &bwrapRunner{}
 }
 
+// Launch is the policy-aware seam used by toolhost/local. Unix keeps the
+// existing bubblewrap isolation; the Windows launch policy is inert here.
+func (r *bwrapRunner) Launch(ctx context.Context, req LaunchRequest) (*Result, error) {
+	return r.Run(ctx, req.Config, req.Spec)
+}
+
 // BuildBwrapArgs constructs bubblewrap CLI arguments enforcing:
 //   - --unshare-net (strict zero-egress network isolation)
 //   - read-only system directories

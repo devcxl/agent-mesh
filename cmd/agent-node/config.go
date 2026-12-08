@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/devcxl/agent-mesh/internal/node/sandbox"
 	"github.com/devcxl/agent-mesh/internal/node/toolhost/mcp"
 	"github.com/devcxl/agent-mesh/internal/node/wgclient"
 )
@@ -73,6 +74,14 @@ type Config struct {
 	A2AListen    string
 	A2ARoot      string
 	A2ATicketKey string
+
+	// WindowsAppContainer selects the Windows sandbox launch posture (#42):
+	// auto (default) uses AppContainer when available, require refuses launch
+	// without it, off keeps the legacy Job Object + approval behavior.
+	WindowsAppContainer sandbox.AppContainerMode
+	// WindowsAppContainerFallback permits non-high-risk tools to use the legacy
+	// Job Object runner when AppContainer cannot be applied. Default false.
+	WindowsAppContainerFallback bool
 }
 
 // LoadConfig parses flags and environment variables.
@@ -113,7 +122,10 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 		A2AListen:    envOr("AGENT_MESH_A2A_LISTEN", ""),
 		A2ARoot:      envOr("AGENT_MESH_A2A_ROOT", ""),
 		A2ATicketKey: envOr("AGENT_MESH_A2A_TICKET_KEY", ""),
+
+		WindowsAppContainerFallback: envBool("AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK", false),
 	}
+	appContainerModeRaw := envOr("AGENT_MESH_WINDOWS_APPCONTAINER", string(sandbox.AppContainerAuto))
 
 	fs := flag.NewFlagSet("agent-node", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -152,9 +164,16 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	fs.StringVar(&cfg.A2AListen, "a2a-listen", cfg.A2AListen, "Opt-in inbound A2A delegation listen address host:port (empty disables; WG plane only)")
 	fs.StringVar(&cfg.A2ARoot, "a2a-root", cfg.A2ARoot, "Node-local root for A2A bare repos/worktrees (default: <state-dir>/a2a)")
 	fs.StringVar(&cfg.A2ATicketKey, "a2a-ticket-key", cfg.A2ATicketKey, "Shared HS256 key for Hub-issued Delegation Tickets (prefer AGENT_MESH_A2A_TICKET_KEY)")
+	fs.StringVar(&appContainerModeRaw, "windows-appcontainer", appContainerModeRaw, "Windows AppContainer launch posture: auto|require|off (default auto)")
+	fs.BoolVar(&cfg.WindowsAppContainerFallback, "windows-appcontainer-fallback", cfg.WindowsAppContainerFallback, "Allow non-high-risk tools to fall back to the Job Object runner when AppContainer is unavailable")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
+	mode, err := sandbox.ParseAppContainerMode(appContainerModeRaw)
+	if err != nil {
+		return nil, err
+	}
+	cfg.WindowsAppContainer = mode
 	cfg.LeaseSeconds = int32(leaseSeconds)
 	cfg.ExecutionTimeoutSeconds = int32(executionSeconds)
 

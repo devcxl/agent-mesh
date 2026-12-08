@@ -130,6 +130,7 @@ func isElevated() bool {
 // platformWindowsCapabilities probes Job Objects, AppContainer, Wintun and elevation.
 func platformWindowsCapabilities() WindowsCapabilities {
 	caps := WindowsCapabilities{
+		Platform:     true,
 		JobObjects:   probeJobObjectSupport(),
 		AppContainer: probeAppContainerSupport(),
 		WintunLoaded: wintunDriverPresent(),

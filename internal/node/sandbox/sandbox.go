@@ -45,7 +45,9 @@ type Runner interface {
 	Run(ctx context.Context, cfg Config, spec CommandSpec) (*Result, error)
 }
 
-// DefaultRunner returns the platform-appropriate sandbox Runner.
+// DefaultRunner returns the platform-appropriate sandbox Runner. Platform runners
+// also implement Launcher (see launch.go): Windows enforces the AppContainer /
+// fail-closed policy there, while Linux/macOS keep bubblewrap / Seatbelt.
 func DefaultRunner() Runner {
 	return newPlatformRunner()
 }

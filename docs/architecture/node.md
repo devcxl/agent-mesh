@@ -71,7 +71,9 @@ internal/node/
 - macOS：`sandbox-exec`（Seatbelt，`(deny network*)` + 仅允许读写当前 `worktree.local_path` 与临时目录）；
 - Linux：`bubblewrap`（`--unshare-net`）或 Docker 容器（`--network=none`）；
 - **禁止沙箱内子进程直连内网 Hub（`10.66.0.1`）与云端模型 API**；包管理/Git 联网仅在策略放行时通过宿主机受控 HTTP 代理（域名白名单 + 拒绝内网 CIDR）访问；
-- Windows 节点在 AppContainer 落地前默认以受限审批模式运行，子进程由 Job Objects 管控。
+- Windows（#42）：`toolhost/local` 经 `sandbox.Launcher` 优先在 **AppContainer** 中启动工具进程。启动路径为 `CreateAppContainerProfile`/`CreateAppContainerToken`（`kernelbase!CreateAppContainerToken`，失败回退 `advapi32!CreateRestrictedToken`）+ `STARTUPINFOEX` 的 `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`（`UpdateProcThreadAttribute`）+ `CreateProcessAsUser`（无权限时回退 `CreateProcess`），并把子进程加入 kill-on-close **Job Object**；capability 数量为 0（无网络/设备能力），仅通过 `icacls` 给 AppContainer SID 授予 worktree、临时目录与可执行文件目录的最小 ACL。
+  - `AGENT_MESH_WINDOWS_APPCONTAINER=auto|require|off`（默认 `auto`）：`auto` 在能力可用时使用 AppContainer；`require` 在不可用时拒绝启动；`off` 保留旧的 Job Object + 审批模式。
+  - **Fail closed**：AppContainer 不可用/创建失败时，高风险工具（`bash`/`pwsh` 等）不会静默降级，而是返回 `require_approval`，即使审批通过也不会以宿主完整 token 启动；仅当显式设置 `AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK=true` 时，非高风险工具才允许回退到 Job Object runner。降级原因写入启动日志，不包含命令内容。
 
 ### 2.5 `runtime` — Agent 状态机与模型路由
 

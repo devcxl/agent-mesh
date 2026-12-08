@@ -42,6 +42,9 @@ func (r ToolRisk) String() string {
 
 // WindowsCapabilities is the probed Windows security posture of the node host.
 type WindowsCapabilities struct {
+	// Platform reports that the node is running on a Windows host. It is false on
+	// Linux/macOS so cross-platform policy callers can stay inert.
+	Platform bool
 	// JobObjects reports that CreateJobObject/AssignProcessToJobObject work.
 	JobObjects bool
 	// AppContainer reports that CreateAppContainerProfile + ACL grants are usable.
@@ -141,6 +144,34 @@ func ClassifyWindowsToolRisk(toolName string, args []string) ToolRisk {
 // the tool, then evaluate the probed posture.
 func EvaluateWindowsToolPolicy(caps WindowsCapabilities, toolName string, args []string) WindowsSecurityDecision {
 	return EvaluateWindowsSecurityPolicy(caps, ClassifyWindowsToolRisk(toolName, args))
+}
+
+// EvaluateWindowsLaunchPolicy is the configuration-aware variant used by the launch
+// path. AppContainerOff treats AppContainer as unavailable (explicit opt-out), and
+// AppContainerRequire marks the decision as approval-required when the primitive is
+// missing so the caller fails closed instead of silently downgrading.
+func EvaluateWindowsLaunchPolicy(caps WindowsCapabilities, mode AppContainerMode, risk ToolRisk) WindowsSecurityDecision {
+	if mode == "" {
+		mode = AppContainerAuto
+	}
+	if mode == AppContainerOff {
+		decision := EvaluateWindowsSecurityPolicy(WindowsCapabilities{
+			Platform:     caps.Platform,
+			JobObjects:   caps.JobObjects,
+			AppContainer: false,
+			WintunLoaded: caps.WintunLoaded,
+			Elevated:     caps.Elevated,
+			Warnings:     caps.Warnings,
+		}, risk)
+		decision.Reasons = append(decision.Reasons, "AppContainer disabled by configuration")
+		return decision
+	}
+	decision := EvaluateWindowsSecurityPolicy(caps, risk)
+	if mode == AppContainerRequire && !caps.AppContainer {
+		decision.RequireApproval = true
+		decision.Reasons = append(decision.Reasons, "AppContainer required by configuration but unavailable")
+	}
+	return decision
 }
 
 // PlatformWindowsCapabilities probes the host. On non-Windows builds it reports zero
