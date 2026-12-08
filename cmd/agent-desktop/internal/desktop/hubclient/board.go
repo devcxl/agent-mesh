@@ -10,7 +10,8 @@ import (
 
 // FetchBoard reads the current board and its tasks over ConnectRPC. It is the
 // fallback when the SSE snapshot is not connected yet; the SSE stream remains
-// the source of truth once open.
+// the source of truth once open. Unlike the gateway snapshot JSON, this path
+// carries positions, tags, parent links and review notes.
 func (c *Client) FetchBoard(ctx context.Context, workspaceID string) (BoardSnapshot, error) {
 	if err := c.ensureFresh(ctx, false); err != nil {
 		return BoardSnapshot{}, err
@@ -27,11 +28,13 @@ func (c *Client) FetchBoard(ctx context.Context, workspaceID string) (BoardSnaps
 		BoardName:   boardResp.GetBoard().GetName(),
 	}
 	for _, col := range boardResp.GetColumns() {
-		snap.Columns = append(snap.Columns, BoardColumn{
-			ID:        col.GetId(),
-			Name:      col.GetName(),
-			Category:  col.GetCategory().String(),
-			IsDefault: col.GetIsDefault(),
+		snap.Columns = append(snap.Columns, boardColumnFromProto(col))
+	}
+	for _, tag := range boardResp.GetTags() {
+		snap.Tags = append(snap.Tags, TaskTag{
+			ID:    tag.GetId(),
+			Name:  tag.GetName(),
+			Color: tag.GetColor(),
 		})
 	}
 	pageToken := ""
@@ -47,18 +50,25 @@ func (c *Client) FetchBoard(ctx context.Context, workspaceID string) (BoardSnaps
 			return BoardSnapshot{}, err
 		}
 		for _, task := range resp.GetTasks() {
-			snap.Tasks = append(snap.Tasks, BoardTask{
-				ID:              task.GetId(),
-				ColumnID:        task.GetColumnId(),
-				Title:           task.GetTitle(),
-				Priority:        task.GetPriority().String(),
-				ActiveSessionID: task.GetActiveSessionId(),
-			})
+			snap.Tasks = append(snap.Tasks, BoardTaskFromProto(task))
 		}
 		pageToken = resp.GetNextPageToken()
 		if pageToken == "" {
 			break
 		}
 	}
+	for i := range snap.Columns {
+		snap.Columns[i].WIPCount = countTasksInColumn(snap.Tasks, snap.Columns[i].ID)
+	}
 	return snap, nil
+}
+
+func countTasksInColumn(tasks []BoardTask, columnID string) int {
+	n := 0
+	for _, t := range tasks {
+		if t.ColumnID == columnID {
+			n++
+		}
+	}
+	return n
 }

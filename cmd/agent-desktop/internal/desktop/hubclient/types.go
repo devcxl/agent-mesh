@@ -22,38 +22,74 @@ type Workspace struct {
 }
 
 // BoardSnapshot mirrors the JSON snapshot the gateway emits on
-// GET /v1/streams/workspaces/{id}/board (gateway/sse.go).
+// GET /v1/streams/workspaces/{id}/board (gateway/sse.go), plus the tag
+// vocabulary from GetBoard. Snapshot JSON omits the richer task fields; the
+// ConnectRPC fallback (FetchBoard) fills them in.
 type BoardSnapshot struct {
 	WorkspaceID string        `json:"workspace_id"`
 	BoardID     string        `json:"board_id"`
 	BoardName   string        `json:"board_name"`
 	Columns     []BoardColumn `json:"columns"`
 	Tasks       []BoardTask   `json:"tasks"`
+	Tags        []TaskTag     `json:"tags,omitempty"`
 }
 
-// BoardColumn is one kanban column in the snapshot.
+// BoardColumn is one kanban column in the snapshot. WIPLimit of 0 means the
+// column is unlimited; the Hub models an unset optional limit that way.
+// WIPCount is the number of non-archived cards the client knows about.
 type BoardColumn struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Category  string `json:"category"`
 	IsDefault bool   `json:"is_default"`
+	WIPLimit  int    `json:"wip_limit,omitempty"`
+	WIPCount  int    `json:"wip_count,omitempty"`
+}
+
+// TaskTag is one tag link on a card.
+type TaskTag struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Color      string `json:"color,omitempty"`
+	Source     string `json:"source,omitempty"`
+	Confidence string `json:"confidence,omitempty"`
 }
 
 // BoardTask is one card in the snapshot.
 type BoardTask struct {
-	ID              string `json:"id"`
-	ColumnID        string `json:"column_id"`
-	Title           string `json:"title"`
-	Priority        string `json:"priority"`
-	ActiveSessionID string `json:"active_session_id,omitempty"`
+	ID                string    `json:"id"`
+	ColumnID          string    `json:"column_id"`
+	Title             string    `json:"title"`
+	Priority          string    `json:"priority"`
+	ActiveSessionID   string    `json:"active_session_id,omitempty"`
+	Position          string    `json:"position,omitempty"`
+	Description       string    `json:"description,omitempty"`
+	AssigneeAgentID   string    `json:"assignee_agent_id,omitempty"`
+	WorktreeID        string    `json:"worktree_id,omitempty"`
+	ParentTaskID      string    `json:"parent_task_id,omitempty"`
+	PreferredDeviceID string    `json:"preferred_device_id,omitempty"`
+	ReviewNote        string    `json:"review_note,omitempty"`
+	Tags              []TaskTag `json:"tags,omitempty"`
+	UpdatedAt         time.Time `json:"updated_at,omitempty"`
+}
+
+// BoardTaskMoved is the plain form of a task.moved delta.
+type BoardTaskMoved struct {
+	TaskID       string
+	FromColumnID string
+	ToColumnID   string
+	Position     string
 }
 
 // BoardEvent is a typed wrapper over task.v1.SubscribeBoardEventsResponse, the
 // payload of every non-snapshot board delta (orchestrator/board_events.go).
+// Task is set for upserts (so callers need not reach into Proto), Move for
+// task.moved deltas.
 type BoardEvent struct {
 	EventID string
 	Kind    string
 	Task    *taskv1.Task
+	Move    *BoardTaskMoved
 	Proto   *taskv1.SubscribeBoardEventsResponse
 }
 

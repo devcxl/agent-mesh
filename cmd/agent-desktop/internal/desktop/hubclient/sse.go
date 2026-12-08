@@ -318,20 +318,36 @@ func decodeBoardDelta(payload []byte) (*BoardEvent, *BoardSnapshot, error) {
 		Data json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(payload, &probe); err == nil && probe.Type != "" {
-		event := &BoardEvent{Kind: probe.Type}
-		if probe.Type == protocol.SSEKindSnapshot {
+		event := &BoardEvent{Kind: normalizeBoardKind(probe.Type)}
+		if event.Kind == protocol.SSEKindSnapshot {
 			var snap BoardSnapshot
 			if err := json.Unmarshal(probe.Data, &snap); err != nil {
 				return nil, nil, fmt.Errorf("hubclient: decode board snapshot delta: %w", err)
 			}
 			return event, &snap, nil
 		}
-		var legacyResp taskv1.SubscribeBoardEventsResponse
-		if len(probe.Data) > 0 {
+		switch event.Kind {
+		case "task.upserted":
+			var upsert taskv1.TaskUpsertedEvent
+			if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(probe.Data, &upsert); err == nil {
+				event.Task = upsert.GetTask()
+			}
+		case "task.moved":
+			var moved taskv1.TaskMovedEvent
+			if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(probe.Data, &moved); err == nil {
+				event.Move = boardTaskMovedFromProto(&moved)
+			}
+		}
+		if event.Task == nil && event.Move == nil && len(probe.Data) > 0 {
+			var legacyResp taskv1.SubscribeBoardEventsResponse
 			if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(probe.Data, &legacyResp); err == nil {
 				event.Proto = &legacyResp
+				event.EventID = legacyResp.GetEventId()
 				if t := legacyResp.GetTaskUpserted().GetTask(); t != nil {
 					event.Task = t
+				}
+				if m := legacyResp.GetTaskMoved(); m != nil {
+					event.Move = boardTaskMovedFromProto(m)
 				}
 			}
 		}
@@ -345,10 +361,40 @@ func decodeBoardDelta(payload []byte) (*BoardEvent, *BoardSnapshot, error) {
 		EventID: resp.GetEventId(),
 		Proto:   &resp,
 	}
-	if t := resp.GetTaskUpserted().GetTask(); t != nil {
-		event.Task = t
+	switch {
+	case resp.GetTaskUpserted() != nil:
+		event.Kind = "task.upserted"
+		event.Task = resp.GetTaskUpserted().GetTask()
+	case resp.GetTaskMoved() != nil:
+		event.Kind = "task.moved"
+		event.Move = boardTaskMovedFromProto(resp.GetTaskMoved())
+	case resp.GetTaskEvent() != nil:
+		event.Kind = "task.event"
+	case resp.GetSnapshot() != nil:
+		event.Kind = protocol.SSEKindSnapshot
 	}
 	return event, nil, nil
+}
+
+func boardTaskMovedFromProto(m *taskv1.TaskMovedEvent) *BoardTaskMoved {
+	if m == nil {
+		return nil
+	}
+	return &BoardTaskMoved{
+		TaskID:       m.GetTaskId(),
+		FromColumnID: m.GetFromColumnId(),
+		ToColumnID:   m.GetToColumnId(),
+		Position:     m.GetPosition(),
+	}
+}
+
+// normalizeBoardKind accepts the legacy gateway spelling (task_moved,
+// TASK_MOVED) and the canonical dotted form (task.moved).
+func normalizeBoardKind(kind string) string {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	kind = strings.ReplaceAll(kind, "_", ".")
+	kind = strings.ReplaceAll(kind, "-", ".")
+	return kind
 }
 
 func decodeSessionSnapshot(payload []byte) (SessionSnapshot, error) {

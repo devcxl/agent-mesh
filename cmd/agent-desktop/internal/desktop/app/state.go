@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
 )
 
@@ -40,13 +41,53 @@ const (
 	SourceCache Source = "cache"
 )
 
-// BoardState is the board panel's view state.
+// BoardState is the board panel's view state. Snapshot is the last wire
+// snapshot (used by the offline cache); Kanban is the interactive model the
+// views render and drag against.
 type BoardState struct {
 	Snapshot    hubclient.BoardSnapshot
 	Source      Source
 	LastEventID string
 	LoadedAt    time.Time
 	Err         string
+	Kanban      kanban.State
+	Events      TaskEventsState
+	Dialog      *BoardDialog
+}
+
+// TaskEventsState is the timeline of the task open in the detail drawer.
+type TaskEventsState struct {
+	TaskID        string
+	Items         []hubclient.TaskEvent
+	NextPageToken string
+	Loading       bool
+	Err           string
+}
+
+// BoardDialogKind names a confirmation the board is waiting on.
+type BoardDialogKind string
+
+const (
+	// DialogRunTask confirms starting an agent session for a task.
+	DialogRunTask BoardDialogKind = "run-task"
+	// DialogArchiveTask confirms archiving a task.
+	DialogArchiveTask BoardDialogKind = "archive-task"
+	// DialogWIPOverride confirms exceeding a column's WIP limit.
+	DialogWIPOverride BoardDialogKind = "wip-override"
+)
+
+// BoardDialog is the data behind the board's confirmation panel.
+type BoardDialog struct {
+	Kind              BoardDialogKind
+	TaskID            string
+	TaskTitle         string
+	AgentID           string
+	WorktreeID        string
+	PreferredDeviceID string
+	TargetColumnID    string
+	BeforeTaskID      string
+	WIPLimit          int
+	WIPCount          int
 }
 
 // SessionState is the session panel's view state. Phase 1 shows the cached SSE
@@ -103,6 +144,12 @@ type State struct {
 // PendingApprovalCount returns the number of pending approvals.
 func (s State) PendingApprovalCount() int { return s.PendingApprovals }
 
+// BoardReadOnly reports that the board panel must disable writes: offline, or
+// showing the offline cache.
+func (s State) BoardReadOnly() bool {
+	return s.Offline || s.Board.Source != SourceLive
+}
+
 // WorkspaceName resolves a workspace id to its display name.
 func (s State) WorkspaceName(id string) string {
 	for _, ws := range s.Workspaces {
@@ -118,6 +165,13 @@ func cloneState(s State) State {
 	out.Workspaces = append([]Workspace(nil), s.Workspaces...)
 	out.Board.Snapshot.Columns = append([]hubclient.BoardColumn(nil), s.Board.Snapshot.Columns...)
 	out.Board.Snapshot.Tasks = append([]hubclient.BoardTask(nil), s.Board.Snapshot.Tasks...)
+	out.Board.Snapshot.Tags = append([]hubclient.TaskTag(nil), s.Board.Snapshot.Tags...)
+	out.Board.Kanban = s.Board.Kanban.Clone()
+	out.Board.Events.Items = append([]hubclient.TaskEvent(nil), s.Board.Events.Items...)
+	if s.Board.Dialog != nil {
+		dialog := *s.Board.Dialog
+		out.Board.Dialog = &dialog
+	}
 	out.Approvals.Items = append([]hubclient.Approval(nil), s.Approvals.Items...)
 	return out
 }

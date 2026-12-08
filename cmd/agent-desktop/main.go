@@ -146,12 +146,13 @@ func build(cfg config, logger *slog.Logger) (*app.App, *platform.Window, error) 
 	var tray *platform.Tray
 	shell := &views.Shell{}
 	desktop := app.New(app.Options{
-		Auth:      hub,
-		Board:     hub,
-		Approvals: hub,
-		Streams:   hub,
-		Node:      node,
-		Cache:     storeAdapter(store),
+		Auth:         hub,
+		Board:        hub,
+		BoardActions: hub,
+		Approvals:    hub,
+		Streams:      hub,
+		Node:         node,
+		Cache:        storeAdapter(store),
 		Notify: func() {
 			if win != nil {
 				win.Update(func() {})
@@ -203,6 +204,26 @@ func (s *shellActions) Logout()                      { s.app.LogoutAsync() }
 func (s *shellActions) SelectWorkspace(id string)    { s.app.SelectWorkspaceAsync(id) }
 func (s *shellActions) SelectTab(tab app.Tab)        { s.app.SetTab(tab) }
 func (s *shellActions) Refresh()                     { s.app.RefreshAsync() }
+
+func (s *shellActions) RefreshBoard()                   { s.app.RefreshBoard() }
+func (s *shellActions) SelectTask(id string)            { s.app.SelectTask(id) }
+func (s *shellActions) CloseTaskDetail()                { s.app.CloseTaskDetail() }
+func (s *shellActions) ToggleTagFilter(id string)       { s.app.ToggleTagFilter(id) }
+func (s *shellActions) ToggleUnlabeledFilter()          { s.app.ToggleUnlabeledFilter() }
+func (s *shellActions) ToggleColumnCollapsed(id string) { s.app.ToggleColumnCollapsed(id) }
+func (s *shellActions) MoveTask(taskID, columnID, beforeID string) {
+	s.app.MoveTask(taskID, columnID, beforeID)
+}
+func (s *shellActions) RequestRunTask(id string)     { s.app.RequestRunTask(id) }
+func (s *shellActions) RequestArchiveTask(id string) { s.app.RequestArchiveTask(id) }
+func (s *shellActions) ConfirmBoardDialog()          { s.app.ConfirmBoardDialog() }
+func (s *shellActions) CancelBoardDialog()           { s.app.CancelBoardDialog() }
+func (s *shellActions) RefreshTaskEvents(id string)  { s.app.RefreshTaskEventsAsync(id) }
+func (s *shellActions) LoadMoreTaskEvents()          { s.app.LoadMoreTaskEvents() }
+func (s *shellActions) CreateTask(columnID, title, description, priority string) {
+	s.app.QuickCreateTask(columnID, title, description, priority)
+}
+func (s *shellActions) OpenSession(id string) { s.app.FocusSession(id) }
 
 type cacheAdapter struct{ store *cache.Store }
 

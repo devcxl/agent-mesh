@@ -33,6 +33,23 @@ type Actions interface {
 	SelectWorkspace(id string)
 	SelectTab(tab app.Tab)
 	Refresh()
+
+	// Board actions.
+	RefreshBoard()
+	SelectTask(taskID string)
+	CloseTaskDetail()
+	ToggleTagFilter(tagID string)
+	ToggleUnlabeledFilter()
+	ToggleColumnCollapsed(columnID string)
+	MoveTask(taskID, targetColumnID, beforeTaskID string)
+	RequestRunTask(taskID string)
+	RequestArchiveTask(taskID string)
+	ConfirmBoardDialog()
+	CancelBoardDialog()
+	RefreshTaskEvents(taskID string)
+	LoadMoreTaskEvents()
+	CreateTask(columnID, title, description, priority string)
+	OpenSession(sessionID string)
 }
 
 // Shell is the root MyGo view. Its fields are mutated only on the UI thread;
@@ -49,6 +66,12 @@ type Shell struct {
 	loginPassword string
 
 	boardLists map[string]*ui.ListState
+
+	createOpen     bool
+	createColumn   int
+	createPriority int
+	createTitle    string
+	createDesc     string
 }
 
 func (s *Shell) currentBoard(st app.State) app.BoardState {

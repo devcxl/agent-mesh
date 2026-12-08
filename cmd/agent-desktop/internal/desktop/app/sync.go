@@ -72,42 +72,44 @@ func (a *App) applyBoardSnapshot(snap hubclient.BoardSnapshot, cached bool) {
 		s.Board.Source = source
 		s.Board.LoadedAt = a.now()
 		s.Board.Err = ""
+		s.Board.Kanban.ApplySnapshot(snap)
+		if s.Board.Kanban.Selected == "" {
+			s.Board.Events = TaskEventsState{}
+		}
 	})
 }
 
+// applyBoardEvent feeds one SSE delta to the kanban model (authoritative for
+// drag reconciliation) and keeps the cached snapshot in step.
 func (a *App) applyBoardEvent(event hubclient.BoardEvent) {
-	if event.Task == nil {
-		return
-	}
-	task := hubclient.BoardTask{
-		ID:              event.Task.GetId(),
-		ColumnID:        event.Task.GetColumnId(),
-		Title:           event.Task.GetTitle(),
-		Priority:        event.Task.GetPriority().String(),
-		ActiveSessionID: event.Task.GetActiveSessionId(),
-	}
-	var updated hubclient.BoardSnapshot
-	a.mu.Lock()
-	snap := a.state.Board.Snapshot
-	replaced := false
-	for i := range snap.Tasks {
-		if snap.Tasks[i].ID == task.ID {
-			snap.Tasks[i] = task
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		snap.Tasks = append(snap.Tasks, task)
-	}
-	a.mu.Unlock()
-	updated = snap
+	var snap hubclient.BoardSnapshot
 	a.update(func(s *State) {
-		s.Board.Snapshot = updated
+		s.Board.Kanban.ApplyBoardEvent(event)
+		switch {
+		case event.Task != nil:
+			upsertSnapshotTask(&s.Board.Snapshot, hubclient.BoardTaskFromProto(event.Task))
+		case event.Move != nil:
+			patchSnapshotTaskMove(&s.Board.Snapshot, event.Move.TaskID, event.Move.ToColumnID, event.Move.Position)
+		}
 		s.Board.Source = SourceLive
 		s.Board.LoadedAt = a.now()
+		snap = s.Board.Snapshot
 	})
-	a.persistBoard(updated)
+	a.persistBoard(snap)
+}
+
+// patchSnapshotTaskMove applies a moved delta to the cached snapshot; the
+// snapshot has no richer fields to merge.
+func patchSnapshotTaskMove(snap *hubclient.BoardSnapshot, taskID, columnID, position string) {
+	for i := range snap.Tasks {
+		if snap.Tasks[i].ID == taskID {
+			snap.Tasks[i].ColumnID = columnID
+			if position != "" {
+				snap.Tasks[i].Position = position
+			}
+			return
+		}
+	}
 }
 
 func (a *App) setBoardCursor(eventID string) {

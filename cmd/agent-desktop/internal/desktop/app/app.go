@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
 )
 
@@ -59,6 +60,7 @@ type CacheAPI interface {
 type Options struct {
 	Auth               AuthAPI
 	Board              BoardAPI
+	BoardActions       BoardActionsAPI
 	Approvals          ApprovalsAPI
 	Streams            StreamAPI
 	Node               NodeAPI
@@ -76,6 +78,7 @@ type Options struct {
 type App struct {
 	auth               AuthAPI
 	board              BoardAPI
+	boardActions       BoardActionsAPI
 	approvals          ApprovalsAPI
 	streams            StreamAPI
 	node               NodeAPI
@@ -115,6 +118,7 @@ func New(opts Options) *App {
 	return &App{
 		auth:               opts.Auth,
 		board:              opts.Board,
+		boardActions:       opts.BoardActions,
 		approvals:          opts.Approvals,
 		streams:            opts.Streams,
 		node:               opts.Node,
@@ -128,7 +132,7 @@ func New(opts Options) *App {
 		state: State{
 			Phase: PhaseLoggedOut,
 			Tab:   TabBoard,
-			Board: BoardState{Source: SourceNone},
+			Board: BoardState{Source: SourceNone, Kanban: kanban.New()},
 			Approvals: ApprovalsState{
 				Source: SourceNone,
 			},

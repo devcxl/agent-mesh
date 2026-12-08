@@ -3,7 +3,8 @@
 Phase 1 of [#18](https://github.com/devcxl/agent-mesh/issues/18): the native
 desktop shell for Agent Mesh, built with
 [MyGo](https://github.com/egoist/mygo) v0.11.1 native UI (`ui` package, no
-webview).
+webview). Phase 2 (this lane) adds the kanban board; see
+[What phase 2 ships](#what-phase-2-ships-board-18).
 
 This directory is an **independent Go module**. It is deliberately not part of
 the repository's `go.work`: the root module never imports MyGo, and the desktop
@@ -32,6 +33,39 @@ module builds on its own toolchain (Go 1.27.4). Always pass `GOWORK=off`.
   cached snapshot with an explicit “offline read-only” banner. Session is a
   placeholder that shows the cached `Last-Event-ID`; streaming is phase 2.
 - Headless `ui.Tester` smoke tests for the login and shell views.
+
+## What phase 2 ships (board, #18)
+
+- **Kanban board** in `internal/desktop/views/board*.go`: virtualized
+  `ui.List` per column, typed MyGo drag/drop (`Element.Drag`, `ui.Drop`,
+  `ui.DragOver`). Cards can be dragged across columns or within a column
+  (drop on a card inserts before it, drop on column space appends).
+- **Optimistic moves** in `internal/desktop/kanban`: `BeginMove` applies the
+  drop immediately, `CommitMove` settles it on the Hub reply/SSE delta, and
+  `RollbackMove` restores the exact pre-drag order and position when the RPC
+  fails. Positions are computed as exact NUMERIC(20,10) midpoints
+  (`hubclient.PositionBetween`/`PositionAfter`, 10 fractional digits, step
+  1000), matching the Hub's own ordering contract.
+- **WIP limits**: the column badge shows `count/limit` and turns red at the
+  limit. A human drag into a full column is hard-blocked with a typed
+  `kanban.WIPError`; the board asks for explicit confirmation before retrying
+  with `wip_override_confirmed`.
+- **SSE reconciliation**: the existing `StreamBoard` handler feeds
+  `task.upserted` and `task.moved` deltas (typed protojson and legacy
+  `{type,data}` shapes) into the kanban state, deduplicated by event id, so
+  server truth settles an in-flight drag.
+- **Card detail drawer**: description, tags (with source), parent/children
+  (client-side from loaded tasks), review note, event timeline
+  (`ListTaskEvents`, paged) and actions: Run with Agent (confirmation), Open
+  Session, Archive (confirmation), and a per-column move selector.
+- **Toolbar**: tag filter chips, “未打标” filter, clear filters, refresh, and a
+  quick-create dialog (`CreateTask`).
+- **Hub write APIs** in `hubclient/board_actions.go`: `MoveTask`,
+  `StartTaskSession`, `ArchiveTask`, `ListTaskEvents`, `CreateTask`; richer
+  `BoardTask`/`BoardColumn` fields (position, description, assignee, worktree,
+  parent, preferred device, review note, tag links, updated_at, WIP limit).
+- **Read-only mode**: offline or cache-backed boards disable drag, writes and
+  the create dialog, with an explicit banner.
 
 ## Build and run
 
@@ -104,8 +138,9 @@ cmd/agent-desktop/
     ├── hubclient/           ConnectRPC clients, token store + refresh single-flight, SSE resume
     ├── nodeclient/          UDS / named-pipe HTTP client for agent-node, 0600 token file
     ├── cache/               versioned SQLite snapshot cache (read-only mode supported)
-    ├── app/                 window-independent state, login/workspace/tab transitions, supervisor
-    └── views/               MyGo views: shell, login, board, session, approvals, node status
+    ├── kanban/              pure board state: ordering, selection, filters, optimistic moves, SSE reconcile
+    ├── app/                 window-independent state, login/workspace/tab transitions, board actions, supervisor
+    └── views/               MyGo views: shell, login, board (+card/detail), session, approvals, node status
 ```
 
 Dependency direction is `main → views/app → hubclient/nodeclient/cache →
@@ -189,16 +224,38 @@ Covered without external network or a display server:
   rejection, schema-too-new rejection.
 - `app`: login → workspace → live data, offline cache fallback, logout,
   supervisor online/offline transitions, queued deep links, session cursor.
-- `views`: `ui.Tester` frames for login, board, approvals, session and the
-  offline banner.
+- `kanban`: pure state tests for cross/within-column moves, midpoint and
+  append positions, WIP hard block/override, exact rollback, SSE upsert/moved
+  idempotency and filter logic.
+- `hubclient`: httptest Connect handlers for `MoveTask` (explicit and
+  computed append positions, WIP error mapping), `StartTaskSession`,
+  `ArchiveTask`, `ListTaskEvents`, `CreateTask`; position-math unit tests;
+  board delta decoding for typed and legacy shapes.
+- `views`: `ui.Tester` frames for the kanban cards (WIP badge, tag chips,
+  parent/review/session/device hints), filter chips, card click, detail
+  drawer, confirmation panel, read-only mode — plus a real headless drag of a
+  card onto another card asserting the MoveTask intent.
 
-Not testable headlessly: tray/notification visuals, IME, drag feel, real SSE
-against a live Hub, GTK/WebView availability.
+Not testable headlessly: tray/notification visuals, IME, drag feel on real
+hardware, real SSE against a live Hub, GTK/WebView availability.
 
-## Known phase-2 gaps
+## Documented gaps (board phase 2)
 
-- Board: card drag/drop across columns, WIP limits, `MoveTask` optimistic update
-  and rollback, card detail drawer, tag/deps UI.
+- **Tag suggestions** (accept/dismiss) and tag vocabulary management need new
+  RPCs; `task.v1` only exposes tag links on `Task` and the tag list on
+  `GetBoard`. Tracked as the #20 follow-up. The desktop shows tag links and
+  filters on them, but cannot create/rename tags or accept classifier
+  suggestions.
+- **Dependency edges** (add/remove) and the review-reject action need new
+  RPCs; `TaskEventType.REVIEW_REJECTED` exists for the timeline only. Tracked
+  as the #22 follow-up.
+- Only `Task` fields, tag links, parent/children and review note are shown;
+  automation JSON, budgets, due dates and metadata are not surfaced.
+- Board writes require a live board stream (`Source == live`); the offline
+  cache stays read-only by design.
+
+## Known later-phase gaps
+
 - Session: live `StreamSession` wiring into a block list, thinking/tool blocks,
   `ui/editor.DiffView`, checkpoint restore and branch truncation.
 - Approvals: `ResolveApproval` actions (approve / modify-approve / reject),

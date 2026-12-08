@@ -1,0 +1,413 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
+)
+
+// BoardActionsAPI is the board's write surface. It is separate from BoardAPI so
+// tests and offline runs can leave writes unconfigured (the board is then
+// read-only).
+type BoardActionsAPI interface {
+	MoveTask(ctx context.Context, workspaceID, taskID, targetColumnID, position string, wipOverride bool, idempotencyKey string) (hubclient.MoveTaskResult, error)
+	StartTaskSession(ctx context.Context, workspaceID, taskID, agentID, worktreeID, preferredDeviceID, maxBudgetUSD, idempotencyKey string) (hubclient.StartTaskSessionResult, error)
+	ArchiveTask(ctx context.Context, workspaceID, taskID string, unarchive bool, idempotencyKey string) (hubclient.BoardTask, error)
+	ListTaskEvents(ctx context.Context, workspaceID, taskID, pageToken string) (hubclient.TaskEventPage, error)
+	CreateTask(ctx context.Context, in hubclient.CreateTaskInput) (hubclient.BoardTask, error)
+}
+
+// SelectTask opens a card's detail drawer and loads its event timeline.
+func (a *App) SelectTask(taskID string) {
+	a.update(func(s *State) {
+		s.Board.Kanban.Select(taskID)
+		s.Board.Events = TaskEventsState{TaskID: taskID, Loading: taskID != ""}
+	})
+	if taskID != "" {
+		a.RefreshTaskEventsAsync(taskID)
+	}
+}
+
+// CloseTaskDetail closes the drawer.
+func (a *App) CloseTaskDetail() {
+	a.update(func(s *State) {
+		s.Board.Kanban.ClearSelection()
+		s.Board.Events = TaskEventsState{}
+	})
+}
+
+// ToggleTagFilter adds or removes a toolbar tag chip.
+func (a *App) ToggleTagFilter(tagID string) {
+	a.update(func(s *State) { s.Board.Kanban.ToggleTagFilter(tagID) })
+}
+
+// ToggleUnlabeledFilter flips the "未打标" filter.
+func (a *App) ToggleUnlabeledFilter() {
+	a.update(func(s *State) { s.Board.Kanban.ToggleUnlabeledFilter() })
+}
+
+// ToggleColumnCollapsed folds or unfolds a kanban column.
+func (a *App) ToggleColumnCollapsed(columnID string) {
+	a.update(func(s *State) { s.Board.Kanban.ToggleCollapsed(columnID) })
+}
+
+// MoveTask is the drag/drop entry point: it applies the move optimistically,
+// then calls the Hub and rolls back with a banner on failure. A WIP rejection
+// hard-blocks and asks for explicit confirmation.
+func (a *App) MoveTask(taskID, targetColumnID, beforeTaskID string) {
+	a.moveTask(taskID, targetColumnID, beforeTaskID, false)
+}
+
+// MoveTaskOverride repeats a move after the user confirmed a WIP override.
+func (a *App) MoveTaskOverride(taskID, targetColumnID, beforeTaskID string) {
+	a.moveTask(taskID, targetColumnID, beforeTaskID, true)
+}
+
+func (a *App) moveTask(taskID, targetColumnID, beforeTaskID string, wipOverride bool) {
+	if a.boardActions == nil {
+		return
+	}
+	workspaceID := a.currentWorkspace()
+	if workspaceID == "" {
+		return
+	}
+	var move *kanban.Move
+	a.update(func(s *State) {
+		if s.BoardReadOnly() {
+			s.Banner = "离线只读：无法移动卡片"
+			return
+		}
+		card := s.Board.Kanban.Card(taskID)
+		if card == nil {
+			return
+		}
+		m, err := s.Board.Kanban.BeginMove(taskID, targetColumnID, beforeTaskID, wipOverride)
+		if err != nil {
+			var wip *kanban.WIPError
+			if errors.As(err, &wip) {
+				s.Board.Dialog = &BoardDialog{
+					Kind:           DialogWIPOverride,
+					TaskID:         taskID,
+					TaskTitle:      card.Title,
+					TargetColumnID: targetColumnID,
+					BeforeTaskID:   beforeTaskID,
+					WIPLimit:       wip.Limit,
+					WIPCount:       wip.Count,
+				}
+				s.Banner = fmt.Sprintf("「%s」已达 WIP 上限（%d/%d），需要确认才能继续。", wip.ColumnName, wip.Count, wip.Limit)
+				return
+			}
+			if !errors.Is(err, kanban.ErrNoMove) {
+				s.Banner = "无法移动卡片：" + err.Error()
+			}
+			return
+		}
+		move = m
+		s.Banner = ""
+		s.LastError = ""
+	})
+	if move == nil {
+		return
+	}
+	idempotencyKey := newIdempotencyKey()
+	go func() {
+		ctx, cancel := a.actionContext(20 * time.Second)
+		defer cancel()
+		res, err := a.boardActions.MoveTask(ctx, workspaceID, taskID, targetColumnID, move.Position, wipOverride, idempotencyKey)
+		if err != nil {
+			a.update(func(s *State) {
+				s.Board.Kanban.RollbackMove(taskID)
+				s.Banner = "移动到目标列失败，已回滚（WIP 是否已满？）"
+				s.LastError = describeBoardError(err)
+			})
+			a.logger.Warn("board move failed", "task", taskID, "err", err)
+			return
+		}
+		var snap hubclient.BoardSnapshot
+		a.update(func(s *State) {
+			s.Board.Kanban.CommitMove(taskID)
+			s.Board.Kanban.ApplyTask(res.Task)
+			upsertSnapshotTask(&s.Board.Snapshot, res.Task)
+			snap = s.Board.Snapshot
+			if res.AutoStarted && res.StartedSessionID != "" {
+				s.Banner = "已自动启动会话 " + res.StartedSessionID
+			}
+		})
+		a.persistBoard(snap)
+	}()
+}
+
+// RequestRunTask fills the confirmation dialog for "Run with Agent".
+func (a *App) RequestRunTask(taskID string) {
+	a.update(func(s *State) {
+		card := s.Board.Kanban.Card(taskID)
+		if card == nil {
+			return
+		}
+		s.Board.Dialog = &BoardDialog{
+			Kind:              DialogRunTask,
+			TaskID:            taskID,
+			TaskTitle:         card.Title,
+			AgentID:           card.AssigneeAgentID,
+			WorktreeID:        card.WorktreeID,
+			PreferredDeviceID: card.PreferredDeviceID,
+		}
+	})
+}
+
+// RequestArchiveTask fills the confirmation dialog for "Archive".
+func (a *App) RequestArchiveTask(taskID string) {
+	a.update(func(s *State) {
+		card := s.Board.Kanban.Card(taskID)
+		if card == nil {
+			return
+		}
+		s.Board.Dialog = &BoardDialog{Kind: DialogArchiveTask, TaskID: taskID, TaskTitle: card.Title}
+	})
+}
+
+// CancelBoardDialog dismisses a confirmation.
+func (a *App) CancelBoardDialog() {
+	a.update(func(s *State) { s.Board.Dialog = nil })
+}
+
+// ConfirmBoardDialog runs the pending confirmation.
+func (a *App) ConfirmBoardDialog() {
+	var dialog BoardDialog
+	a.update(func(s *State) {
+		if s.Board.Dialog == nil {
+			return
+		}
+		dialog = *s.Board.Dialog
+		s.Board.Dialog = nil
+	})
+	switch dialog.Kind {
+	case DialogWIPOverride:
+		a.moveTask(dialog.TaskID, dialog.TargetColumnID, dialog.BeforeTaskID, true)
+	case DialogRunTask:
+		a.startTaskSession(dialog)
+	case DialogArchiveTask:
+		a.archiveTask(dialog.TaskID)
+	}
+}
+
+func (a *App) startTaskSession(dialog BoardDialog) {
+	if a.boardActions == nil {
+		return
+	}
+	workspaceID := a.currentWorkspace()
+	idempotencyKey := newIdempotencyKey()
+	go func() {
+		ctx, cancel := a.actionContext(45 * time.Second)
+		defer cancel()
+		res, err := a.boardActions.StartTaskSession(ctx, workspaceID, dialog.TaskID, dialog.AgentID, dialog.WorktreeID, dialog.PreferredDeviceID, "", idempotencyKey)
+		if err != nil {
+			a.update(func(s *State) {
+				s.Banner = "启动会话失败：" + describeBoardError(err)
+				s.LastError = describeBoardError(err)
+			})
+			return
+		}
+		var snap hubclient.BoardSnapshot
+		a.update(func(s *State) {
+			s.Board.Kanban.ApplyTask(res.Task)
+			upsertSnapshotTask(&s.Board.Snapshot, res.Task)
+			snap = s.Board.Snapshot
+			s.Banner = "已启动会话 " + res.SessionID
+		})
+		a.persistBoard(snap)
+		a.FocusSession(res.SessionID)
+	}()
+}
+
+func (a *App) archiveTask(taskID string) {
+	if a.boardActions == nil {
+		return
+	}
+	workspaceID := a.currentWorkspace()
+	idempotencyKey := newIdempotencyKey()
+	go func() {
+		ctx, cancel := a.actionContext(20 * time.Second)
+		defer cancel()
+		task, err := a.boardActions.ArchiveTask(ctx, workspaceID, taskID, false, idempotencyKey)
+		if err != nil {
+			a.update(func(s *State) {
+				s.Banner = "归档失败：" + describeBoardError(err)
+				s.LastError = describeBoardError(err)
+			})
+			return
+		}
+		id := task.ID
+		if id == "" {
+			id = taskID
+		}
+		var snap hubclient.BoardSnapshot
+		a.update(func(s *State) {
+			s.Board.Kanban.RemoveCard(id)
+			removeSnapshotTask(&s.Board.Snapshot, id)
+			snap = s.Board.Snapshot
+			if s.Board.Events.TaskID == id {
+				s.Board.Events = TaskEventsState{}
+			}
+			s.Banner = "任务已归档"
+		})
+		a.persistBoard(snap)
+	}()
+}
+
+// RefreshTaskEventsAsync reloads the selected task's timeline from the top.
+func (a *App) RefreshTaskEventsAsync(taskID string) {
+	if taskID == "" {
+		return
+	}
+	a.loadTaskEvents(taskID, "")
+}
+
+// LoadMoreTaskEvents appends the next page of the selected task's timeline.
+func (a *App) LoadMoreTaskEvents() {
+	a.mu.Lock()
+	taskID := a.state.Board.Events.TaskID
+	token := a.state.Board.Events.NextPageToken
+	a.mu.Unlock()
+	if taskID == "" || token == "" {
+		return
+	}
+	a.loadTaskEvents(taskID, token)
+}
+
+func (a *App) loadTaskEvents(taskID, pageToken string) {
+	if a.boardActions == nil {
+		return
+	}
+	workspaceID := a.currentWorkspace()
+	a.update(func(s *State) {
+		if s.Board.Events.TaskID != taskID {
+			s.Board.Events = TaskEventsState{TaskID: taskID}
+		}
+		s.Board.Events.Loading = true
+		s.Board.Events.Err = ""
+	})
+	go func() {
+		ctx, cancel := a.actionContext(20 * time.Second)
+		defer cancel()
+		page, err := a.boardActions.ListTaskEvents(ctx, workspaceID, taskID, pageToken)
+		if err != nil {
+			a.update(func(s *State) {
+				if s.Board.Events.TaskID == taskID {
+					s.Board.Events.Loading = false
+					s.Board.Events.Err = describeBoardError(err)
+				}
+			})
+			return
+		}
+		a.update(func(s *State) {
+			if s.Board.Events.TaskID != taskID {
+				return
+			}
+			s.Board.Events.Loading = false
+			if pageToken == "" {
+				s.Board.Events.Items = page.Events
+			} else {
+				s.Board.Events.Items = append(s.Board.Events.Items, page.Events...)
+			}
+			s.Board.Events.NextPageToken = page.NextPageToken
+		})
+	}()
+}
+
+// QuickCreateTask creates a card from the toolbar dialog. The create dialog is
+// UI-local; errors surface as a banner.
+func (a *App) QuickCreateTask(columnID, title, description, priority string) {
+	if a.boardActions == nil {
+		return
+	}
+	workspaceID := a.currentWorkspace()
+	title = strings.TrimSpace(title)
+	if workspaceID == "" || columnID == "" || title == "" {
+		a.update(func(s *State) { s.Banner = "新建任务需要标题和目标列" })
+		return
+	}
+	in := hubclient.CreateTaskInput{
+		WorkspaceID:    workspaceID,
+		ColumnID:       columnID,
+		Title:          title,
+		Description:    description,
+		Priority:       priority,
+		IdempotencyKey: newIdempotencyKey(),
+	}
+	go func() {
+		ctx, cancel := a.actionContext(20 * time.Second)
+		defer cancel()
+		task, err := a.boardActions.CreateTask(ctx, in)
+		if err != nil {
+			a.update(func(s *State) { s.Banner = "新建任务失败：" + describeBoardError(err) })
+			return
+		}
+		var snap hubclient.BoardSnapshot
+		a.update(func(s *State) {
+			s.Board.Kanban.ApplyTask(task)
+			upsertSnapshotTask(&s.Board.Snapshot, task)
+			snap = s.Board.Snapshot
+			s.Banner = ""
+		})
+		a.persistBoard(snap)
+	}()
+}
+
+// RefreshBoard reloads the board and the selected task timeline.
+func (a *App) RefreshBoard() {
+	a.RefreshAsync()
+	a.mu.Lock()
+	taskID := a.state.Board.Kanban.Selected
+	a.mu.Unlock()
+	if taskID != "" {
+		a.RefreshTaskEventsAsync(taskID)
+	}
+}
+
+func describeBoardError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if hubclient.IsWIPLimitExceeded(err) {
+		return "目标列已达 WIP 上限"
+	}
+	return hubclient.DescribeError(err)
+}
+
+func upsertSnapshotTask(snap *hubclient.BoardSnapshot, task hubclient.BoardTask) {
+	if task.ID == "" {
+		return
+	}
+	for i := range snap.Tasks {
+		if snap.Tasks[i].ID == task.ID {
+			snap.Tasks[i] = task
+			return
+		}
+	}
+	snap.Tasks = append(snap.Tasks, task)
+}
+
+func removeSnapshotTask(snap *hubclient.BoardSnapshot, taskID string) {
+	for i := range snap.Tasks {
+		if snap.Tasks[i].ID == taskID {
+			snap.Tasks = append(snap.Tasks[:i], snap.Tasks[i+1:]...)
+			return
+		}
+	}
+}
+
+func newIdempotencyKey() string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("desktop-%d", time.Now().UnixNano())
+	}
+	return "desktop-" + hex.EncodeToString(buf[:])
+}

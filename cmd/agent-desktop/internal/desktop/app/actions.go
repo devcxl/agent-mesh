@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 )
 
 // LoginAsync runs Login with a bounded context and reports errors as banners.
@@ -48,7 +49,7 @@ func (a *App) clearSession(banner string) {
 		s.Workspaces = nil
 		s.CurrentWorkspace = ""
 		s.PendingApprovals = 0
-		s.Board = BoardState{Source: SourceNone}
+		s.Board = BoardState{Source: SourceNone, Kanban: kanban.New()}
 		s.Approvals = ApprovalsState{Source: SourceNone}
 		s.Session = SessionState{Source: SourceNone}
 		s.Banner = banner
@@ -82,7 +83,7 @@ func (a *App) SelectWorkspace(ctx context.Context, workspaceID string) error {
 	a.cancelBoardStream()
 	a.update(func(s *State) {
 		s.CurrentWorkspace = workspaceID
-		s.Board = BoardState{Source: SourceNone}
+		s.Board = BoardState{Source: SourceNone, Kanban: kanban.New()}
 		s.Approvals = ApprovalsState{Source: SourceNone}
 		s.Tab = TabBoard
 	})
