@@ -64,6 +64,13 @@ type Config struct {
 	ShutdownTimeout         time.Duration
 	// QueueDispatchInterval drives the offline queued-session dispatcher. Zero disables it.
 	QueueDispatchInterval time.Duration
+
+	// Long-term memory extraction (Issue #46). Extractor is deterministic or llm;
+	// the llm path resolves a model catalog row and decrypts its provider secret.
+	MemoryExtractor string
+	MemoryModelID   string
+	MemoryModelCode string
+	MemoryProvider  string
 }
 
 // LoadConfigFromEnv populates Config from environment variables with safe defaults.
@@ -107,6 +114,10 @@ func LoadConfigFromEnv() Config {
 		ReaperLeaseGraceSeconds: int32(envInt("AGENT_MESH_REAPER_LEASE_GRACE_SECONDS", int(reaper.DefaultLeaseGraceSeconds))),
 		BlockFlushInterval:      envDuration("AGENT_MESH_BLOCK_FLUSH_INTERVAL", 750*time.Millisecond),
 		ShutdownTimeout:         envDuration("AGENT_MESH_SHUTDOWN_TIMEOUT", gateway.DefaultShutdownTimeout),
+		MemoryExtractor:         strings.ToLower(envOrDefault("AGENT_MESH_MEMORY_EXTRACTOR", "deterministic")),
+		MemoryModelID:           strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_MODEL_ID")),
+		MemoryModelCode:         strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_MODEL_CODE")),
+		MemoryProvider:          strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_PROVIDER")),
 	}
 }
 
@@ -122,6 +133,11 @@ func (c Config) ValidateServe() error {
 	case "local", "s3", "r2", "minio":
 	default:
 		return fmt.Errorf("unsupported AGENT_MESH_STORAGE_BACKEND %q", c.StorageBackend)
+	}
+	switch c.MemoryExtractor {
+	case "", "deterministic", "llm":
+	default:
+		return fmt.Errorf("unsupported AGENT_MESH_MEMORY_EXTRACTOR %q (want deterministic|llm)", c.MemoryExtractor)
 	}
 	return nil
 }

@@ -336,11 +336,12 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 
 	// 5b. Wire long-term memory (Wave 6): memory_search/memory_write builtins plus
 	// the durable extraction worker. DeterministicExtractor is the safe,
-	// no-network default so the Hub never depends on an external LLM to extract.
+	// no-network default; AGENT_MESH_MEMORY_EXTRACTOR=llm opts into the catalog +
+	// Vault backed path with a fail-open deterministic fallback.
 	memory.Register(builtinExec)
 	memoryWorker, err := memory.NewWorker(memory.WorkerConfig{
 		Pool:      pool,
-		Extractor: memory.DeterministicExtractor{},
+		Extractor: buildMemoryExtractor(ctx, cfg, catalogSvc, vaultSvc, logger),
 		Logger:    logger,
 	})
 	if err != nil {

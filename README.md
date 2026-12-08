@@ -21,6 +21,7 @@
 | [docs/architecture/desktop.md](docs/architecture/desktop.md) | 桌面端 `agent-desktop`（MyGo）、UDS 本地通信与看板 UI |
 | [docs/architecture/builtin-tools.md](docs/architecture/builtin-tools.md) | 本地编码工具与控制面内置工具目录、授权收紧与幂等执行 |
 | [docs/architecture/tag-classification.md](docs/architecture/tag-classification.md) | 标签自动分类：TypeSafe / OpenCode Console / Gemini 接入、队列契约与拒绝反馈 |
+| [docs/architecture/memory.md](docs/architecture/memory.md) | 长期记忆提炼：确定性/LLM 提取器、Vault+模型目录接线、费用与隐私边界 |
 | [docs/architecture/runtime-flows.md](docs/architecture/runtime-flows.md) | 核心运行时闭环（入网、审批 TOCTOU、双向委派、对账、看板、分类、流式续传） |
 | [docs/architecture/tech-stack.md](docs/architecture/tech-stack.md) | Go 技术栈选型、`go.work` 多模块解耦与 Monorepo 结构 |
 | [docs/database/schema.md](docs/database/schema.md) | 37 张表数据库设计、复合外键、RLS 行级安全与写入契约 |
