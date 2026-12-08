@@ -12,7 +12,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
+	"github.com/devcxl/agent-mesh/internal/hub/catalog"
 	"github.com/devcxl/agent-mesh/internal/llm/classify"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
@@ -25,6 +28,8 @@ type ServiceConfig struct {
 	Redactor   *protocol.Redactor
 	HTTPClient *http.Client
 	Logger     *slog.Logger
+	Metrics    Metrics
+	Tracer     trace.Tracer
 
 	// LeaseSeconds must match the worker lease so admission extends the same
 	// lease it was claimed with.
@@ -42,6 +47,8 @@ type Service struct {
 	redactor     *protocol.Redactor
 	httpClient   *http.Client
 	logger       *slog.Logger
+	metrics      Metrics
+	tracer       trace.Tracer
 	leaseSeconds int
 	sleep        func(ctx context.Context, d time.Duration) error
 }
@@ -84,6 +91,8 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		redactor:     redactor,
 		httpClient:   cfg.HTTPClient,
 		logger:       logger,
+		metrics:      cfg.Metrics,
+		tracer:       cfg.Tracer,
 		leaseSeconds: leaseSeconds,
 		sleep:        sleep,
 	}, nil
@@ -117,7 +126,24 @@ func (s *Service) Enqueue(ctx context.Context, taskID uuid.UUID, trigger Trigger
 // ClassifyRun processes one claimed run end to end. A returned error only means
 // the worker could not establish a durable terminal state (retry on next lease);
 // provider/config failures are persisted as failed/queued before returning.
-func (s *Service) ClassifyRun(ctx context.Context, run RunView) (Outcome, error) {
+func (s *Service) ClassifyRun(ctx context.Context, run RunView) (outcome Outcome, err error) {
+	if s.tracer != nil {
+		var span trace.Span
+		ctx, span = s.tracer.Start(ctx, "hub.tagging.classify",
+			trace.WithAttributes(
+				attribute.String("tagging.run_id", run.ID.String()),
+				attribute.String("tagging.task_id", run.TaskID.String()),
+				attribute.String("tagging.policy_id", run.PolicyID.String()),
+			),
+		)
+		defer span.End()
+	}
+	modelCode := ""
+	if s.metrics != nil {
+		defer func() {
+			s.metrics.RecordClassificationRun(ctx, modelCode, string(outcome))
+		}()
+	}
 	if run.ID == uuid.Nil || run.ClaimToken == uuid.Nil {
 		return OutcomeLeaseLost, nil
 	}
@@ -192,6 +218,9 @@ func (s *Service) ClassifyRun(ctx context.Context, run RunView) (Outcome, error)
 	}
 
 	result, usedModel, lastErr := s.classifyChain(ctx, snapshot, models, request, runtimeCfg)
+	if lastErr == nil {
+		modelCode = usedModel.ModelCode
+	}
 	if lastErr != nil {
 		if errors.Is(lastErr, context.Canceled) || errors.Is(lastErr, context.DeadlineExceeded) {
 			// The worker's heartbeat cancels the run when the lease is lost.
@@ -240,6 +269,11 @@ func (s *Service) ClassifyRun(ctx context.Context, run RunView) (Outcome, error)
 	if completion == nil || !completion.Completed {
 		log.InfoContext(ctx, "classification discarding stale result")
 		return OutcomeSkipped, nil
+	}
+	if s.metrics != nil {
+		if usd, ok := classificationCostUSD(usedModel.Pricing, result.TokenUsage); ok {
+			s.metrics.RecordClassificationCost(ctx, usedModel.ModelCode, string(OutcomeSucceeded), usd)
+		}
 	}
 	if err := s.store.RecordPolicySuccess(ctx, policy.ID); err != nil {
 		log.WarnContext(ctx, "reset policy circuit", "error", err)
@@ -465,6 +499,28 @@ func truncate(value string, maxRunes int) string {
 		return value
 	}
 	return string([]rune(value)[:maxRunes])
+}
+
+// classificationCostUSD converts provider-reported token usage into USD using
+// the fixed-point pricing helpers. It reports false when no positive cost can be
+// derived, so the cost counter is not polluted with meaningless zero samples.
+func classificationCostUSD(pricing catalog.ModelPricingMicros, usage classify.TokenUsage) (float64, bool) {
+	if pricing.InputUSD == 0 && pricing.OutputUSD == 0 {
+		return 0, false
+	}
+	input, err := protocol.MulTokens(usage.InputTokens, pricing.InputUSD)
+	if err != nil {
+		return 0, false
+	}
+	output, err := protocol.MulTokens(usage.OutputTokens, pricing.OutputUSD)
+	if err != nil {
+		return 0, false
+	}
+	total, err := input.Add(output)
+	if err != nil || total <= 0 {
+		return 0, false
+	}
+	return float64(total) / 1_000_000, true
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

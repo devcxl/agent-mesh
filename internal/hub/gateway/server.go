@@ -18,6 +18,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -56,6 +59,7 @@ type ServerConfig struct {
 	HeartbeatInterval  time.Duration
 	Now                func() time.Time
 	Logger             *slog.Logger
+	Tracer             trace.Tracer
 
 	// OnSessionCompleted is an optional post-commit hook fired after a session
 	// successfully transitions to a terminal state. It must be non-blocking:
@@ -77,6 +81,7 @@ type Server struct {
 	heartbeatInterval  time.Duration
 	now                func() time.Time
 	logger             *slog.Logger
+	tracer             trace.Tracer
 	onSessionCompleted func(ctx context.Context, sessionID uuid.UUID)
 }
 
@@ -126,6 +131,10 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	tracer := cfg.Tracer
+	if tracer == nil {
+		tracer = otel.Tracer("github.com/devcxl/agent-mesh/internal/hub/gateway")
+	}
 
 	return &Server{
 		pool:               cfg.Pool,
@@ -138,6 +147,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		heartbeatInterval:  hbInterval,
 		now:                nowFn,
 		logger:             logger,
+		tracer:             tracer,
 		onSessionCompleted: cfg.OnSessionCompleted,
 	}, nil
 }
@@ -962,7 +972,14 @@ func (s *Server) StreamChat(
 	if s.chatStreamer == nil {
 		return connect.NewError(connect.CodeUnimplemented, errors.New("StreamChat handler is not configured"))
 	}
-	return s.chatStreamer.StreamChat(ctx, stream)
+	ctx, span := s.tracer.Start(ctx, "hub.llm.stream_chat", trace.WithSpanKind(trace.SpanKindServer))
+	defer span.End()
+	err := s.chatStreamer.StreamChat(ctx, stream)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+	}
+	return err
 }
 
 // PushMessageBlocks ingests incremental or final message blocks, enforces fencing_token & idempotency_key,

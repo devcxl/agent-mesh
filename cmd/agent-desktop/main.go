@@ -22,7 +22,18 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/views"
 )
 
+// version is set at build time with MYGO_LDFLAGS="-X main.version=<version>";
+// release builds inject the git tag.
+var version = "dev"
+
 func main() {
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "version", "--version", "-version":
+			fmt.Println(version)
+			return
+		}
+	}
 	cfg := loadConfig()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 

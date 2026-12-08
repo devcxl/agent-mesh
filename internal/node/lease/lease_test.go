@@ -8,6 +8,23 @@ import (
 	"time"
 )
 
+type fakeMetrics struct {
+	mu     sync.Mutex
+	active []int64
+}
+
+func (m *fakeMetrics) RecordActiveLease(_ context.Context, _ string, active int64) {
+	m.mu.Lock()
+	m.active = append(m.active, active)
+	m.mu.Unlock()
+}
+
+func (m *fakeMetrics) snapshot() []int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]int64(nil), m.active...)
+}
+
 type fakeHub struct {
 	mu            sync.Mutex
 	nextToken     int64
@@ -80,6 +97,42 @@ func newTestGuard(t *testing.T, hub *fakeHub) *Guard {
 		t.Fatalf("NewGuard: %v", err)
 	}
 	return g
+}
+
+func TestGuard_RecordsLeaseLifecycle(t *testing.T) {
+	hub := &fakeHub{}
+	metrics := &fakeMetrics{}
+	g, err := NewGuard(Config{
+		Client:                  hub,
+		WorktreeID:              "11111111-1111-4111-8111-111111111111",
+		SessionID:               "22222222-2222-4222-8222-222222222222",
+		OwnerID:                 "test-node-1",
+		LeaseSeconds:            60,
+		ExecutionTimeoutSeconds: 300,
+		Metrics:                 metrics,
+	})
+	if err != nil {
+		t.Fatalf("NewGuard: %v", err)
+	}
+	if _, err := g.Acquire(context.Background()); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	if _, err := g.Renew(context.Background()); err != nil {
+		t.Fatalf("Renew: %v", err)
+	}
+	if err := g.Release(context.Background()); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	got := metrics.snapshot()
+	want := []int64{1, 1, 0}
+	if len(got) != len(want) {
+		t.Fatalf("active lease samples = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("active lease samples = %v, want %v", got, want)
+		}
+	}
 }
 
 func TestGuard_DoubleAcquireRejected(t *testing.T) {
