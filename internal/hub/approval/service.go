@@ -225,6 +225,13 @@ type Store interface {
 	GetNotificationChannel(ctx context.Context, scope db.Scope, channelID uuid.UUID) (*ChannelRecord, error)
 }
 
+// Metrics receives approval latency and pending-depth signals. Implementations
+// must be cheap and non-blocking; nil disables recording.
+type Metrics interface {
+	RecordApprovalLatency(ctx context.Context, decision string, seconds float64)
+	RecordApprovalPending(ctx context.Context, pending int64)
+}
+
 // ServiceConfig configures the approval and notification channel service.
 type ServiceConfig struct {
 	Pool            *pgxpool.Pool
@@ -233,6 +240,7 @@ type ServiceConfig struct {
 	Notifier        NotificationDispatcher
 	WakeupPublisher BatchWakeupPublisher
 	ScopeExtractor  ScopeExtractor
+	Metrics         Metrics
 	Now             func() time.Time
 	DefaultTTL      time.Duration
 	IdempotencyTTL  time.Duration
@@ -245,6 +253,7 @@ type Service struct {
 	notifier       NotificationDispatcher
 	wakeup         BatchWakeupPublisher
 	scopeExtractor ScopeExtractor
+	metrics        Metrics
 	now            func() time.Time
 	defaultTTL     time.Duration
 	idempotencyTTL time.Duration
@@ -290,6 +299,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		notifier:       cfg.Notifier,
 		wakeup:         cfg.WakeupPublisher,
 		scopeExtractor: extractor,
+		metrics:        cfg.Metrics,
 		now:            nowFn,
 		defaultTTL:     defTTL,
 		idempotencyTTL: idemTTL,
@@ -486,6 +496,9 @@ func (s *Service) CreateApprovalBatch(
 		}
 	}
 
+	if s.metrics != nil {
+		s.metrics.RecordApprovalPending(ctx, int64(len(res.Response.GetApprovals())))
+	}
 	return connect.NewResponse(res.Response), nil
 }
 
@@ -580,6 +593,9 @@ func (s *Service) ListPendingApprovals(
 		return nil, mapPGToConnectError(err)
 	}
 
+	if s.metrics != nil {
+		s.metrics.RecordApprovalPending(ctx, int64(len(res.Approvals)))
+	}
 	return connect.NewResponse(&hubv1.ListPendingApprovalsResponse{
 		Approvals:     res.Approvals,
 		NextPageToken: res.NextPageToken,
@@ -704,6 +720,17 @@ func (s *Service) ResolveApproval(
 	if !res.Replayed && res.WakeupEvent != nil && s.wakeup != nil {
 		if err := s.wakeup.PublishBatchWakeup(ctx, *res.WakeupEvent); err != nil {
 			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("publish batch wakeup: %w", err))
+		}
+	}
+
+	if s.metrics != nil {
+		s.metrics.RecordApprovalPending(ctx, int64(res.Response.GetRemainingPendingInBatch()))
+		if !res.Replayed {
+			if approval := res.Response.GetApproval(); approval != nil &&
+				approval.GetCreatedAt() != nil && approval.GetDecidedAt() != nil {
+				latency := approval.GetDecidedAt().AsTime().Sub(approval.GetCreatedAt().AsTime()).Seconds()
+				s.metrics.RecordApprovalLatency(ctx, approvalDecisionLabel(targetStatus), latency)
+			}
 		}
 	}
 
@@ -2642,6 +2669,23 @@ func protoToChannelRecord(pb *authv1.NotificationChannel) ChannelRecord {
 		rec.UpdatedAt = pb.GetUpdatedAt().AsTime()
 	}
 	return rec
+}
+
+// approvalDecisionLabel maps a persisted decision status onto the bounded
+// metric label set documented in docs/ops/observability.md.
+func approvalDecisionLabel(status string) string {
+	switch status {
+	case "approved", "modified_approved":
+		return "approved"
+	case "rejected":
+		return "rejected"
+	case "expired":
+		return "expired"
+	case "cancelled":
+		return "cancelled"
+	default:
+		return "other"
+	}
 }
 
 func decisionToDBStatus(d hubv1.ApprovalDecision) (string, error) {

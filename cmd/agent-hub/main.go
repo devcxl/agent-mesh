@@ -188,6 +188,13 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 
 	logger := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	provider, logger, err := initTelemetry(ctx, "agent-hub", logger)
+	if err != nil {
+		return fmt.Errorf("init telemetry: %w", err)
+	}
+	defer shutdownTelemetry(provider, logger)
+	instruments := provider.Instruments()
+	tracer := provider.Tracer("github.com/devcxl/agent-mesh/cmd/agent-hub")
 
 	pool, err := db.NewPool(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -202,6 +209,12 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		reaper.WithLimit(cfg.ReaperLimit),
 		reaper.WithLeaseGraceSeconds(cfg.ReaperLeaseGraceSeconds),
 		reaper.WithLogger(logger),
+		reaper.WithTracer(tracer),
+		reaper.WithOnReconcile(func(ctx context.Context, stats reaper.ReconcileStats) {
+			// execution_lifecycle_converge clears expired session/worktree
+			// leases; expose the converged count as the lease-expiry signal.
+			instruments.RecordLeaseExpirations(ctx, "session", "reconcile", int64(stats.SessionsReconciled))
+		}),
 	)
 	if err != nil {
 		return fmt.Errorf("init reaper: %w", err)
@@ -274,7 +287,13 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	// subscribers observe tag/dependency/review deltas from every surface.
 	boardPublisher := orchestrator.NewInMemoryBoardEventPublisher(0)
 	var tagEnqueue func(ctx context.Context, taskID uuid.UUID, trigger string)
-	depsSvc, err := orchestrator.NewDepsService(pool, orchestrator.WithDepsEventPublisher(boardPublisher))
+	depsSvc, err := orchestrator.NewDepsService(
+		pool,
+		orchestrator.WithDepsEventPublisher(boardPublisher),
+		orchestrator.WithDepsQueueObserver(func(ctx context.Context, queue, state string, size int64) {
+			instruments.RecordQueueBacklog(ctx, queue, state, size)
+		}),
+	)
 	if err != nil {
 		return fmt.Errorf("init deps service: %w", err)
 	}
@@ -316,11 +335,17 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		Store:   tagStore,
 		Secrets: vaultSvc,
 		Logger:  logger,
+		Metrics: obsTaggingMetrics{instruments: instruments},
+		Tracer:  tracer,
 	})
 	if err != nil {
 		return fmt.Errorf("init tagging service: %w", err)
 	}
-	tagWorker, err := tagging.NewWorker(tagging.WorkerConfig{Service: tagSvc, Logger: logger})
+	tagWorker, err := tagging.NewWorker(tagging.WorkerConfig{
+		Service: tagSvc,
+		Logger:  logger,
+		Metrics: obsTaggingMetrics{instruments: instruments},
+	})
 	if err != nil {
 		return fmt.Errorf("init tagging worker: %w", err)
 	}
@@ -412,6 +437,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		Notifier:        notifier,
 		ScopeExtractor:  auth.ScopeFromContext,
 		WakeupPublisher: &sessionWakeupPublisher{broker: broker},
+		Metrics:         obsApprovalMetrics{instruments: instruments},
 	})
 	if err != nil {
 		return fmt.Errorf("init approval service: %w", err)
@@ -423,6 +449,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		Flusher:      flusher,
 		ChatStreamer: llmGw,
 		Logger:       logger,
+		Tracer:       tracer,
 		HTTPAuthenticator: func(r *http.Request) (db.Scope, error) {
 			return authenticateHTTPViaJWT(r, jwtMgr, pool)
 		},
@@ -473,7 +500,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 			GatewayServer:              gwServer,
 			WebFS:                      web.Assets,
 			WSSTunnelAuthenticator:     deviceAuthenticator,
-			Interceptors:               []connect.Interceptor{authInterceptor},
+			Interceptors:               []connect.Interceptor{authInterceptor, gateway.NewTracingInterceptor(tracer)},
 		},
 	)
 	if err != nil {

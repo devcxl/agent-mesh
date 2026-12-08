@@ -20,9 +20,12 @@ const instrumentationName = "github.com/devcxl/agent-mesh/internal/obs"
 //	agent_mesh.approval.latency             -> agent_mesh_approval_latency_seconds_*
 const (
 	MetricLeaseExpirations      = "agent_mesh.lease.expirations"
+	MetricLeaseActive           = "agent_mesh.lease.active"
 	MetricQueueBacklog          = "agent_mesh.queue.backlog"
 	MetricClassificationCostUSD = "agent_mesh.classification.cost_usd"
+	MetricClassificationRuns    = "agent_mesh.classification.runs"
 	MetricApprovalLatency       = "agent_mesh.approval.latency"
+	MetricApprovalPending       = "agent_mesh.approval.pending"
 )
 
 // Attribute keys shared across instruments.
@@ -41,12 +44,18 @@ const (
 type Instruments struct {
 	// LeaseExpirations counts leases reaped after expiry (worktree/session).
 	LeaseExpirations metric.Int64Counter
+	// LeaseActive reports whether this process currently holds a lease for a kind.
+	LeaseActive metric.Int64Gauge
 	// QueueBacklog reports the instantaneous number of queued/running/dead-letter rows.
 	QueueBacklog metric.Int64Gauge
 	// ClassificationCostUSD accumulates tag/memory classification spend in USD.
 	ClassificationCostUSD metric.Float64Counter
+	// ClassificationRuns counts completed classification runs by model and outcome.
+	ClassificationRuns metric.Int64Counter
 	// ApprovalLatencySeconds observes time from approval request to decision.
 	ApprovalLatencySeconds metric.Float64Histogram
+	// ApprovalPending reports the number of pending approvals observed on a surface.
+	ApprovalPending metric.Int64Gauge
 }
 
 func newInstruments(meter metric.Meter) (*Instruments, error) {
@@ -57,6 +66,15 @@ func newInstruments(meter metric.Meter) (*Instruments, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("lease expirations counter: %w", err)
+	}
+
+	active, err := meter.Int64Gauge(
+		MetricLeaseActive,
+		metric.WithDescription("Lease currently held by this process (1) or released (0)"),
+		metric.WithUnit("{lease}"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("lease active gauge: %w", err)
 	}
 
 	backlog, err := meter.Int64Gauge(
@@ -77,6 +95,15 @@ func newInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, fmt.Errorf("classification cost counter: %w", err)
 	}
 
+	runs, err := meter.Int64Counter(
+		MetricClassificationRuns,
+		metric.WithDescription("Classification runs by model and outcome"),
+		metric.WithUnit("{run}"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("classification runs counter: %w", err)
+	}
+
 	latency, err := meter.Float64Histogram(
 		MetricApprovalLatency,
 		metric.WithDescription("Approval request-to-decision latency"),
@@ -87,22 +114,49 @@ func newInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, fmt.Errorf("approval latency histogram: %w", err)
 	}
 
+	pending, err := meter.Int64Gauge(
+		MetricApprovalPending,
+		metric.WithDescription("Pending approvals observed on a request surface"),
+		metric.WithUnit("{approval}"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("approval pending gauge: %w", err)
+	}
+
 	return &Instruments{
 		LeaseExpirations:       expirations,
+		LeaseActive:            active,
 		QueueBacklog:           backlog,
 		ClassificationCostUSD:  cost,
+		ClassificationRuns:     runs,
 		ApprovalLatencySeconds: latency,
+		ApprovalPending:        pending,
 	}, nil
 }
 
 // RecordLeaseExpiration increments the lease-expiration counter.
 func (i *Instruments) RecordLeaseExpiration(ctx context.Context, leaseKind, reason string) {
-	if i == nil || i.LeaseExpirations == nil {
+	i.RecordLeaseExpirations(ctx, leaseKind, reason, 1)
+}
+
+// RecordLeaseExpirations increments the lease-expiration counter by count.
+func (i *Instruments) RecordLeaseExpirations(ctx context.Context, leaseKind, reason string, count int64) {
+	if i == nil || i.LeaseExpirations == nil || count <= 0 {
 		return
 	}
-	i.LeaseExpirations.Add(ctx, 1, metric.WithAttributes(
+	i.LeaseExpirations.Add(ctx, count, metric.WithAttributes(
 		attribute.String(AttrLeaseKind, leaseKind),
 		attribute.String(AttrReason, reason),
+	))
+}
+
+// RecordActiveLeases sets the active-lease gauge for one lease kind.
+func (i *Instruments) RecordActiveLeases(ctx context.Context, leaseKind string, active int64) {
+	if i == nil || i.LeaseActive == nil {
+		return
+	}
+	i.LeaseActive.Record(ctx, active, metric.WithAttributes(
+		attribute.String(AttrLeaseKind, leaseKind),
 	))
 }
 
@@ -126,6 +180,25 @@ func (i *Instruments) RecordClassificationCost(ctx context.Context, model, outco
 		attribute.String(AttrModel, model),
 		attribute.String(AttrOutcome, outcome),
 	))
+}
+
+// RecordClassificationRun increments the classification run counter.
+func (i *Instruments) RecordClassificationRun(ctx context.Context, model, outcome string) {
+	if i == nil || i.ClassificationRuns == nil {
+		return
+	}
+	i.ClassificationRuns.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrModel, model),
+		attribute.String(AttrOutcome, outcome),
+	))
+}
+
+// RecordApprovalPending sets the pending-approval gauge.
+func (i *Instruments) RecordApprovalPending(ctx context.Context, pending int64) {
+	if i == nil || i.ApprovalPending == nil || pending < 0 {
+		return
+	}
+	i.ApprovalPending.Record(ctx, pending)
 }
 
 // RecordApprovalLatency records seconds between request and decision.
