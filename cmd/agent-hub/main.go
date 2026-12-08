@@ -38,6 +38,10 @@ import (
 	"github.com/devcxl/agent-mesh/web"
 )
 
+// version is set at build time with -ldflags "-X main.version=<version>";
+// release builds inject the git tag.
+var version = "dev"
+
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -58,6 +62,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 0
 		case "serve":
 			args = args[1:]
+		case "version", "--version":
+			fmt.Fprintln(stdout, version)
+			return 0
 		case "help", "-h", "--help":
 			printUsage(stdout)
 			return 0
@@ -86,10 +93,12 @@ func printUsage(w io.Writer) {
 Usage:
   agent-hub [serve] [flags]
   agent-hub bootstrap [flags]
+  agent-hub version
 
 Subcommands:
   serve       Start the Hub dual-plane ConnectRPC/SSE gateway, reaper, and wgrelay
   bootstrap   Idempotently seed initial owner, personal workspace, 5-column board, and enrollment token
+  version     Print the build version
 `)
 }
 
