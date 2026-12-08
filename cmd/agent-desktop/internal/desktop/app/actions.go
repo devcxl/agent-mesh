@@ -1,0 +1,264 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+)
+
+// LoginAsync runs Login with a bounded context and reports errors as banners.
+func (a *App) LoginAsync(email, password string) {
+	go func() {
+		ctx, cancel := a.actionContext(45 * time.Second)
+		defer cancel()
+		_ = a.Login(ctx, email, password)
+	}()
+}
+
+// Logout revokes the session and clears local state.
+func (a *App) Logout(ctx context.Context) error {
+	a.cancelStreams()
+	var err error
+	if a.auth != nil {
+		err = a.auth.Logout(ctx)
+	}
+	a.clearSession("")
+	a.logger.Info("desktop logged out")
+	return err
+}
+
+// LogoutAsync runs Logout in the background.
+func (a *App) LogoutAsync() {
+	go func() {
+		ctx, cancel := a.actionContext(15 * time.Second)
+		defer cancel()
+		if err := a.Logout(ctx); err != nil {
+			a.logger.Warn("logout failed", "err", err)
+		}
+	}()
+}
+
+func (a *App) clearSession(banner string) {
+	a.cancelStreams()
+	a.update(func(s *State) {
+		s.Phase = PhaseLoggedOut
+		s.UserName = ""
+		s.Workspaces = nil
+		s.CurrentWorkspace = ""
+		s.PendingApprovals = 0
+		s.Board = BoardState{Source: SourceNone}
+		s.Approvals = ApprovalsState{Source: SourceNone}
+		s.Session = SessionState{Source: SourceNone}
+		s.Banner = banner
+	})
+}
+
+func (a *App) setWorkspaces(list []hubclient.Workspace) {
+	a.update(func(s *State) {
+		s.Workspaces = make([]Workspace, 0, len(list))
+		for _, ws := range list {
+			s.Workspaces = append(s.Workspaces, Workspace{ID: ws.ID, Name: ws.Name})
+		}
+		if s.CurrentWorkspace == "" && len(s.Workspaces) > 0 {
+			s.CurrentWorkspace = s.Workspaces[0].ID
+		}
+	})
+}
+
+func (a *App) currentWorkspace() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.state.CurrentWorkspace
+}
+
+// SelectWorkspace switches the active workspace, loads the cached snapshot
+// first, then refreshes from the Hub and opens the live board stream.
+func (a *App) SelectWorkspace(ctx context.Context, workspaceID string) error {
+	if workspaceID == "" {
+		return errors.New("app: empty workspace id")
+	}
+	a.cancelBoardStream()
+	a.update(func(s *State) {
+		s.CurrentWorkspace = workspaceID
+		s.Board = BoardState{Source: SourceNone}
+		s.Approvals = ApprovalsState{Source: SourceNone}
+		s.Tab = TabBoard
+	})
+	a.loadCached(ctx, workspaceID)
+	err := a.refreshWorkspace(ctx, workspaceID)
+	a.startBoardStream(workspaceID)
+	return err
+}
+
+// SelectWorkspaceAsync is the UI entry point for the workspace switcher.
+func (a *App) SelectWorkspaceAsync(workspaceID string) {
+	go func() {
+		ctx, cancel := a.actionContext(30 * time.Second)
+		defer cancel()
+		if err := a.SelectWorkspace(ctx, workspaceID); err != nil {
+			a.logger.Warn("workspace switch failed", "workspace", workspaceID, "err", err)
+		}
+	}()
+}
+
+// SetTab switches the main panel and refreshes its data when needed.
+func (a *App) SetTab(tab Tab) {
+	a.update(func(s *State) { s.Tab = tab })
+	if tab == TabApprovals {
+		a.RefreshApprovalsAsync()
+	}
+}
+
+// RefreshAsync reloads the active workspace and node status.
+func (a *App) RefreshAsync() {
+	go func() {
+		ctx, cancel := a.actionContext(30 * time.Second)
+		defer cancel()
+		if id := a.currentWorkspace(); id != "" {
+			_ = a.refreshWorkspace(ctx, id)
+		}
+	}()
+}
+
+// FocusSession selects a session for the session panel. Phase 1 shows the
+// cached cursor and status; the stream is wired in the next lane.
+func (a *App) FocusSession(sessionID string) {
+	a.update(func(s *State) {
+		s.Session.SessionID = sessionID
+		s.Session.Source = SourceNone
+		s.Session.Err = ""
+		s.Tab = TabSessions
+	})
+	if a.cache != nil {
+		ctx, cancel := a.actionContext(5 * time.Second)
+		defer cancel()
+		if cursor, err := a.cache.LoadSessionCursor(ctx, sessionID); err == nil {
+			a.update(func(s *State) { s.Session.LastEventID = cursor })
+		}
+	}
+}
+
+// HandleDeepLink parses and routes an agentmesh:// URL. The caller focuses the
+// window; this method only changes application state.
+func (a *App) HandleDeepLink(ctx context.Context, raw string) error {
+	link, err := ParseDeepLink(raw)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	ready := a.state.Phase == PhaseReady
+	a.mu.Unlock()
+	if !ready {
+		a.mu.Lock()
+		a.pendingLinks = append(a.pendingLinks, raw)
+		a.mu.Unlock()
+		return nil
+	}
+	return a.applyDeepLink(ctx, link)
+}
+
+func (a *App) applyDeepLink(ctx context.Context, link DeepLink) error {
+	if link.WorkspaceID != "" {
+		if link.WorkspaceID != a.currentWorkspace() {
+			if err := a.SelectWorkspace(ctx, link.WorkspaceID); err != nil {
+				return err
+			}
+		}
+	}
+	if link.SessionID != "" {
+		a.FocusSession(link.SessionID)
+		return nil
+	}
+	if link.TaskID != "" {
+		a.update(func(s *State) { s.Tab = TabBoard })
+	}
+	return nil
+}
+
+// restoreCachedWorkspaces rebuilds the workspace switcher from cached boards
+// when the Hub is unreachable at launch, then opens the cached board.
+func (a *App) restoreCachedWorkspaces(ctx context.Context) {
+	if a.cache == nil {
+		return
+	}
+	ids, err := a.cache.ListWorkspaceIDs(ctx)
+	if err != nil || len(ids) == 0 {
+		return
+	}
+	list := make([]hubclient.Workspace, 0, len(ids))
+	for _, id := range ids {
+		list = append(list, hubclient.Workspace{ID: id, Name: id})
+	}
+	a.setWorkspaces(list)
+	a.update(func(s *State) {
+		s.CurrentWorkspace = ids[0]
+		s.Tab = TabBoard
+	})
+	a.loadCached(ctx, ids[0])
+	a.loadCachedApprovals(ctx, ids[0])
+	a.startBoardStream(ids[0])
+}
+
+func (a *App) drainPendingLinks(ctx context.Context) {
+	a.mu.Lock()
+	links := a.pendingLinks
+	a.pendingLinks = nil
+	a.mu.Unlock()
+	for _, raw := range links {
+		link, err := ParseDeepLink(raw)
+		if err != nil {
+			a.logger.Warn("ignoring invalid deep link", "url", raw, "err", err)
+			continue
+		}
+		if err := a.applyDeepLink(ctx, link); err != nil {
+			a.logger.Warn("deep link failed", "url", raw, "err", err)
+		}
+	}
+}
+
+// HandleArgs routes any agentmesh:// URLs in a command line.
+func (a *App) HandleArgs(ctx context.Context, args []string) {
+	for _, arg := range args {
+		if err := a.HandleDeepLink(ctx, arg); err != nil && !errors.Is(err, ErrNotDeepLink) {
+			a.logger.Warn("command line URL rejected", "arg", arg, "err", err)
+		}
+	}
+}
+
+func (a *App) actionContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	a.mu.Lock()
+	root := a.rootCtx
+	a.mu.Unlock()
+	if root == nil {
+		root = context.Background()
+	}
+	return context.WithTimeout(root, timeout)
+}
+
+func (a *App) setOffline(err error) {
+	a.update(func(s *State) {
+		s.Offline = true
+		s.Banner = "离线：正在显示只读缓存"
+		s.LastError = hubclient.DescribeError(err)
+	})
+}
+
+func (a *App) clearOffline() {
+	a.update(func(s *State) {
+		s.Offline = false
+		s.Banner = ""
+	})
+}
+
+func isUnauthenticated(err error) bool {
+	return hubclient.IsUnauthenticated(err)
+}
+
+// PendingApprovals is the tray/notification count.
+func (a *App) PendingApprovals() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.state.PendingApprovals
+}

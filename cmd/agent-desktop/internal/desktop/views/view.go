@@ -1,0 +1,85 @@
+package views
+
+import (
+	"github.com/egoist/mygo/ui"
+
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
+)
+
+// View is the MyGo content function passed to ui.View.
+func (s *Shell) View(c *ui.Context) {
+	st := s.state()
+	t := c.Theme()
+	if st.Phase != app.PhaseReady {
+		s.loginView(c, st)
+		return
+	}
+	ui.Row(c).Fill().Background(t.Background).Children(func() {
+		s.sidebar(c, st)
+		ui.Column(c).Grow(1).FillHeight().Padding(18).Gap(12).Children(func() {
+			s.header(c, st)
+			if st.Offline {
+				s.offlineBanner(c, st)
+			} else if st.Banner != "" {
+				ui.Box(c).Padding(8, 12).Radius(6).Background(t.Surface).Children(func() {
+					ui.Text(c, st.Banner).FontSize(12).TextColor(t.Warning).Wrap()
+				})
+			}
+			switch st.Tab {
+			case app.TabSessions:
+				s.sessionView(c, st)
+			case app.TabApprovals:
+				s.approvalsView(c, st)
+			default:
+				s.boardView(c, st)
+			}
+		})
+	})
+}
+
+func (s *Shell) header(c *ui.Context, st app.State) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Gap(8).Children(func() {
+		ui.Column(c).Grow(1).Children(func() {
+			title := "看板"
+			switch st.Tab {
+			case app.TabSessions:
+				title = "会话"
+			case app.TabApprovals:
+				title = "审批"
+			}
+			ui.Text(c, title).FontSize(20).Bold()
+			ui.Text(c, st.WorkspaceName(st.CurrentWorkspace)).FontSize(11).TextColor(t.TextMuted)
+		})
+		ui.Button(c, "刷新").OnClick(func() {
+			if s.Actions != nil {
+				s.Actions.Refresh()
+			}
+		})
+		ui.Button(c, "退出登录").OnClick(func() {
+			if s.Actions != nil {
+				s.Actions.Logout()
+			}
+		})
+	})
+	idx := 0
+	switch st.Tab {
+	case app.TabSessions:
+		idx = 1
+	case app.TabApprovals:
+		idx = 2
+	}
+	ui.Segmented(c, &idx, "看板", "会话", "审批").OnChange(func() {
+		if s.Actions == nil {
+			return
+		}
+		switch idx {
+		case 1:
+			s.Actions.SelectTab(app.TabSessions)
+		case 2:
+			s.Actions.SelectTab(app.TabApprovals)
+		default:
+			s.Actions.SelectTab(app.TabBoard)
+		}
+	})
+}

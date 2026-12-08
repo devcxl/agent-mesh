@@ -1,0 +1,309 @@
+package hubclient
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"connectrpc.com/connect"
+
+	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
+	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
+	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
+	"github.com/devcxl/agent-mesh/gen/proto/task/v1/taskv1connect"
+)
+
+// Config configures the Hub client.
+type Config struct {
+	// BaseURL is the Hub control-plane origin, e.g. https://hub.example.com.
+	BaseURL string
+	// HTTPClient is optional; a client with a 30s timeout is created otherwise.
+	HTTPClient *http.Client
+	// Store persists tokens across launches.
+	Store TokenStore
+	// DeviceID identifies this desktop installation to the Hub.
+	DeviceID string
+	// Now is a clock seam for tests.
+	Now func() time.Time
+	// RefreshSkew refreshes tokens this long before expiry. Default 60s.
+	RefreshSkew time.Duration
+	// OnTokensChanged is called after login, refresh and logout.
+	OnTokensChanged func(Tokens)
+}
+
+// Client is the authenticated Hub client.
+type Client struct {
+	baseURL string
+	device  string
+	now     func() time.Time
+	skew    time.Duration
+	store   TokenStore
+	http    *http.Client
+
+	auth       authv1connect.AuthServiceClient
+	task       taskv1connect.TaskBoardServiceClient
+	hub        hubv1connect.HubControlServiceClient
+	approvals  hubv1connect.ApprovalServiceClient
+	checkpoint hubv1connect.CheckpointServiceClient
+
+	onTokensChanged func(Tokens)
+
+	tokenMu   sync.Mutex
+	tokens    Tokens
+	hasTokens bool
+	refreshCh chan struct{}
+}
+
+// New validates cfg and builds the Connect clients. It does not contact the
+// network.
+func New(cfg Config) (*Client, error) {
+	raw := strings.TrimSpace(cfg.BaseURL)
+	if raw == "" {
+		return nil, errors.New("hubclient: base URL is required")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return nil, fmt.Errorf("hubclient: invalid base URL %q", raw)
+	}
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 30 * time.Second}
+	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	skew := cfg.RefreshSkew
+	if skew <= 0 {
+		skew = 60 * time.Second
+	}
+	store := cfg.Store
+	if store == nil {
+		store = &MemoryTokenStore{}
+	}
+	base := strings.TrimRight(raw, "/")
+	c := &Client{
+		baseURL:         base,
+		device:          cfg.DeviceID,
+		now:             now,
+		skew:            skew,
+		store:           store,
+		http:            hc,
+		onTokensChanged: cfg.OnTokensChanged,
+	}
+	c.auth = authv1connect.NewAuthServiceClient(hc, base)
+	c.task = taskv1connect.NewTaskBoardServiceClient(hc, base)
+	c.hub = hubv1connect.NewHubControlServiceClient(hc, base)
+	c.approvals = hubv1connect.NewApprovalServiceClient(hc, base)
+	c.checkpoint = hubv1connect.NewCheckpointServiceClient(hc, base)
+	return c, nil
+}
+
+// BaseURL is the configured Hub origin.
+func (c *Client) BaseURL() string { return c.baseURL }
+
+// DeviceID is the configured device identifier.
+func (c *Client) DeviceID() string { return c.device }
+
+// AuthService exposes the generated auth client for future lanes.
+func (c *Client) AuthService() authv1connect.AuthServiceClient { return c.auth }
+
+// TaskBoardService exposes the generated board client for future lanes.
+func (c *Client) TaskBoardService() taskv1connect.TaskBoardServiceClient { return c.task }
+
+// HubControlService exposes the generated hub client for future lanes.
+func (c *Client) HubControlService() hubv1connect.HubControlServiceClient { return c.hub }
+
+// ApprovalService exposes the generated approval client for future lanes.
+func (c *Client) ApprovalService() hubv1connect.ApprovalServiceClient { return c.approvals }
+
+// CheckpointService exposes the generated checkpoint client for future lanes.
+func (c *Client) CheckpointService() hubv1connect.CheckpointServiceClient { return c.checkpoint }
+
+// HTTPClient is the underlying HTTP client, shared by the SSE streams.
+func (c *Client) HTTPClient() *http.Client { return c.http }
+
+// Load restores tokens from the store. A missing token is not an error: the
+// client stays unauthenticated.
+func (c *Client) Load(ctx context.Context) error {
+	t, err := c.store.Load(ctx)
+	if err != nil {
+		if errors.Is(err, ErrNoTokens) {
+			return nil
+		}
+		return err
+	}
+	c.tokenMu.Lock()
+	c.tokens, c.hasTokens = t, true
+	c.tokenMu.Unlock()
+	return nil
+}
+
+// Tokens returns a copy of the current tokens and whether they exist.
+func (c *Client) Tokens() (Tokens, bool) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	return c.tokens, c.hasTokens
+}
+
+// Authenticated reports whether an access token is held.
+func (c *Client) Authenticated() bool {
+	_, ok := c.Tokens()
+	return ok
+}
+
+// SaveTokens persists t and updates the in-memory state.
+func (c *Client) SaveTokens(ctx context.Context, t Tokens) error {
+	if err := c.store.Save(ctx, t); err != nil {
+		return err
+	}
+	c.tokenMu.Lock()
+	c.tokens, c.hasTokens = t, true
+	c.tokenMu.Unlock()
+	if c.onTokensChanged != nil {
+		c.onTokensChanged(t)
+	}
+	return nil
+}
+
+// ClearTokens removes the persisted and in-memory tokens.
+func (c *Client) ClearTokens(ctx context.Context) {
+	_ = c.store.Clear(ctx)
+	c.tokenMu.Lock()
+	c.tokens, c.hasTokens = Tokens{}, false
+	c.tokenMu.Unlock()
+	if c.onTokensChanged != nil {
+		c.onTokensChanged(Tokens{})
+	}
+}
+
+func (c *Client) bearer() string {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	return c.tokens.AccessToken
+}
+
+func isUnauthenticated(err error) bool {
+	return connect.CodeOf(err) == connect.CodeUnauthenticated
+}
+
+// withAuth sets the bearer header for a Connect request.
+func (c *Client) withAuth[T any](req *connect.Request[T]) *connect.Request[T] {
+	if tok := c.bearer(); tok != "" {
+		req.Header().Set("Authorization", "Bearer "+tok)
+	}
+	return req
+}
+
+// ensureFresh refreshes the token when it is missing or close to expiry.
+func (c *Client) ensureFresh(ctx context.Context, force bool) error {
+	c.tokenMu.Lock()
+	t, ok := c.tokens, c.hasTokens
+	c.tokenMu.Unlock()
+	if !ok {
+		return ErrNoTokens
+	}
+	if !force && t.Valid(c.now(), c.skew) {
+		return nil
+	}
+	_, err := c.refresh(ctx, t.AccessToken)
+	return err
+}
+
+// refresh renews the access token once for all concurrent callers. stale is
+// the access token the failed request used; when another goroutine already
+// rotated it, refresh returns the newer tokens without a second RPC.
+func (c *Client) refresh(ctx context.Context, stale string) (Tokens, error) {
+	c.tokenMu.Lock()
+	if c.hasTokens && c.tokens.AccessToken != stale && c.tokens.AccessToken != "" {
+		t := c.tokens
+		c.tokenMu.Unlock()
+		return t, nil
+	}
+	if c.refreshCh != nil {
+		ch := c.refreshCh
+		c.tokenMu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return Tokens{}, ctx.Err()
+		}
+		c.tokenMu.Lock()
+		t, ok := c.tokens, c.hasTokens
+		c.tokenMu.Unlock()
+		if ok && t.AccessToken != stale {
+			return t, nil
+		}
+		return Tokens{}, errors.New("hubclient: token refresh failed")
+	}
+	ch := make(chan struct{})
+	c.refreshCh = ch
+	tokens := c.tokens
+	has := c.hasTokens
+	c.tokenMu.Unlock()
+
+	defer func() {
+		c.tokenMu.Lock()
+		c.refreshCh = nil
+		c.tokenMu.Unlock()
+		close(ch)
+	}()
+
+	if !has || tokens.RefreshToken == "" {
+		return Tokens{}, ErrNoTokens
+	}
+	req := connect.NewRequest(&authv1.RefreshTokenRequest{
+		RefreshToken: tokens.RefreshToken,
+		DeviceId:     c.device,
+	})
+	resp, err := c.auth.RefreshToken(ctx, req)
+	if err != nil {
+		return Tokens{}, err
+	}
+	next := Tokens{
+		AccessToken:  resp.Msg.GetAccessToken(),
+		RefreshToken: resp.Msg.GetRefreshToken(),
+		UserID:       tokens.UserID,
+		UserName:     tokens.UserName,
+	}
+	if resp.Msg.GetUser() != nil {
+		next.UserID = resp.Msg.GetUser().GetId()
+		next.UserName = resp.Msg.GetUser().GetDisplayName()
+	}
+	if resp.Msg.GetExpiresAt() != nil {
+		next.ExpiresAt = resp.Msg.GetExpiresAt().AsTime()
+	}
+	if next.RefreshToken == "" {
+		next.RefreshToken = tokens.RefreshToken
+	}
+	if err := c.SaveTokens(ctx, next); err != nil {
+		return Tokens{}, err
+	}
+	return next, nil
+}
+
+// call runs one unary RPC and retries once after a token refresh when the Hub
+// answers Unauthenticated.
+func call[T any](ctx context.Context, c *Client, fn func(context.Context) (*connect.Response[T], error)) (*T, error) {
+	resp, err := fn(ctx)
+	if err == nil {
+		return resp.Msg, nil
+	}
+	if !isUnauthenticated(err) {
+		return nil, err
+	}
+	stale := c.bearer()
+	if _, rerr := c.refresh(ctx, stale); rerr != nil {
+		return nil, err
+	}
+	resp, err = fn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Msg, nil
+}

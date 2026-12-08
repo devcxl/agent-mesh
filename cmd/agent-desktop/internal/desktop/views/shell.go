@@ -1,0 +1,92 @@
+package views
+
+import (
+	"github.com/egoist/mygo/ui"
+
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
+)
+
+// BoardModel lets the board panel read state from a richer model in later
+// lanes without changing the shell. Phase 1 uses app.State directly; the
+// interface exists so board drag/optimistic updates can be added in place.
+type BoardModel interface {
+	Board() app.BoardState
+}
+
+// SessionModel is the session panel's model seam: the streaming/diff view will
+// implement it without restructuring the shell.
+type SessionModel interface {
+	Session() app.SessionState
+}
+
+// ApprovalsModel is the approval inbox's model seam: decisions and batch
+// actions will live behind it.
+type ApprovalsModel interface {
+	Approvals() app.ApprovalsState
+}
+
+// Actions are the user intents the shell can raise. Implementations must not
+// block the UI thread.
+type Actions interface {
+	Login(email, password string)
+	Logout()
+	SelectWorkspace(id string)
+	SelectTab(tab app.Tab)
+	Refresh()
+}
+
+// Shell is the root MyGo view. Its fields are mutated only on the UI thread;
+// application state arrives through State.
+type Shell struct {
+	State   func() app.State
+	Actions Actions
+
+	Board     BoardModel
+	Session   SessionModel
+	Approvals ApprovalsModel
+
+	loginEmail    string
+	loginPassword string
+
+	boardLists map[string]*ui.ListState
+}
+
+func (s *Shell) currentBoard(st app.State) app.BoardState {
+	if s.Board != nil {
+		return s.Board.Board()
+	}
+	return st.Board
+}
+
+func (s *Shell) currentSession(st app.State) app.SessionState {
+	if s.Session != nil {
+		return s.Session.Session()
+	}
+	return st.Session
+}
+
+func (s *Shell) currentApprovals(st app.State) app.ApprovalsState {
+	if s.Approvals != nil {
+		return s.Approvals.Approvals()
+	}
+	return st.Approvals
+}
+
+func (s *Shell) state() app.State {
+	if s.State == nil {
+		return app.State{Phase: app.PhaseLoggedOut}
+	}
+	return s.State()
+}
+
+func (s *Shell) listFor(columnID string) *ui.ListState {
+	if s.boardLists == nil {
+		s.boardLists = map[string]*ui.ListState{}
+	}
+	l := s.boardLists[columnID]
+	if l == nil {
+		l = &ui.ListState{}
+		s.boardLists[columnID] = l
+	}
+	return l
+}

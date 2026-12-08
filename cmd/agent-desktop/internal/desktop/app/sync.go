@@ -1,0 +1,260 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+)
+
+// refreshWorkspace reloads the board and approvals from the Hub. Failures mark
+// the app offline and leave the cached snapshot in place.
+func (a *App) refreshWorkspace(ctx context.Context, workspaceID string) error {
+	var firstErr error
+	if a.board != nil {
+		snap, err := a.board.FetchBoard(ctx, workspaceID)
+		if err != nil {
+			firstErr = err
+			a.setOffline(err)
+			a.loadCached(ctx, workspaceID)
+		} else {
+			a.clearOffline()
+			a.applyBoardSnapshot(snap, false)
+			a.persistBoard(snap)
+		}
+	}
+	if a.approvals != nil {
+		items, err := a.approvals.ListPendingApprovals(ctx, workspaceID)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+				a.setOffline(err)
+			}
+			a.loadCachedApprovals(ctx, workspaceID)
+		} else {
+			a.applyApprovals(items, SourceLive)
+			a.persistApprovals(workspaceID, items)
+		}
+	}
+	return firstErr
+}
+
+func (a *App) loadCached(ctx context.Context, workspaceID string) {
+	if a.cache == nil || workspaceID == "" {
+		return
+	}
+	snap, err := a.cache.LoadBoard(ctx, workspaceID)
+	if err != nil {
+		return
+	}
+	a.applyBoardSnapshot(snap, true)
+}
+
+func (a *App) loadCachedApprovals(ctx context.Context, workspaceID string) {
+	if a.cache == nil {
+		return
+	}
+	items, err := a.cache.LoadApprovals(ctx, workspaceID)
+	if err != nil {
+		return
+	}
+	a.applyApprovals(items, SourceCache)
+}
+
+func (a *App) applyBoardSnapshot(snap hubclient.BoardSnapshot, cached bool) {
+	source := SourceLive
+	if cached {
+		source = SourceCache
+	}
+	a.update(func(s *State) {
+		s.Board.Snapshot = snap
+		s.Board.Source = source
+		s.Board.LoadedAt = a.now()
+		s.Board.Err = ""
+	})
+}
+
+func (a *App) applyBoardEvent(event hubclient.BoardEvent) {
+	if event.Task == nil {
+		return
+	}
+	task := hubclient.BoardTask{
+		ID:              event.Task.GetId(),
+		ColumnID:        event.Task.GetColumnId(),
+		Title:           event.Task.GetTitle(),
+		Priority:        event.Task.GetPriority().String(),
+		ActiveSessionID: event.Task.GetActiveSessionId(),
+	}
+	var updated hubclient.BoardSnapshot
+	a.mu.Lock()
+	snap := a.state.Board.Snapshot
+	replaced := false
+	for i := range snap.Tasks {
+		if snap.Tasks[i].ID == task.ID {
+			snap.Tasks[i] = task
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		snap.Tasks = append(snap.Tasks, task)
+	}
+	a.mu.Unlock()
+	updated = snap
+	a.update(func(s *State) {
+		s.Board.Snapshot = updated
+		s.Board.Source = SourceLive
+		s.Board.LoadedAt = a.now()
+	})
+	a.persistBoard(updated)
+}
+
+func (a *App) setBoardCursor(eventID string) {
+	if eventID == "" {
+		return
+	}
+	a.update(func(s *State) { s.Board.LastEventID = eventID })
+}
+
+func (a *App) applyApprovals(items []hubclient.Approval, source Source) {
+	prev := a.PendingApprovals()
+	a.update(func(s *State) {
+		s.Approvals.Items = items
+		s.Approvals.Source = source
+		s.Approvals.LoadedAt = a.now()
+		s.Approvals.Err = ""
+		s.PendingApprovals = len(items)
+	})
+	if len(items) > prev && a.notifier != nil {
+		go a.notifier("Agent Mesh", "有新的待审批操作")
+	}
+}
+
+func (a *App) persistBoard(snap hubclient.BoardSnapshot) {
+	if a.cache == nil || snap.WorkspaceID == "" {
+		return
+	}
+	a.mu.Lock()
+	offline := a.state.Offline
+	a.mu.Unlock()
+	if offline {
+		// Offline is read-only: keep the last live snapshot unchanged.
+		return
+	}
+	go func() {
+		ctx, cancel := a.actionContext(5 * time.Second)
+		defer cancel()
+		if err := a.cache.SaveBoard(ctx, snap); err != nil {
+			a.logger.Warn("cache board snapshot failed", "err", err)
+		}
+	}()
+}
+
+func (a *App) persistApprovals(workspaceID string, items []hubclient.Approval) {
+	if a.cache == nil {
+		return
+	}
+	a.mu.Lock()
+	offline := a.state.Offline
+	a.mu.Unlock()
+	if offline {
+		return
+	}
+	go func() {
+		ctx, cancel := a.actionContext(5 * time.Second)
+		defer cancel()
+		if err := a.cache.SaveApprovals(ctx, workspaceID, items); err != nil {
+			a.logger.Warn("cache approvals failed", "err", err)
+		}
+	}()
+}
+
+func (a *App) startBoardStream(workspaceID string) {
+	if a.streams == nil || workspaceID == "" {
+		return
+	}
+	a.mu.Lock()
+	if a.rootCtx == nil {
+		a.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(a.rootCtx)
+	a.boardCancel = cancel
+	lastEventID := a.state.Board.LastEventID
+	a.mu.Unlock()
+
+	handlers := hubclient.BoardHandlers{
+		OnSnapshot: func(snap hubclient.BoardSnapshot) {
+			a.applyBoardSnapshot(snap, false)
+			a.persistBoard(snap)
+		},
+		OnEvent:  a.applyBoardEvent,
+		OnCursor: a.setBoardCursor,
+		OnError: func(err error) {
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			a.logger.Warn("board stream disconnected", "err", err)
+			a.mu.Lock()
+			live := a.state.Board.Source == SourceLive
+			a.mu.Unlock()
+			if !live {
+				a.update(func(s *State) { s.Board.Err = err.Error() })
+			}
+		},
+		OnReconnect: func(hint hubclient.ReconnectHint) {
+			a.logger.Info("board stream reconnect", "reason", hint.Reason, "retry_after_ms", hint.RetryAfterMS)
+		},
+	}
+	go func() {
+		err := a.streams.StreamBoard(ctx, workspaceID, lastEventID, hubclient.StreamConfig{}, handlers)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			a.logger.Warn("board stream stopped", "workspace", workspaceID, "err", err)
+		}
+	}()
+}
+
+// CancelBoardStream stops the live board subscription (exposed for tests).
+func (a *App) CancelBoardStream() { a.cancelBoardStream() }
+
+func (a *App) cancelBoardStream() {
+	a.mu.Lock()
+	cancel := a.boardCancel
+	a.boardCancel = nil
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *App) cancelStreams() {
+	a.cancelBoardStream()
+	a.mu.Lock()
+	cancel := a.sessionCancel
+	a.sessionCancel = nil
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// RefreshApprovalsAsync reloads the approval inbox for the active workspace.
+func (a *App) RefreshApprovalsAsync() {
+	go func() {
+		if a.approvals == nil {
+			return
+		}
+		ctx, cancel := a.actionContext(20 * time.Second)
+		defer cancel()
+		workspaceID := a.currentWorkspace()
+		items, err := a.approvals.ListPendingApprovals(ctx, workspaceID)
+		if err != nil {
+			a.update(func(s *State) { s.Approvals.Err = err.Error() })
+			a.loadCachedApprovals(ctx, workspaceID)
+			return
+		}
+		a.applyApprovals(items, SourceLive)
+		a.persistApprovals(workspaceID, items)
+	}()
+}
