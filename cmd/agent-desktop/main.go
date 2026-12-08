@@ -146,13 +146,15 @@ func build(cfg config, logger *slog.Logger) (*app.App, *platform.Window, error) 
 	var tray *platform.Tray
 	shell := &views.Shell{}
 	desktop := app.New(app.Options{
-		Auth:         hub,
-		Board:        hub,
-		BoardActions: hub,
-		Approvals:    hub,
-		Streams:      hub,
-		Node:         node,
-		Cache:        storeAdapter(store),
+		Auth:            hub,
+		Board:           hub,
+		BoardActions:    hub,
+		Approvals:       hub,
+		ApprovalActions: hub,
+		Checkpoints:     hub,
+		Streams:         hub,
+		Node:            node,
+		Cache:           storeAdapter(store),
 		Notify: func() {
 			if win != nil {
 				win.Update(func() {})
@@ -224,6 +226,25 @@ func (s *shellActions) CreateTask(columnID, title, description, priority string)
 	s.app.QuickCreateTask(columnID, title, description, priority)
 }
 func (s *shellActions) OpenSession(id string) { s.app.FocusSession(id) }
+
+func (s *shellActions) RefreshSession()                    { s.app.RefreshSession() }
+func (s *shellActions) ReconnectSession()                  { s.app.ReconnectSession() }
+func (s *shellActions) SetFollowEnd(follow bool)           { s.app.SetFollowEnd(follow) }
+func (s *shellActions) ScrollSessionToEnd()                { s.app.ScrollSessionToEnd() }
+func (s *shellActions) MarkSessionRead()                   { s.app.MarkSessionRead() }
+func (s *shellActions) RequestRestoreCheckpoint(id string) { s.app.RequestRestoreCheckpoint(id) }
+func (s *shellActions) ConfirmRestoreCheckpoint()          { s.app.ConfirmRestoreCheckpoint() }
+func (s *shellActions) CancelRestoreCheckpoint()           { s.app.CancelRestoreCheckpoint() }
+
+func (s *shellActions) RefreshApprovals() { s.app.RefreshApprovalsAsync() }
+func (s *shellActions) SelectApproval(id string) {
+	s.app.SelectApproval(id)
+}
+func (s *shellActions) ResolveApproval(id, decision, modifiedArgs, note string) {
+	s.app.ResolveApprovalAsync(id, decision, modifiedArgs, note)
+}
+func (s *shellActions) ToggleApprovalSessionFilter() { s.app.ToggleApprovalSessionFilter() }
+func (s *shellActions) ClearApprovalFilter()         { s.app.ClearApprovalFilter() }
 
 type cacheAdapter struct{ store *cache.Store }
 

@@ -28,6 +28,24 @@ type fakeActions struct {
 	createColumn  string
 	createTitle   string
 	sessionID     string
+
+	sessionRefreshed   int
+	sessionReconnected int
+	followEnd          *bool
+	restoreRequests    []string
+	restoreConfirms    int
+	approvalRefreshed  int
+	selectedApproval   string
+	resolved           []resolvedApproval
+	filterToggles      int
+	clearFilters       int
+}
+
+type resolvedApproval struct {
+	ID       string
+	Decision string
+	Args     string
+	Note     string
 }
 
 func (f *fakeActions) Login(string, string)   {}
@@ -55,6 +73,32 @@ func (f *fakeActions) CreateTask(columnID, title, description, priority string) 
 	f.createColumn, f.createTitle = columnID, title
 }
 func (f *fakeActions) OpenSession(id string) { f.sessionID = id }
+
+func (f *fakeActions) RefreshSession()   { f.sessionRefreshed++ }
+func (f *fakeActions) ReconnectSession() { f.sessionReconnected++ }
+func (f *fakeActions) SetFollowEnd(follow bool) {
+	f.followEnd = &follow
+}
+func (f *fakeActions) ScrollSessionToEnd() {
+	follow := true
+	f.followEnd = &follow
+}
+func (f *fakeActions) MarkSessionRead() {}
+func (f *fakeActions) RequestRestoreCheckpoint(id string) {
+	f.restoreRequests = append(f.restoreRequests, id)
+}
+func (f *fakeActions) ConfirmRestoreCheckpoint() { f.restoreConfirms++ }
+func (f *fakeActions) CancelRestoreCheckpoint()  {}
+
+func (f *fakeActions) RefreshApprovals() { f.approvalRefreshed++ }
+func (f *fakeActions) SelectApproval(id string) {
+	f.selectedApproval = id
+}
+func (f *fakeActions) ResolveApproval(id, decision, modifiedArgumentsJSON, note string) {
+	f.resolved = append(f.resolved, resolvedApproval{ID: id, Decision: decision, Args: modifiedArgumentsJSON, Note: note})
+}
+func (f *fakeActions) ToggleApprovalSessionFilter() { f.filterToggles++ }
+func (f *fakeActions) ClearApprovalFilter()         { f.clearFilters++ }
 
 func boardSnapshot() hubclient.BoardSnapshot {
 	updated := time.Unix(1700000000, 0)

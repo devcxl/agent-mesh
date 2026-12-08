@@ -85,13 +85,16 @@ func (c *Client) StreamBoard(ctx context.Context, workspaceID, initialLastEventI
 	}, h.OnError)
 }
 
-// SessionHandlers receives typed session stream events.
+// SessionHandlers receives typed session stream events. OnTyped receives the
+// same events as the legacy callbacks, decoded into a single union with the
+// event's Last-Event-ID cursor.
 type SessionHandlers struct {
 	OnSnapshot   func(SessionSnapshot)
 	OnBlockDelta func(SessionBlockDelta)
 	OnStatus     func(SessionStatusEvent)
 	OnApproval   func(ApprovalSignal)
 	OnReconnect  func(ReconnectHint)
+	OnTyped      func(SessionEvent)
 	OnCursor     func(lastEventID string)
 	OnError      func(error)
 }
@@ -103,22 +106,30 @@ func (c *Client) StreamSession(ctx context.Context, sessionID, initialLastEventI
 	return c.stream(ctx, path, initialLastEventID, cfg, func(ev sseMessage) error {
 		switch ev.kind {
 		case protocol.SSEKindSnapshot:
-			snap, err := decodeSessionSnapshot(ev.payload)
-			if err != nil {
+			var snap SessionSnapshot
+			if err := decodeSnapshotInto(ev.payload, &snap); err != nil {
 				return err
 			}
 			if h.OnSnapshot != nil {
 				h.OnSnapshot(snap)
 			}
+			if h.OnTyped != nil {
+				h.OnTyped(SessionEvent{Kind: SessionEventSnapshot, EventID: ev.id, Snapshot: &snap})
+			}
 		case protocol.SSEKindDelta:
-			if err := decodeSessionDelta(ev.payload, h); err != nil {
+			typed, err := decodeSessionDeltaEvent(ev.payload, ev.id)
+			if err != nil {
 				return err
 			}
+			dispatchSessionDelta(typed, h)
 		case protocol.SSEKindReconnect:
-			var hint ReconnectHint
-			_ = json.Unmarshal(ev.payload, &hint)
-			if h.OnReconnect != nil {
-				h.OnReconnect(hint)
+			if hint, ok := decodeReconnectHint(ev.payload); ok {
+				if h.OnReconnect != nil {
+					h.OnReconnect(hint)
+				}
+				if h.OnTyped != nil {
+					h.OnTyped(SessionEvent{Kind: SessionEventReconnect, EventID: ev.id, Reconnect: &hint})
+				}
 			}
 		}
 		if h.OnCursor != nil && ev.kind != protocol.SSEKindHeartbeat {
@@ -126,6 +137,46 @@ func (c *Client) StreamSession(ctx context.Context, sessionID, initialLastEventI
 		}
 		return nil
 	}, h.OnError)
+}
+
+func decodeReconnectHint(payload []byte) (ReconnectHint, bool) {
+	var hint ReconnectHint
+	if err := json.Unmarshal(payload, &hint); err == nil && (hint.Reason != "" || hint.RetryAfterMS > 0) {
+		return hint, true
+	}
+	var pb hubv1.ReconnectHintEvent
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(payload, &pb); err == nil && (pb.GetReason() != "" || pb.GetRetryAfterMs() > 0) {
+		return ReconnectHint{Type: SessionEventReconnect, Reason: pb.GetReason(), RetryAfterMS: int(pb.GetRetryAfterMs())}, true
+	}
+	return hint, false
+}
+
+func dispatchSessionDelta(ev SessionEvent, h SessionHandlers) {
+	switch ev.Kind {
+	case SessionEventSnapshot:
+		if h.OnSnapshot != nil && ev.Snapshot != nil {
+			h.OnSnapshot(*ev.Snapshot)
+		}
+	case SessionEventBlockDelta:
+		if h.OnBlockDelta != nil && ev.Delta != nil {
+			h.OnBlockDelta(*ev.Delta)
+		}
+	case SessionEventStatus:
+		if h.OnStatus != nil && ev.Status != nil {
+			h.OnStatus(*ev.Status)
+		}
+	case SessionEventApproval:
+		if h.OnApproval != nil && ev.Approval != nil {
+			h.OnApproval(*ev.Approval)
+		}
+	case SessionEventReconnect:
+		if h.OnReconnect != nil && ev.Reconnect != nil {
+			h.OnReconnect(*ev.Reconnect)
+		}
+	}
+	if h.OnTyped != nil && ev.Kind != "" {
+		h.OnTyped(ev)
+	}
 }
 
 type sseMessage struct {
@@ -395,70 +446,4 @@ func normalizeBoardKind(kind string) string {
 	kind = strings.ReplaceAll(kind, "_", ".")
 	kind = strings.ReplaceAll(kind, "-", ".")
 	return kind
-}
-
-func decodeSessionSnapshot(payload []byte) (SessionSnapshot, error) {
-	var pb hubv1.SessionSnapshot
-	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(payload, &pb); err != nil {
-		return SessionSnapshot{}, fmt.Errorf("hubclient: decode session snapshot: %w", err)
-	}
-	snap := SessionSnapshot{
-		SessionID:   pb.GetSessionId(),
-		WorkspaceID: pb.GetWorkspaceId(),
-		Status:      pb.GetStatus().String(),
-		HeadMessage: pb.GetHeadMessageId(),
-		Summary:     pb.GetSummary(),
-	}
-	for _, msg := range pb.GetMessages() {
-		sm := SessionMessage{ID: msg.GetId(), Role: msg.GetRole().String(), Status: msg.GetStatus().String()}
-		for _, block := range msg.GetBlocks() {
-			sm.Blocks = append(sm.Blocks, SessionBlock{
-				ID:        block.GetId(),
-				SeqIndex:  block.GetSeqIndex(),
-				BlockType: block.GetBlockType().String(),
-				Content:   block.GetContent(),
-				ToolID:    block.GetToolId(),
-			})
-		}
-		snap.Messages = append(snap.Messages, sm)
-	}
-	return snap, nil
-}
-
-func decodeSessionDelta(payload []byte, h SessionHandlers) error {
-	var kind struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(payload, &kind); err != nil {
-		return fmt.Errorf("hubclient: decode session delta: %w", err)
-	}
-	switch kind.Type {
-	case "block_delta":
-		var d SessionBlockDelta
-		if err := json.Unmarshal(payload, &d); err != nil {
-			return fmt.Errorf("hubclient: decode block delta: %w", err)
-		}
-		if h.OnBlockDelta != nil {
-			h.OnBlockDelta(d)
-		}
-	case "status_changed":
-		var s SessionStatusEvent
-		if err := json.Unmarshal(payload, &s); err != nil {
-			return fmt.Errorf("hubclient: decode status event: %w", err)
-		}
-		if h.OnStatus != nil {
-			h.OnStatus(s)
-		}
-	case "approval_required":
-		var a ApprovalSignal
-		if err := json.Unmarshal(payload, &a); err != nil {
-			return fmt.Errorf("hubclient: decode approval signal: %w", err)
-		}
-		if h.OnApproval != nil {
-			h.OnApproval(a)
-		}
-	default:
-		// Unknown deltas are forward-compatible: the cursor still advances.
-	}
-	return nil
 }

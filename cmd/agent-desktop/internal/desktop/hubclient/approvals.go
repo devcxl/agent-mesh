@@ -44,18 +44,29 @@ func approvalFromProto(a *hubv1.ToolApproval) Approval {
 		return Approval{}
 	}
 	out := Approval{
-		ID:          a.GetId(),
-		WorkspaceID: a.GetWorkspaceId(),
-		SessionID:   a.GetSessionId(),
-		ToolName:    a.GetToolName(),
-		RiskReason:  a.GetRiskReason(),
-		Status:      a.GetStatus().String(),
+		ID:                    a.GetId(),
+		WorkspaceID:           a.GetWorkspaceId(),
+		SessionID:             a.GetSessionId(),
+		ToolID:                a.GetToolId(),
+		MessageBlockID:        a.GetMessageBlockId(),
+		ToolName:              a.GetToolName(),
+		ArgumentsSnapshotJSON: a.GetArgumentsSnapshotJson(),
+		ModifiedArgumentsJSON: a.GetModifiedArgumentsJson(),
+		RiskReason:            a.GetRiskReason(),
+		Status:                a.GetStatus().String(),
+		DecisionNote:          a.GetDecisionNote(),
+		CheckpointID:          a.GetCheckpointId(),
+		ApprovalBatchID:       a.GetApprovalBatchId(),
+		ExpectedFencingToken:  a.GetExpectedFencingToken(),
 	}
 	if a.GetCreatedAt() != nil {
 		out.CreatedAt = a.GetCreatedAt().AsTime()
 	}
 	if a.GetExpiresAt() != nil {
 		out.ExpiresAt = a.GetExpiresAt().AsTime()
+	}
+	if a.GetDecidedAt() != nil {
+		out.DecidedAt = a.GetDecidedAt().AsTime()
 	}
 	return out
 }

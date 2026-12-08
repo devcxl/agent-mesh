@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/approvals"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 )
@@ -43,6 +44,15 @@ func (a *App) LogoutAsync() {
 
 func (a *App) clearSession(banner string) {
 	a.cancelStreams()
+	a.mu.Lock()
+	if a.session != nil {
+		a.session.Reset("", "")
+	}
+	if a.inbox != nil {
+		*a.inbox = approvals.State{}
+	}
+	a.pendingApproval = ""
+	a.mu.Unlock()
 	a.update(func(s *State) {
 		s.Phase = PhaseLoggedOut
 		s.UserName = ""
@@ -51,7 +61,7 @@ func (a *App) clearSession(banner string) {
 		s.PendingApprovals = 0
 		s.Board = BoardState{Source: SourceNone, Kanban: kanban.New()}
 		s.Approvals = ApprovalsState{Source: SourceNone}
-		s.Session = SessionState{Source: SourceNone}
+		s.Session = SessionState{Source: SourceNone, FollowEnd: true}
 		s.Banner = banner
 	})
 }
@@ -81,10 +91,19 @@ func (a *App) SelectWorkspace(ctx context.Context, workspaceID string) error {
 		return errors.New("app: empty workspace id")
 	}
 	a.cancelBoardStream()
+	a.mu.Lock()
+	if a.inbox != nil {
+		*a.inbox = approvals.State{}
+	}
+	if a.session != nil {
+		a.session.Reset("", "")
+	}
+	a.mu.Unlock()
 	a.update(func(s *State) {
 		s.CurrentWorkspace = workspaceID
 		s.Board = BoardState{Source: SourceNone, Kanban: kanban.New()}
 		s.Approvals = ApprovalsState{Source: SourceNone}
+		s.Session = SessionState{Source: SourceNone, FollowEnd: true}
 		s.Tab = TabBoard
 	})
 	a.loadCached(ctx, workspaceID)
@@ -104,9 +123,21 @@ func (a *App) SelectWorkspaceAsync(workspaceID string) {
 	}()
 }
 
-// SetTab switches the main panel and refreshes its data when needed.
+// SetTab switches the main panel and refreshes its data when needed. Opening
+// the session panel marks the session read and resumes follow-end.
 func (a *App) SetTab(tab Tab) {
-	a.update(func(s *State) { s.Tab = tab })
+	a.mu.Lock()
+	if a.session != nil {
+		a.session.SetFocused(tab == TabSessions)
+	}
+	a.mu.Unlock()
+	a.update(func(s *State) {
+		s.Tab = tab
+		if tab == TabSessions {
+			s.Session.Unread = false
+			s.Session.FollowEnd = true
+		}
+	})
 	if tab == TabApprovals {
 		a.RefreshApprovalsAsync()
 	}
@@ -121,24 +152,6 @@ func (a *App) RefreshAsync() {
 			_ = a.refreshWorkspace(ctx, id)
 		}
 	}()
-}
-
-// FocusSession selects a session for the session panel. Phase 1 shows the
-// cached cursor and status; the stream is wired in the next lane.
-func (a *App) FocusSession(sessionID string) {
-	a.update(func(s *State) {
-		s.Session.SessionID = sessionID
-		s.Session.Source = SourceNone
-		s.Session.Err = ""
-		s.Tab = TabSessions
-	})
-	if a.cache != nil {
-		ctx, cancel := a.actionContext(5 * time.Second)
-		defer cancel()
-		if cursor, err := a.cache.LoadSessionCursor(ctx, sessionID); err == nil {
-			a.update(func(s *State) { s.Session.LastEventID = cursor })
-		}
-	}
 }
 
 // HandleDeepLink parses and routes an agentmesh:// URL. The caller focuses the
@@ -170,9 +183,12 @@ func (a *App) applyDeepLink(ctx context.Context, link DeepLink) error {
 	}
 	if link.SessionID != "" {
 		a.FocusSession(link.SessionID)
+	}
+	if link.ApprovalID != "" {
+		a.OpenApproval(link.ApprovalID)
 		return nil
 	}
-	if link.TaskID != "" {
+	if link.TaskID != "" && link.SessionID == "" {
 		a.update(func(s *State) { s.Tab = TabBoard })
 	}
 	return nil

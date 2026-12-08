@@ -50,6 +50,23 @@ type Actions interface {
 	LoadMoreTaskEvents()
 	CreateTask(columnID, title, description, priority string)
 	OpenSession(sessionID string)
+
+	// Session actions.
+	RefreshSession()
+	ReconnectSession()
+	SetFollowEnd(follow bool)
+	ScrollSessionToEnd()
+	MarkSessionRead()
+	RequestRestoreCheckpoint(checkpointID string)
+	ConfirmRestoreCheckpoint()
+	CancelRestoreCheckpoint()
+
+	// Approval actions.
+	RefreshApprovals()
+	SelectApproval(approvalID string)
+	ResolveApproval(approvalID, decision, modifiedArgumentsJSON, note string)
+	ToggleApprovalSessionFilter()
+	ClearApprovalFilter()
 }
 
 // Shell is the root MyGo view. Its fields are mutated only on the UI thread;
@@ -66,6 +83,14 @@ type Shell struct {
 	loginPassword string
 
 	boardLists map[string]*ui.ListState
+
+	sessionList     *ui.ListState
+	thinkingOpen    map[string]*bool
+	diffs           map[string]*diffEntry
+	checkpointInput string
+
+	approvalList  *ui.ListState
+	approvalDraft *approvalDraft
 
 	createOpen     bool
 	createColumn   int

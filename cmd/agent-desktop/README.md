@@ -3,8 +3,10 @@
 Phase 1 of [#18](https://github.com/devcxl/agent-mesh/issues/18): the native
 desktop shell for Agent Mesh, built with
 [MyGo](https://github.com/egoist/mygo) v0.11.1 native UI (`ui` package, no
-webview). Phase 2 (this lane) adds the kanban board; see
-[What phase 2 ships](#what-phase-2-ships-board-18).
+webview). Phase 2 added the kanban board
+([board section](#what-phase-2-ships-board-18)); this lane adds the live
+session transcript and the approval workspace
+([session/approval section](#what-phase-2b-ships-sessions--approvals-18)).
 
 This directory is an **independent Go module**. It is deliberately not part of
 the repository's `go.work`: the root module never imports MyGo, and the desktop
@@ -30,8 +32,7 @@ module builds on its own toolchain (Go 1.27.4). Always pass `GOWORK=off`.
   approvals and per-session SSE cursors, with a versioned schema
   (`PRAGMA user_version = 1`).
 - Board / Session / Approvals panels. Board and approvals show live data, or the
-  cached snapshot with an explicit “offline read-only” banner. Session is a
-  placeholder that shows the cached `Last-Event-ID`; streaming is phase 2.
+  cached snapshot with an explicit “offline read-only” banner.
 - Headless `ui.Tester` smoke tests for the login and shell views.
 
 ## What phase 2 ships (board, #18)
@@ -66,6 +67,61 @@ module builds on its own toolchain (Go 1.27.4). Always pass `GOWORK=off`.
   parent, preferred device, review note, tag links, updated_at, WIP limit).
 - **Read-only mode**: offline or cache-backed boards disable drag, writes and
   the create dialog, with an explicit banner.
+
+## What phase 2b ships (sessions + approvals, #18)
+
+### Session transcript
+
+- **Typed session stream** in `hubclient/session.go`: `StreamSessionEvents`
+  wraps `StreamSession` and decodes snapshots, block deltas, status changes,
+  approval signals and reconnect hints into a `SessionEvent` union. It accepts
+  both the gateway's legacy snake_case JSON (`{"type":"block_delta",…}`) and
+  proto JSON (camelCase or `block_delta`/`blockDelta` oneof), normalizes
+  `BLOCK_TYPE_*` to `text`/`thinking`/`tool_use`/`tool_result`/`attachment`,
+  and exposes `message_id`, `seq_index`, `block_type`, `content_delta`,
+  `payload_json`, `tool_call_id`, `is_final` and `status`. The
+  `Last-Event-ID` cursor is carried on every typed event, persisted to the
+  offline cache, and reused on reconnect. Reconnect uses exponential backoff
+  capped at `StreamConfig.ReconnectMax` (10 s by default).
+- **Block assembler** (`internal/desktop/sessions`, pure): keyed by
+  `(message_id, seq_index)`; stable ordering by `seq_index`; per-block
+  `streaming`/`completed` status; replay dedupe by monotonic SSE cursor;
+  thinking payloads keep `provider`, `signature` and `thought_signature` for
+  multi-turn replay; message status follows the snapshot/status events.
+- **Tool diffs**: `tool_result` payloads are scanned for a unified diff
+  (`diff`, `patch`, `unified_diff`, …) or an old/new pair (`old_string`/
+  `new_string`, `old`/`new`, nested under `result`/`output`). Unified diffs are
+  split into the two texts MyGo's `ui/editor.DiffView` expects.
+- **UI**: virtualized `ui.List` of blocks (text via `markdown.Stream`,
+  collapsible thinking with a “签名已保留” badge, tool-use/result cards with
+  status chips and an inline `editor.DiffView`, attachments), status header,
+  streaming/unread/reconnect indicators, pause/resume follow-end, approval
+  jump buttons, and a checkpoint restore bar.
+- **Checkpoint restore**: two-step confirmation (warning → final irreversible
+  confirmation) with the node fencing token when reported, an optional safety
+  snapshot, and a stable idempotency key. The Hub has **no list-checkpoint
+  RPC**, so the panel accepts a checkpoint ID and also offers checkpoint IDs
+  carried by pending approvals.
+
+### Approval workspace
+
+- **Inbox model** (`internal/desktop/approvals`, pure): filter by workspace,
+  session and status; selection that survives refresh; pending count;
+  modified-argument validation (must be one JSON object); decision mapping
+  (`approved` / `modified_approved` / `rejected`); deterministic idempotency
+  keys; optimistic removal with rollback.
+- **Decisions** (`app/approval_actions.go`): approve, modify-and-approve (JSON
+  editor with live validation) and reject (reason required). Offline or
+  cache-backed inboxes are read-only. Failed calls roll the item back and put
+  the item back under its old position; successful calls update the tray count
+  through the existing `OnPendingApprovals` hook and refresh the session when
+  the Hub reports `batch_woken`.
+- **Cards** (`views/approval_view.go`): tool name, status/risk badges,
+  session link, task link resolved from the board's `active_session_id`,
+  checkpoint/batch hints, redacted arguments JSON (`protocol.RedactJSON`),
+  pending badge and refresh. A deep link
+  `agentmesh://approval/<id>?workspace=<id>` (or
+  `agentmesh://workspace/<id>/approval/<id>`) selects the item.
 
 ## Build and run
 
@@ -139,14 +195,17 @@ cmd/agent-desktop/
     ├── nodeclient/          UDS / named-pipe HTTP client for agent-node, 0600 token file
     ├── cache/               versioned SQLite snapshot cache (read-only mode supported)
     ├── kanban/              pure board state: ordering, selection, filters, optimistic moves, SSE reconcile
-    ├── app/                 window-independent state, login/workspace/tab transitions, board actions, supervisor
-    └── views/               MyGo views: shell, login, board (+card/detail), session, approvals, node status
+    ├── sessions/            pure transcript: block assembler, thinking/signature, diff extraction, milestone state
+    ├── approvals/           pure inbox: filters, selection, modified-JSON validation, idempotency, optimistic removal
+    ├── app/                 window-independent state, login/workspace/tab transitions, board/session/approval actions, supervisor
+    └── views/               MyGo views: shell, login, board (+card/detail), session transcript, approvals, node status
 ```
 
 Dependency direction is `main → views/app → hubclient/nodeclient/cache →
 platform → MyGo`. Views read `app.State` and call an `Actions` interface; they
-never perform RPCs. `BoardModel`, `SessionModel` and `ApprovalsModel` are the
-seams phase-2 lanes will implement without restructuring the shell.
+never perform RPCs. `kanban`, `sessions` and `approvals` are pure packages with
+no I/O. `BoardModel`, `SessionModel` and `ApprovalsModel` remain the seams for
+the views.
 
 ### MyGo API surface used
 
@@ -161,11 +220,14 @@ seams phase-2 lanes will implement without restructuring the shell.
   phase 2)
 - `ui` widgets: `Row/Column/Box/Text/Field/TextInput/Password/Button/
   PrimaryButton/Segmented/Sidebar/SidebarItem/List/Badge/Divider/Spinner/
-  ScrollHorizontal`, `ui.NewTester` for headless tests
+  Collapsible/ScrollHorizontal`, `ui.NewTester` for headless tests
+- `ui/markdown.Stream` for growing assistant text, `ui/editor.DiffState` +
+  `editor.DiffView` for tool-result diffs, `ui.ListState.FollowEnd` with
+  `FollowAnimation` for chat-style scroll-follow
 
 The verified MyGo v0.11.1 spike (issue #4) is the reference for drag/drop
 (`Element.Drag`, `ui.Drop`), `ui/editor.DiffView`, `ui/markdown.Stream` and
-clipboard images; those are phase-2 lanes.
+clipboard images.
 
 ## Hub route and event contracts
 
@@ -182,7 +244,12 @@ clipboard images; those are phase-2 lanes.
   are parsed as the protojson `task.v1.SubscribeBoardEventsResponse` payload with
   a legacy `{type,data}` fallback. Session snapshots are protojson
   `hub.v1.SessionSnapshot`; deltas are the gateway's typed JSON envelopes
-  (`block_delta`, `status_changed`, `approval_required`).
+  (`block_delta`, `status_changed`, `approval_required`) and are also accepted
+  as proto JSON `hub.v1.SubscribeSessionStreamResponse` oneofs.
+- `ResolveApproval` and `RestoreCheckpoint` use the generated
+  `ApprovalService`/`CheckpointService` clients. Checkpoint restore sends the
+  node fencing token when known, `create_safety_snapshot=true`, and a stable
+  idempotency key. There is no `ListCheckpoints` RPC.
 
 ## Local node supervision
 
@@ -235,6 +302,24 @@ Covered without external network or a display server:
   parent/review/session/device hints), filter chips, card click, detail
   drawer, confirmation panel, read-only mode — plus a real headless drag of a
   card onto another card asserting the MoveTask intent.
+- `sessions`: seq ordering, replay dedupe, thinking signature preservation,
+  snapshot/parent metadata, status/unread/streaming and completion, approval
+  linkage, reconnect state, unified and old/new diff extraction.
+- `approvals`: workspace/session/status filters, selection across refresh,
+  pending count, optimistic removal/rollback, JSON-object validation, decision
+  parsing and stable idempotency keys.
+- `hubclient`: typed session event decoding for legacy and proto JSON,
+  `StreamSessionEvents` cursor resume, `ResolveApproval` request/response
+  mapping, `RestoreCheckpoint` fencing/safety/idempotency fields.
+- `app`: session stream snapshot + delta application, follow-end toggle,
+  reconnect indicator, double-confirmed checkpoint restore with fencing token,
+  approval optimistic remove/rollback, modified-argument rejection, offline
+  read-only guard, reject-reason requirement, `?approval=` deep link and
+  session filter.
+- `views` (session/approval): block rendering (text/thinking/tool/diff/
+  attachment), approval jump, checkpoint dialog, follow controls,
+  modified-approve JSON validation, approve/reject actions, redacted arguments,
+  offline read-only.
 
 Not testable headlessly: tray/notification visuals, IME, drag feel on real
 hardware, real SSE against a live Hub, GTK/WebView availability.
@@ -254,12 +339,38 @@ hardware, real SSE against a live Hub, GTK/WebView availability.
 - Board writes require a live board stream (`Source == live`); the offline
   cache stays read-only by design.
 
+## Documented gaps (session/approval phase 2)
+
+- **No `ListCheckpoints` RPC.** `hub.v1.CheckpointService` exposes only
+  `CreateCheckpoint` and `RestoreCheckpoint`; the panel therefore accepts a
+  checkpoint ID (and surfaces IDs carried by pending approvals) rather than a
+  checkpoint history. A real list needs a Hub RPC.
+- **Tool diff heuristics.** Tool results vary by MCP server: the extractor
+  looks for a unified diff or a small set of old/new key names, including one
+  level of nesting under `result`/`output`. Results that encode changes in a
+  custom schema will render as plain text, not a diff.
+- **No historical message pagination.** The session snapshot carries the
+  active branch only; there is no older-message page RPC. Long branches are
+  bounded by the Hub snapshot (and compaction), not by lazy loading.
+- **Batch wake is inferred.** The desktop refreshes the session when a resolve
+  returns `batch_woken` and the approval belongs to the focused session; it
+  does not maintain its own batch scheduler. Session wake/status still arrives
+  through the SSE status event.
+- **Tool call/approval linkage** is by `message_block_id` then `tool_id`,
+  because `ToolApproval` has no `tool_call_id` field. Approvals created without
+  either id cannot be linked to a block, but still work from the inbox.
+- **Task link on approval cards** is resolved client-side from the board's
+  `active_session_id`; a session not on the loaded board shows no task link.
+- Modified-argument editing is raw JSON, not a schema-driven form; validation
+  only enforces a single JSON object (the Hub re-validates against the tool's
+  input schema and policy).
+
 ## Known later-phase gaps
 
-- Session: live `StreamSession` wiring into a block list, thinking/tool blocks,
-  `ui/editor.DiffView`, checkpoint restore and branch truncation.
-- Approvals: `ResolveApproval` actions (approve / modify-approve / reject),
-  batch wake, per-approval detail and risk inspection.
+- Session: branch switching/truncation beyond checkpoint restore, and
+  historical pagination (needs Hub RPCs).
+- Approvals: batch-level actions, notification-channel configuration and
+  approval audit history.
 - Node: auto-start/restart, version handshake, WireGuard handshake reporting
   (needs an agent-node local API addition).
 - Multi-window, context menus, global shortcuts, model/provider settings,

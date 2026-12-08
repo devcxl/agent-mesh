@@ -12,7 +12,7 @@ func (s *Shell) sidebar(c *ui.Context, st app.State) {
 	t := c.Theme()
 	ui.Column(c).Width(248).FillHeight().PaddingY(12).Background(t.Surface).Children(func() {
 		ui.Text(c, "Agent Mesh").FontSize(15).Bold().PaddingX(16)
-		ui.Text(c, "桌面工作台 · 只读缓存").FontSize(11).TextColor(t.TextMuted).PaddingX(16).MarginBottom(10)
+		ui.Text(c, "桌面工作台 · 会话 / 审批 / 看板").FontSize(11).TextColor(t.TextMuted).PaddingX(16).MarginBottom(10)
 		if st.UserName != "" {
 			ui.Text(c, st.UserName).FontSize(12).PaddingX(16).MarginBottom(8)
 		}
@@ -27,7 +27,7 @@ func (s *Shell) sidebar(c *ui.Context, st app.State) {
 		}
 		ui.Box(c).Grow(1)
 		s.nodeStatus(c, st.Node)
-		ui.Text(c, "agent-desktop · phase 1").FontSize(10).TextColor(t.TextMuted).PaddingX(16)
+		ui.Text(c, "agent-desktop · phase 2").FontSize(10).TextColor(t.TextMuted).PaddingX(16)
 	})
 }
 

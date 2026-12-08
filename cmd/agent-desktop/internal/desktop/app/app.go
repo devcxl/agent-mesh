@@ -7,9 +7,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/approvals"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
 )
 
 // AuthAPI is the authentication surface the application needs.
@@ -31,11 +33,24 @@ type ApprovalsAPI interface {
 	ListPendingApprovals(ctx context.Context, workspaceID string) ([]hubclient.Approval, error)
 }
 
-// StreamAPI is the SSE surface. Phase 1 uses the board stream; sessions are
-// wired in the next lane.
+// ApprovalActionsAPI resolves approvals. It is separate from ApprovalsAPI so
+// offline/test runs can leave decisions unconfigured (the inbox is then
+// read-only).
+type ApprovalActionsAPI interface {
+	ResolveApproval(ctx context.Context, workspaceID, approvalID, decision, modifiedArgumentsJSON, idempotencyKey string) (hubclient.ResolveApprovalResult, error)
+}
+
+// CheckpointAPI restores conversation/code checkpoints. The Hub has no list
+// RPC; callers pass a checkpoint id.
+type CheckpointAPI interface {
+	RestoreCheckpoint(ctx context.Context, workspaceID, sessionID, checkpointID string, fencingToken int64, createSafetySnapshot bool, idempotencyKey string) (hubclient.RestoreCheckpointResult, error)
+}
+
+// StreamAPI is the SSE surface: the workspace board and typed session streams.
 type StreamAPI interface {
 	StreamBoard(ctx context.Context, workspaceID, lastEventID string, cfg hubclient.StreamConfig, h hubclient.BoardHandlers) error
 	StreamSession(ctx context.Context, sessionID, lastEventID string, cfg hubclient.StreamConfig, h hubclient.SessionHandlers) error
+	StreamSessionEvents(ctx context.Context, sessionID, lastEventID string, cfg hubclient.StreamConfig, h hubclient.SessionEventHandlers) error
 }
 
 // NodeAPI probes the local agent-node.
@@ -62,6 +77,8 @@ type Options struct {
 	Board              BoardAPI
 	BoardActions       BoardActionsAPI
 	Approvals          ApprovalsAPI
+	ApprovalActions    ApprovalActionsAPI
+	Checkpoints        CheckpointAPI
 	Streams            StreamAPI
 	Node               NodeAPI
 	Cache              CacheAPI
@@ -80,6 +97,8 @@ type App struct {
 	board              BoardAPI
 	boardActions       BoardActionsAPI
 	approvals          ApprovalsAPI
+	approvalActions    ApprovalActionsAPI
+	checkpoints        CheckpointAPI
 	streams            StreamAPI
 	node               NodeAPI
 	cache              CacheAPI
@@ -90,15 +109,18 @@ type App struct {
 	pollInterval       time.Duration
 	logger             *slog.Logger
 
-	mu            sync.Mutex
-	state         State
-	pendingLinks  []string
-	boardCancel   context.CancelFunc
-	sessionCancel context.CancelFunc
-	rootCtx       context.Context
-	rootCancel    context.CancelFunc
-	started       bool
-	lastNodeErr   string
+	mu              sync.Mutex
+	state           State
+	pendingLinks    []string
+	pendingApproval string
+	session         *sessions.Store
+	inbox           *approvals.State
+	boardCancel     context.CancelFunc
+	sessionCancel   context.CancelFunc
+	rootCtx         context.Context
+	rootCancel      context.CancelFunc
+	started         bool
+	lastNodeErr     string
 }
 
 // New builds an application. Call Start before using the async helpers.
@@ -120,6 +142,8 @@ func New(opts Options) *App {
 		board:              opts.Board,
 		boardActions:       opts.BoardActions,
 		approvals:          opts.Approvals,
+		approvalActions:    opts.ApprovalActions,
+		checkpoints:        opts.Checkpoints,
 		streams:            opts.Streams,
 		node:               opts.Node,
 		cache:              opts.Cache,
@@ -129,6 +153,8 @@ func New(opts Options) *App {
 		now:                now,
 		pollInterval:       interval,
 		logger:             logger,
+		session:            &sessions.Store{},
+		inbox:              &approvals.State{},
 		state: State{
 			Phase: PhaseLoggedOut,
 			Tab:   TabBoard,
@@ -136,7 +162,7 @@ func New(opts Options) *App {
 			Approvals: ApprovalsState{
 				Source: SourceNone,
 			},
-			Session: SessionState{Source: SourceNone},
+			Session: SessionState{Source: SourceNone, FollowEnd: true},
 		},
 	}
 }

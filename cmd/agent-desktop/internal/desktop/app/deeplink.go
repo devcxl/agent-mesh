@@ -25,15 +25,21 @@ var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 //	agentmesh://workspace/<workspace-id>/session/<session-id>
 //	agentmesh://task/<task-id>?workspace=<workspace-id>
 //	agentmesh://session/<session-id>?workspace=<workspace-id>
+//	agentmesh://approval/<approval-id>?workspace=<workspace-id>
+//	agentmesh://workspace/<workspace-id>/approval/<approval-id>
 type DeepLink struct {
 	Raw         string
 	WorkspaceID string
 	TaskID      string
 	SessionID   string
+	ApprovalID  string
 }
 
 // Tab returns the panel the link focuses.
 func (d DeepLink) Tab() Tab {
+	if d.ApprovalID != "" {
+		return TabApprovals
+	}
 	if d.SessionID != "" {
 		return TabSessions
 	}
@@ -55,6 +61,9 @@ func ParseDeepLink(raw string) (DeepLink, error) {
 	if ws := strings.TrimSpace(u.Query().Get("workspace")); ws != "" {
 		link.WorkspaceID = ws
 	}
+	if id := strings.TrimSpace(u.Query().Get("approval")); id != "" {
+		link.ApprovalID = id
+	}
 	parts := splitPath(u.Path)
 	if u.Host != "" {
 		parts = append([]string{u.Host}, parts...)
@@ -74,10 +83,17 @@ func ParseDeepLink(raw string) (DeepLink, error) {
 				link.TaskID = parts[3]
 			case "session":
 				link.SessionID = parts[3]
+			case "approval":
+				link.ApprovalID = parts[3]
 			default:
 				return DeepLink{}, fmt.Errorf("%w: unknown route %q", ErrInvalidDeepLink, parts[2])
 			}
 		}
+	case "approval":
+		if len(parts) < 2 {
+			return DeepLink{}, fmt.Errorf("%w: approval id missing", ErrInvalidDeepLink)
+		}
+		link.ApprovalID = parts[1]
 	case "task":
 		if len(parts) < 2 {
 			return DeepLink{}, fmt.Errorf("%w: task id missing", ErrInvalidDeepLink)
@@ -99,6 +115,9 @@ func ParseDeepLink(raw string) (DeepLink, error) {
 	}
 	if link.SessionID != "" && !validID(link.SessionID) {
 		return DeepLink{}, fmt.Errorf("%w: session id", ErrInvalidDeepLink)
+	}
+	if link.ApprovalID != "" && !validID(link.ApprovalID) {
+		return DeepLink{}, fmt.Errorf("%w: approval id", ErrInvalidDeepLink)
 	}
 	return link, nil
 }

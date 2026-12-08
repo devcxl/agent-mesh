@@ -3,9 +3,11 @@ package app
 import (
 	"time"
 
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/approvals"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
 )
 
 // Phase is the coarse login state.
@@ -90,19 +92,66 @@ type BoardDialog struct {
 	WIPCount          int
 }
 
-// SessionState is the session panel's view state. Phase 1 shows the cached SSE
-// cursor and status; the stream itself is wired in the next lane.
+// SessionState is the session panel's view state. The transcript, streaming
+// flags and checkpoint restore dialog are phase 2 additions; the cursor and
+// source fields remain compatible with the cached phase-1 view.
 type SessionState struct {
-	SessionID   string
-	Status      string
-	LastEventID string
-	Source      Source
-	Err         string
+	SessionID       string
+	WorkspaceID     string
+	Status          string
+	HeadMessageID   string
+	Summary         string
+	Blocks          []sessions.Block
+	Messages        []sessions.Message
+	Streaming       bool
+	Unread          bool
+	FollowEnd       bool
+	LastEventID     string
+	Source          Source
+	Err             string
+	Reconnecting    bool
+	RetryAttempts   int
+	ApprovalPending int
+	Checkpoints     []CheckpointRef
+	Restore         *RestoreDialog
+	LoadedAt        time.Time
+}
+
+// CheckpointRef is a checkpoint the panel can offer for restore. The Hub has
+// no list-checkpoint RPC, so references come from pending approvals (which
+// carry a checkpoint id) or from a checkpoint id the user types.
+type CheckpointRef struct {
+	ID           string
+	Label        string
+	FromApproval bool
+}
+
+// RestoreStep is how far the checkpoint restore dialog has been confirmed.
+type RestoreStep int
+
+const (
+	// RestoreStepWarn is the first confirmation with the irreversible warning.
+	RestoreStepWarn RestoreStep = iota + 1
+	// RestoreStepConfirm is the final confirmation.
+	RestoreStepConfirm
+)
+
+// RestoreDialog is the two-step checkpoint restore confirmation.
+type RestoreDialog struct {
+	CheckpointID   string
+	Step           RestoreStep
+	FencingToken   int64
+	SafetySnapshot bool
+	Error          string
 }
 
 // ApprovalsState is the approval inbox view state.
 type ApprovalsState struct {
 	Items    []hubclient.Approval
+	Filter   approvals.Filter
+	Selected string
+	Notice   string
+	Pending  int
 	Source   Source
 	LoadedAt time.Time
 	Err      string
@@ -150,6 +199,15 @@ func (s State) BoardReadOnly() bool {
 	return s.Offline || s.Board.Source != SourceLive
 }
 
+// ApprovalReadOnly reports that approval decisions are disabled: offline, or
+// showing the cached inbox.
+func (s State) ApprovalReadOnly() bool {
+	return s.Offline || s.Approvals.Source != SourceLive
+}
+
+// SessionReadOnly reports that checkpoint restore is disabled: offline.
+func (s State) SessionReadOnly() bool { return s.Offline }
+
 // WorkspaceName resolves a workspace id to its display name.
 func (s State) WorkspaceName(id string) string {
 	for _, ws := range s.Workspaces {
@@ -173,6 +231,29 @@ func cloneState(s State) State {
 		out.Board.Dialog = &dialog
 	}
 	out.Approvals.Items = append([]hubclient.Approval(nil), s.Approvals.Items...)
+	out.Session.Blocks = cloneBlocks(s.Session.Blocks)
+	out.Session.Messages = append([]sessions.Message(nil), s.Session.Messages...)
+	out.Session.Checkpoints = append([]CheckpointRef(nil), s.Session.Checkpoints...)
+	if s.Session.Restore != nil {
+		restore := *s.Session.Restore
+		out.Session.Restore = &restore
+	}
+	return out
+}
+
+func cloneBlocks(blocks []sessions.Block) []sessions.Block {
+	out := make([]sessions.Block, len(blocks))
+	for i, b := range blocks {
+		out[i] = b
+		if b.Thinking != nil {
+			th := *b.Thinking
+			out[i].Thinking = &th
+		}
+		if b.Diff != nil {
+			d := *b.Diff
+			out[i].Diff = &d
+		}
+	}
 	return out
 }
 

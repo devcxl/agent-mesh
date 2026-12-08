@@ -95,55 +95,81 @@ type BoardEvent struct {
 
 // Approval is the approval-inbox row the shell renders.
 type Approval struct {
-	ID          string    `json:"id"`
-	WorkspaceID string    `json:"workspace_id"`
-	SessionID   string    `json:"session_id"`
-	ToolName    string    `json:"tool_name"`
-	RiskReason  string    `json:"risk_reason"`
-	Status      string    `json:"status"`
-	CreatedAt   time.Time `json:"created_at"`
-	ExpiresAt   time.Time `json:"expires_at"`
+	ID                    string    `json:"id"`
+	WorkspaceID           string    `json:"workspace_id"`
+	SessionID             string    `json:"session_id"`
+	ToolID                string    `json:"tool_id,omitempty"`
+	MessageBlockID        string    `json:"message_block_id,omitempty"`
+	ToolName              string    `json:"tool_name"`
+	ArgumentsSnapshotJSON string    `json:"arguments_snapshot_json,omitempty"`
+	ModifiedArgumentsJSON string    `json:"modified_arguments_json,omitempty"`
+	RiskReason            string    `json:"risk_reason"`
+	Status                string    `json:"status"`
+	DecisionNote          string    `json:"decision_note,omitempty"`
+	CheckpointID          string    `json:"checkpoint_id,omitempty"`
+	ApprovalBatchID       string    `json:"approval_batch_id,omitempty"`
+	ExpectedFencingToken  int64     `json:"expected_fencing_token,omitempty"`
+	CreatedAt             time.Time `json:"created_at"`
+	ExpiresAt             time.Time `json:"expires_at"`
+	DecidedAt             time.Time `json:"decided_at,omitempty"`
 }
 
 // SessionSnapshot is the application view of hub.v1.SessionSnapshot. It keeps
-// the fields phase 1 displays without leaking protobuf types into views.
+// the fields the session panel displays without leaking protobuf types into
+// views.
 type SessionSnapshot struct {
-	SessionID   string
-	WorkspaceID string
-	Status      string
-	HeadMessage string
-	Summary     string
-	Messages    []SessionMessage
+	SessionID         string
+	WorkspaceID       string
+	Status            string
+	HeadMessage       string
+	Summary           string
+	CompactedUpToID   string
+	MaxBudgetUSD      string
+	SpentUSD          string
+	ReservedBudgetUSD string
+	Messages          []SessionMessage
 }
 
 // SessionMessage is one message with its ordered blocks.
 type SessionMessage struct {
-	ID     string
-	Role   string
-	Status string
-	Blocks []SessionBlock
+	ID       string
+	ParentID string
+	DeviceID string
+	ModelID  string
+	Role     string
+	Status   string
+	CostUSD  string
+	Blocks   []SessionBlock
 }
 
 // SessionBlock is one message block (text, thinking, tool call, …).
 type SessionBlock struct {
-	ID        string
-	SeqIndex  int32
-	BlockType string
-	Content   string
-	ToolName  string
-	ToolID    string
+	ID           string
+	SeqIndex     int32
+	BlockType    string
+	Content      string
+	PayloadJSON  string
+	ToolName     string
+	ToolID       string
+	ToolCallID   string
+	AttachmentID string
 }
 
-// SessionBlockDelta is one streamed block delta.
+// SessionBlockDelta is one streamed block delta. The legacy gateway JSON uses
+// snake_case keys; the proto JSON form nests the same fields under "blockDelta"
+// and is normalized here.
 type SessionBlockDelta struct {
-	Type       string `json:"type"`
-	MessageID  string `json:"message_id"`
-	SeqIndex   int32  `json:"seq_index"`
-	BlockType  string `json:"block_type"`
-	Delta      string `json:"content_delta"`
-	Payload    string `json:"payload_json"`
-	ToolCallID string `json:"tool_call_id"`
-	IsFinal    bool   `json:"is_final"`
+	Type         string `json:"type"`
+	MessageID    string `json:"message_id"`
+	SeqIndex     int32  `json:"seq_index"`
+	BlockType    string `json:"block_type"`
+	Delta        string `json:"content_delta"`
+	Payload      string `json:"payload_json"`
+	ToolCallID   string `json:"tool_call_id"`
+	ToolID       string `json:"tool_id"`
+	AttachmentID string `json:"attachment_id"`
+	IsFinal      bool   `json:"is_final"`
+	Status       string `json:"status,omitempty"`
 }
 
 // SessionStatusEvent reports a session status transition.

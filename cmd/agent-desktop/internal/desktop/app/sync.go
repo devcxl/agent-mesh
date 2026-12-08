@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/approvals"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 )
 
@@ -121,13 +122,23 @@ func (a *App) setBoardCursor(eventID string) {
 
 func (a *App) applyApprovals(items []hubclient.Approval, source Source) {
 	prev := a.PendingApprovals()
-	a.update(func(s *State) {
-		s.Approvals.Items = items
-		s.Approvals.Source = source
-		s.Approvals.LoadedAt = a.now()
-		s.Approvals.Err = ""
-		s.PendingApprovals = len(items)
-	})
+	a.mu.Lock()
+	if a.inbox == nil {
+		a.inbox = &approvals.State{}
+	}
+	a.inbox.SetItems(items)
+	if a.pendingApproval != "" {
+		if a.inbox.Select(a.pendingApproval) {
+			a.pendingApproval = ""
+		}
+	}
+	a.mirrorApprovalsLocked()
+	a.state.Approvals.Source = source
+	a.state.Approvals.LoadedAt = a.now()
+	a.state.Approvals.Err = ""
+	a.state.UpdatedAt = a.now()
+	a.mu.Unlock()
+	a.publish()
 	if len(items) > prev && a.notifier != nil {
 		go a.notifier("Agent Mesh", "有新的待审批操作")
 	}
@@ -242,6 +253,7 @@ func (a *App) cancelStreams() {
 }
 
 // RefreshApprovalsAsync reloads the approval inbox for the active workspace.
+// Pending counts flow to the tray through publish().
 func (a *App) RefreshApprovalsAsync() {
 	go func() {
 		if a.approvals == nil {
@@ -252,7 +264,14 @@ func (a *App) RefreshApprovalsAsync() {
 		workspaceID := a.currentWorkspace()
 		items, err := a.approvals.ListPendingApprovals(ctx, workspaceID)
 		if err != nil {
-			a.update(func(s *State) { s.Approvals.Err = err.Error() })
+			if hubclient.IsUnauthenticated(err) {
+				return
+			}
+			a.update(func(s *State) {
+				if s.Approvals.Err == "" {
+					s.Approvals.Err = hubclient.DescribeError(err)
+				}
+			})
 			a.loadCachedApprovals(ctx, workspaceID)
 			return
 		}
