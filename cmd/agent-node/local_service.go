@@ -16,21 +16,46 @@ import (
 )
 
 // StatusSnapshot is the local service status payload. It never contains secrets.
+//
+// Protocol and ProtocolVersion carry the same value. "protocol" is the
+// canonical key added by #50; "protocol_version" is kept so older desktop
+// builds that predate it keep working.
 type StatusSnapshot struct {
-	SessionID    string    `json:"session_id"`
-	WorktreeID   string    `json:"worktree_id"`
-	WorkspaceID  string    `json:"workspace_id"`
-	LeaseOwnerID string    `json:"lease_owner_id"`
-	FencingToken int64     `json:"fencing_token"`
-	State        string    `json:"state"`
-	StartedAt    time.Time `json:"started_at"`
-	LastError    string    `json:"last_error,omitempty"`
-	Protocol     string    `json:"protocol_version"`
+	NodeID          string    `json:"node_id,omitempty"`
+	Version         string    `json:"version"`
+	Protocol        string    `json:"protocol"`
+	ProtocolVersion string    `json:"protocol_version"`
+	SessionID       string    `json:"session_id"`
+	WorktreeID      string    `json:"worktree_id"`
+	WorkspaceID     string    `json:"workspace_id"`
+	LeaseOwnerID    string    `json:"lease_owner_id"`
+	LeaseSessionID  string    `json:"lease_session_id,omitempty"`
+	FencingToken    int64     `json:"fencing_token"`
+	State           string    `json:"state"`
+	StartedAt       time.Time `json:"started_at"`
+	UptimeSeconds   int64     `json:"uptime_seconds"`
+	// WGHandshakeAt is the last observed WireGuard handshake (RFC3339). It is
+	// omitted when the node has no WireGuard plane or cannot observe one; it is
+	// never filled with a synthetic "now" to look healthy.
+	WGHandshakeAt string `json:"wg_handshake_at,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
 }
 
 type statusStore struct {
-	mu sync.Mutex
-	s  StatusSnapshot
+	mu          sync.Mutex
+	s           StatusSnapshot
+	now         func() time.Time
+	handshakeAt time.Time
+}
+
+func newStatusStore(s StatusSnapshot, now func() time.Time) *statusStore {
+	if now == nil {
+		now = time.Now
+	}
+	if s.StartedAt.IsZero() {
+		s.StartedAt = now().UTC()
+	}
+	return &statusStore{s: s, now: now}
 }
 
 func (s *statusStore) SetState(state string, err error) {
@@ -48,10 +73,30 @@ func (s *statusStore) SetFencing(token int64) {
 	s.mu.Unlock()
 }
 
+// SetWGHandshakeAt records the most recent successful WireGuard handshake. A
+// zero time is ignored so a transient probe failure does not erase the last
+// known-good handshake.
+func (s *statusStore) SetWGHandshakeAt(t time.Time) {
+	if t.IsZero() {
+		return
+	}
+	s.mu.Lock()
+	s.handshakeAt = t
+	s.mu.Unlock()
+}
+
 func (s *statusStore) Snapshot() StatusSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.s
+	out := s.s
+	out.UptimeSeconds = int64(s.now().Sub(s.s.StartedAt).Seconds())
+	if out.UptimeSeconds < 0 {
+		out.UptimeSeconds = 0
+	}
+	if !s.handshakeAt.IsZero() {
+		out.WGHandshakeAt = s.handshakeAt.UTC().Format(time.RFC3339)
+	}
+	return out
 }
 
 // generateBearerToken returns a 256-bit random local-service token.

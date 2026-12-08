@@ -37,23 +37,34 @@ type Config struct {
 	HTTPClient *http.Client
 }
 
-// Status mirrors cmd/agent-node's StatusSnapshot plus forward-compatible
-// fields the phase-2 node API is expected to add (version, WireGuard
-// handshake). Missing fields stay empty and are shown as "not reported".
+// Status mirrors cmd/agent-node's StatusSnapshot. Fields the node cannot
+// observe (for example a WireGuard handshake on a non-WireGuard node) stay
+// empty and are rendered as unknown rather than guessed.
 type Status struct {
-	SessionID    string    `json:"session_id"`
-	WorktreeID   string    `json:"worktree_id"`
-	WorkspaceID  string    `json:"workspace_id"`
-	LeaseOwnerID string    `json:"lease_owner_id"`
-	FencingToken int64     `json:"fencing_token"`
-	State        string    `json:"state"`
-	StartedAt    time.Time `json:"started_at"`
-	LastError    string    `json:"last_error,omitempty"`
-	Protocol     string    `json:"protocol_version"`
+	NodeID          string    `json:"node_id,omitempty"`
+	Version         string    `json:"version,omitempty"`
+	Protocol        string    `json:"protocol,omitempty"`
+	ProtocolVersion string    `json:"protocol_version,omitempty"`
+	SessionID       string    `json:"session_id"`
+	WorktreeID      string    `json:"worktree_id"`
+	WorkspaceID     string    `json:"workspace_id"`
+	LeaseOwnerID    string    `json:"lease_owner_id"`
+	LeaseSessionID  string    `json:"lease_session_id,omitempty"`
+	FencingToken    int64     `json:"fencing_token"`
+	State           string    `json:"state"`
+	StartedAt       time.Time `json:"started_at"`
+	UptimeSeconds   int64     `json:"uptime_seconds,omitempty"`
+	WGHandshakeAt   string    `json:"wg_handshake_at,omitempty"`
+	LastError       string    `json:"last_error,omitempty"`
+}
 
-	// Optional, not emitted by agent-node v1 yet.
-	Version     string `json:"version,omitempty"`
-	WGHandshake string `json:"wg_handshake,omitempty"`
+// ProtocolVersionString returns the node protocol, preferring the canonical
+// "protocol" key and falling back to the legacy "protocol_version" key.
+func (s Status) ProtocolVersionString() string {
+	if s.Protocol != "" {
+		return s.Protocol
+	}
+	return s.ProtocolVersion
 }
 
 // Health is the /healthz response.

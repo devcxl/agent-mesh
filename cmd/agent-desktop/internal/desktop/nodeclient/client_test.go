@@ -4,6 +4,7 @@ package nodeclient
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -33,7 +34,7 @@ func TestHealthAndStatusOverUnixSocket(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		_, _ = w.Write([]byte(`{"session_id":"s1","state":"running","protocol_version":"v1","fencing_token":7}`))
+		_, _ = w.Write([]byte(`{"node_id":"node-1","version":"1.2.3","protocol":"v1","protocol_version":"v1","session_id":"s1","lease_session_id":"s1","state":"running","fencing_token":7,"uptime_seconds":42,"wg_handshake_at":"2026-12-09T10:00:00Z"}`))
 	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: time.Second}
 	go func() { _ = srv.Serve(ln) }()
@@ -62,6 +63,25 @@ func TestHealthAndStatusOverUnixSocket(t *testing.T) {
 	}
 	if status.SessionID != "s1" || status.State != "running" || status.FencingToken != 7 {
 		t.Fatalf("status = %+v", status)
+	}
+	if status.NodeID != "node-1" || status.Version != "1.2.3" {
+		t.Fatalf("identity fields = %+v", status)
+	}
+	if status.ProtocolVersionString() != "v1" || status.LeaseSessionID != "s1" {
+		t.Fatalf("protocol/lease fields = %+v", status)
+	}
+	if status.UptimeSeconds != 42 || status.WGHandshakeAt != "2026-12-09T10:00:00Z" {
+		t.Fatalf("supervision fields = %+v", status)
+	}
+}
+
+func TestStatusFallsBackToLegacyProtocolVersion(t *testing.T) {
+	var st Status
+	if err := json.Unmarshal([]byte(`{"protocol_version":"v2"}`), &st); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.ProtocolVersionString(); got != "v2" {
+		t.Fatalf("protocol = %q, want v2", got)
 	}
 }
 

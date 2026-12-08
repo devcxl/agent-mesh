@@ -310,13 +310,40 @@ clipboard images.
 each `/v1/status` call and rejects group/other-readable files on Unix. `/healthz`
 is unauthenticated; `/v1/status` requires the token.
 
-Phase 1 detects node offline/online every 5 s and displays state, protocol,
-version and WireGuard handshake. **Auto-starting the node is intentionally not
-implemented**: the desktop app must not spawn a long-lived privileged process in
-this phase. `agent-node`'s current `/v1/status` schema does not report a version
-or WireGuard handshake yet; `nodeclient.Status` already accepts optional
-`version` and `wg_handshake` JSON fields and the UI shows “未上报” until the node
-adds them.
+The desktop polls the node every 5 s and shows what `/v1/status` actually
+reports: `node_id`, `version`, `protocol`, `state`, `wg_handshake_at`,
+`lease_session_id`, `fencing_token` and `uptime_seconds`. Fields the node cannot
+observe (for example a handshake on a non-WireGuard node) stay empty and render
+as unknown/未建立 rather than a fake value. The legacy “未上报” placeholder is
+gone.
+
+### Optional autostart (explicit opt-in)
+
+Autostart is **off by default**. Enable it only with an explicit binary path:
+
+```sh
+AGENT_MESH_NODE_AUTOSTART=1 \
+AGENT_MESH_NODE_BIN=/usr/local/bin/agent-node \
+AGENT_MESH_NODE_ARGS="--workspace-id <uuid> --session-id <uuid> ..." \
+agent-desktop
+```
+
+`--node-autostart`, `--node-bin` (must be absolute) and repeated `--node-arg`
+mirror the environment. The child inherits the desktop environment and is
+started with `exec.Command` (never a shell). Behaviour:
+
+- **Observe first**: a node is spawned only after `/healthz` fails, so an
+  already healthy node is never duplicated (agent-node's worktree lock is the
+  second line of defence).
+- **Backoff**: crashes restart after 1s → 2s → 4s … capped at 30s, up to 5
+  attempts, then the supervisor gives up and shows the reason.
+- **Never restarted**: clean exit (status 0) and local-token failures
+  (missing/unsafe token file or HTTP 401) — a restart cannot fix either.
+- **Owned child only**: on window close the supervisor sends SIGINT to the
+  process it started (Kill fallback on Windows) and never touches an externally
+  started node.
+- Every start/restart/give-up is logged with structured slog and surfaced in the
+  node panel (`starting`, `backoff`, `gave-up`, `exited`, `auth-failed`).
 
 ## Offline cache
 
@@ -337,8 +364,12 @@ Covered without external network or a display server:
 - `hubclient`: httptest Connect server for `LoginLocal` + refresh-on-401,
   concurrent refresh single-flight, SSE `Last-Event-ID` resume, session
   snapshot/delta decoding.
-- `nodeclient`: real Unix-socket HTTP server for `/healthz` + `/v1/status`,
-  0600 token enforcement, offline error.
+- `nodeclient`: real Unix-socket HTTP server for `/healthz` + `/v1/status`
+  (including the new supervision fields), 0600 token enforcement, offline error.
+- `app` supervisor: an injected fake runner exercises start-when-offline,
+  healthy-no-start, exponential backoff, give-up, clean-exit no-restart,
+  auth-failure no-restart and shutdown of the owned child — no real process is
+  spawned in tests.
 - `cache`: save/load board, tasks, approvals, session cursor, read-only
   rejection, schema-too-new rejection.
 - `app`: login → workspace → live data, offline cache fallback, logout,

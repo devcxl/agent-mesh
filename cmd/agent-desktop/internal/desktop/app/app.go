@@ -94,16 +94,20 @@ type CacheAPI interface {
 // Options wires the application to its services. Only Auth is required;
 // tests may leave the rest nil.
 type Options struct {
-	Auth               AuthAPI
-	Board              BoardAPI
-	BoardActions       BoardActionsAPI
-	Approvals          ApprovalsAPI
-	ApprovalActions    ApprovalActionsAPI
-	Checkpoints        CheckpointAPI
-	Tagging            TaggingAPI
-	TaskGraph          TaskGraphAPI
-	Streams            StreamAPI
-	Node               NodeAPI
+	Auth            AuthAPI
+	Board           BoardAPI
+	BoardActions    BoardActionsAPI
+	Approvals       ApprovalsAPI
+	ApprovalActions ApprovalActionsAPI
+	Checkpoints     CheckpointAPI
+	Tagging         TaggingAPI
+	TaskGraph       TaskGraphAPI
+	Streams         StreamAPI
+	Node            NodeAPI
+	// NodeRunner/NodeLaunch enable optional agent-node autostart. Both are
+	// inert unless NodeLaunch.Enabled is set explicitly.
+	NodeRunner         NodeRunner
+	NodeLaunch         NodeLaunchConfig
 	Cache              CacheAPI
 	Notify             func()
 	Notifier           func(title, body string)
@@ -126,6 +130,10 @@ type App struct {
 	taskGraph          TaskGraphAPI
 	streams            StreamAPI
 	node               NodeAPI
+	nodeRunner         NodeRunner
+	nodeLaunch         NodeLaunchConfig
+	nodeExitCh         chan nodeExit
+	nodeRun            nodeRunState
 	cache              CacheAPI
 	notify             func()
 	notifier           func(title, body string)
@@ -145,7 +153,19 @@ type App struct {
 	rootCtx         context.Context
 	rootCancel      context.CancelFunc
 	started         bool
-	lastNodeErr     string
+}
+
+// nodeRunState is the supervisor's bookkeeping for the child it owns. It is
+// guarded by App.mu.
+type nodeRunState struct {
+	proc       NodeProcess
+	attempts   int
+	nextRetry  time.Time
+	startedAt  time.Time
+	gaveUp     bool
+	authFailed bool
+	phase      string
+	lastError  string
 }
 
 // New builds an application. Call Start before using the async helpers.
@@ -173,6 +193,9 @@ func New(opts Options) *App {
 		taskGraph:          opts.TaskGraph,
 		streams:            opts.Streams,
 		node:               opts.Node,
+		nodeRunner:         opts.NodeRunner,
+		nodeLaunch:         opts.NodeLaunch.normalized(),
+		nodeExitCh:         make(chan nodeExit, 1),
 		cache:              opts.Cache,
 		notify:             opts.Notify,
 		notifier:           opts.Notifier,
@@ -244,8 +267,11 @@ func (a *App) Start(ctx context.Context) {
 	a.rootCtx, a.rootCancel = context.WithCancel(ctx)
 	root := a.rootCtx
 	a.mu.Unlock()
-	a.logger.Info("desktop app started")
+	a.logger.Info("desktop app started", "node_autostart", a.nodeLaunch.Enabled)
 	if a.node != nil {
+		if a.nodeLaunch.Enabled && a.nodeRunner == nil {
+			a.logger.Warn("node autostart enabled but no runner configured; autostart stays off")
+		}
 		go a.superviseNode(root)
 	}
 }
