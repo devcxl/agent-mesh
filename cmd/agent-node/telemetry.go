@@ -20,7 +20,7 @@ const telemetryShutdownTimeout = 5 * time.Second
 func initTelemetry(ctx context.Context, serviceName string, logger *slog.Logger) (*obs.Provider, *slog.Logger, error) {
 	provider, warnings, err := obs.NewFromEnv(ctx, obs.Config{
 		ServiceName:    serviceName,
-		ServiceVersion: envOr("AGENT_MESH_VERSION", "dev"),
+		ServiceVersion: buildVersion(),
 		Environment:    envOr("AGENT_MESH_ENV", "production"),
 		SampleRatio:    telemetrySampleRatio(),
 	}, obs.WithGlobalRegistration())
