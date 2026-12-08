@@ -24,6 +24,7 @@ WHERE t.id = $1 AND t.workspace_id = $2;
 SELECT
     d.depends_on_task_id AS task_id,
     t.title,
+    t.column_id,
     t.archived_at,
     c.category AS column_category,
     d.created_at
@@ -37,6 +38,7 @@ ORDER BY d.depends_on_task_id ASC;
 SELECT
     d.depends_on_task_id AS task_id,
     t.title,
+    t.column_id,
     t.archived_at,
     c.category AS column_category
 FROM task_dependencies d
@@ -51,6 +53,7 @@ ORDER BY d.depends_on_task_id ASC;
 SELECT
     d.task_id,
     t.title,
+    t.column_id,
     t.archived_at,
     c.category AS column_category,
     d.created_at

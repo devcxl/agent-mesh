@@ -105,6 +105,7 @@ var (
 type DependencyRef struct {
 	TaskID         uuid.UUID `json:"task_id"`
 	Title          string    `json:"title"`
+	ColumnID       uuid.UUID `json:"column_id"`
 	ColumnCategory string    `json:"column_category"`
 	Archived       bool      `json:"archived"`
 }

@@ -224,3 +224,235 @@ WHERE workspace_id = sqlc.arg(workspace_id)::uuid
 SELECT tag_vocab_version
 FROM workspaces
 WHERE id = sqlc.arg(id)::uuid;
+
+-- ============================================================================
+-- Desktop review surface (issue #20): pending suggestions, accept/dismiss and
+-- tag vocabulary CRUD. All queries are workspace-scoped so they agree with the
+-- FORCE RLS policies created by 00008/00009; handlers run them through
+-- db.WithScopeTx with the authenticated principal.
+-- ============================================================================
+
+-- name: TaggingListSuggestionRows :many
+-- Expands the latest succeeded run per task and drops suggestions that are
+-- already linked, dismissed, reference archived tags, or belong to archived
+-- tasks. Ordering is stable: newest classification first, then task_id, then
+-- the suggestion's position inside the stored JSON array.
+WITH latest AS (
+    SELECT DISTINCT ON (r.task_id)
+        r.id AS run_id,
+        r.task_id,
+        r.workspace_id,
+        r.suggestions,
+        r.finished_at,
+        r.created_at
+    FROM tag_classification_runs r
+    WHERE r.workspace_id = sqlc.arg(workspace_id)::uuid
+      AND r.status = 'succeeded'
+      AND (sqlc.narg(task_id)::uuid IS NULL OR r.task_id = sqlc.narg(task_id)::uuid)
+    ORDER BY r.task_id, r.finished_at DESC NULLS LAST, r.created_at DESC, r.id DESC
+)
+SELECT
+    l.run_id AS classifier_run_id,
+    l.task_id,
+    t.title AS task_title,
+    COALESCE(l.finished_at, l.created_at) AS classified_at,
+    COALESCE(s.element->>'tag_id', '')::text AS tag_id,
+    COALESCE(s.element->>'tag_name', '')::text AS tag_name,
+    COALESCE(s.element->>'proposed_name', '')::text AS proposed_name,
+    COALESCE(s.element->>'reason', '')::text AS reason,
+    COALESCE(s.element->>'confidence', '')::text AS confidence
+FROM latest l
+JOIN tasks t
+    ON t.id = l.task_id
+   AND t.workspace_id = sqlc.arg(workspace_id)::uuid
+CROSS JOIN LATERAL jsonb_array_elements(l.suggestions) WITH ORDINALITY AS s(element, ord)
+LEFT JOIN task_tags g
+    ON g.workspace_id = sqlc.arg(workspace_id)::uuid
+   AND g.id = NULLIF(s.element->>'tag_id', '')::uuid
+WHERE t.archived_at IS NULL
+  AND (g.id IS NULL OR NOT g.is_archived)
+  AND (
+      COALESCE(s.element->>'tag_id', '') = ''
+      OR NOT EXISTS (
+          SELECT 1 FROM task_tag_links lk
+          WHERE lk.workspace_id = l.workspace_id
+            AND lk.task_id = l.task_id
+            AND lk.tag_id = (s.element->>'tag_id')::uuid
+      )
+  )
+  AND (
+      COALESCE(s.element->>'tag_id', '') = ''
+      OR NOT EXISTS (
+          SELECT 1 FROM task_tag_dismissals d
+          WHERE d.workspace_id = l.workspace_id
+            AND d.task_id = l.task_id
+            AND d.tag_id = (s.element->>'tag_id')::uuid
+      )
+  )
+  AND (
+      COALESCE(s.element->>'tag_id', '') <> ''
+      OR NOT EXISTS (
+          SELECT 1
+          FROM task_tag_links lk
+          JOIN task_tags g ON g.id = lk.tag_id AND g.workspace_id = lk.workspace_id
+          WHERE lk.workspace_id = l.workspace_id
+            AND lk.task_id = l.task_id
+            AND lower(g.name) = lower(s.element->>'proposed_name')
+      )
+  )
+ORDER BY COALESCE(l.finished_at, l.created_at) DESC, l.task_id, s.ord
+LIMIT sqlc.arg(row_limit)::integer
+OFFSET sqlc.arg(row_offset)::integer;
+
+-- name: TaggingTaskRow :one
+SELECT id, workspace_id, board_id, column_id, title, archived_at
+FROM tasks
+WHERE id = sqlc.arg(id)::uuid
+  AND workspace_id = sqlc.arg(workspace_id)::uuid;
+
+-- name: TaggingRunForTask :one
+SELECT id, task_id, workspace_id, status, suggestions, applied_tag_ids, finished_at, created_at
+FROM tag_classification_runs
+WHERE id = sqlc.arg(id)::uuid
+  AND task_id = sqlc.arg(task_id)::uuid
+  AND workspace_id = sqlc.arg(workspace_id)::uuid;
+
+-- name: TaggingTagByID :one
+SELECT id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at
+FROM task_tags
+WHERE id = sqlc.arg(id)::uuid
+  AND workspace_id = sqlc.arg(workspace_id)::uuid;
+
+-- name: TaggingTagByName :one
+SELECT id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at
+FROM task_tags
+WHERE workspace_id = sqlc.arg(workspace_id)::uuid
+  AND name = sqlc.arg(name)::text;
+
+-- name: TaggingListTags :many
+SELECT id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at
+FROM task_tags
+WHERE workspace_id = sqlc.arg(workspace_id)::uuid
+  AND (sqlc.arg(include_archived)::boolean OR NOT is_archived)
+ORDER BY name ASC, id ASC;
+
+-- name: TaggingInsertTag :one
+INSERT INTO task_tags (id, workspace_id, name, description, color, parent_tag_id, metadata)
+VALUES (
+    sqlc.arg(id)::uuid,
+    sqlc.arg(workspace_id)::uuid,
+    sqlc.arg(name)::text,
+    sqlc.arg(description)::text,
+    sqlc.arg(color)::text,
+    sqlc.narg(parent_tag_id)::uuid,
+    sqlc.arg(metadata)::jsonb
+)
+RETURNING id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at;
+
+-- name: TaggingUpdateTag :one
+UPDATE task_tags
+SET name = sqlc.arg(name)::text,
+    description = sqlc.arg(description)::text,
+    color = sqlc.arg(color)::text,
+    parent_tag_id = sqlc.narg(parent_tag_id)::uuid,
+    metadata = sqlc.arg(metadata)::jsonb,
+    updated_at = now()
+WHERE id = sqlc.arg(id)::uuid
+  AND workspace_id = sqlc.arg(workspace_id)::uuid
+RETURNING id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at;
+
+-- name: TaggingUnarchiveTag :one
+-- Reusing a name that was archived restores it; the 00008 trigger bumps
+-- workspaces.tag_vocab_version so queued classifications freeze a new hash.
+UPDATE task_tags
+SET is_archived = false,
+    updated_at = now()
+WHERE id = sqlc.arg(id)::uuid
+  AND workspace_id = sqlc.arg(workspace_id)::uuid
+RETURNING id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at;
+
+-- name: TaggingArchiveTag :one
+UPDATE task_tags
+SET is_archived = sqlc.arg(archive)::boolean,
+    updated_at = now()
+WHERE id = sqlc.arg(id)::uuid
+  AND workspace_id = sqlc.arg(workspace_id)::uuid
+RETURNING id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at;
+
+-- name: TaggingUpsertClassifierLink :exec
+-- classifier suggestions never overwrite a human/agent link, but re-accepting
+-- refreshes confidence/run provenance.
+INSERT INTO task_tag_links (
+    task_id, tag_id, workspace_id, source, confidence, classifier_run_id,
+    assigned_by_user_id, reason
+) VALUES (
+    sqlc.arg(task_id)::uuid,
+    sqlc.arg(tag_id)::uuid,
+    sqlc.arg(workspace_id)::uuid,
+    'classifier',
+    sqlc.arg(confidence_text)::text::numeric,
+    sqlc.narg(classifier_run_id)::uuid,
+    sqlc.narg(assigned_by_user_id)::uuid,
+    sqlc.arg(reason)::text
+)
+ON CONFLICT (task_id, tag_id) DO UPDATE
+SET confidence = EXCLUDED.confidence,
+    classifier_run_id = EXCLUDED.classifier_run_id,
+    reason = EXCLUDED.reason
+WHERE task_tag_links.source <> 'user';
+
+-- name: TaggingLinkByTaskTag :one
+SELECT
+    l.task_id,
+    l.tag_id,
+    g.name AS tag_name,
+    g.color AS tag_color,
+    l.source,
+    COALESCE(l.confidence, 0)::text AS confidence_text,
+    l.classifier_run_id,
+    COALESCE(l.reason, '')::text AS reason,
+    l.created_at
+FROM task_tag_links l
+JOIN task_tags g ON g.id = l.tag_id AND g.workspace_id = l.workspace_id
+WHERE l.workspace_id = sqlc.arg(workspace_id)::uuid
+  AND l.task_id = sqlc.arg(task_id)::uuid
+  AND l.tag_id = sqlc.arg(tag_id)::uuid;
+
+-- name: TaggingDeleteClassifierLink :execrows
+DELETE FROM task_tag_links
+WHERE workspace_id = sqlc.arg(workspace_id)::uuid
+  AND task_id = sqlc.arg(task_id)::uuid
+  AND tag_id = sqlc.arg(tag_id)::uuid
+  AND source = 'classifier';
+
+-- name: TaggingDeleteDismissal :execrows
+DELETE FROM task_tag_dismissals
+WHERE workspace_id = sqlc.arg(workspace_id)::uuid
+  AND task_id = sqlc.arg(task_id)::uuid
+  AND tag_id = sqlc.arg(tag_id)::uuid;
+
+-- name: TaggingUpsertDismissal :exec
+INSERT INTO task_tag_dismissals (
+    workspace_id, task_id, tag_id, dismissed_by_user_id, dismissed_from_run_id, reason
+) VALUES (
+    sqlc.arg(workspace_id)::uuid,
+    sqlc.arg(task_id)::uuid,
+    sqlc.arg(tag_id)::uuid,
+    sqlc.narg(dismissed_by_user_id)::uuid,
+    sqlc.narg(dismissed_from_run_id)::uuid,
+    sqlc.narg(reason)::text
+)
+ON CONFLICT (task_id, tag_id) DO UPDATE
+SET dismissed_by_user_id = EXCLUDED.dismissed_by_user_id,
+    dismissed_from_run_id = EXCLUDED.dismissed_from_run_id,
+    reason = EXCLUDED.reason;
+
+-- name: TaggingAppendAppliedTag :exec
+UPDATE tag_classification_runs AS r
+SET applied_tag_ids = (
+    SELECT ARRAY(
+        SELECT DISTINCT unnest(r.applied_tag_ids || ARRAY[sqlc.arg(tag_id)::uuid])
+    )
+)
+WHERE r.id = sqlc.arg(id)::uuid
+  AND r.workspace_id = sqlc.arg(workspace_id)::uuid;

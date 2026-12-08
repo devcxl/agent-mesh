@@ -51,6 +51,61 @@ func (q *Queries) TaggingActiveVocabulary(ctx context.Context, workspaceID pgtyp
 	return items, nil
 }
 
+const taggingAppendAppliedTag = `-- name: TaggingAppendAppliedTag :exec
+UPDATE tag_classification_runs AS r
+SET applied_tag_ids = (
+    SELECT ARRAY(
+        SELECT DISTINCT unnest(r.applied_tag_ids || ARRAY[$1::uuid])
+    )
+)
+WHERE r.id = $2::uuid
+  AND r.workspace_id = $3::uuid
+`
+
+type TaggingAppendAppliedTagParams struct {
+	TagID       pgtype.UUID `json:"tag_id"`
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) TaggingAppendAppliedTag(ctx context.Context, arg TaggingAppendAppliedTagParams) error {
+	_, err := q.db.Exec(ctx, taggingAppendAppliedTag, arg.TagID, arg.ID, arg.WorkspaceID)
+	return err
+}
+
+const taggingArchiveTag = `-- name: TaggingArchiveTag :one
+UPDATE task_tags
+SET is_archived = $1::boolean,
+    updated_at = now()
+WHERE id = $2::uuid
+  AND workspace_id = $3::uuid
+RETURNING id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at
+`
+
+type TaggingArchiveTagParams struct {
+	Archive     bool        `json:"archive"`
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) TaggingArchiveTag(ctx context.Context, arg TaggingArchiveTagParams) (TaskTag, error) {
+	row := q.db.QueryRow(ctx, taggingArchiveTag, arg.Archive, arg.ID, arg.WorkspaceID)
+	var i TaskTag
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Description,
+		&i.Color,
+		&i.ParentTagID,
+		&i.IsArchived,
+		&i.Metadata,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const taggingClaimRuns = `-- name: TaggingClaimRuns :many
 SELECT id, policy_id, task_id, model_id, status, input_hash, suggestions, applied_tag_ids, error, latency_ms, token_usage, created_at, finished_at, workspace_id, input_snapshot, input_hash_version, attempt_count, max_attempts, claim_token, claimed_by, claimed_at, claim_expires_at, error_code, last_heartbeat_at, next_retry_at, cost_usd
 FROM claim_tag_classification_runs(
@@ -193,6 +248,49 @@ func (q *Queries) TaggingDeferRun(ctx context.Context, arg TaggingDeferRunParams
 	return id, err
 }
 
+const taggingDeleteClassifierLink = `-- name: TaggingDeleteClassifierLink :execrows
+DELETE FROM task_tag_links
+WHERE workspace_id = $1::uuid
+  AND task_id = $2::uuid
+  AND tag_id = $3::uuid
+  AND source = 'classifier'
+`
+
+type TaggingDeleteClassifierLinkParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	TaskID      pgtype.UUID `json:"task_id"`
+	TagID       pgtype.UUID `json:"tag_id"`
+}
+
+func (q *Queries) TaggingDeleteClassifierLink(ctx context.Context, arg TaggingDeleteClassifierLinkParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taggingDeleteClassifierLink, arg.WorkspaceID, arg.TaskID, arg.TagID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const taggingDeleteDismissal = `-- name: TaggingDeleteDismissal :execrows
+DELETE FROM task_tag_dismissals
+WHERE workspace_id = $1::uuid
+  AND task_id = $2::uuid
+  AND tag_id = $3::uuid
+`
+
+type TaggingDeleteDismissalParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	TaskID      pgtype.UUID `json:"task_id"`
+	TagID       pgtype.UUID `json:"tag_id"`
+}
+
+func (q *Queries) TaggingDeleteDismissal(ctx context.Context, arg TaggingDeleteDismissalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taggingDeleteDismissal, arg.WorkspaceID, arg.TaskID, arg.TagID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const taggingDismissedTagIDs = `-- name: TaggingDismissedTagIDs :many
 SELECT tag_id
 FROM task_tag_dismissals
@@ -329,6 +427,287 @@ func (q *Queries) TaggingHeartbeatRun(ctx context.Context, arg TaggingHeartbeatR
 	var claim_expires_at pgtype.Timestamptz
 	err := row.Scan(&claim_expires_at)
 	return claim_expires_at, err
+}
+
+const taggingInsertTag = `-- name: TaggingInsertTag :one
+INSERT INTO task_tags (id, workspace_id, name, description, color, parent_tag_id, metadata)
+VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::text,
+    $4::text,
+    $5::text,
+    $6::uuid,
+    $7::jsonb
+)
+RETURNING id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at
+`
+
+type TaggingInsertTagParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	Color       string      `json:"color"`
+	ParentTagID pgtype.UUID `json:"parent_tag_id"`
+	Metadata    []byte      `json:"metadata"`
+}
+
+func (q *Queries) TaggingInsertTag(ctx context.Context, arg TaggingInsertTagParams) (TaskTag, error) {
+	row := q.db.QueryRow(ctx, taggingInsertTag,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.Name,
+		arg.Description,
+		arg.Color,
+		arg.ParentTagID,
+		arg.Metadata,
+	)
+	var i TaskTag
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Description,
+		&i.Color,
+		&i.ParentTagID,
+		&i.IsArchived,
+		&i.Metadata,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const taggingLinkByTaskTag = `-- name: TaggingLinkByTaskTag :one
+SELECT
+    l.task_id,
+    l.tag_id,
+    g.name AS tag_name,
+    g.color AS tag_color,
+    l.source,
+    COALESCE(l.confidence, 0)::text AS confidence_text,
+    l.classifier_run_id,
+    COALESCE(l.reason, '')::text AS reason,
+    l.created_at
+FROM task_tag_links l
+JOIN task_tags g ON g.id = l.tag_id AND g.workspace_id = l.workspace_id
+WHERE l.workspace_id = $1::uuid
+  AND l.task_id = $2::uuid
+  AND l.tag_id = $3::uuid
+`
+
+type TaggingLinkByTaskTagParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	TaskID      pgtype.UUID `json:"task_id"`
+	TagID       pgtype.UUID `json:"tag_id"`
+}
+
+type TaggingLinkByTaskTagRow struct {
+	TaskID          pgtype.UUID        `json:"task_id"`
+	TagID           pgtype.UUID        `json:"tag_id"`
+	TagName         string             `json:"tag_name"`
+	TagColor        string             `json:"tag_color"`
+	Source          string             `json:"source"`
+	ConfidenceText  string             `json:"confidence_text"`
+	ClassifierRunID pgtype.UUID        `json:"classifier_run_id"`
+	Reason          string             `json:"reason"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) TaggingLinkByTaskTag(ctx context.Context, arg TaggingLinkByTaskTagParams) (TaggingLinkByTaskTagRow, error) {
+	row := q.db.QueryRow(ctx, taggingLinkByTaskTag, arg.WorkspaceID, arg.TaskID, arg.TagID)
+	var i TaggingLinkByTaskTagRow
+	err := row.Scan(
+		&i.TaskID,
+		&i.TagID,
+		&i.TagName,
+		&i.TagColor,
+		&i.Source,
+		&i.ConfidenceText,
+		&i.ClassifierRunID,
+		&i.Reason,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const taggingListSuggestionRows = `-- name: TaggingListSuggestionRows :many
+
+WITH latest AS (
+    SELECT DISTINCT ON (r.task_id)
+        r.id AS run_id,
+        r.task_id,
+        r.workspace_id,
+        r.suggestions,
+        r.finished_at,
+        r.created_at
+    FROM tag_classification_runs r
+    WHERE r.workspace_id = $1::uuid
+      AND r.status = 'succeeded'
+      AND ($4::uuid IS NULL OR r.task_id = $4::uuid)
+    ORDER BY r.task_id, r.finished_at DESC NULLS LAST, r.created_at DESC, r.id DESC
+)
+SELECT
+    l.run_id AS classifier_run_id,
+    l.task_id,
+    t.title AS task_title,
+    COALESCE(l.finished_at, l.created_at) AS classified_at,
+    COALESCE(s.element->>'tag_id', '')::text AS tag_id,
+    COALESCE(s.element->>'tag_name', '')::text AS tag_name,
+    COALESCE(s.element->>'proposed_name', '')::text AS proposed_name,
+    COALESCE(s.element->>'reason', '')::text AS reason,
+    COALESCE(s.element->>'confidence', '')::text AS confidence
+FROM latest l
+JOIN tasks t
+    ON t.id = l.task_id
+   AND t.workspace_id = $1::uuid
+CROSS JOIN LATERAL jsonb_array_elements(l.suggestions) WITH ORDINALITY AS s(element, ord)
+LEFT JOIN task_tags g
+    ON g.workspace_id = $1::uuid
+   AND g.id = NULLIF(s.element->>'tag_id', '')::uuid
+WHERE t.archived_at IS NULL
+  AND (g.id IS NULL OR NOT g.is_archived)
+  AND (
+      COALESCE(s.element->>'tag_id', '') = ''
+      OR NOT EXISTS (
+          SELECT 1 FROM task_tag_links lk
+          WHERE lk.workspace_id = l.workspace_id
+            AND lk.task_id = l.task_id
+            AND lk.tag_id = (s.element->>'tag_id')::uuid
+      )
+  )
+  AND (
+      COALESCE(s.element->>'tag_id', '') = ''
+      OR NOT EXISTS (
+          SELECT 1 FROM task_tag_dismissals d
+          WHERE d.workspace_id = l.workspace_id
+            AND d.task_id = l.task_id
+            AND d.tag_id = (s.element->>'tag_id')::uuid
+      )
+  )
+  AND (
+      COALESCE(s.element->>'tag_id', '') <> ''
+      OR NOT EXISTS (
+          SELECT 1
+          FROM task_tag_links lk
+          JOIN task_tags g ON g.id = lk.tag_id AND g.workspace_id = lk.workspace_id
+          WHERE lk.workspace_id = l.workspace_id
+            AND lk.task_id = l.task_id
+            AND lower(g.name) = lower(s.element->>'proposed_name')
+      )
+  )
+ORDER BY COALESCE(l.finished_at, l.created_at) DESC, l.task_id, s.ord
+LIMIT $3::integer
+OFFSET $2::integer
+`
+
+type TaggingListSuggestionRowsParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	RowOffset   int32       `json:"row_offset"`
+	RowLimit    int32       `json:"row_limit"`
+	TaskID      pgtype.UUID `json:"task_id"`
+}
+
+type TaggingListSuggestionRowsRow struct {
+	ClassifierRunID pgtype.UUID        `json:"classifier_run_id"`
+	TaskID          pgtype.UUID        `json:"task_id"`
+	TaskTitle       string             `json:"task_title"`
+	ClassifiedAt    pgtype.Timestamptz `json:"classified_at"`
+	TagID           string             `json:"tag_id"`
+	TagName         string             `json:"tag_name"`
+	ProposedName    string             `json:"proposed_name"`
+	Reason          string             `json:"reason"`
+	Confidence      string             `json:"confidence"`
+}
+
+// ============================================================================
+// Desktop review surface (issue #20): pending suggestions, accept/dismiss and
+// tag vocabulary CRUD. All queries are workspace-scoped so they agree with the
+// FORCE RLS policies created by 00008/00009; handlers run them through
+// db.WithScopeTx with the authenticated principal.
+// ============================================================================
+// Expands the latest succeeded run per task and drops suggestions that are
+// already linked, dismissed, reference archived tags, or belong to archived
+// tasks. Ordering is stable: newest classification first, then task_id, then
+// the suggestion's position inside the stored JSON array.
+func (q *Queries) TaggingListSuggestionRows(ctx context.Context, arg TaggingListSuggestionRowsParams) ([]TaggingListSuggestionRowsRow, error) {
+	rows, err := q.db.Query(ctx, taggingListSuggestionRows,
+		arg.WorkspaceID,
+		arg.RowOffset,
+		arg.RowLimit,
+		arg.TaskID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaggingListSuggestionRowsRow
+	for rows.Next() {
+		var i TaggingListSuggestionRowsRow
+		if err := rows.Scan(
+			&i.ClassifierRunID,
+			&i.TaskID,
+			&i.TaskTitle,
+			&i.ClassifiedAt,
+			&i.TagID,
+			&i.TagName,
+			&i.ProposedName,
+			&i.Reason,
+			&i.Confidence,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taggingListTags = `-- name: TaggingListTags :many
+SELECT id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at
+FROM task_tags
+WHERE workspace_id = $1::uuid
+  AND ($2::boolean OR NOT is_archived)
+ORDER BY name ASC, id ASC
+`
+
+type TaggingListTagsParams struct {
+	WorkspaceID     pgtype.UUID `json:"workspace_id"`
+	IncludeArchived bool        `json:"include_archived"`
+}
+
+func (q *Queries) TaggingListTags(ctx context.Context, arg TaggingListTagsParams) ([]TaskTag, error) {
+	rows, err := q.db.Query(ctx, taggingListTags, arg.WorkspaceID, arg.IncludeArchived)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskTag
+	for rows.Next() {
+		var i TaskTag
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.Name,
+			&i.Description,
+			&i.Color,
+			&i.ParentTagID,
+			&i.IsArchived,
+			&i.Metadata,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taggingLockPolicy = `-- name: TaggingLockPolicy :exec
@@ -645,6 +1024,309 @@ func (q *Queries) TaggingRunByID(ctx context.Context, id pgtype.UUID) (TagClassi
 		&i.CostUsd,
 	)
 	return i, err
+}
+
+const taggingRunForTask = `-- name: TaggingRunForTask :one
+SELECT id, task_id, workspace_id, status, suggestions, applied_tag_ids, finished_at, created_at
+FROM tag_classification_runs
+WHERE id = $1::uuid
+  AND task_id = $2::uuid
+  AND workspace_id = $3::uuid
+`
+
+type TaggingRunForTaskParams struct {
+	ID          pgtype.UUID `json:"id"`
+	TaskID      pgtype.UUID `json:"task_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+type TaggingRunForTaskRow struct {
+	ID            pgtype.UUID        `json:"id"`
+	TaskID        pgtype.UUID        `json:"task_id"`
+	WorkspaceID   pgtype.UUID        `json:"workspace_id"`
+	Status        string             `json:"status"`
+	Suggestions   []byte             `json:"suggestions"`
+	AppliedTagIds []pgtype.UUID      `json:"applied_tag_ids"`
+	FinishedAt    pgtype.Timestamptz `json:"finished_at"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) TaggingRunForTask(ctx context.Context, arg TaggingRunForTaskParams) (TaggingRunForTaskRow, error) {
+	row := q.db.QueryRow(ctx, taggingRunForTask, arg.ID, arg.TaskID, arg.WorkspaceID)
+	var i TaggingRunForTaskRow
+	err := row.Scan(
+		&i.ID,
+		&i.TaskID,
+		&i.WorkspaceID,
+		&i.Status,
+		&i.Suggestions,
+		&i.AppliedTagIds,
+		&i.FinishedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const taggingTagByID = `-- name: TaggingTagByID :one
+SELECT id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at
+FROM task_tags
+WHERE id = $1::uuid
+  AND workspace_id = $2::uuid
+`
+
+type TaggingTagByIDParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) TaggingTagByID(ctx context.Context, arg TaggingTagByIDParams) (TaskTag, error) {
+	row := q.db.QueryRow(ctx, taggingTagByID, arg.ID, arg.WorkspaceID)
+	var i TaskTag
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Description,
+		&i.Color,
+		&i.ParentTagID,
+		&i.IsArchived,
+		&i.Metadata,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const taggingTagByName = `-- name: TaggingTagByName :one
+SELECT id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at
+FROM task_tags
+WHERE workspace_id = $1::uuid
+  AND name = $2::text
+`
+
+type TaggingTagByNameParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	Name        string      `json:"name"`
+}
+
+func (q *Queries) TaggingTagByName(ctx context.Context, arg TaggingTagByNameParams) (TaskTag, error) {
+	row := q.db.QueryRow(ctx, taggingTagByName, arg.WorkspaceID, arg.Name)
+	var i TaskTag
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Description,
+		&i.Color,
+		&i.ParentTagID,
+		&i.IsArchived,
+		&i.Metadata,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const taggingTaskRow = `-- name: TaggingTaskRow :one
+SELECT id, workspace_id, board_id, column_id, title, archived_at
+FROM tasks
+WHERE id = $1::uuid
+  AND workspace_id = $2::uuid
+`
+
+type TaggingTaskRowParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+type TaggingTaskRowRow struct {
+	ID          pgtype.UUID        `json:"id"`
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	BoardID     pgtype.UUID        `json:"board_id"`
+	ColumnID    pgtype.UUID        `json:"column_id"`
+	Title       string             `json:"title"`
+	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
+}
+
+func (q *Queries) TaggingTaskRow(ctx context.Context, arg TaggingTaskRowParams) (TaggingTaskRowRow, error) {
+	row := q.db.QueryRow(ctx, taggingTaskRow, arg.ID, arg.WorkspaceID)
+	var i TaggingTaskRowRow
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.BoardID,
+		&i.ColumnID,
+		&i.Title,
+		&i.ArchivedAt,
+	)
+	return i, err
+}
+
+const taggingUnarchiveTag = `-- name: TaggingUnarchiveTag :one
+UPDATE task_tags
+SET is_archived = false,
+    updated_at = now()
+WHERE id = $1::uuid
+  AND workspace_id = $2::uuid
+RETURNING id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at
+`
+
+type TaggingUnarchiveTagParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+// Reusing a name that was archived restores it; the 00008 trigger bumps
+// workspaces.tag_vocab_version so queued classifications freeze a new hash.
+func (q *Queries) TaggingUnarchiveTag(ctx context.Context, arg TaggingUnarchiveTagParams) (TaskTag, error) {
+	row := q.db.QueryRow(ctx, taggingUnarchiveTag, arg.ID, arg.WorkspaceID)
+	var i TaskTag
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Description,
+		&i.Color,
+		&i.ParentTagID,
+		&i.IsArchived,
+		&i.Metadata,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const taggingUpdateTag = `-- name: TaggingUpdateTag :one
+UPDATE task_tags
+SET name = $1::text,
+    description = $2::text,
+    color = $3::text,
+    parent_tag_id = $4::uuid,
+    metadata = $5::jsonb,
+    updated_at = now()
+WHERE id = $6::uuid
+  AND workspace_id = $7::uuid
+RETURNING id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at
+`
+
+type TaggingUpdateTagParams struct {
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	Color       string      `json:"color"`
+	ParentTagID pgtype.UUID `json:"parent_tag_id"`
+	Metadata    []byte      `json:"metadata"`
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) TaggingUpdateTag(ctx context.Context, arg TaggingUpdateTagParams) (TaskTag, error) {
+	row := q.db.QueryRow(ctx, taggingUpdateTag,
+		arg.Name,
+		arg.Description,
+		arg.Color,
+		arg.ParentTagID,
+		arg.Metadata,
+		arg.ID,
+		arg.WorkspaceID,
+	)
+	var i TaskTag
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Description,
+		&i.Color,
+		&i.ParentTagID,
+		&i.IsArchived,
+		&i.Metadata,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const taggingUpsertClassifierLink = `-- name: TaggingUpsertClassifierLink :exec
+INSERT INTO task_tag_links (
+    task_id, tag_id, workspace_id, source, confidence, classifier_run_id,
+    assigned_by_user_id, reason
+) VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::uuid,
+    'classifier',
+    $4::text::numeric,
+    $5::uuid,
+    $6::uuid,
+    $7::text
+)
+ON CONFLICT (task_id, tag_id) DO UPDATE
+SET confidence = EXCLUDED.confidence,
+    classifier_run_id = EXCLUDED.classifier_run_id,
+    reason = EXCLUDED.reason
+WHERE task_tag_links.source <> 'user'
+`
+
+type TaggingUpsertClassifierLinkParams struct {
+	TaskID           pgtype.UUID `json:"task_id"`
+	TagID            pgtype.UUID `json:"tag_id"`
+	WorkspaceID      pgtype.UUID `json:"workspace_id"`
+	ConfidenceText   string      `json:"confidence_text"`
+	ClassifierRunID  pgtype.UUID `json:"classifier_run_id"`
+	AssignedByUserID pgtype.UUID `json:"assigned_by_user_id"`
+	Reason           string      `json:"reason"`
+}
+
+// classifier suggestions never overwrite a human/agent link, but re-accepting
+// refreshes confidence/run provenance.
+func (q *Queries) TaggingUpsertClassifierLink(ctx context.Context, arg TaggingUpsertClassifierLinkParams) error {
+	_, err := q.db.Exec(ctx, taggingUpsertClassifierLink,
+		arg.TaskID,
+		arg.TagID,
+		arg.WorkspaceID,
+		arg.ConfidenceText,
+		arg.ClassifierRunID,
+		arg.AssignedByUserID,
+		arg.Reason,
+	)
+	return err
+}
+
+const taggingUpsertDismissal = `-- name: TaggingUpsertDismissal :exec
+INSERT INTO task_tag_dismissals (
+    workspace_id, task_id, tag_id, dismissed_by_user_id, dismissed_from_run_id, reason
+) VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::uuid,
+    $4::uuid,
+    $5::uuid,
+    $6::text
+)
+ON CONFLICT (task_id, tag_id) DO UPDATE
+SET dismissed_by_user_id = EXCLUDED.dismissed_by_user_id,
+    dismissed_from_run_id = EXCLUDED.dismissed_from_run_id,
+    reason = EXCLUDED.reason
+`
+
+type TaggingUpsertDismissalParams struct {
+	WorkspaceID        pgtype.UUID `json:"workspace_id"`
+	TaskID             pgtype.UUID `json:"task_id"`
+	TagID              pgtype.UUID `json:"tag_id"`
+	DismissedByUserID  pgtype.UUID `json:"dismissed_by_user_id"`
+	DismissedFromRunID pgtype.UUID `json:"dismissed_from_run_id"`
+	Reason             *string     `json:"reason"`
+}
+
+func (q *Queries) TaggingUpsertDismissal(ctx context.Context, arg TaggingUpsertDismissalParams) error {
+	_, err := q.db.Exec(ctx, taggingUpsertDismissal,
+		arg.WorkspaceID,
+		arg.TaskID,
+		arg.TagID,
+		arg.DismissedByUserID,
+		arg.DismissedFromRunID,
+		arg.Reason,
+	)
+	return err
 }
 
 const taggingWorkspaceVocabVersion = `-- name: TaggingWorkspaceVocabVersion :one

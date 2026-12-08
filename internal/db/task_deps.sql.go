@@ -571,6 +571,7 @@ const depsListDependencies = `-- name: DepsListDependencies :many
 SELECT
     d.depends_on_task_id AS task_id,
     t.title,
+    t.column_id,
     t.archived_at,
     c.category AS column_category,
     d.created_at
@@ -589,6 +590,7 @@ type DepsListDependenciesParams struct {
 type DepsListDependenciesRow struct {
 	TaskID         pgtype.UUID        `json:"task_id"`
 	Title          string             `json:"title"`
+	ColumnID       pgtype.UUID        `json:"column_id"`
 	ArchivedAt     pgtype.Timestamptz `json:"archived_at"`
 	ColumnCategory string             `json:"column_category"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
@@ -606,6 +608,7 @@ func (q *Queries) DepsListDependencies(ctx context.Context, arg DepsListDependen
 		if err := rows.Scan(
 			&i.TaskID,
 			&i.Title,
+			&i.ColumnID,
 			&i.ArchivedAt,
 			&i.ColumnCategory,
 			&i.CreatedAt,
@@ -624,6 +627,7 @@ const depsListDependents = `-- name: DepsListDependents :many
 SELECT
     d.task_id,
     t.title,
+    t.column_id,
     t.archived_at,
     c.category AS column_category,
     d.created_at
@@ -642,6 +646,7 @@ type DepsListDependentsParams struct {
 type DepsListDependentsRow struct {
 	TaskID         pgtype.UUID        `json:"task_id"`
 	Title          string             `json:"title"`
+	ColumnID       pgtype.UUID        `json:"column_id"`
 	ArchivedAt     pgtype.Timestamptz `json:"archived_at"`
 	ColumnCategory string             `json:"column_category"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
@@ -659,6 +664,7 @@ func (q *Queries) DepsListDependents(ctx context.Context, arg DepsListDependents
 		if err := rows.Scan(
 			&i.TaskID,
 			&i.Title,
+			&i.ColumnID,
 			&i.ArchivedAt,
 			&i.ColumnCategory,
 			&i.CreatedAt,
@@ -936,6 +942,7 @@ const depsListUnfinishedDependencies = `-- name: DepsListUnfinishedDependencies 
 SELECT
     d.depends_on_task_id AS task_id,
     t.title,
+    t.column_id,
     t.archived_at,
     c.category AS column_category
 FROM task_dependencies d
@@ -955,6 +962,7 @@ type DepsListUnfinishedDependenciesParams struct {
 type DepsListUnfinishedDependenciesRow struct {
 	TaskID         pgtype.UUID        `json:"task_id"`
 	Title          string             `json:"title"`
+	ColumnID       pgtype.UUID        `json:"column_id"`
 	ArchivedAt     pgtype.Timestamptz `json:"archived_at"`
 	ColumnCategory string             `json:"column_category"`
 }
@@ -971,6 +979,7 @@ func (q *Queries) DepsListUnfinishedDependencies(ctx context.Context, arg DepsLi
 		if err := rows.Scan(
 			&i.TaskID,
 			&i.Title,
+			&i.ColumnID,
 			&i.ArchivedAt,
 			&i.ColumnCategory,
 		); err != nil {

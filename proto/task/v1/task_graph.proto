@@ -1,0 +1,121 @@
+syntax = "proto3";
+
+package task.v1;
+
+import "task/v1/task.proto";
+
+option go_package = "github.com/devcxl/agent-mesh/gen/proto/task/v1;taskv1";
+
+// TaskGraphService exposes the dependency DAG, subtask decomposition and review
+// loop introduced for issue #22 to the desktop orchestration surface. Start
+// gating itself is enforced inside StartTaskSession; this service returns the
+// snapshot the UI needs to render blocked/override states.
+service TaskGraphService {
+  rpc GetTaskGraph(GetTaskGraphRequest) returns (GetTaskGraphResponse);
+  rpc AddTaskDependencies(AddTaskDependenciesRequest) returns (AddTaskDependenciesResponse);
+  rpc RemoveTaskDependency(RemoveTaskDependencyRequest) returns (RemoveTaskDependencyResponse);
+  rpc DecomposeTask(DecomposeTaskRequest) returns (DecomposeTaskResponse);
+  rpc RejectReview(RejectReviewRequest) returns (RejectReviewResponse);
+  rpc ResubmitReview(ResubmitReviewRequest) returns (ResubmitReviewResponse);
+}
+
+// TaskDependencyRef is one edge endpoint or subtask node.
+message TaskDependencyRef {
+  string task_id = 1;
+  string title = 2;
+  string column_id = 3;
+  ColumnCategory column_category = 4;
+  bool archived = 5;
+}
+
+// TaskGraph is the full relationship snapshot for a task.
+message TaskGraph {
+  string task_id = 1;
+  TaskDependencyRef parent = 2;
+  repeated TaskDependencyRef dependencies = 3;
+  repeated TaskDependencyRef dependents = 4;
+  repeated TaskDependencyRef subtasks = 5;
+  bool start_allowed = 6;
+  string start_reason = 7;
+  repeated TaskDependencyRef unfinished_dependencies = 8;
+  bool override_required = 9;
+  string override_token = 10;
+}
+
+message GetTaskGraphRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+}
+
+message GetTaskGraphResponse {
+  TaskGraph graph = 1;
+}
+
+message AddTaskDependenciesRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  repeated string depends_on_task_ids = 3;
+  string idempotency_key = 4;
+}
+
+message AddTaskDependenciesResponse {
+  TaskGraph graph = 1;
+  repeated string added_task_ids = 2;
+  repeated string skipped_task_ids = 3;
+}
+
+message RemoveTaskDependencyRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  string depends_on_task_id = 3;
+  string idempotency_key = 4;
+}
+
+message RemoveTaskDependencyResponse {
+  TaskGraph graph = 1;
+}
+
+// SubtaskSpec is one planner-provided child. depends_on_indexes refers to
+// earlier entries in the same request and may only point backwards.
+message SubtaskSpec {
+  string title = 1;
+  string description = 2;
+  TaskPriority priority = 3;
+  string column_id = 4;
+  repeated int32 depends_on_indexes = 5;
+}
+
+message DecomposeTaskRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  repeated SubtaskSpec subtasks = 3;
+  string idempotency_key = 4;
+}
+
+message DecomposeTaskResponse {
+  repeated TaskDependencyRef created = 1;
+  TaskGraph graph = 2;
+}
+
+message RejectReviewRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  string review_note = 3;
+  string idempotency_key = 4;
+}
+
+message RejectReviewResponse {
+  Task task = 1;
+  string next_session_prompt = 2;
+  string event_id = 3;
+}
+
+message ResubmitReviewRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  string idempotency_key = 3;
+}
+
+message ResubmitReviewResponse {
+  Task task = 1;
+}

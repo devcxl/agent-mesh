@@ -265,6 +265,11 @@ message StartTaskSessionRequest {
   // Fixed-point USD string with 6 decimal places (e.g. "5.000000").
   string max_budget_usd = 6;
   string idempotency_key = 7;
+  // Explicit acknowledgement that unfinished dependencies are being skipped.
+  // Must be paired with dependency_override_token from TaskGraph.override_token.
+  bool dependency_override_confirmed = 12;
+  string dependency_override_token = 13;
+  string dependency_override_note = 14;
 }
 
 message StartTaskSessionResponse {

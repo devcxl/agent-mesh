@@ -315,7 +315,7 @@ func depsBuildEligibility(ctx context.Context, q *db.Queries, task db.DepsGetTas
 	unfinishedIDs := make([]uuid.UUID, 0, len(unfinishedRows))
 	for _, r := range unfinishedRows {
 		id := uuidFromPG(r.TaskID)
-		unfinished = append(unfinished, DependencyRef{TaskID: id, Title: r.Title, ColumnCategory: r.ColumnCategory, Archived: r.ArchivedAt.Valid})
+		unfinished = append(unfinished, DependencyRef{TaskID: id, Title: r.Title, ColumnID: uuidFromPG(r.ColumnID), ColumnCategory: r.ColumnCategory, Archived: r.ArchivedAt.Valid})
 		unfinishedIDs = append(unfinishedIDs, id)
 	}
 	elig := StartEligibility{
