@@ -35,6 +35,9 @@ type Config struct {
 	SessionID   string
 	WorktreeID  string
 	WorktreeDir string
+	// NodeID is an optional stable node identity surfaced through /v1/status.
+	// It is empty when the operator did not configure one.
+	NodeID string
 
 	SocketPath string
 	StateDir   string
@@ -82,6 +85,7 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 		SessionID:               envOr("AGENT_MESH_SESSION_ID", ""),
 		WorktreeID:              envOr("AGENT_MESH_WORKTREE_ID", ""),
 		WorktreeDir:             envOr("AGENT_MESH_WORKTREE_DIR", ""),
+		NodeID:                  envOr("AGENT_MESH_NODE_ID", ""),
 		SocketPath:              envOr("AGENT_MESH_NODE_SOCKET", defaultSocketPath()),
 		StateDir:                envOr("AGENT_MESH_STATE_DIR", defaultStateDir()),
 		ProtocolVersion:         envOr("AGENT_MESH_PROTOCOL_VERSION", "v1"),
@@ -120,6 +124,7 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	fs.StringVar(&cfg.SessionID, "session-id", cfg.SessionID, "Session UUID to execute")
 	fs.StringVar(&cfg.WorktreeID, "worktree-id", cfg.WorktreeID, "Worktree UUID")
 	fs.StringVar(&cfg.WorktreeDir, "worktree-dir", cfg.WorktreeDir, "Local worktree directory")
+	fs.StringVar(&cfg.NodeID, "node-id", cfg.NodeID, "Optional stable node identity reported by /v1/status")
 	fs.StringVar(&cfg.SocketPath, "socket", cfg.SocketPath, "Local UDS/Named Pipe path")
 	fs.StringVar(&cfg.StateDir, "state-dir", cfg.StateDir, "Node state directory (locks, tokens)")
 	fs.StringVar(&cfg.ProtocolVersion, "protocol-version", cfg.ProtocolVersion, "Reported node protocol version")

@@ -156,7 +156,13 @@ func build(cfg config, logger *slog.Logger) (*app.App, *platform.Window, error) 
 		TaskGraph:       hub,
 		Streams:         hub,
 		Node:            node,
-		Cache:           storeAdapter(store),
+		NodeRunner:      app.NewExecNodeRunner(),
+		NodeLaunch: app.NodeLaunchConfig{
+			Enabled: cfg.NodeAutostart,
+			Path:    cfg.NodeBin,
+			Args:    cfg.NodeArgs,
+		},
+		Cache: storeAdapter(store),
 		Notify: func() {
 			if win != nil {
 				win.Update(func() {})
@@ -324,6 +330,12 @@ type config struct {
 	NodeSocket    string
 	NodeTokenFile string
 	DataDir       string
+
+	// Optional agent-node autostart. Disabled unless NodeAutostart is set; the
+	// binary path must be configured explicitly (no PATH lookups).
+	NodeAutostart bool
+	NodeBin       string
+	NodeArgs      []string
 }
 
 func loadConfig() config {
@@ -333,17 +345,36 @@ func loadConfig() config {
 		NodeSocket:    envOr("AGENT_MESH_NODE_SOCKET", nodeclient.DefaultSocketPath()),
 		NodeTokenFile: envOr("AGENT_MESH_NODE_TOKEN_FILE", defaultNodeTokenFile()),
 		DataDir:       envOr("AGENT_MESH_DESKTOP_DATA", ""),
+		NodeAutostart: envBool("AGENT_MESH_NODE_AUTOSTART", false),
+		NodeBin:       envOr("AGENT_MESH_NODE_BIN", ""),
+		NodeArgs:      strings.Fields(envOr("AGENT_MESH_NODE_ARGS", "")),
 	}
 	flag.StringVar(&cfg.HubURL, "hub-url", cfg.HubURL, "Hub control-plane origin, e.g. https://hub.example.com")
 	flag.StringVar(&cfg.DeviceID, "device-id", cfg.DeviceID, "Stable device identifier for this desktop install")
 	flag.StringVar(&cfg.NodeSocket, "node-socket", cfg.NodeSocket, "agent-node local UDS or named pipe")
 	flag.StringVar(&cfg.NodeTokenFile, "node-token-file", cfg.NodeTokenFile, "agent-node local-service token file (0600)")
 	flag.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "Desktop state directory (default: user config dir/agent-mesh)")
+	flag.BoolVar(&cfg.NodeAutostart, "node-autostart", cfg.NodeAutostart, "Start and supervise the local agent-node (explicit opt-in)")
+	flag.StringVar(&cfg.NodeBin, "node-bin", cfg.NodeBin, "Absolute path to the agent-node binary (required with --node-autostart)")
+	flag.Func("node-arg", "Extra agent-node argument (repeatable)", func(v string) error {
+		cfg.NodeArgs = append(cfg.NodeArgs, v)
+		return nil
+	})
 	flag.Parse()
 
 	if cfg.HubURL == "" {
 		fmt.Fprintln(os.Stderr, "agent-desktop: AGENT_MESH_HUB_URL or --hub-url is required")
 		os.Exit(2)
+	}
+	if cfg.NodeAutostart {
+		if cfg.NodeBin == "" {
+			fmt.Fprintln(os.Stderr, "agent-desktop: --node-autostart requires AGENT_MESH_NODE_BIN or --node-bin")
+			os.Exit(2)
+		}
+		if !filepath.IsAbs(cfg.NodeBin) {
+			fmt.Fprintf(os.Stderr, "agent-desktop: --node-bin must be an absolute path, got %q\n", cfg.NodeBin)
+			os.Exit(2)
+		}
 	}
 	dir, err := platform.DataDir()
 	if err != nil {
@@ -396,6 +427,17 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string, fallback bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }
 
 func trimSpace(s string) string { return strings.TrimSpace(s) }

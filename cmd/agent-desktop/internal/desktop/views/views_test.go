@@ -223,6 +223,66 @@ func readyState() app.State {
 	}
 }
 
+func TestNodePanelRendersReportedStatus(t *testing.T) {
+	st := readyState()
+	st.Node = app.NodeState{
+		Reachable:        true,
+		State:            "running",
+		Version:          "v9.9.9",
+		Protocol:         "v1",
+		WGHandshake:      "2026-12-09T10:00:00Z",
+		NodeID:           "node-1",
+		LeaseSessionID:   "s1",
+		FencingToken:     7,
+		UptimeSeconds:    3660,
+		Supervised:       true,
+		SupervisorPhase:  "running",
+		AutostartEnabled: true,
+	}
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	for _, want := range []string{
+		"本地节点：在线",
+		"桌面端托管",
+		"版本 v9.9.9",
+		"协议 v1",
+		"WG 握手 2026-12-09T10:00:00Z",
+		"租约会话 s1",
+		"Fencing 7",
+		"运行 1h 1m",
+		"自动启动：运行中",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("missing node panel text %q", want)
+		}
+	}
+	if tt.HasText("未上报") {
+		t.Errorf("node panel must not show 未上报 when status is reported")
+	}
+}
+
+func TestNodePanelOfflineAndUnknownHandshake(t *testing.T) {
+	st := readyState()
+	st.Node = app.NodeState{
+		Reachable: true,
+		State:     "running",
+		Version:   "dev",
+		Protocol:  "v1",
+		LastError: "",
+		CheckedAt: st.UpdatedAt,
+	}
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	if !tt.HasText("WG 握手 未建立") {
+		t.Errorf("expected honest unknown handshake label: %v", tt.Texts())
+	}
+	if tt.HasText("未上报") {
+		t.Errorf("must not render legacy 未上报 placeholder")
+	}
+}
+
 func TestLoginViewRenders(t *testing.T) {
 	st := app.State{Phase: app.PhaseLoggedOut}
 	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}

@@ -2,12 +2,32 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
+
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
 )
 
-// superviseNode polls the local agent-node health and status until ctx ends.
-// Phase 1 only reports state; auto-start of the node is a phase-2 feature (the
-// desktop app must not launch a process it cannot sandbox itself).
+// Supervisor phases reported through NodeState.SupervisorPhase. They describe
+// what the desktop did, independent of what /v1/status says.
+const (
+	supervisorStarting   = "starting"
+	supervisorRunning    = "running"
+	supervisorBackoff    = "backoff"
+	supervisorGaveUp     = "gave-up"
+	supervisorExited     = "exited"
+	supervisorAuthFailed = "auth-failed"
+)
+
+// superviseNode polls the local agent-node until ctx ends and, when autostart is
+// explicitly enabled, starts/restarts the node it owns.
+//
+// Ownership rules:
+//   - an already healthy node is observed, never started a second time;
+//   - a clean exit is never restarted;
+//   - an auth/token failure is never restarted (a restart cannot fix it);
+//   - crashes retry with exponential backoff up to MaxAttempts, then give up.
 func (a *App) superviseNode(ctx context.Context) {
 	a.pollNode(ctx)
 	ticker := time.NewTicker(a.pollInterval)
@@ -15,7 +35,11 @@ func (a *App) superviseNode(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			a.stopManagedNode()
 			return
+		case exit := <-a.nodeExitCh:
+			a.handleNodeExit(exit)
+			a.pollNode(ctx)
 		case <-ticker.C:
 			a.pollNode(ctx)
 		}
@@ -23,41 +47,61 @@ func (a *App) superviseNode(ctx context.Context) {
 }
 
 func (a *App) pollNode(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 
-	health, err := a.node.Health(ctx)
+	health, err := a.node.Health(callCtx)
 	if err != nil {
 		a.nodeDown(err)
+		a.maybeStartNode(ctx)
 		return
 	}
 	if health.Status != "ok" {
 		a.nodeDown(nil)
+		a.maybeStartNode(ctx)
 		return
 	}
-	status, err := a.node.Status(ctx)
+	status, err := a.node.Status(callCtx)
 	if err != nil {
+		if errors.Is(err, nodeclient.ErrNoToken) && !a.authFailureIsTransient() {
+			a.nodeAuthFailed(err)
+			return
+		}
 		a.nodeDown(err)
+		a.maybeStartNode(ctx)
 		return
 	}
+	a.nodeHealthy(status)
+}
+
+// nodeHealthy maps /v1/status into NodeState and resets supervisor failure
+// counters: a healthy node (ours or external) means the supervisor is idle.
+func (a *App) nodeHealthy(status nodeclient.Status) {
 	next := nodeStateFromStatus(status)
-	next.CheckedAt = a.now()
+
 	a.mu.Lock()
-	prev := a.state.Node
-	prev.CheckedAt = time.Time{}
-	comparable := next
-	comparable.CheckedAt = time.Time{}
-	changed := prev != comparable
-	lastErr := a.lastNodeErr
-	if changed || lastErr != "" {
-		a.state.Node = next
-		a.lastNodeErr = ""
-		a.state.UpdatedAt = a.now()
+	a.nodeRun.attempts = 0
+	a.nodeRun.authFailed = false
+	a.nodeRun.gaveUp = false
+	next.Supervised = a.nodeRun.proc != nil
+	next.AutostartEnabled = a.nodeLaunch.Enabled
+	next.Attempts = 0
+	if next.Supervised {
+		next.SupervisorPhase = supervisorRunning
+		a.nodeRun.phase = supervisorRunning
+		a.nodeRun.lastError = ""
 	}
+	prev := a.state.Node
 	a.mu.Unlock()
-	if changed || lastErr != "" {
-		a.logger.Info("node healthy", "state", next.State, "protocol", next.Protocol)
-		a.publish()
+
+	changed := a.applyNode(next)
+	if changed && (!prev.Reachable || prev.LastError != "" || prev.SupervisorPhase != next.SupervisorPhase) {
+		a.logger.Info("node healthy",
+			"state", next.State,
+			"protocol", next.Protocol,
+			"version", next.Version,
+			"supervised", next.Supervised,
+		)
 	}
 }
 
@@ -67,21 +111,238 @@ func (a *App) nodeDown(err error) {
 		msg = err.Error()
 	}
 	a.mu.Lock()
-	already := !a.state.Node.Reachable && a.lastNodeErr == msg
-	if !already {
-		a.state.Node = NodeState{
-			Reachable:   false,
-			LastError:   msg,
-			CheckedAt:   a.now(),
-			State:       "offline",
-			WGHandshake: "unknown",
-		}
-		a.lastNodeErr = msg
+	next := NodeState{
+		Reachable:        false,
+		State:            "offline",
+		LastError:        msg,
+		Supervised:       a.nodeRun.proc != nil,
+		SupervisorPhase:  a.nodeRun.phase,
+		AutostartEnabled: a.nodeLaunch.Enabled,
+		Attempts:         a.nodeRun.attempts,
+	}
+	if a.nodeRun.lastError != "" {
+		next.LastError = a.nodeRun.lastError
+	}
+	a.mu.Unlock()
+
+	if a.applyNode(next) {
+		a.logger.Warn("node offline", "err", err, "phase", next.SupervisorPhase)
+	}
+}
+
+// nodeAuthFailed surfaces a token failure. It never restarts the node: the
+// token file is missing/unreadable or the node rejected it, and both survive a
+// process restart.
+func (a *App) nodeAuthFailed(err error) {
+	msg := "agent-node local token unavailable: " + err.Error()
+	a.mu.Lock()
+	a.nodeRun.authFailed = true
+	a.nodeRun.gaveUp = false
+	a.nodeRun.phase = supervisorAuthFailed
+	a.nodeRun.lastError = msg
+	next := a.state.Node
+	a.mu.Unlock()
+
+	next.Reachable = true
+	next.State = "unauthorized"
+	next.LastError = msg
+	next.SupervisorPhase = supervisorAuthFailed
+	next.AutostartEnabled = a.nodeLaunch.Enabled
+	if a.applyNode(next) {
+		a.logger.Error("node token rejected", "err", err)
+	}
+}
+
+// authFailureIsTransient reports whether a freshly started child is still in
+// its startup grace window: agent-node writes its 0600 token file after the
+// local listener is created, so a brief ErrNoToken is expected.
+func (a *App) authFailureIsTransient() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.nodeRun.proc == nil || a.nodeRun.startedAt.IsZero() {
+		return false
+	}
+	return a.now().Sub(a.nodeRun.startedAt) < a.nodeLaunch.StartupGrace
+}
+
+// maybeStartNode spawns agent-node when autostart is enabled and the node is
+// not already healthy. It is only called after a failed health probe, so it
+// never starts a second node next to a running one.
+func (a *App) maybeStartNode(ctx context.Context) {
+	a.mu.Lock()
+	launch := a.nodeLaunch
+	runner := a.nodeRunner
+	proc := a.nodeRun.proc
+	gaveUp := a.nodeRun.gaveUp
+	authFailed := a.nodeRun.authFailed
+	nextRetry := a.nodeRun.nextRetry
+	a.mu.Unlock()
+
+	if ctx.Err() != nil {
+		return
+	}
+	if !launch.Enabled || runner == nil || proc != nil || gaveUp || authFailed {
+		return
+	}
+	if !nextRetry.IsZero() && a.now().Before(nextRetry) {
+		return
+	}
+
+	a.mu.Lock()
+	a.nodeRun.attempts++
+	attempt := a.nodeRun.attempts
+	a.nodeRun.nextRetry = time.Time{}
+	a.mu.Unlock()
+
+	a.logger.Info("starting agent-node", "path", launch.Path, "attempt", attempt, "max_attempts", launch.MaxAttempts)
+	child, err := runner.Start(ctx, launch.Path, append([]string(nil), launch.Args...), append([]string(nil), launch.Env...))
+	if err != nil {
+		a.scheduleRestart(attempt, fmt.Errorf("start agent-node: %w", err))
+		return
+	}
+
+	pid := child.Pid()
+	a.mu.Lock()
+	a.nodeRun.proc = child
+	a.nodeRun.startedAt = a.now()
+	a.nodeRun.phase = supervisorStarting
+	a.nodeRun.lastError = ""
+	a.mu.Unlock()
+	a.logger.Info("agent-node started", "pid", pid, "attempt", attempt)
+
+	a.mu.Lock()
+	next := a.state.Node
+	a.mu.Unlock()
+	next.Supervised = true
+	next.SupervisorPhase = supervisorStarting
+	next.AutostartEnabled = launch.Enabled
+	next.Attempts = attempt
+	a.applyNode(next)
+
+	go a.waitNode(ctx, child, pid)
+}
+
+func (a *App) waitNode(ctx context.Context, proc NodeProcess, pid int) {
+	err := proc.Wait()
+	select {
+	case a.nodeExitCh <- nodeExit{pid: pid, err: err}:
+	case <-ctx.Done():
+	}
+}
+
+type nodeExit struct {
+	pid int
+	err error
+}
+
+func (a *App) handleNodeExit(exit nodeExit) {
+	a.mu.Lock()
+	a.nodeRun.proc = nil
+	launch := a.nodeLaunch
+	authFailed := a.nodeRun.authFailed
+	attempt := a.nodeRun.attempts
+	a.mu.Unlock()
+
+	if exit.err == nil {
+		a.mu.Lock()
+		a.nodeRun.gaveUp = true
+		a.nodeRun.phase = supervisorExited
+		a.nodeRun.lastError = "agent-node exited cleanly; autostart will not restart it"
+		msg := a.nodeRun.lastError
+		a.mu.Unlock()
+		a.logger.Info("agent-node exited cleanly", "pid", exit.pid)
+		a.applySupervisorNode(supervisorExited, msg)
+		return
+	}
+	a.logger.Warn("agent-node exited", "pid", exit.pid, "err", exit.err)
+
+	if !launch.Enabled {
+		a.applySupervisorNode(supervisorExited, "")
+		return
+	}
+	if authFailed {
+		a.mu.Lock()
+		a.nodeRun.gaveUp = true
+		a.nodeRun.phase = supervisorAuthFailed
+		a.mu.Unlock()
+		a.applySupervisorNode(supervisorAuthFailed, "")
+		return
+	}
+	a.scheduleRestart(attempt, exit.err)
+}
+
+// scheduleRestart records a failed start/crash and either schedules a backoff
+// retry or, at MaxAttempts, gives up until the app is restarted.
+func (a *App) scheduleRestart(attempt int, cause error) {
+	a.mu.Lock()
+	a.nodeRun.proc = nil
+	if attempt >= a.nodeLaunch.MaxAttempts {
+		a.nodeRun.gaveUp = true
+		a.nodeRun.phase = supervisorGaveUp
+		a.nodeRun.lastError = fmt.Sprintf("agent-node failed after %d attempt(s): %v", attempt, cause)
+	} else {
+		delay := a.nodeLaunch.backoff(attempt)
+		a.nodeRun.phase = supervisorBackoff
+		a.nodeRun.nextRetry = a.now().Add(delay)
+		a.nodeRun.lastError = fmt.Sprintf("agent-node exited (%v); retry %d/%d in %s", cause, attempt, a.nodeLaunch.MaxAttempts, delay)
+	}
+	phase := a.nodeRun.phase
+	msg := a.nodeRun.lastError
+	a.mu.Unlock()
+
+	a.logger.Error("agent-node restart scheduled", "phase", phase, "attempt", attempt, "err", cause)
+	a.applySupervisorNode(phase, msg)
+}
+
+// applySupervisorNode overlays a supervisor phase onto the current node state
+// without inventing reachability.
+func (a *App) applySupervisorNode(phase, msg string) {
+	a.mu.Lock()
+	next := a.state.Node
+	next.Supervised = phase == supervisorStarting || phase == supervisorRunning
+	next.SupervisorPhase = phase
+	next.AutostartEnabled = a.nodeLaunch.Enabled
+	next.Attempts = a.nodeRun.attempts
+	if msg != "" {
+		next.LastError = msg
+	}
+	a.mu.Unlock()
+	a.applyNode(next)
+}
+
+// applyNode publishes a node state when it actually changed and reports whether
+// it did.
+func (a *App) applyNode(next NodeState) bool {
+	next.CheckedAt = a.now()
+	a.mu.Lock()
+	prev := a.state.Node
+	prev.CheckedAt = time.Time{}
+	cmp := next
+	cmp.CheckedAt = time.Time{}
+	changed := prev != cmp
+	if changed {
+		a.state.Node = next
 		a.state.UpdatedAt = a.now()
 	}
 	a.mu.Unlock()
-	if !already {
-		a.logger.Warn("node offline", "err", err)
+	if changed {
 		a.publish()
+	}
+	return changed
+}
+
+// stopManagedNode shuts down the child this instance started (never an
+// externally started node) when the app exits.
+func (a *App) stopManagedNode() {
+	a.mu.Lock()
+	proc := a.nodeRun.proc
+	a.nodeRun.proc = nil
+	a.mu.Unlock()
+	if proc == nil {
+		return
+	}
+	a.logger.Info("stopping agent-node child", "pid", proc.Pid())
+	if err := proc.Stop(); err != nil {
+		a.logger.Warn("agent-node stop failed", "pid", proc.Pid(), "err", err)
 	}
 }

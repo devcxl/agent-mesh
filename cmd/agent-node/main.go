@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -27,6 +28,23 @@ import (
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
+// version is injected at build time: -ldflags "-X main.version=<version>".
+var version = "dev"
+
+// buildVersion prefers the ldflags version, then the module version recorded by
+// debug.ReadBuildInfo, then "dev".
+func buildVersion() string {
+	if v := strings.TrimSpace(version); v != "" && v != "dev" {
+		return v
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if v := strings.TrimSpace(info.Main.Version); v != "" && v != "(devel)" {
+			return v
+		}
+	}
+	return version
+}
+
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -34,6 +52,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stderr io.Writer) int {
+	startedAt := time.Now().UTC()
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	cfg, err := LoadConfig(args, stderr)
@@ -175,16 +194,20 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	defer guard.StopHeartbeat()
 	startSessionHeartbeat(ctx, hubClient, cfg.SessionID, ownerID, logger)
 
-	store := &statusStore{s: StatusSnapshot{
-		SessionID:    cfg.SessionID,
-		WorktreeID:   cfg.WorktreeID,
-		WorkspaceID:  cfg.Workspace,
-		LeaseOwnerID: ownerID,
-		FencingToken: guard.FencingToken(),
-		State:        string(runtime.StatePrepareContext),
-		StartedAt:    time.Now().UTC(),
-		Protocol:     cfg.ProtocolVersion,
-	}}
+	store := newStatusStore(StatusSnapshot{
+		NodeID:          cfg.NodeID,
+		Version:         buildVersion(),
+		Protocol:        cfg.ProtocolVersion,
+		ProtocolVersion: cfg.ProtocolVersion,
+		SessionID:       cfg.SessionID,
+		WorktreeID:      cfg.WorktreeID,
+		WorkspaceID:     cfg.Workspace,
+		LeaseOwnerID:    ownerID,
+		LeaseSessionID:  cfg.SessionID,
+		FencingToken:    guard.FencingToken(),
+		State:           string(runtime.StatePrepareContext),
+		StartedAt:       startedAt,
+	}, time.Now)
 	listener, err := ListenLocal(cfg.SocketPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: local service listener: %v\n", err)
@@ -193,6 +216,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	service := newLocalService(listener, localToken, store)
 	service.Start()
 	defer func() { _ = service.Close() }()
+	startWGHandshakeReporter(ctx, newHandshakeProbe(cfg), store, logger)
 
 	engine, err := runtime.NewEngine(runtime.Config{
 		SessionID:    uuid.MustParse(cfg.SessionID),

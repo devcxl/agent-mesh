@@ -88,9 +88,10 @@ func (f *fakeApprovals) ListPendingApprovals(context.Context, string) ([]hubclie
 }
 
 type fakeNode struct {
-	health nodeclient.Health
-	status nodeclient.Status
-	err    error
+	health    nodeclient.Health
+	status    nodeclient.Status
+	err       error
+	statusErr error
 }
 
 func (f *fakeNode) Health(context.Context) (nodeclient.Health, error) {
@@ -101,6 +102,9 @@ func (f *fakeNode) Health(context.Context) (nodeclient.Health, error) {
 }
 
 func (f *fakeNode) Status(context.Context) (nodeclient.Status, error) {
+	if f.statusErr != nil {
+		return nodeclient.Status{}, f.statusErr
+	}
 	if f.err != nil {
 		return nodeclient.Status{}, f.err
 	}

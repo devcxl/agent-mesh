@@ -100,3 +100,50 @@ func directHealthURL(cfg *Config) string {
 	}
 	return base + "/healthz"
 }
+
+// newHandshakeProbe returns a WireGuard handshake probe when the node owns a
+// WireGuard interface, and nil otherwise. The local service must not report a
+// handshake it cannot observe: with no WireGuard plane, /v1/status leaves
+// wg_handshake_at empty rather than substituting a synthetic timestamp.
+func newHandshakeProbe(cfg *Config) wgclient.HandshakeProbe {
+	if !cfg.WGEnabled {
+		return nil
+	}
+	return &wgclient.WGCommandHandshakeProbe{InterfaceName: cfg.WGInterfaceName}
+}
+
+// handshakeProbeInterval bounds how often the local service refreshes the
+// handshake timestamp reported through /v1/status.
+const handshakeProbeInterval = 10 * time.Second
+
+// startWGHandshakeReporter samples probe in the background and records the most
+// recent handshake in store. Probe errors are debug-level noise: an unreachable
+// `wg` CLI keeps the last known handshake rather than reporting a fake one.
+func startWGHandshakeReporter(ctx context.Context, probe wgclient.HandshakeProbe, store *statusStore, logger *slog.Logger) {
+	if probe == nil || store == nil {
+		return
+	}
+	go func() {
+		sample := func() {
+			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			last, err := probe.LastHandshake(probeCtx)
+			if err != nil {
+				logger.Debug("wireguard handshake probe failed", "err", err)
+				return
+			}
+			store.SetWGHandshakeAt(last)
+		}
+		sample()
+		ticker := time.NewTicker(handshakeProbeInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				sample()
+			}
+		}
+	}()
+}
