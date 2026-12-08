@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/devcxl/agent-mesh/internal/node/policy"
@@ -53,6 +54,9 @@ type ExecEnv struct {
 	Redactor          *protocol.Redactor
 	AttachmentFetcher AttachmentFetcher
 	MaxOutputBytes    int
+	// WindowsSecurity is the startup-probed Windows isolation posture. On
+	// non-Windows hosts Capabilities.Platform is false and it is inert.
+	WindowsSecurity sandbox.HostSecurity
 }
 
 // ToolResult holds the redacted, bounded output returned to the runtime/LLM context.
@@ -176,7 +180,40 @@ func (r *Registry) Execute(ctx context.Context, name string, rawArgs json.RawMes
 		return nil, fmt.Errorf("%w: unexpected decision %q", ErrPolicyDenied, dec.Kind)
 	}
 
+	if err := r.checkWindowsLaunchPolicy(ctx, name, rawArgs); err != nil {
+		return nil, err
+	}
 	return tool.Execute(ctx, r.env, rawArgs)
+}
+
+// checkWindowsLaunchPolicy enforces the fail-closed Windows posture for tools that
+// run through the sandbox launcher. On non-Windows hosts the probe platform flag is
+// false and this is a no-op. High-risk tools must not silently downgrade when
+// AppContainer cannot be applied (#42).
+func (r *Registry) checkWindowsLaunchPolicy(ctx context.Context, name string, rawArgs json.RawMessage) error {
+	security := r.env.WindowsSecurity
+	if !security.Capabilities.Platform || !usesSandboxLauncher(name) {
+		return nil
+	}
+	risk := sandbox.ClassifyWindowsToolRisk(name, sandbox.ToolArgumentStrings(rawArgs))
+	plan := sandbox.DecideWindowsLaunch(security.Capabilities, security.AppContainerMode, risk, security.AllowLowRiskFallback)
+	if plan.Action != sandbox.LaunchBlocked {
+		return nil
+	}
+	if !IsApproved(ctx) {
+		return fmt.Errorf("%w (windows-appcontainer): %s", ErrApprovalRequired, plan.Reason)
+	}
+	return fmt.Errorf("%w (windows-appcontainer): %s", ErrPolicyDenied, plan.Reason)
+}
+
+// usesSandboxLauncher reports whether a tool executes through sandbox.Launcher.
+func usesSandboxLauncher(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "bash", "shell", "pwsh", "powershell", "cmd", "exec":
+		return true
+	default:
+		return false
+	}
 }
 
 // FinalizeOutput redacts secrets with protocol.Redactor and truncates Content to maxBytes (default 32KB).

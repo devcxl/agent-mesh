@@ -55,7 +55,7 @@ type Actions interface {
 	// Tag review (issue #20).
 	RefreshTags()
 	AcceptTagSuggestion(taskID, classifierRunID, tagID, proposedName string)
-	DismissTagSuggestion(taskID, classifierRunID, tagID string)
+	DismissTagSuggestion(taskID, classifierRunID, tagID, proposedName string)
 	SelectTag(tagID string)
 	ToggleTagsArchived()
 	UpsertTag(tagID, name, description, color, parentTagID string)
@@ -76,6 +76,9 @@ type Actions interface {
 	SetFollowEnd(follow bool)
 	ScrollSessionToEnd()
 	MarkSessionRead()
+	OpenCheckpointPicker()
+	RefreshCheckpoints()
+	SelectCheckpointForRestore(ref app.CheckpointRef)
 	RequestRestoreCheckpoint(checkpointID string)
 	ConfirmRestoreCheckpoint()
 	CancelRestoreCheckpoint()
@@ -107,6 +110,7 @@ type Shell struct {
 	thinkingOpen    map[string]*bool
 	diffs           map[string]*diffEntry
 	checkpointInput string
+	checkpointList  *ui.ListState
 
 	approvalList  *ui.ListState
 	approvalDraft *approvalDraft

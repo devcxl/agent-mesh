@@ -348,20 +348,30 @@ func (c *Client) ResolveApproval(ctx context.Context, workspaceID, approvalID, d
 
 // Checkpoint is one restorable code + conversation branch checkpoint.
 type Checkpoint struct {
-	ID                 string
-	WorkspaceID        string
-	SessionID          string
-	MessageID          string
-	WorktreeID         string
-	ParentCheckpointID string
-	Label              string
-	GitHeadSHA         string
-	GitTreeSHA         string
-	GitRefName         string
-	GitBranchName      string
-	DiffAttachmentID   string
-	IsSafetySnapshot   bool
-	CreatedAt          time.Time
+	ID                             string
+	WorkspaceID                    string
+	SessionID                      string
+	MessageID                      string
+	WorktreeID                     string
+	ParentCheckpointID             string
+	Label                          string
+	GitHeadSHA                     string
+	GitTreeSHA                     string
+	GitRefName                     string
+	GitBranchName                  string
+	GitStageTreeSHA                string
+	DiffAttachmentID               string
+	IsSafetySnapshot               bool
+	SessionSummarySnapshot         string
+	CompactedUpToMessageIDSnapshot string
+	CreatedAt                      time.Time
+}
+
+// ListCheckpointsResult is one page of checkpoints plus the cursor for the
+// next (older) page. NextPageToken is empty on the last page.
+type ListCheckpointsResult struct {
+	Checkpoints   []Checkpoint
+	NextPageToken string
 }
 
 // RestoreCheckpointResult is the outcome of RestoreCheckpoint.
@@ -373,10 +383,36 @@ type RestoreCheckpointResult struct {
 	SummaryRestored         bool
 }
 
-// ListCheckpoints is intentionally not implemented: hub.v1.CheckpointService
-// exposes CreateCheckpoint and RestoreCheckpoint only, with no list RPC. The
-// desktop therefore accepts a checkpoint ID from the user (or from a pending
-// approval's checkpoint_id) instead of listing checkpoints.
+// ListCheckpoints returns one page of a session's checkpoints, newest first.
+// worktreeID and pageToken may be empty; includeSafety controls whether safety
+// snapshots are returned. pageSize <= 0 lets the Hub pick its default.
+func (c *Client) ListCheckpoints(ctx context.Context, workspaceID, sessionID, worktreeID string, includeSafety bool, pageSize int32, pageToken string) (ListCheckpointsResult, error) {
+	if strings.TrimSpace(workspaceID) == "" || strings.TrimSpace(sessionID) == "" {
+		return ListCheckpointsResult{}, errors.New("hubclient: workspace and session ids are required")
+	}
+	if err := c.ensureFresh(ctx, false); err != nil {
+		return ListCheckpointsResult{}, err
+	}
+	req := &hubv1.ListCheckpointsRequest{
+		WorkspaceId:            workspaceID,
+		SessionId:              sessionID,
+		WorktreeId:             strings.TrimSpace(worktreeID),
+		PageSize:               pageSize,
+		PageToken:              pageToken,
+		IncludeSafetySnapshots: includeSafety,
+	}
+	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[hubv1.ListCheckpointsResponse], error) {
+		return c.checkpoint.ListCheckpoints(ctx, c.withAuth(connect.NewRequest(req)))
+	})
+	if err != nil {
+		return ListCheckpointsResult{}, err
+	}
+	out := ListCheckpointsResult{NextPageToken: resp.GetNextPageToken()}
+	for _, cp := range resp.GetCheckpoints() {
+		out.Checkpoints = append(out.Checkpoints, checkpointFromProto(cp))
+	}
+	return out, nil
+}
 
 // RestoreCheckpoint restores a session to checkpointID. fencingToken is the
 // execution fence the caller believes is current; zero skips the CAS check.
@@ -416,19 +452,22 @@ func checkpointFromProto(cp *hubv1.Checkpoint) Checkpoint {
 		return Checkpoint{}
 	}
 	out := Checkpoint{
-		ID:                 cp.GetId(),
-		WorkspaceID:        cp.GetWorkspaceId(),
-		SessionID:          cp.GetSessionId(),
-		MessageID:          cp.GetMessageId(),
-		WorktreeID:         cp.GetWorktreeId(),
-		ParentCheckpointID: cp.GetParentCheckpointId(),
-		Label:              cp.GetLabel(),
-		GitHeadSHA:         cp.GetGitHeadSha(),
-		GitTreeSHA:         cp.GetGitTreeSha(),
-		GitRefName:         cp.GetGitRefName(),
-		GitBranchName:      cp.GetGitBranchName(),
-		DiffAttachmentID:   cp.GetDiffAttachmentId(),
-		IsSafetySnapshot:   cp.GetIsSafetySnapshot(),
+		ID:                             cp.GetId(),
+		WorkspaceID:                    cp.GetWorkspaceId(),
+		SessionID:                      cp.GetSessionId(),
+		MessageID:                      cp.GetMessageId(),
+		WorktreeID:                     cp.GetWorktreeId(),
+		ParentCheckpointID:             cp.GetParentCheckpointId(),
+		Label:                          cp.GetLabel(),
+		GitHeadSHA:                     cp.GetGitHeadSha(),
+		GitTreeSHA:                     cp.GetGitTreeSha(),
+		GitRefName:                     cp.GetGitRefName(),
+		GitBranchName:                  cp.GetGitBranchName(),
+		GitStageTreeSHA:                cp.GetGitStageTreeSha(),
+		DiffAttachmentID:               cp.GetDiffAttachmentId(),
+		IsSafetySnapshot:               cp.GetIsSafetySnapshot(),
+		SessionSummarySnapshot:         cp.GetSessionSummarySnapshot(),
+		CompactedUpToMessageIDSnapshot: cp.GetCompactedUpToMessageIdSnapshot(),
 	}
 	if cp.GetCreatedAt() != nil {
 		out.CreatedAt = cp.GetCreatedAt().AsTime()

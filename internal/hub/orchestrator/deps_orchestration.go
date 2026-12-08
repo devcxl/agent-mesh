@@ -135,7 +135,15 @@ func (s *DepsService) DecomposeTaskTx(ctx context.Context, tx pgx.Tx, workspaceI
 	if err != nil {
 		return Decomposition{}, nil, err
 	}
-	events = append(events, depsTaskEventBoardEvent(ev))
+	events = append(events, s.depsBoardEvent(workspaceID, DepsBoardKindDecomposed, DepsBoardEventPayload{
+		TaskID:       parentID.String(),
+		ParentTaskID: parentID.String(),
+		Subtasks:     depsBoardRefsFromSubtasks(out.Created),
+		SubtaskCount: len(out.Created),
+		EventID:      ev.GetId(),
+		Actor:        depsBoardActorFromBoard(actor),
+		CreatedAt:    depsEventTimestamp(ev),
+	}))
 	return out, events, nil
 }
 
@@ -299,7 +307,16 @@ func (s *DepsService) RecordStartOverrideTx(ctx context.Context, tx pgx.Tx, work
 	if err != nil {
 		return StartOverride{}, nil, err
 	}
-	return StartOverride{TaskID: taskID, Token: token, EventID: uuidFromString(ev.GetId()), UnfinishedDependencies: elig.UnfinishedDependencies, Note: note}, []PendingBoardEvent{depsTaskEventBoardEvent(ev)}, nil
+	out := StartOverride{TaskID: taskID, Token: token, EventID: uuidFromString(ev.GetId()), UnfinishedDependencies: elig.UnfinishedDependencies, Note: note}
+	return out, []PendingBoardEvent{s.depsBoardEvent(workspaceID, DepsBoardKindStartOverride, DepsBoardEventPayload{
+		TaskID:                  taskID.String(),
+		UnfinishedDependencyIDs: unfinished,
+		Unfinished:              depsBoardRefsFromRefs(elig.UnfinishedDependencies),
+		Note:                    note,
+		EventID:                 ev.GetId(),
+		Actor:                   depsBoardActorFromBoard(actor),
+		CreatedAt:               depsEventTimestamp(ev),
+	})}, nil
 }
 
 func depsBuildEligibility(ctx context.Context, q *db.Queries, task db.DepsGetTaskRow) (StartEligibility, error) {
@@ -339,13 +356,11 @@ func depsBuildEligibility(ctx context.Context, q *db.Queries, task db.DepsGetTas
 }
 
 func (s *DepsService) decomposeChildEvents(ctx context.Context, tx pgx.Tx, workspaceID, parentID, childID uuid.UUID, idx int, actor BoardActor) ([]PendingBoardEvent, error) {
-	ev, _, err := insertTaskEventTx(ctx, tx, workspaceID, childID, actor,
+	if _, _, err := insertTaskEventTx(ctx, tx, workspaceID, childID, actor,
 		taskv1.TaskEventType_TASK_EVENT_TYPE_CREATED, nil, nil,
-		depsPayload(map[string]any{"kind": "subtask_created", "parent_task_id": parentID.String(), "subtask_index": idx}))
-	if err != nil {
+		depsPayload(map[string]any{"kind": "subtask_created", "parent_task_id": parentID.String(), "subtask_index": idx})); err != nil {
 		return nil, err
 	}
-	events := []PendingBoardEvent{depsTaskEventBoardEvent(ev)}
 	childRow, err := getTaskForUpdateTx(ctx, tx, workspaceID, childID)
 	if err != nil {
 		return nil, err
@@ -354,7 +369,9 @@ func (s *DepsService) decomposeChildEvents(ctx context.Context, tx pgx.Tx, works
 	if err != nil {
 		return nil, err
 	}
-	return append(events, depsTaskUpsertedBoardEvent(pb)), nil
+	// The child card appears via task_upserted; the parent's typed
+	// task_decomposed delta is emitted once by DecomposeTaskTx.
+	return []PendingBoardEvent{depsTaskUpsertedBoardEvent(pb)}, nil
 }
 
 func depsDefaultSubtaskColumn(ctx context.Context, tx pgx.Tx, boardID uuid.UUID) (uuid.UUID, error) {

@@ -9,8 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -24,7 +24,40 @@ var (
 	procDeriveAppContainerSidFromAppContainerName = userenv.NewProc("DeriveAppContainerSidFromAppContainerName")
 	procConvertSidToStringSidW                    = advapi32.NewProc("ConvertSidToStringSidW")
 	procLocalFree                                 = kernel32.NewProc("LocalFree")
+	procFreeSid                                   = advapi32.NewProc("FreeSid")
 )
+
+// AppContainerProfileName is the stable profile reused by every sandboxed tool
+// invocation on the node. Per-worktree paths are granted to its SID explicitly.
+const AppContainerProfileName = "agent-mesh-node"
+
+// appContainerProfileCache ensures the profile is created once per process.
+var appContainerProfileCache struct {
+	mu      sync.Mutex
+	profile *AppContainerProfile
+	err     error
+}
+
+// EnsureAppContainerProfile returns the node's AppContainer profile, creating it
+// (or deriving the SID of an existing profile) on first use.
+func EnsureAppContainerProfile() (*AppContainerProfile, error) {
+	appContainerProfileCache.mu.Lock()
+	defer appContainerProfileCache.mu.Unlock()
+	if appContainerProfileCache.profile != nil || appContainerProfileCache.err != nil {
+		return appContainerProfileCache.profile, appContainerProfileCache.err
+	}
+	profile, err := CreateAppContainerProfile(
+		AppContainerProfileName,
+		"agent-mesh sandbox",
+		"Per-invocation tool sandbox for agent-mesh agent-node",
+	)
+	if err != nil {
+		appContainerProfileCache.err = err
+		return nil, err
+	}
+	appContainerProfileCache.profile = profile
+	return profile, nil
+}
 
 // windowsSID is an opaque PSID returned by userenv.
 type windowsSID struct{}
@@ -73,9 +106,18 @@ func CreateAppContainerProfile(name, displayName, description string) (*AppConta
 		uintptr(unsafe.Pointer(&sid)),
 	)
 	if int32(hr) < 0 { // HRESULT failure
+		// HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS): reuse the existing profile.
+		if uint32(hr) == 0x800700B7 {
+			sidString, deriveErr := DeriveAppContainerSID(name)
+			if deriveErr != nil {
+				return nil, deriveErr
+			}
+			return &AppContainerProfile{Name: name, SID: sidString}, nil
+		}
 		return nil, fmt.Errorf("sandbox: CreateAppContainerProfile(%q): HRESULT 0x%08x", name, uint32(hr))
 	}
 	sidString, err := sidToString(sid)
+	freeSID(sid)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +139,7 @@ func DeriveAppContainerSID(name string) (string, error) {
 		return "", fmt.Errorf("sandbox: DeriveAppContainerSid(%q): HRESULT 0x%08x", name, uint32(hr))
 	}
 	sidString, err := sidToString(sid)
-	_, _, _ = procLocalFree.Call(uintptr(unsafe.Pointer(sid)))
+	freeSID(sid)
 	return sidString, err
 }
 
@@ -117,33 +159,44 @@ func DeleteAppContainerProfile(name string) error {
 	return nil
 }
 
+// pathGrantCache records paths already granted to a SID so a long-lived node does
+// not re-run icacls over the worktree for every tool invocation.
+var pathGrantCache sync.Map // key: sid|path|mode
+
 // GrantAppContainerPathAccess grants an AppContainer SID read/execute (or modify) access to a
 // directory tree. It shells out to the built-in icacls tool with separately-quoted arguments
 // (never a shell), because building a merged DACL through SetNamedSecurityInfo would replace
 // unrelated ACEs on the target.
 func GrantAppContainerPathAccess(ctx context.Context, path, sid string, readOnly bool) error {
-	abs, err := filepath.Abs(path)
+	args, err := BuildAppContainerGrantArgs(path, sid, readOnly)
 	if err != nil {
-		return fmt.Errorf("sandbox: resolve appcontainer path: %w", err)
+		return err
 	}
-	if !isAppContainerSID(sid) {
-		return fmt.Errorf("sandbox: %q is not an AppContainer SID", sid)
-	}
-	permissions := "(OI)(CI)(M)"
+	mode := "modify"
 	if readOnly {
-		permissions = "(OI)(CI)(RX)"
+		mode = "read"
 	}
-	cmd := exec.CommandContext(ctx, "icacls", abs, "/grant", "*"+sid+":"+permissions)
+	key := strings.TrimSpace(sid) + "|" + args[0] + "|" + mode
+	if _, ok := pathGrantCache.Load(key); ok {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, "icacls", args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("sandbox: icacls grant %s: %w (%s)", abs, err, strings.TrimSpace(string(output)))
+		return fmt.Errorf("sandbox: icacls grant %s: %w (%s)", args[0], err, strings.TrimSpace(string(output)))
 	}
+	pathGrantCache.Store(key, struct{}{})
 	return nil
 }
 
-func isAppContainerSID(sid string) bool {
-	// AppContainer capability SIDs are S-1-15-2-<authority>-<...>.
-	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(sid)), "S-1-15-2-")
+func freeSID(sid *windowsSID) {
+	if sid == nil {
+		return
+	}
+	if err := procFreeSid.Find(); err != nil {
+		return
+	}
+	_, _, _ = procFreeSid.Call(uintptr(unsafe.Pointer(sid)))
 }
 
 func sidToString(sid *windowsSID) (string, error) {

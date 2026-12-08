@@ -216,7 +216,8 @@ ORDER BY name, id;
 SELECT tag_id
 FROM task_tag_dismissals
 WHERE workspace_id = sqlc.arg(workspace_id)::uuid
-  AND task_id = sqlc.arg(task_id)::uuid;
+  AND task_id = sqlc.arg(task_id)::uuid
+  AND tag_id IS NOT NULL;
 
 -- name: TaggingWorkspaceVocabVersion :one
 -- Exposed for observability and for tests that prove a vocabulary change does
@@ -300,6 +301,17 @@ WHERE t.archived_at IS NULL
             AND lower(g.name) = lower(s.element->>'proposed_name')
       )
   )
+  AND (
+      COALESCE(s.element->>'tag_id', '') <> ''
+      OR NOT EXISTS (
+          SELECT 1 FROM task_tag_dismissals d
+          WHERE d.workspace_id = l.workspace_id
+            AND d.task_id = l.task_id
+            AND d.tag_id IS NULL
+            AND d.proposed_name <> ''
+            AND lower(d.proposed_name) = lower(btrim(COALESCE(s.element->>'proposed_name', '')))
+      )
+  )
 ORDER BY COALESCE(l.finished_at, l.created_at) DESC, l.task_id, s.ord
 LIMIT sqlc.arg(row_limit)::integer
 OFFSET sqlc.arg(row_offset)::integer;
@@ -328,6 +340,17 @@ SELECT id, workspace_id, name, description, color, parent_tag_id, is_archived, m
 FROM task_tags
 WHERE workspace_id = sqlc.arg(workspace_id)::uuid
   AND name = sqlc.arg(name)::text;
+
+-- name: TaggingTagByNormalizedName :one
+-- Case-insensitive lookup for proposed-name acceptance. The vocabulary unique
+-- key is case-sensitive, so this deliberately returns a deterministic row
+-- (oldest first) when legacy data contains both "Bug" and "bug".
+SELECT id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at
+FROM task_tags
+WHERE workspace_id = sqlc.arg(workspace_id)::uuid
+  AND lower(name) = lower(sqlc.arg(name)::text)
+ORDER BY created_at, id
+LIMIT 1;
 
 -- name: TaggingListTags :many
 SELECT id, workspace_id, name, description, color, parent_tag_id, is_archived, metadata, created_at, updated_at
@@ -431,6 +454,13 @@ WHERE workspace_id = sqlc.arg(workspace_id)::uuid
   AND task_id = sqlc.arg(task_id)::uuid
   AND tag_id = sqlc.arg(tag_id)::uuid;
 
+-- name: TaggingDeleteProposedDismissal :execrows
+DELETE FROM task_tag_dismissals
+WHERE workspace_id = sqlc.arg(workspace_id)::uuid
+  AND task_id = sqlc.arg(task_id)::uuid
+  AND tag_id IS NULL
+  AND lower(proposed_name) = lower(btrim(sqlc.arg(proposed_name)::text));
+
 -- name: TaggingUpsertDismissal :exec
 INSERT INTO task_tag_dismissals (
     workspace_id, task_id, tag_id, dismissed_by_user_id, dismissed_from_run_id, reason
@@ -442,7 +472,28 @@ INSERT INTO task_tag_dismissals (
     sqlc.narg(dismissed_from_run_id)::uuid,
     sqlc.narg(reason)::text
 )
-ON CONFLICT (task_id, tag_id) DO UPDATE
+ON CONFLICT (task_id, tag_id) WHERE tag_id IS NOT NULL DO UPDATE
+SET dismissed_by_user_id = EXCLUDED.dismissed_by_user_id,
+    dismissed_from_run_id = EXCLUDED.dismissed_from_run_id,
+    reason = EXCLUDED.reason;
+
+-- name: TaggingUpsertProposedDismissal :exec
+-- proposed_name is already trimmed + lower-cased by the API layer; the CHECK
+-- constraint rejects any non-normalized direct write. Conflict inference uses
+-- the partial functional unique index from 00010.
+INSERT INTO task_tag_dismissals (
+    workspace_id, task_id, proposed_name, dismissed_by_user_id, dismissed_from_run_id, reason
+) VALUES (
+    sqlc.arg(workspace_id)::uuid,
+    sqlc.arg(task_id)::uuid,
+    sqlc.arg(proposed_name)::text,
+    sqlc.narg(dismissed_by_user_id)::uuid,
+    sqlc.narg(dismissed_from_run_id)::uuid,
+    sqlc.narg(reason)::text
+)
+ON CONFLICT (task_id, lower(proposed_name))
+    WHERE tag_id IS NULL AND proposed_name <> ''
+DO UPDATE
 SET dismissed_by_user_id = EXCLUDED.dismissed_by_user_id,
     dismissed_from_run_id = EXCLUDED.dismissed_from_run_id,
     reason = EXCLUDED.reason;

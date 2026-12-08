@@ -33,15 +33,12 @@ func TestTagsTabRendersInboxAndVocabulary(t *testing.T) {
 	tt.Frame()
 	for _, want := range []string{
 		"建议收件箱", "标签库", "Fix login", "bug", "0.900", "stack trace",
-		"应用「bug」", "忽略「bug」", "应用「release」", "新标签",
+		"应用「bug」", "忽略「bug」", "应用「release」", "忽略「release」", "新标签",
 		"defects", "归档「bug」", "恢复「old」", "显示已归档",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("missing tag text %q; texts=%v", want, tt.Texts())
 		}
-	}
-	if tt.HasText("忽略「release」") {
-		t.Fatal("proposed-name suggestions must not offer dismissal")
 	}
 }
 
@@ -62,6 +59,12 @@ func TestTagSuggestionAcceptAndDismiss(t *testing.T) {
 	}
 	if len(actions.dismissed) != 1 || actions.dismissed[0].TagID != "tag-1" {
 		t.Fatalf("dismiss = %+v", actions.dismissed)
+	}
+	if err := tt.Click("忽略「release」"); err != nil {
+		t.Fatalf("click proposed dismiss: %v", err)
+	}
+	if len(actions.dismissed) != 2 || actions.dismissed[1].Proposed != "release" || actions.dismissed[1].TagID != "" {
+		t.Fatalf("proposed dismiss = %+v", actions.dismissed)
 	}
 }
 

@@ -118,6 +118,9 @@ const (
 	// CheckpointServiceCreateCheckpointProcedure is the fully-qualified name of the CheckpointService's
 	// CreateCheckpoint RPC.
 	CheckpointServiceCreateCheckpointProcedure = "/hub.v1.CheckpointService/CreateCheckpoint"
+	// CheckpointServiceListCheckpointsProcedure is the fully-qualified name of the CheckpointService's
+	// ListCheckpoints RPC.
+	CheckpointServiceListCheckpointsProcedure = "/hub.v1.CheckpointService/ListCheckpoints"
 	// CheckpointServiceRestoreCheckpointProcedure is the fully-qualified name of the
 	// CheckpointService's RestoreCheckpoint RPC.
 	CheckpointServiceRestoreCheckpointProcedure = "/hub.v1.CheckpointService/RestoreCheckpoint"
@@ -952,6 +955,7 @@ func (UnimplementedApprovalServiceHandler) ResolveApproval(context.Context, *con
 // CheckpointServiceClient is a client for the hub.v1.CheckpointService service.
 type CheckpointServiceClient interface {
 	CreateCheckpoint(context.Context, *connect.Request[v1.CreateCheckpointRequest]) (*connect.Response[v1.CreateCheckpointResponse], error)
+	ListCheckpoints(context.Context, *connect.Request[v1.ListCheckpointsRequest]) (*connect.Response[v1.ListCheckpointsResponse], error)
 	RestoreCheckpoint(context.Context, *connect.Request[v1.RestoreCheckpointRequest]) (*connect.Response[v1.RestoreCheckpointResponse], error)
 }
 
@@ -972,6 +976,12 @@ func NewCheckpointServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(checkpointServiceMethods.ByName("CreateCheckpoint")),
 			connect.WithClientOptions(opts...),
 		),
+		listCheckpoints: connect.NewClient[v1.ListCheckpointsRequest, v1.ListCheckpointsResponse](
+			httpClient,
+			baseURL+CheckpointServiceListCheckpointsProcedure,
+			connect.WithSchema(checkpointServiceMethods.ByName("ListCheckpoints")),
+			connect.WithClientOptions(opts...),
+		),
 		restoreCheckpoint: connect.NewClient[v1.RestoreCheckpointRequest, v1.RestoreCheckpointResponse](
 			httpClient,
 			baseURL+CheckpointServiceRestoreCheckpointProcedure,
@@ -984,12 +994,18 @@ func NewCheckpointServiceClient(httpClient connect.HTTPClient, baseURL string, o
 // checkpointServiceClient implements CheckpointServiceClient.
 type checkpointServiceClient struct {
 	createCheckpoint  *connect.Client[v1.CreateCheckpointRequest, v1.CreateCheckpointResponse]
+	listCheckpoints   *connect.Client[v1.ListCheckpointsRequest, v1.ListCheckpointsResponse]
 	restoreCheckpoint *connect.Client[v1.RestoreCheckpointRequest, v1.RestoreCheckpointResponse]
 }
 
 // CreateCheckpoint calls hub.v1.CheckpointService.CreateCheckpoint.
 func (c *checkpointServiceClient) CreateCheckpoint(ctx context.Context, req *connect.Request[v1.CreateCheckpointRequest]) (*connect.Response[v1.CreateCheckpointResponse], error) {
 	return c.createCheckpoint.CallUnary(ctx, req)
+}
+
+// ListCheckpoints calls hub.v1.CheckpointService.ListCheckpoints.
+func (c *checkpointServiceClient) ListCheckpoints(ctx context.Context, req *connect.Request[v1.ListCheckpointsRequest]) (*connect.Response[v1.ListCheckpointsResponse], error) {
+	return c.listCheckpoints.CallUnary(ctx, req)
 }
 
 // RestoreCheckpoint calls hub.v1.CheckpointService.RestoreCheckpoint.
@@ -1000,6 +1016,7 @@ func (c *checkpointServiceClient) RestoreCheckpoint(ctx context.Context, req *co
 // CheckpointServiceHandler is an implementation of the hub.v1.CheckpointService service.
 type CheckpointServiceHandler interface {
 	CreateCheckpoint(context.Context, *connect.Request[v1.CreateCheckpointRequest]) (*connect.Response[v1.CreateCheckpointResponse], error)
+	ListCheckpoints(context.Context, *connect.Request[v1.ListCheckpointsRequest]) (*connect.Response[v1.ListCheckpointsResponse], error)
 	RestoreCheckpoint(context.Context, *connect.Request[v1.RestoreCheckpointRequest]) (*connect.Response[v1.RestoreCheckpointResponse], error)
 }
 
@@ -1016,6 +1033,12 @@ func NewCheckpointServiceHandler(svc CheckpointServiceHandler, opts ...connect.H
 		connect.WithSchema(checkpointServiceMethods.ByName("CreateCheckpoint")),
 		connect.WithHandlerOptions(opts...),
 	)
+	checkpointServiceListCheckpointsHandler := connect.NewUnaryHandler(
+		CheckpointServiceListCheckpointsProcedure,
+		svc.ListCheckpoints,
+		connect.WithSchema(checkpointServiceMethods.ByName("ListCheckpoints")),
+		connect.WithHandlerOptions(opts...),
+	)
 	checkpointServiceRestoreCheckpointHandler := connect.NewUnaryHandler(
 		CheckpointServiceRestoreCheckpointProcedure,
 		svc.RestoreCheckpoint,
@@ -1026,6 +1049,8 @@ func NewCheckpointServiceHandler(svc CheckpointServiceHandler, opts ...connect.H
 		switch r.URL.Path {
 		case CheckpointServiceCreateCheckpointProcedure:
 			checkpointServiceCreateCheckpointHandler.ServeHTTP(w, r)
+		case CheckpointServiceListCheckpointsProcedure:
+			checkpointServiceListCheckpointsHandler.ServeHTTP(w, r)
 		case CheckpointServiceRestoreCheckpointProcedure:
 			checkpointServiceRestoreCheckpointHandler.ServeHTTP(w, r)
 		default:
@@ -1039,6 +1064,10 @@ type UnimplementedCheckpointServiceHandler struct{}
 
 func (UnimplementedCheckpointServiceHandler) CreateCheckpoint(context.Context, *connect.Request[v1.CreateCheckpointRequest]) (*connect.Response[v1.CreateCheckpointResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.CheckpointService.CreateCheckpoint is not implemented"))
+}
+
+func (UnimplementedCheckpointServiceHandler) ListCheckpoints(context.Context, *connect.Request[v1.ListCheckpointsRequest]) (*connect.Response[v1.ListCheckpointsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.CheckpointService.ListCheckpoints is not implemented"))
 }
 
 func (UnimplementedCheckpointServiceHandler) RestoreCheckpoint(context.Context, *connect.Request[v1.RestoreCheckpointRequest]) (*connect.Response[v1.RestoreCheckpointResponse], error) {

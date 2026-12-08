@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/node/gitops"
 	"github.com/devcxl/agent-mesh/internal/node/policy"
 	"github.com/devcxl/agent-mesh/internal/node/runtime"
+	"github.com/devcxl/agent-mesh/internal/node/sandbox"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -402,14 +404,53 @@ func (a *treeAdapter) CurrentTree(ctx context.Context) (runtime.TreeState, error
 }
 
 type policyAdapter struct {
-	engine *policy.Engine
+	engine   *policy.Engine
+	security sandbox.HostSecurity
 }
 
+// Evaluate composes the rule-based AST policy with the Windows launch posture. On
+// Windows, a sandboxed tool that cannot be isolated (AppContainer missing or
+// AppContainerOff-disabled AppContainer) is surfaced as require_approval instead of
+// allow, so the runtime opens the approval flow before any process starts. Deny
+// verdicts are never weakened.
 func (a *policyAdapter) Evaluate(toolName string, args json.RawMessage) (runtime.PolicyDecision, error) {
+	var base policy.Decision
 	if a == nil || a.engine == nil {
-		return runtime.PolicyDecision{Kind: runtime.PolicyAllow}, nil
+		base = policy.Decision{Kind: policy.DecisionAllow}
+	} else {
+		base = a.engine.Evaluate(toolName, args)
 	}
-	return toRuntimePolicy(a.engine.Evaluate(toolName, args)), nil
+	if base.Kind == policy.DecisionDeny {
+		return toRuntimePolicy(base), nil
+	}
+	if a != nil && a.security.Capabilities.Platform && toolUsesSandboxLauncher(toolName) {
+		risk := sandbox.ClassifyWindowsToolRisk(toolName, sandbox.ToolArgumentStrings(args))
+		plan := sandbox.DecideWindowsLaunch(a.security.Capabilities, a.security.AppContainerMode, risk, a.security.AllowLowRiskFallback)
+		if plan.Action == sandbox.LaunchBlocked {
+			return runtime.PolicyDecision{
+				Kind:   runtime.PolicyRequireApproval,
+				Rule:   "windows-appcontainer",
+				Reason: plan.Reason,
+			}, nil
+		}
+		if plan.Decision.RequireApproval && base.Kind == policy.DecisionAllow {
+			return runtime.PolicyDecision{
+				Kind:   runtime.PolicyRequireApproval,
+				Rule:   "windows-appcontainer",
+				Reason: strings.Join(plan.Decision.Reasons, "; "),
+			}, nil
+		}
+	}
+	return toRuntimePolicy(base), nil
+}
+
+func toolUsesSandboxLauncher(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "bash", "shell", "pwsh", "powershell", "cmd", "exec":
+		return true
+	default:
+		return false
+	}
 }
 
 func toRuntimePolicy(d policy.Decision) runtime.PolicyDecision {

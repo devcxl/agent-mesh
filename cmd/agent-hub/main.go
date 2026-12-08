@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -38,11 +39,34 @@ import (
 	"github.com/devcxl/agent-mesh/web"
 )
 
+// version is set at build time with -ldflags "-X main.version=<version>";
+// release builds inject the git tag.
+var version = "dev"
+
+// buildVersion prefers the ldflags version, then the module version recorded by
+// debug.ReadBuildInfo, then "dev". It is shared by the version subcommand and
+// the telemetry resource so both report the same build.
+func buildVersion() string {
+	if v := strings.TrimSpace(version); v != "" && v != "dev" {
+		return v
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if v := strings.TrimSpace(info.Main.Version); v != "" && v != "(devel)" {
+			return v
+		}
+	}
+	return version
+}
+
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
+
+// Compile-time proof that the gateway broker satisfies the orchestrator board
+// publisher contract used by DepsService/BoardService.
+var _ orchestrator.BoardEventPublisher = (*gateway.BoardEventPublisher)(nil)
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
@@ -58,6 +82,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 0
 		case "serve":
 			args = args[1:]
+		case "version", "--version":
+			fmt.Fprintln(stdout, buildVersion())
+			return 0
 		case "help", "-h", "--help":
 			printUsage(stdout)
 			return 0
@@ -86,10 +113,12 @@ func printUsage(w io.Writer) {
 Usage:
   agent-hub [serve] [flags]
   agent-hub bootstrap [flags]
+  agent-hub version
 
 Subcommands:
   serve       Start the Hub dual-plane ConnectRPC/SSE gateway, reaper, and wgrelay
   bootstrap   Idempotently seed initial owner, personal workspace, 5-column board, and enrollment token
+  version     Print the build version
 `)
 }
 
@@ -188,6 +217,13 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 
 	logger := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	provider, logger, err := initTelemetry(ctx, "agent-hub", logger)
+	if err != nil {
+		return fmt.Errorf("init telemetry: %w", err)
+	}
+	defer shutdownTelemetry(provider, logger)
+	instruments := provider.Instruments()
+	tracer := provider.Tracer("github.com/devcxl/agent-mesh/cmd/agent-hub")
 
 	pool, err := db.NewPool(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -202,6 +238,12 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		reaper.WithLimit(cfg.ReaperLimit),
 		reaper.WithLeaseGraceSeconds(cfg.ReaperLeaseGraceSeconds),
 		reaper.WithLogger(logger),
+		reaper.WithTracer(tracer),
+		reaper.WithOnReconcile(func(ctx context.Context, stats reaper.ReconcileStats) {
+			// execution_lifecycle_converge clears expired session/worktree
+			// leases; expose the converged count as the lease-expiry signal.
+			instruments.RecordLeaseExpirations(ctx, "session", "reconcile", int64(stats.SessionsReconciled))
+		}),
 	)
 	if err != nil {
 		return fmt.Errorf("init reaper: %w", err)
@@ -270,11 +312,21 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("init llm gateway: %w", err)
 	}
+	// The board broker is shared by the gateway SSE handlers and the
+	// orchestrator services, so every board delta (task upsert, dependency,
+	// review — issue #44) travels one fan-out/replay path.
+	broker := gateway.NewBroker(gateway.BrokerConfig{})
 	// Tagging + dependency orchestration share one board publisher so desktop
 	// subscribers observe tag/dependency/review deltas from every surface.
-	boardPublisher := orchestrator.NewInMemoryBoardEventPublisher(0)
+	var boardPublisher orchestrator.BoardEventPublisher = gateway.NewBoardEventPublisher(broker)
 	var tagEnqueue func(ctx context.Context, taskID uuid.UUID, trigger string)
-	depsSvc, err := orchestrator.NewDepsService(pool, orchestrator.WithDepsEventPublisher(boardPublisher))
+	depsSvc, err := orchestrator.NewDepsService(
+		pool,
+		orchestrator.WithDepsEventPublisher(boardPublisher),
+		orchestrator.WithDepsQueueObserver(func(ctx context.Context, queue, state string, size int64) {
+			instruments.RecordQueueBacklog(ctx, queue, state, size)
+		}),
+	)
 	if err != nil {
 		return fmt.Errorf("init deps service: %w", err)
 	}
@@ -316,11 +368,17 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		Store:   tagStore,
 		Secrets: vaultSvc,
 		Logger:  logger,
+		Metrics: obsTaggingMetrics{instruments: instruments},
+		Tracer:  tracer,
 	})
 	if err != nil {
 		return fmt.Errorf("init tagging service: %w", err)
 	}
-	tagWorker, err := tagging.NewWorker(tagging.WorkerConfig{Service: tagSvc, Logger: logger})
+	tagWorker, err := tagging.NewWorker(tagging.WorkerConfig{
+		Service: tagSvc,
+		Logger:  logger,
+		Metrics: obsTaggingMetrics{instruments: instruments},
+	})
 	if err != nil {
 		return fmt.Errorf("init tagging worker: %w", err)
 	}
@@ -389,8 +447,8 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		},
 	)
 
-	// 7. Initialize Gateway Broker, Flusher, approval/notification services, Server, and Dual-Plane Listener.
-	broker := gateway.NewBroker(gateway.BrokerConfig{})
+	// 7. Initialize the Gateway Flusher, approval/notification services, Server, and Dual-Plane Listener.
+	// The broker was created in step 5 so orchestrator board deltas share it.
 	flusher, err := gateway.NewFlusher(gateway.FlusherConfig{
 		Pool:          pool,
 		FlushInterval: cfg.BlockFlushInterval,
@@ -413,6 +471,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		Notifier:        notifier,
 		ScopeExtractor:  auth.ScopeFromContext,
 		WakeupPublisher: &sessionWakeupPublisher{broker: broker},
+		Metrics:         obsApprovalMetrics{instruments: instruments},
 	})
 	if err != nil {
 		return fmt.Errorf("init approval service: %w", err)
@@ -424,6 +483,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		Flusher:      flusher,
 		ChatStreamer: llmGw,
 		Logger:       logger,
+		Tracer:       tracer,
 		HTTPAuthenticator: func(r *http.Request) (db.Scope, error) {
 			return authenticateHTTPViaJWT(r, jwtMgr, pool)
 		},
@@ -474,7 +534,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 			GatewayServer:              gwServer,
 			WebFS:                      web.Assets,
 			WSSTunnelAuthenticator:     deviceAuthenticator,
-			Interceptors:               []connect.Interceptor{authInterceptor},
+			Interceptors:               []connect.Interceptor{authInterceptor, gateway.NewTracingInterceptor(tracer)},
 		},
 	)
 	if err != nil {

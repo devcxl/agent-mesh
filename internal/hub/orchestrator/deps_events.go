@@ -61,7 +61,7 @@ func (s *DepsService) publishDepsEvents(ctx context.Context, workspaceID uuid.UU
 		return
 	}
 	for _, ev := range events {
-		sseEvt, err := boardResponseToSSEEvent(workspaceID, ev.Kind, ev.Cursor, ev.Response)
+		sseEvt, err := pendingBoardEventToSSEEvent(workspaceID, ev)
 		if err != nil {
 			continue
 		}

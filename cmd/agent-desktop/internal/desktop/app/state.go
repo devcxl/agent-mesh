@@ -156,32 +156,50 @@ type SessionState struct {
 	RetryAttempts   int
 	ApprovalPending int
 	Checkpoints     []CheckpointRef
-	Restore         *RestoreDialog
-	LoadedAt        time.Time
+	// CheckpointList is the checkpoints loaded from the Hub's ListCheckpoints
+	// RPC for the focused session. CheckpointSessionID makes the list drop
+	// stale entries when the focused session changes.
+	CheckpointList      []CheckpointRef
+	CheckpointSessionID string
+	CheckpointsLoading  bool
+	CheckpointsErr      string
+	CheckpointsLoadedAt time.Time
+	Restore             *RestoreDialog
+	LoadedAt            time.Time
 }
 
-// CheckpointRef is a checkpoint the panel can offer for restore. The Hub has
-// no list-checkpoint RPC, so references come from pending approvals (which
-// carry a checkpoint id) or from a checkpoint id the user types.
+// CheckpointRef is a checkpoint the panel can offer for restore. References
+// come from the Hub's ListCheckpoints RPC and, when an approval pins a
+// checkpoint, from the approval inbox. FromApproval marks the latter.
 type CheckpointRef struct {
-	ID           string
-	Label        string
-	FromApproval bool
+	ID               string
+	Label            string
+	CreatedAt        time.Time
+	GitBranchName    string
+	GitTreeSHA       string
+	IsSafetySnapshot bool
+	FromApproval     bool
 }
 
 // RestoreStep is how far the checkpoint restore dialog has been confirmed.
 type RestoreStep int
 
 const (
+	// RestoreStepPick is the checkpoint picker: the user selects a checkpoint
+	// from the list or types an id before the destructive confirmations.
+	RestoreStepPick RestoreStep = iota + 1
 	// RestoreStepWarn is the first confirmation with the irreversible warning.
-	RestoreStepWarn RestoreStep = iota + 1
+	RestoreStepWarn
 	// RestoreStepConfirm is the final confirmation.
 	RestoreStepConfirm
 )
 
 // RestoreDialog is the two-step checkpoint restore confirmation.
 type RestoreDialog struct {
-	CheckpointID   string
+	CheckpointID string
+	// Selected carries the picked checkpoint's metadata for display; it is
+	// zero when the user typed an id by hand.
+	Selected       CheckpointRef
 	Step           RestoreStep
 	FencingToken   int64
 	SafetySnapshot bool
@@ -299,6 +317,7 @@ func cloneState(s State) State {
 	out.Session.Blocks = cloneBlocks(s.Session.Blocks)
 	out.Session.Messages = append([]sessions.Message(nil), s.Session.Messages...)
 	out.Session.Checkpoints = append([]CheckpointRef(nil), s.Session.Checkpoints...)
+	out.Session.CheckpointList = append([]CheckpointRef(nil), s.Session.CheckpointList...)
 	if s.Session.Restore != nil {
 		restore := *s.Session.Restore
 		out.Session.Restore = &restore

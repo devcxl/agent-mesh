@@ -102,9 +102,121 @@ func (a *App) MarkSessionRead() {
 	a.publish()
 }
 
+// OpenCheckpointPicker opens the checkpoint picker and loads the session's
+// checkpoints. The picker is the entry point for restoring; it falls back to a
+// typed id when the list is empty or unavailable.
+func (a *App) OpenCheckpointPicker() {
+	opened := false
+	a.update(func(s *State) {
+		if s.SessionReadOnly() {
+			s.Session.Err = "离线只读：无法恢复检查点"
+			return
+		}
+		if s.Session.SessionID == "" {
+			s.Session.Err = "没有可恢复的会话"
+			return
+		}
+		s.Session.Restore = &RestoreDialog{
+			Step:           RestoreStepPick,
+			FencingToken:   s.Node.FencingToken,
+			SafetySnapshot: true,
+		}
+		s.Session.Err = ""
+		opened = true
+	})
+	if opened {
+		a.RefreshCheckpoints()
+	}
+}
+
+// RefreshCheckpoints reloads the focused session's checkpoint list from the
+// Hub on a background goroutine.
+func (a *App) RefreshCheckpoints() {
+	a.mu.Lock()
+	workspaceID := a.state.CurrentWorkspace
+	sessionID := a.state.Session.SessionID
+	api := a.checkpoints
+	offline := a.state.Offline
+	a.mu.Unlock()
+
+	if sessionID == "" {
+		return
+	}
+	if api == nil {
+		a.update(func(s *State) { s.Session.CheckpointsErr = "未配置 checkpoint 服务" })
+		return
+	}
+	if offline {
+		a.update(func(s *State) { s.Session.CheckpointsErr = "离线只读：无法刷新检查点" })
+		return
+	}
+
+	a.update(func(s *State) {
+		s.Session.CheckpointsLoading = true
+		s.Session.CheckpointsErr = ""
+	})
+	go func() {
+		ctx, cancel := a.actionContext(30 * time.Second)
+		defer cancel()
+		res, err := api.ListCheckpoints(ctx, workspaceID, sessionID, "", true, checkpointListPageSize, "")
+		if err != nil {
+			a.update(func(s *State) {
+				if s.Session.SessionID != sessionID {
+					return
+				}
+				s.Session.CheckpointsLoading = false
+				s.Session.CheckpointsErr = "刷新检查点失败：" + hubclient.DescribeError(err)
+			})
+			a.logger.Warn("list checkpoints failed", "session", sessionID, "err", err)
+			return
+		}
+		refs := checkpointRefsFromList(res.Checkpoints)
+		a.update(func(s *State) {
+			if s.Session.SessionID != sessionID {
+				return
+			}
+			s.Session.CheckpointsLoading = false
+			s.Session.CheckpointsErr = ""
+			s.Session.CheckpointList = refs
+			s.Session.CheckpointSessionID = sessionID
+			s.Session.CheckpointsLoadedAt = a.now()
+			s.Session.Checkpoints = mergeCheckpointRefs(refs, s.Session.Checkpoints)
+		})
+	}()
+}
+
+// SelectCheckpointForRestore moves the picker to the first confirmation with
+// the chosen checkpoint.
+func (a *App) SelectCheckpointForRestore(ref CheckpointRef) {
+	ref.ID = strings.TrimSpace(ref.ID)
+	if ref.ID == "" {
+		a.update(func(s *State) { s.Session.Err = "请选择一个检查点" })
+		return
+	}
+	a.update(func(s *State) {
+		if s.SessionReadOnly() {
+			s.Session.Err = "离线只读：无法恢复检查点"
+			return
+		}
+		if s.Session.SessionID == "" {
+			s.Session.Err = "没有可恢复的会话"
+			return
+		}
+		s.Session.Restore = &RestoreDialog{
+			CheckpointID:   ref.ID,
+			Selected:       ref,
+			Step:           RestoreStepWarn,
+			FencingToken:   s.Node.FencingToken,
+			SafetySnapshot: true,
+		}
+		s.Session.Err = ""
+	})
+}
+
 // RequestRestoreCheckpoint opens the first restore confirmation for
-// checkpointID. The Hub has no list RPC, so the id comes from a pending
-// approval or the user.
+// checkpointID typed or passed by the caller (manual-id fallback and
+// approval-pinned checkpoints). An id that is in the loaded list reuses its
+// metadata for display.
 func (a *App) RequestRestoreCheckpoint(checkpointID string) {
 	checkpointID = strings.TrimSpace(checkpointID)
 	if checkpointID == "" {
@@ -120,8 +232,16 @@ func (a *App) RequestRestoreCheckpoint(checkpointID string) {
 			s.Session.Err = "没有可恢复的会话"
 			return
 		}
+		selected := CheckpointRef{ID: checkpointID}
+		for _, ref := range s.Session.Checkpoints {
+			if ref.ID == checkpointID {
+				selected = ref
+				break
+			}
+		}
 		s.Session.Restore = &RestoreDialog{
 			CheckpointID:   checkpointID,
+			Selected:       selected,
 			Step:           RestoreStepWarn,
 			FencingToken:   s.Node.FencingToken,
 			SafetySnapshot: true,
@@ -139,6 +259,10 @@ func (a *App) ConfirmRestoreCheckpoint() {
 	)
 	a.update(func(s *State) {
 		if s.Session.Restore == nil {
+			return
+		}
+		if s.Session.Restore.Step == RestoreStepPick || s.Session.Restore.CheckpointID == "" {
+			s.Session.Restore.Error = "请先选择一个检查点"
 			return
 		}
 		if s.SessionRestoreBlocked() {
@@ -370,26 +494,89 @@ func (a *App) cancelSessionStream() {
 
 func sessionStateFrom(model sessions.State, prev SessionState) SessionState {
 	return SessionState{
-		SessionID:       model.SessionID,
-		WorkspaceID:     model.WorkspaceID,
-		Status:          model.Status,
-		HeadMessageID:   model.HeadMessageID,
-		Summary:         model.Summary,
-		Blocks:          cloneBlocks(model.Blocks),
-		Messages:        append([]sessions.Message(nil), model.Messages...),
-		Streaming:       model.Streaming,
-		Unread:          model.Unread,
-		FollowEnd:       prev.FollowEnd,
-		LastEventID:     model.LastEventID,
-		Source:          prev.Source,
-		Err:             model.Err,
-		Reconnecting:    model.Reconnecting,
-		RetryAttempts:   model.RetryAttempts,
-		ApprovalPending: model.ApprovalPending,
-		Checkpoints:     append([]CheckpointRef(nil), prev.Checkpoints...),
-		Restore:         prev.Restore,
-		LoadedAt:        prev.LoadedAt,
+		SessionID:           model.SessionID,
+		WorkspaceID:         model.WorkspaceID,
+		Status:              model.Status,
+		HeadMessageID:       model.HeadMessageID,
+		Summary:             model.Summary,
+		Blocks:              cloneBlocks(model.Blocks),
+		Messages:            append([]sessions.Message(nil), model.Messages...),
+		Streaming:           model.Streaming,
+		Unread:              model.Unread,
+		FollowEnd:           prev.FollowEnd,
+		LastEventID:         model.LastEventID,
+		Source:              prev.Source,
+		Err:                 model.Err,
+		Reconnecting:        model.Reconnecting,
+		RetryAttempts:       model.RetryAttempts,
+		ApprovalPending:     model.ApprovalPending,
+		Checkpoints:         append([]CheckpointRef(nil), prev.Checkpoints...),
+		CheckpointList:      append([]CheckpointRef(nil), prev.CheckpointList...),
+		CheckpointSessionID: prev.CheckpointSessionID,
+		CheckpointsLoading:  prev.CheckpointsLoading,
+		CheckpointsErr:      prev.CheckpointsErr,
+		CheckpointsLoadedAt: prev.CheckpointsLoadedAt,
+		Restore:             prev.Restore,
+		LoadedAt:            prev.LoadedAt,
 	}
+}
+
+const checkpointListPageSize int32 = 50
+
+// checkpointRefsFromList maps Hub checkpoints into picker refs, newest first.
+func checkpointRefsFromList(cps []hubclient.Checkpoint) []CheckpointRef {
+	refs := make([]CheckpointRef, 0, len(cps))
+	for _, cp := range cps {
+		if cp.ID == "" {
+			continue
+		}
+		refs = append(refs, checkpointRefFromHub(cp))
+	}
+	return refs
+}
+
+func checkpointRefFromHub(cp hubclient.Checkpoint) CheckpointRef {
+	label := strings.TrimSpace(cp.Label)
+	if label == "" {
+		label = "检查点 " + shortCheckpointID(cp.ID)
+	}
+	return CheckpointRef{
+		ID:               cp.ID,
+		Label:            label,
+		CreatedAt:        cp.CreatedAt,
+		GitBranchName:    cp.GitBranchName,
+		GitTreeSHA:       cp.GitTreeSHA,
+		IsSafetySnapshot: cp.IsSafetySnapshot,
+	}
+}
+
+// mergeCheckpointRefs returns list refs first, then existing refs (approval
+// pins) not already covered by the list.
+func mergeCheckpointRefs(list, existing []CheckpointRef) []CheckpointRef {
+	out := make([]CheckpointRef, 0, len(list)+len(existing))
+	seen := make(map[string]bool, len(list))
+	for _, ref := range list {
+		if ref.ID == "" || seen[ref.ID] {
+			continue
+		}
+		seen[ref.ID] = true
+		out = append(out, ref)
+	}
+	for _, ref := range existing {
+		if ref.ID == "" || seen[ref.ID] {
+			continue
+		}
+		seen[ref.ID] = true
+		out = append(out, ref)
+	}
+	return out
+}
+
+func shortCheckpointID(id string) string {
+	if len(id) <= 8 {
+		return id
+	}
+	return id[:8]
 }
 
 func pendingApprovalItems(items []hubclient.Approval) []hubclient.Approval {

@@ -46,6 +46,13 @@ func buildVersion() string {
 }
 
 func main() {
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "version", "--version", "-version":
+			fmt.Println(buildVersion())
+			return
+		}
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	os.Exit(run(ctx, os.Args[1:], os.Stderr))
@@ -54,6 +61,12 @@ func main() {
 func run(ctx context.Context, args []string, stderr io.Writer) int {
 	startedAt := time.Now().UTC()
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	provider, logger, err := initTelemetry(ctx, "agent-node", logger)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: init telemetry: %v\n", err)
+		return 1
+	}
+	defer shutdownTelemetry(provider, logger)
 
 	cfg, err := LoadConfig(args, stderr)
 	if err != nil {
@@ -71,7 +84,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	logWindowsSecurityPosture(logger)
+	security := sandbox.ProbeHostSecurity(cfg.WindowsAppContainer, cfg.WindowsAppContainerFallback)
+	logWindowsSecurityPosture(logger, security)
 
 	ownerID, err := lease.NewOwnerID()
 	if err != nil {
@@ -146,12 +160,13 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	defer func() { _ = root.Close() }()
 	policyEngine := policy.NewEngine(root, policy.PolicyRuleBased, nil)
 	registry, err := local.NewRegistry(local.ExecEnv{
-		WorktreeDir:   cfg.WorktreeDir,
-		Root:          root,
-		Policy:        policyEngine,
-		Sandbox:       sandbox.DefaultRunner(),
-		SandboxConfig: sandbox.Config{WorktreeDir: cfg.WorktreeDir},
-		Redactor:      protocol.DefaultRedactor,
+		WorktreeDir:     cfg.WorktreeDir,
+		Root:            root,
+		Policy:          policyEngine,
+		Sandbox:         sandbox.DefaultRunner(),
+		SandboxConfig:   sandbox.Config{WorktreeDir: cfg.WorktreeDir},
+		Redactor:        protocol.DefaultRedactor,
+		WindowsSecurity: security,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: init local tools: %v\n", err)
@@ -180,6 +195,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		OnError: func(err error) {
 			logger.Warn("lease heartbeat failed", "err", err)
 		},
+		Metrics: obsLeaseMetrics{instruments: provider.Instruments()},
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: init lease guard: %v\n", err)
@@ -229,7 +245,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		LLM:          &llmAdapter{client: hubClient, modelID: cfg.ModelID},
 		Sink:         &blockSinkAdapter{client: hubClient, sessionID: cfg.SessionID, prefix: "node-" + cfg.SessionID + "-", fencingFn: guard.FencingToken},
 		Lease:        guard,
-		Policy:       &policyAdapter{engine: policyEngine},
+		Policy:       &policyAdapter{engine: policyEngine, security: security},
 		ToolExec:     &toolExecutorAdapter{local: registry, mcpHost: mcpHost, mcpTools: mcpTools},
 		Trees:        &treeAdapter{dir: cfg.WorktreeDir},
 		Checkpoints:  &checkpointAdapter{client: checkpointClient, workspaceID: cfg.Workspace, sessionID: cfg.SessionID, worktreeID: cfg.WorktreeID, fencingFn: guard.FencingToken},

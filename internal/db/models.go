@@ -536,6 +536,7 @@ type TaskTagDismissal struct {
 	DismissedFromRunID pgtype.UUID        `json:"dismissed_from_run_id"`
 	Reason             *string            `json:"reason"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	ProposedName       *string            `json:"proposed_name"`
 }
 
 type TaskTagLink struct {

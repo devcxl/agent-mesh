@@ -22,7 +22,18 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/views"
 )
 
+// version is set at build time with MYGO_LDFLAGS="-X main.version=<version>";
+// release builds inject the git tag.
+var version = "dev"
+
 func main() {
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "version", "--version", "-version":
+			fmt.Println(version)
+			return
+		}
+	}
 	cfg := loadConfig()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
@@ -244,11 +255,12 @@ func (s *shellActions) AcceptTagSuggestion(taskID, classifierRunID, tagID, propo
 		ProposedName:    proposedName,
 	})
 }
-func (s *shellActions) DismissTagSuggestion(taskID, classifierRunID, tagID string) {
+func (s *shellActions) DismissTagSuggestion(taskID, classifierRunID, tagID, proposedName string) {
 	s.app.DismissTagSuggestion(hubclient.TagSuggestion{
 		TaskID:          taskID,
 		ClassifierRunID: classifierRunID,
 		TagID:           tagID,
+		ProposedName:    proposedName,
 	})
 }
 func (s *shellActions) SelectTag(tagID string) { s.app.SelectTag(tagID) }
@@ -274,11 +286,16 @@ func (s *shellActions) RequestStartOverride(taskID, note string) {
 	s.app.RequestStartOverride(taskID, note)
 }
 
-func (s *shellActions) RefreshSession()                    { s.app.RefreshSession() }
-func (s *shellActions) ReconnectSession()                  { s.app.ReconnectSession() }
-func (s *shellActions) SetFollowEnd(follow bool)           { s.app.SetFollowEnd(follow) }
-func (s *shellActions) ScrollSessionToEnd()                { s.app.ScrollSessionToEnd() }
-func (s *shellActions) MarkSessionRead()                   { s.app.MarkSessionRead() }
+func (s *shellActions) RefreshSession()          { s.app.RefreshSession() }
+func (s *shellActions) ReconnectSession()        { s.app.ReconnectSession() }
+func (s *shellActions) SetFollowEnd(follow bool) { s.app.SetFollowEnd(follow) }
+func (s *shellActions) ScrollSessionToEnd()      { s.app.ScrollSessionToEnd() }
+func (s *shellActions) MarkSessionRead()         { s.app.MarkSessionRead() }
+func (s *shellActions) OpenCheckpointPicker()    { s.app.OpenCheckpointPicker() }
+func (s *shellActions) RefreshCheckpoints()      { s.app.RefreshCheckpoints() }
+func (s *shellActions) SelectCheckpointForRestore(ref app.CheckpointRef) {
+	s.app.SelectCheckpointForRestore(ref)
+}
 func (s *shellActions) RequestRestoreCheckpoint(id string) { s.app.RequestRestoreCheckpoint(id) }
 func (s *shellActions) ConfirmRestoreCheckpoint()          { s.app.ConfirmRestoreCheckpoint() }
 func (s *shellActions) CancelRestoreCheckpoint()           { s.app.CancelRestoreCheckpoint() }

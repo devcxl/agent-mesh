@@ -12,6 +12,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
+	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
 // AuthAPI is the authentication surface the application needs.
@@ -40,9 +41,9 @@ type ApprovalActionsAPI interface {
 	ResolveApproval(ctx context.Context, workspaceID, approvalID, decision, modifiedArgumentsJSON, idempotencyKey string) (hubclient.ResolveApprovalResult, error)
 }
 
-// CheckpointAPI restores conversation/code checkpoints. The Hub has no list
-// RPC; callers pass a checkpoint id.
+// CheckpointAPI lists and restores conversation/code checkpoints.
 type CheckpointAPI interface {
+	ListCheckpoints(ctx context.Context, workspaceID, sessionID, worktreeID string, includeSafety bool, pageSize int32, pageToken string) (hubclient.ListCheckpointsResult, error)
 	RestoreCheckpoint(ctx context.Context, workspaceID, sessionID, checkpointID string, fencingToken int64, createSafetySnapshot bool, idempotencyKey string) (hubclient.RestoreCheckpointResult, error)
 }
 
@@ -51,7 +52,7 @@ type CheckpointAPI interface {
 type TaggingAPI interface {
 	ListTagSuggestions(ctx context.Context, workspaceID, taskID string) ([]hubclient.TagSuggestion, error)
 	AcceptTagSuggestion(ctx context.Context, workspaceID, taskID, classifierRunID, tagID, proposedName, idempotencyKey string) (hubclient.SuggestionAcceptResult, error)
-	DismissTagSuggestion(ctx context.Context, workspaceID, taskID, tagID, classifierRunID, reason, idempotencyKey string) (hubclient.SuggestionDismissResult, error)
+	DismissTagSuggestion(ctx context.Context, workspaceID, taskID, tagID, proposedName, classifierRunID, reason, idempotencyKey string) (hubclient.SuggestionDismissResult, error)
 	ListTags(ctx context.Context, workspaceID string, includeArchived bool) ([]hubclient.Tag, error)
 	UpsertTag(ctx context.Context, in hubclient.UpsertTagInput) (hubclient.UpsertTagResult, error)
 	ArchiveTag(ctx context.Context, workspaceID, tagID string, archive bool, idempotencyKey string) (hubclient.Tag, error)
@@ -153,6 +154,10 @@ type App struct {
 	rootCtx         context.Context
 	rootCancel      context.CancelFunc
 	started         bool
+	// graphSync debounces dependency/review deltas into one TaskGraph reload;
+	// depsCursor drops replayed dependency events (issue #44).
+	graphSync  *graphSyncDebouncer
+	depsCursor protocol.Cursor
 }
 
 // nodeRunState is the supervisor's bookkeeping for the child it owns. It is
@@ -182,7 +187,7 @@ func New(opts Options) *App {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &App{
+	app := &App{
 		auth:               opts.Auth,
 		board:              opts.Board,
 		boardActions:       opts.BoardActions,
@@ -216,6 +221,8 @@ func New(opts Options) *App {
 			Session: SessionState{Source: SourceNone, FollowEnd: true},
 		},
 	}
+	app.graphSync = newGraphSyncDebouncer(defaultGraphSyncDebounce, app.RefreshTaskGraphAsync)
+	return app
 }
 
 // SetNotify replaces the redraw hook (used after the window exists).

@@ -1,11 +1,12 @@
 // Package obs wires OpenTelemetry tracing and metrics plus log/slog trace
 // correlation for the agent-mesh control plane and node processes.
 //
-// The package deliberately ships no network exporters: deployments inject an
-// exporter/reader built from their own OTLP configuration (see
-// deploy/observability/otel-collector.yaml). Keeping exporters out of this
-// package avoids pulling heavy transport dependencies into cmd/agent-hub and
-// cmd/agent-node and keeps the package buildable on GOOS=windows.
+// New builds a provider from caller-supplied exporters/readers for tests and
+// embedding. NewFromEnv builds the production provider from standard OTel
+// environment variables and enables a dependency-free OTLP/HTTP JSON exporter
+// (see otlp.go); empty endpoints keep the provider on noop. The exporter uses
+// only the standard library so cmd/agent-hub and cmd/agent-node stay buildable
+// on GOOS=windows without pulling transport modules into go.mod.
 package obs
 
 import (

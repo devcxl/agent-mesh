@@ -12,6 +12,7 @@ import (
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
@@ -222,8 +223,30 @@ func TestResolveApproval(t *testing.T) {
 
 type fakeCheckpointService struct {
 	hubv1connect.UnimplementedCheckpointServiceHandler
-	mu  sync.Mutex
-	req *hubv1.RestoreCheckpointRequest
+	mu      sync.Mutex
+	req     *hubv1.RestoreCheckpointRequest
+	listReq *hubv1.ListCheckpointsRequest
+}
+
+func (f *fakeCheckpointService) ListCheckpoints(_ context.Context, req *connect.Request[hubv1.ListCheckpointsRequest]) (*connect.Response[hubv1.ListCheckpointsResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listReq = req.Msg
+	created := time.Unix(1700000000, 0)
+	return connect.NewResponse(&hubv1.ListCheckpointsResponse{
+		Checkpoints: []*hubv1.Checkpoint{
+			{
+				Id: "cp-2", WorkspaceId: "ws-1", SessionId: "s1", Label: "after fix",
+				GitBranchName: "feat/x", GitTreeSha: "tree2", GitHeadSha: "head2",
+				SessionSummarySnapshot: "sum", CreatedAt: timestamppb.New(created),
+			},
+			{
+				Id: "cp-1", WorkspaceId: "ws-1", SessionId: "s1",
+				IsSafetySnapshot: true, CreatedAt: timestamppb.New(created.Add(-time.Minute)),
+			},
+		},
+		NextPageToken: "cursor-2",
+	}), nil
 }
 
 func (f *fakeCheckpointService) RestoreCheckpoint(_ context.Context, req *connect.Request[hubv1.RestoreCheckpointRequest]) (*connect.Response[hubv1.RestoreCheckpointResponse], error) {
@@ -270,5 +293,54 @@ func TestRestoreCheckpoint(t *testing.T) {
 	}
 	if req.GetSessionId() != "s1" || req.GetCheckpointId() != "cp-1" {
 		t.Fatalf("request = %+v", req)
+	}
+}
+
+func TestListCheckpoints(t *testing.T) {
+	svc := &fakeCheckpointService{}
+	mux := http.NewServeMux()
+	path, handler := hubv1connect.NewCheckpointServiceHandler(svc)
+	mux.Handle(path, handler)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c, err := New(Config{BaseURL: srv.URL, Store: &MemoryTokenStore{}, DeviceID: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.SaveTokens(ctx, Tokens{AccessToken: "a"}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := c.ListCheckpoints(ctx, "ws-1", "s1", "wt-1", true, 25, "cursor-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Checkpoints) != 2 || res.NextPageToken != "cursor-2" {
+		t.Fatalf("result = %+v", res)
+	}
+	first := res.Checkpoints[0]
+	if first.ID != "cp-2" || first.Label != "after fix" || first.GitBranchName != "feat/x" ||
+		first.GitTreeSHA != "tree2" || first.SessionSummarySnapshot != "sum" || first.CreatedAt.Unix() != 1700000000 {
+		t.Fatalf("checkpoint = %+v", first)
+	}
+	if !res.Checkpoints[1].IsSafetySnapshot {
+		t.Fatalf("safety flag lost: %+v", res.Checkpoints[1])
+	}
+
+	svc.mu.Lock()
+	req := svc.listReq
+	svc.mu.Unlock()
+	if req.GetWorkspaceId() != "ws-1" || req.GetSessionId() != "s1" || req.GetWorktreeId() != "wt-1" {
+		t.Fatalf("request ids = %+v", req)
+	}
+	if !req.GetIncludeSafetySnapshots() || req.GetPageSize() != 25 || req.GetPageToken() != "cursor-1" {
+		t.Fatalf("request paging = %+v", req)
+	}
+
+	if _, err := c.ListCheckpoints(ctx, "", "s1", "", false, 0, ""); err == nil {
+		t.Fatal("missing workspace must fail locally")
 	}
 }

@@ -193,6 +193,31 @@ func extractWorkspaceIDFromTopic(topic string) string {
 	return ""
 }
 
+func pendingBoardEventToSSEEvent(workspaceID uuid.UUID, ev PendingBoardEvent) (protocol.SSEEvent, error) {
+	if len(ev.Payload) == 0 {
+		return boardResponseToSSEEvent(workspaceID, ev.Kind, ev.Cursor, ev.Response)
+	}
+	kind := ev.Kind
+	if kind == "" {
+		kind = protocol.SSEKindDelta
+	}
+	cursor := ev.Cursor
+	if cursor.Seq <= 0 {
+		cursor.Seq = time.Now().UTC().UnixMicro()
+	}
+	if cursor.ID == "" {
+		cursor.ID = uuid.NewString()
+	}
+	ts := time.UnixMicro(cursor.Seq).UTC()
+	return protocol.SSEEvent{
+		ID:        cursor,
+		Topic:     protocol.WorkspaceBoardTopic(workspaceID.String()),
+		Kind:      kind,
+		Timestamp: ts,
+		Payload:   ev.Payload,
+	}, nil
+}
+
 func boardResponseToSSEEvent(workspaceID uuid.UUID, kind string, cursor protocol.Cursor, resp *taskv1.SubscribeBoardEventsResponse) (protocol.SSEEvent, error) {
 	if resp == nil {
 		return protocol.SSEEvent{}, errors.New("orchestrator: nil board event response")
