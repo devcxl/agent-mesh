@@ -52,6 +52,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
+	logWindowsSecurityPosture(logger)
 
 	ownerID, err := lease.NewOwnerID()
 	if err != nil {
@@ -76,7 +77,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 
-	httpClient, closeTransport, err := newHTTPClient(cfg)
+	httpClient, closeTransport, err := newControlPlaneHTTPClient(cfg, logger)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -87,6 +88,21 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	hubClient := hubv1connect.NewHubControlServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
 	approvalClient := hubv1connect.NewApprovalServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
 	checkpointClient := hubv1connect.NewCheckpointServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
+
+	// Opt-in inbound A2A delegation endpoint (#21). Disabled unless
+	// AGENT_MESH_A2A_LISTEN is set.
+	a2aShutdown, err := startA2AListener(ctx, cfg, httpClient, interceptor, logger)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), a2aShutdownTimeout)
+		defer cancel()
+		if err := a2aShutdown(shutdownCtx); err != nil {
+			logger.Warn("a2a shutdown failed", "err", err)
+		}
+	}()
 
 	// MCP catalog is loaded before reporting builtin keys so MCP-only nodes are accurate.
 	mcpCfg, err := cfg.LoadMCPConfig()

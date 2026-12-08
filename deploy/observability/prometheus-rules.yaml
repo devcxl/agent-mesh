@@ -1,0 +1,160 @@
+# ============================================================================
+# Prometheus alerting + recording rules — agent-mesh Hub
+# ----------------------------------------------------------------------------
+# Metric names are produced by internal/obs via the OTel Prometheus exporter
+# (dots -> underscores, counters gain a _total suffix, histograms gain _seconds_*).
+# Hub exposes them; the collector's prometheus exporter (deploy/observability/
+# otel-collector.yaml) can scrape them too.
+#
+# Load with:  promtool check rules prometheus-rules.yaml
+#
+# SLO assumptions (single-VPS personal/small-team deployment):
+#   * Lease expiry: a reaped lease means a node died or stalled; a sustained
+#     rate is a real incident, isolated blips are normal.
+#   * Queue backlog: classification/memory queues should drain within minutes.
+#   * Classification cost: catches runaway auto-classification loops.
+#   * Approval latency: interactive approvals should decide within 15 minutes
+#     for the P95; the SLO target is 95% under 300s.
+# ============================================================================
+
+groups:
+  # --------------------------------------------------------------------------
+  # Recording rules: stable derived signals used by alerts and dashboards.
+  # --------------------------------------------------------------------------
+  - name: agent_mesh_recording
+    interval: 30s
+    rules:
+      - record: agent_mesh:lease_expirations:rate5m
+        expr: sum by (lease_kind) (rate(agent_mesh_lease_expirations_total[5m]))
+
+      - record: agent_mesh:queue_backlog:max
+        expr: max by (queue) (agent_mesh_queue_backlog)
+
+      - record: agent_mesh:queue_dead_letter:max
+        expr: max by (queue) (agent_mesh_queue_backlog{state="dead_letter"})
+
+      - record: agent_mesh:classification_cost_usd:rate1h
+        expr: sum(rate(agent_mesh_classification_cost_usd_total[1h]))
+
+      - record: agent_mesh:approval_latency:p95_15m
+        expr: histogram_quantile(0.95, sum by (le, decision) (rate(agent_mesh_approval_latency_seconds_bucket[15m])))
+
+  # --------------------------------------------------------------------------
+  # Lease expiry.
+  # --------------------------------------------------------------------------
+  - name: agent_mesh_lease
+    rules:
+      - alert: AgentMeshLeaseExpiryBurst
+        expr: agent_mesh:lease_expirations:rate5m > 0.2
+        for: 10m
+        labels:
+          severity: warning
+          component: hub
+        annotations:
+          summary: "Sustained lease expirations ({{ $labels.lease_kind }})"
+          description: |
+            Leases are being reaped at {{ $value | printf "%.2f" }}/s for 10m on
+            kind={{ $labels.lease_kind }}. A node may be crash-looping or unable
+            to renew. Check agent-hub reaper logs and node heartbeats.
+
+      - alert: AgentMeshLeaseExpiryStorm
+        expr: agent_mesh:lease_expirations:rate5m > 2
+        for: 2m
+        labels:
+          severity: critical
+          component: hub
+        annotations:
+          summary: "Lease expiry storm ({{ $labels.lease_kind }})"
+          description: "Many leases expired within minutes; likely Hub/DB or network partition. Page on-call."
+
+  # --------------------------------------------------------------------------
+  # Persistent queue backlog (classification + memory extraction).
+  # --------------------------------------------------------------------------
+  - name: agent_mesh_queue
+    rules:
+      - alert: AgentMeshQueueBacklogHigh
+        expr: agent_mesh:queue_backlog:max > 500
+        for: 15m
+        labels:
+          severity: warning
+          component: hub
+        annotations:
+          summary: "Queue {{ $labels.queue }} backlog high"
+          description: "Backlog is {{ $value }} rows for 15m. Workers may be stalled; check claim/heartbeat metrics and DB load."
+
+      - alert: AgentMeshQueueDeadLetter
+        expr: agent_mesh:queue_dead_letter:max > 0
+        for: 5m
+        labels:
+          severity: warning
+          component: hub
+        annotations:
+          summary: "Queue {{ $labels.queue }} has dead-letter rows"
+          description: "{{ $value }} rows exhausted retries. Inspect error_code and replay manually per docs/ops/observability.md."
+
+  # --------------------------------------------------------------------------
+  # Classification cost.
+  # --------------------------------------------------------------------------
+  - name: agent_mesh_cost
+    rules:
+      - alert: AgentMeshClassificationCostSpike
+        expr: agent_mesh:classification_cost_usd:rate1h > 5
+        for: 30m
+        labels:
+          severity: warning
+          component: hub
+          cost_center: classification
+        annotations:
+          summary: "Classification spend > $5/h"
+          description: "Classification cost is {{ $value | printf \"%.4f\" }} USD/h. Check for a retry loop or an overly aggressive trigger policy."
+
+      - alert: AgentMeshClassificationCostDailyBudget
+        expr: sum(increase(agent_mesh_classification_cost_usd_total[24h])) > 50
+        for: 10m
+        labels:
+          severity: info
+          component: hub
+        annotations:
+          summary: "Daily classification spend exceeded $50"
+          description: "24h classification spend is {{ $value | printf \"%.2f\" }} USD. Review policies if unexpected."
+
+  # --------------------------------------------------------------------------
+  # Approval latency SLO (interactive TOCTOU approvals).
+  # --------------------------------------------------------------------------
+  - name: agent_mesh_approval
+    rules:
+      - alert: AgentMeshApprovalLatencySLOBreach
+        expr: agent_mesh:approval_latency:p95_15m > 300
+        for: 15m
+        labels:
+          severity: warning
+          component: hub
+          slo: approval_latency_p95_300s
+        annotations:
+          summary: "Approval P95 latency > 300s ({{ $labels.decision }})"
+          description: "P95 approval latency is {{ $value | printf \"%.0f\" }}s. Users may not be receiving push notifications; check notification adapters and pending-approval fan-out."
+
+      - alert: AgentMeshApprovalBacklogUnresolved
+        expr: sum(increase(agent_mesh_approval_latency_seconds_count{decision=~"expired|cancelled"}[1h])) > 20
+        for: 10m
+        labels:
+          severity: info
+          component: hub
+        annotations:
+          summary: "Many approvals expired/cancelled in 1h"
+          description: "{{ $value }} approvals ended without a human decision in the last hour. Verify channels and TTLs."
+
+  # --------------------------------------------------------------------------
+  # Pipeline health (collector/scrape targets).
+  # --------------------------------------------------------------------------
+  - name: agent_mesh_pipeline
+    rules:
+      - alert: AgentMeshTelemetryAbsent
+        expr: absent(agent_mesh_queue_backlog) or absent(agent_mesh_lease_expirations_total)
+        for: 10m
+        labels:
+          severity: warning
+          component: observability
+        annotations:
+          summary: "agent-mesh metrics absent"
+          description: "No agent_mesh metrics for 10m. The Hub may be down or the OTel/collector pipeline is broken."

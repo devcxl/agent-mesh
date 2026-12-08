@@ -28,6 +28,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/hub/catalog"
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
 	"github.com/devcxl/agent-mesh/internal/hub/llmgw"
+	"github.com/devcxl/agent-mesh/internal/hub/memory"
 	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
 	"github.com/devcxl/agent-mesh/internal/hub/reaper"
 	"github.com/devcxl/agent-mesh/internal/hub/storage"
@@ -276,6 +277,37 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		return fmt.Errorf("init builtin tool executor: %w", err)
 	}
 
+	// 5b. Wire long-term memory (Wave 6): memory_search/memory_write builtins plus
+	// the durable extraction worker. DeterministicExtractor is the safe,
+	// no-network default so the Hub never depends on an external LLM to extract.
+	memory.Register(builtinExec)
+	memoryWorker, err := memory.NewWorker(memory.WorkerConfig{
+		Pool:      pool,
+		Extractor: memory.DeterministicExtractor{},
+		Logger:    logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init memory worker: %w", err)
+	}
+	memoryEnqueue := newMemoryEnqueueHook(memoryWorker, logger)
+
+	// 5c. Wire A2A delegation (#21). The Hub signs short-lived HS256 Delegation
+	// Tickets with the JWT signing key; agent nodes verify them with the same
+	// shared key. Issuer/audience intentionally use the library defaults
+	// (agent-mesh-hub / agent-mesh-a2a-node) so Hub and node agree.
+	ticketIssuer, err := orchestrator.NewHMACTicketIssuer([]byte(cfg.JWTSigningKey), "agent-mesh-delegation")
+	if err != nil {
+		return fmt.Errorf("init delegation ticket issuer: %w", err)
+	}
+	delegationSvc, err := orchestrator.NewDelegationService(
+		pool,
+		ticketIssuer,
+		orchestrator.WithDelegationScopeExtractor(auth.ScopeFromContext),
+	)
+	if err != nil {
+		return fmt.Errorf("init delegation service: %w", err)
+	}
+
 	// 6. Initialize WireGuard relay & enrollment controller (wired with jwtMgr as DeviceTokenIssuer).
 	wgController := wgrelay.NewController(
 		pool,
@@ -337,9 +369,18 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		HTTPAuthenticator: func(r *http.Request) (db.Scope, error) {
 			return authenticateHTTPViaJWT(r, jwtMgr, pool)
 		},
+		OnSessionCompleted: memoryEnqueue,
 	})
 	if err != nil {
 		return fmt.Errorf("init gateway server: %w", err)
+	}
+
+	// 7b. Authenticator for the 443/TCP WSS fallback tunnel (#24). When set, the
+	// dual-plane server mounts /v1/node/tunnel on the public plane and proxies
+	// authenticated node RPCs into the internal WireGuard-plane mux.
+	deviceAuthenticator, err := gateway.NewDBDeviceAuthenticator(pool, jwtMgr)
+	if err != nil {
+		return fmt.Errorf("init wss tunnel authenticator: %w", err)
 	}
 
 	dualPlane, err := gateway.NewDualPlaneServer(
@@ -368,9 +409,11 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 			NotificationChannelService: approvalSvc,
 			TaskBoardService:           boardSvc,
 			BuiltinToolService:         builtinExec,
+			DelegationService:          delegationSvc,
 			LocalStorageHandler:        localHandler,
 			GatewayServer:              gwServer,
 			WebFS:                      web.Assets,
+			WSSTunnelAuthenticator:     deviceAuthenticator,
 			Interceptors:               []connect.Interceptor{authInterceptor},
 		},
 	)
@@ -396,6 +439,16 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		if err := reap.Start(runCtx); err != nil && !errors.Is(err, context.Canceled) {
 			logger.Error("reaper exited unexpectedly", slog.Any("error", err))
 			runCancel()
+		}
+	}()
+
+	// Memory extraction is fail-open: an unexpected exit is logged but never
+	// takes the Hub down; runCtx cancellation stops it gracefully.
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		if err := memoryWorker.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
+			logger.Error("memory extraction worker exited unexpectedly", slog.Any("error", err))
 		}
 	}()
 
@@ -441,6 +494,56 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	bgWG.Wait()
 
 	return errors.Join(serveErr, shutdownErr)
+}
+
+// memoryEnqueueConcurrency bounds in-flight post-session memory enqueues so a
+// burst of finished sessions cannot spawn unbounded goroutines or DB work.
+const memoryEnqueueConcurrency = 4
+
+// memoryEnqueueTimeout caps a single enqueue's DB work. Enqueue runs detached
+// from the RPC context (which is canceled once the response is written).
+const memoryEnqueueTimeout = 30 * time.Second
+
+// memoryEnqueueHook adapts a memory.Worker into gateway's non-blocking
+// OnSessionCompleted hook. It is fail-open: a saturated or failing enqueue only
+// logs; it never propagates back into SessionFinish.
+type memoryEnqueueHook func(ctx context.Context, sessionID uuid.UUID)
+
+func newMemoryEnqueueHook(worker *memory.Worker, logger *slog.Logger) memoryEnqueueHook {
+	sem := make(chan struct{}, memoryEnqueueConcurrency)
+	return func(ctx context.Context, sessionID uuid.UUID) {
+		if worker == nil || sessionID == uuid.Nil {
+			return
+		}
+		select {
+		case sem <- struct{}{}:
+		default:
+			logger.Warn("memory enqueue saturated; dropping session",
+				slog.String("session_id", sessionID.String()))
+			return
+		}
+		enqueueCtx := context.WithoutCancel(ctx)
+		go func() {
+			defer func() { <-sem }()
+			defer func() {
+				if r := recover(); r != nil {
+					logger.Error("memory enqueue panicked",
+						slog.String("session_id", sessionID.String()), slog.Any("panic", r))
+				}
+			}()
+			ctx, cancel := context.WithTimeout(enqueueCtx, memoryEnqueueTimeout)
+			defer cancel()
+			if _, _, err := worker.Enqueue(ctx, sessionID); err != nil {
+				if errors.Is(err, memory.ErrNoSessionMessages) || errors.Is(err, memory.ErrSessionNotFound) {
+					logger.Debug("memory enqueue skipped",
+						slog.String("session_id", sessionID.String()), slog.Any("error", err))
+					return
+				}
+				logger.Warn("memory enqueue failed",
+					slog.String("session_id", sessionID.String()), slog.Any("error", err))
+			}
+		}()
+	}
 }
 
 func buildStorageBackend(cfg Config) (storage.Backend, http.Handler, error) {

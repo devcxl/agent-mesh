@@ -1,0 +1,112 @@
+# ============================================================================
+# OpenTelemetry Collector — agent-mesh Hub + Node telemetry pipeline
+# ----------------------------------------------------------------------------
+# Receives OTLP gRPC/HTTP from agent-hub and agent-node (see internal/obs),
+# batches and enriches it, and forwards to the configured backends.
+#
+# Run as a systemd service on the Hub VPS (localhost only) or as a sidecar.
+# Exporters below are placeholders: replace ${env:...} values via the collector
+# EnvironmentFile. The collector intentionally keeps no durable queue by
+# default (single-VPS, bounded memory); enable `sending_queue` only with a disk
+# spool if the backend is remote and lossy.
+# ============================================================================
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: ${env:OTEL_GRPC_ENDPOINT:-127.0.0.1:4317}
+        max_recv_msg_size_mib: 16
+      http:
+        endpoint: ${env:OTEL_HTTP_ENDPOINT:-127.0.0.1:4318}
+        cors:
+          allowed_origins:
+            - "https://${env:HUB_PUBLIC_HOST:-hub.local}"
+
+processors:
+  # Protect the collector from memory spikes from a large metric flush.
+  memory_limiter:
+    check_interval: 2s
+    limit_percentage: 70
+    spike_limit_percentage: 20
+
+  # Attach host/service identity for cross-signal joins.
+  resourcedetection:
+    detectors: [env, system]
+    timeout: 5s
+    override: false
+
+  # Bound cardinality and drop known-noisy attributes before export.
+  # Adjust the allow-list to match observed workloads.
+  attributes/scrub:
+    actions:
+      - key: http.client_ip
+        action: delete
+      - key: net.peer.ip
+        action: delete
+      - key: db.statement
+        action: delete
+
+  batch:
+    timeout: 5s
+    send_batch_size: 512
+    send_batch_max_size: 1024
+
+  # Cheap tail-ish sampling for traces: keep all errors/slow, sample the rest.
+  probabilistic_sampler:
+    sampling_percentage: ${env:OTEL_TRACE_SAMPLE_PERCENT:-10}
+    hash_seed: 22
+
+exporters:
+  # Placeholder: OTLP/gRPC to the trace/metrics backend.
+  otlp/backend:
+    endpoint: ${env:OTEL_BACKEND_ENDPOINT:-127.0.0.1:4317}
+    tls:
+      insecure: ${env:OTEL_BACKEND_INSECURE:-true}
+    timeout: 10s
+
+  # Placeholder: Prometheus scrape endpoint for the Hub's own dashboard/rules.
+  # The agent-mesh Go process can also expose /metrics directly; this exporter
+  # is for collector-derived metrics (e.g. servicegraph).
+  prometheus:
+    endpoint: ${env:OTEL_PROM_ENDPOINT:-127.0.0.1:9464}
+    resource_to_telemetry_conversion:
+      enabled: true
+
+  debug:
+    verbosity: basic
+
+extensions:
+  health_check:
+    endpoint: 127.0.0.1:13133
+  zpages:
+    endpoint: 127.0.0.1:55679
+
+service:
+  extensions: [health_check, zpages]
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: 8888
+
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resourcedetection, attributes/scrub, probabilistic_sampler, batch]
+      exporters: [otlp/backend, debug]
+
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, resourcedetection, attributes/scrub, batch]
+      exporters: [otlp/backend, prometheus]
+
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resourcedetection, batch]
+      exporters: [otlp/backend, debug]
