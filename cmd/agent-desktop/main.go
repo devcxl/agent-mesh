@@ -274,11 +274,16 @@ func (s *shellActions) RequestStartOverride(taskID, note string) {
 	s.app.RequestStartOverride(taskID, note)
 }
 
-func (s *shellActions) RefreshSession()                    { s.app.RefreshSession() }
-func (s *shellActions) ReconnectSession()                  { s.app.ReconnectSession() }
-func (s *shellActions) SetFollowEnd(follow bool)           { s.app.SetFollowEnd(follow) }
-func (s *shellActions) ScrollSessionToEnd()                { s.app.ScrollSessionToEnd() }
-func (s *shellActions) MarkSessionRead()                   { s.app.MarkSessionRead() }
+func (s *shellActions) RefreshSession()          { s.app.RefreshSession() }
+func (s *shellActions) ReconnectSession()        { s.app.ReconnectSession() }
+func (s *shellActions) SetFollowEnd(follow bool) { s.app.SetFollowEnd(follow) }
+func (s *shellActions) ScrollSessionToEnd()      { s.app.ScrollSessionToEnd() }
+func (s *shellActions) MarkSessionRead()         { s.app.MarkSessionRead() }
+func (s *shellActions) OpenCheckpointPicker()    { s.app.OpenCheckpointPicker() }
+func (s *shellActions) RefreshCheckpoints()      { s.app.RefreshCheckpoints() }
+func (s *shellActions) SelectCheckpointForRestore(ref app.CheckpointRef) {
+	s.app.SelectCheckpointForRestore(ref)
+}
 func (s *shellActions) RequestRestoreCheckpoint(id string) { s.app.RequestRestoreCheckpoint(id) }
 func (s *shellActions) ConfirmRestoreCheckpoint()          { s.app.ConfirmRestoreCheckpoint() }
 func (s *shellActions) CancelRestoreCheckpoint()           { s.app.CancelRestoreCheckpoint() }

@@ -76,6 +76,9 @@ type Actions interface {
 	SetFollowEnd(follow bool)
 	ScrollSessionToEnd()
 	MarkSessionRead()
+	OpenCheckpointPicker()
+	RefreshCheckpoints()
+	SelectCheckpointForRestore(ref app.CheckpointRef)
 	RequestRestoreCheckpoint(checkpointID string)
 	ConfirmRestoreCheckpoint()
 	CancelRestoreCheckpoint()
@@ -107,6 +110,7 @@ type Shell struct {
 	thinkingOpen    map[string]*bool
 	diffs           map[string]*diffEntry
 	checkpointInput string
+	checkpointList  *ui.ListState
 
 	approvalList  *ui.ListState
 	approvalDraft *approvalDraft
