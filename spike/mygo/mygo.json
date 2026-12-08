@@ -1,0 +1,6 @@
+{
+  "name": "MyGo Spike",
+  "identifier": "com.devcxl.agentmesh.spike",
+  "version": "0.1.0",
+  "out": "build"
+}
