@@ -13,12 +13,13 @@
 | 5 | [architecture/desktop.md](architecture/desktop.md) | 桌面端 `agent-desktop`（MyGo）、UDS 通信与看板/标签 UI |
 | 6 | [architecture/builtin-tools.md](architecture/builtin-tools.md) | 本地编码工具与控制面内置工具目录、默认授权与幂等执行 |
 | 7 | [architecture/tag-classification.md](architecture/tag-classification.md) | 标签自动分类：TypeSafe / OpenCode Console / Gemini 接入与队列契约 |
-| 8 | [architecture/runtime-flows.md](architecture/runtime-flows.md) | 入网、审批 TOCTOU、双向委派、对账、看板、分类、上下文压缩与流式续传 |
-| 9 | [database/schema.md](database/schema.md) | 37 张表总览、复合外键、RLS 行级安全与演进记录 |
-| 10 | [database/scope-integrity.md](database/scope-integrity.md) · [execution-lifecycle.md](database/execution-lifecycle.md) · [classification-queue.md](database/classification-queue.md) | 00005 / 00006 / 00007 数据库写入契约 |
-| 11 | [database/migrations.md](database/migrations.md) | 数据库升级演练、带数据升级与故障恢复 |
-| 12 | [architecture/tech-stack.md](architecture/tech-stack.md) | Go 技术栈选型与 Monorepo 目录 |
-| 13 | [adr/](adr/) | 关键架构决策记录（ADR-0001 ~ 0015） |
+| 8 | [architecture/memory.md](architecture/memory.md) | 长期记忆提炼：确定性/LLM 提取器、Vault+模型目录接线、费用边界 |
+| 9 | [architecture/runtime-flows.md](architecture/runtime-flows.md) | 入网、审批 TOCTOU、双向委派、对账、看板、分类、上下文压缩与流式续传 |
+| 10 | [database/schema.md](database/schema.md) | 37 张表总览、复合外键、RLS 行级安全与演进记录 |
+| 11 | [database/scope-integrity.md](database/scope-integrity.md) · [execution-lifecycle.md](database/execution-lifecycle.md) · [classification-queue.md](database/classification-queue.md) | 00005 / 00006 / 00007 数据库写入契约 |
+| 12 | [database/migrations.md](database/migrations.md) | 数据库升级演练、带数据升级与故障恢复 |
+| 13 | [architecture/tech-stack.md](architecture/tech-stack.md) | Go 技术栈选型与 Monorepo 目录 |
+| 14 | [adr/](adr/) | 关键架构决策记录（ADR-0001 ~ 0015） |
 
 ## 文档约定
 
