@@ -87,7 +87,15 @@ type DualPlaneConfig struct {
 	MaxLimiterEntries       int
 	LimiterTTL              time.Duration
 	TrustedProxyHeaders     bool
-	Now                     func() time.Time
+	// TrustedProxyCIDRs lists the edge proxies whose X-Forwarded-For hops are
+	// skipped when resolving the client IP. When empty, only the immediate peer
+	// is treated as the trusted proxy and the right-most XFF entry is used, which
+	// prevents clients from spoofing the left-most entry.
+	TrustedProxyCIDRs []string
+	Now               func() time.Time
+
+	// trustedProxyPrefixes is TrustedProxyCIDRs parsed once in withDefaults.
+	trustedProxyPrefixes []netip.Prefix
 }
 
 func (c DualPlaneConfig) withDefaults() DualPlaneConfig {
@@ -118,7 +126,32 @@ func (c DualPlaneConfig) withDefaults() DualPlaneConfig {
 	if c.Now == nil {
 		c.Now = time.Now
 	}
+	if len(c.TrustedProxyCIDRs) > 0 {
+		c.trustedProxyPrefixes = parseTrustedProxyPrefixes(c.TrustedProxyCIDRs)
+	}
 	return c
+}
+
+// parseTrustedProxyPrefixes accepts CIDR strings and bare IPs. Invalid entries
+// are ignored: an empty result degrades to the safe single-hop policy (use the
+// right-most XFF entry) instead of trusting an unparsed range.
+func parseTrustedProxyPrefixes(raw []string) []netip.Prefix {
+	prefixes := make([]netip.Prefix, 0, len(raw))
+	for _, entry := range raw {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(entry); err == nil {
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+		if addr, err := netip.ParseAddr(entry); err == nil {
+			addr = addr.Unmap()
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+	return prefixes
 }
 
 // DualPlaneServer hosts the separated internal WireGuard RPC plane (10.66.0.1:7443)
@@ -461,7 +494,7 @@ func withPublicMiddlewares(next http.Handler, cfg DualPlaneConfig, limiter *keye
 		}
 
 		// 2. IP + Token rate limiting via golang.org/x/time/rate.
-		ipKey := extractClientIP(r, cfg.TrustedProxyHeaders)
+		ipKey := extractClientIP(r, cfg.TrustedProxyHeaders, cfg.trustedProxyPrefixes)
 		if !limiter.Allow("ip:" + ipKey) {
 			w.Header().Set("Retry-After", "1")
 			writeConnectJSONError(w, http.StatusTooManyRequests, "resource_exhausted", "rate limit exceeded")
@@ -501,17 +534,38 @@ func writeConnectJSONError(w http.ResponseWriter, statusCode int, connectCode, m
 	})
 }
 
-func extractClientIP(r *http.Request, trustProxy bool) string {
+// extractClientIP resolves the rate-limiter identity for a request.
+//
+// X-Forwarded-For is appended to, not rewritten, so the left-most entry is
+// client-controlled and must never be trusted. Walk the header right-to-left:
+// every hop that matches a configured trusted proxy CIDR is skipped, and the
+// first address that is not a trusted proxy is the client. With no CIDRs
+// configured, the immediate peer is the only trusted proxy, so the right-most
+// valid entry is used.
+func extractClientIP(r *http.Request, trustProxy bool, trusted []netip.Prefix) string {
 	if trustProxy {
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			if addr, err := netip.ParseAddr(strings.TrimSpace(first)); err == nil {
-				return addr.Unmap().String()
+			entries := strings.Split(xff, ",")
+			for i := len(entries) - 1; i >= 0; i-- {
+				addr, err := netip.ParseAddr(strings.TrimSpace(entries[i]))
+				if err != nil {
+					continue
+				}
+				addr = addr.Unmap()
+				if len(trusted) > 0 && isTrustedProxyAddr(addr, trusted) {
+					continue
+				}
+				return addr.String()
 			}
+			// No usable entry: fall through to X-Real-IP / peer rather than
+			// trusting a malformed header.
 		}
 		if xrip := strings.TrimSpace(r.Header.Get("X-Real-IP")); xrip != "" {
 			if addr, err := netip.ParseAddr(xrip); err == nil {
-				return addr.Unmap().String()
+				addr = addr.Unmap()
+				if len(trusted) == 0 || !isTrustedProxyAddr(addr, trusted) {
+					return addr.String()
+				}
 			}
 		}
 	}
@@ -532,6 +586,15 @@ func extractClientIP(r *http.Request, trustProxy bool) string {
 		return "unknown"
 	}
 	return host
+}
+
+func isTrustedProxyAddr(addr netip.Addr, trusted []netip.Prefix) bool {
+	for _, prefix := range trusted {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func extractTokenLimiterKey(r *http.Request) string {

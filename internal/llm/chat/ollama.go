@@ -70,6 +70,9 @@ func (p *OllamaProvider) StreamChat(ctx context.Context, req ChatRequest) (<-cha
 	if strings.TrimSpace(req.ModelCode) == "" {
 		return nil, fmt.Errorf("%w: model_code is required", ErrInvalidRequest)
 	}
+	if err := validateAttachments("ollama", req.Messages); err != nil {
+		return nil, err
+	}
 
 	payload := buildOllamaRequest(req)
 	bodyBytes, err := json.Marshal(payload)
@@ -208,8 +211,9 @@ func buildOllamaRequest(req ChatRequest) ollamaChatRequest {
 					})
 					continue
 				}
-				if b.Type == protocol.BlockTypeAttachment && b.AttachmentID != "" {
-					textBuf.WriteString("[attachment:" + b.AttachmentID + "]")
+				if b.Type == protocol.BlockTypeAttachment {
+					// Rejected up-front by validateAttachments; never downgrade
+					// image/PDF payloads to a text placeholder.
 					continue
 				}
 				textBuf.WriteString(b.Text)

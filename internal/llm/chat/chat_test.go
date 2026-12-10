@@ -345,7 +345,7 @@ func TestGeminiStreamAndThoughtSignatureReplay(t *testing.T) {
 	}
 
 	var sigs []string
-	var text, toolName, toolArgs string
+	var text, toolName, toolArgs, toolSig string
 	var usage *chat.TokenUsage
 	for _, ev := range events {
 		switch ev.Type {
@@ -358,14 +358,21 @@ func TestGeminiStreamAndThoughtSignatureReplay(t *testing.T) {
 		case chat.EventToolUseDelta:
 			toolName = ev.ToolName
 			toolArgs = ev.ArgumentsJSONDelta
+			toolSig = ev.ThoughtSignature
 		case chat.EventUsage:
 			usage = ev.Usage
 		case chat.EventError:
 			t.Fatalf("unexpected error: %v", ev.Error)
 		}
 	}
-	if len(sigs) != 2 || sigs[0] != "gem_sig_1" || sigs[1] != "gem_sig_call" {
-		t.Fatalf("unexpected thought signatures: %v", sigs)
+	// The standalone thought part keeps its signature; the functionCall signature
+	// must stay attached to the tool-use event so replay can associate it with the
+	// call instead of a separate thinking block.
+	if len(sigs) != 1 || sigs[0] != "gem_sig_1" {
+		t.Fatalf("unexpected thinking signatures: %v", sigs)
+	}
+	if toolSig != "gem_sig_call" {
+		t.Fatalf("tool use thought_signature = %q, want gem_sig_call", toolSig)
 	}
 	if text != "Found match." || toolName != "grep" || toolArgs != `{"pattern":"TODO"}` {
 		t.Fatalf("text=%q tool=%q args=%q", text, toolName, toolArgs)
@@ -503,4 +510,252 @@ func TestHTTPErrorRetryabilityAndContextCancel(t *testing.T) {
 		for range ch {
 		}
 	})
+}
+
+func TestGeminiFunctionCallThoughtSignatureRetainedForReplay(t *testing.T) {
+	var replayBody map[string]any
+	call := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call++
+		raw, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if call == 1 {
+			frames := []string{
+				"data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read_file\",\"args\":{\"path\":\"main.go\"}},\"thoughtSignature\":\"sig_call_123\"}]},\"finishReason\":\"STOP\"}]}\n\n",
+			}
+			for _, f := range frames {
+				_, _ = w.Write([]byte(f))
+			}
+			return
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err == nil {
+			replayBody = decoded
+		}
+		_, _ = w.Write([]byte("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n"))
+	}))
+	defer srv.Close()
+
+	prov, err := chat.NewProvider(chat.ProviderConfig{ProviderType: "google", BaseURL: srv.URL, APIKey: "test"})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	ch, err := prov.StreamChat(context.Background(), chat.ChatRequest{
+		ModelCode: "gemini-3-pro",
+		Messages:  []chat.ChatMessage{{Role: "user", Blocks: []chat.ChatBlock{{Type: protocol.BlockTypeText, Text: "inspect"}}}},
+	})
+	if err != nil {
+		t.Fatalf("StreamChat: %v", err)
+	}
+	events := collectEvents(t, ch)
+
+	var toolEv *chat.StreamEvent
+	for i := range events {
+		ev := events[i]
+		if ev.Type == chat.EventToolUseDelta {
+			toolEv = &events[i]
+		}
+		if ev.Type == chat.EventThinkingDelta && ev.ThoughtSignature == "sig_call_123" {
+			t.Fatalf("functionCall signature was split into a standalone thinking delta: %+v", ev)
+		}
+	}
+	if toolEv == nil {
+		t.Fatalf("no tool use event emitted: %+v", events)
+	}
+	if toolEv.ThoughtSignature != "sig_call_123" {
+		t.Fatalf("tool use thought_signature = %q, want sig_call_123", toolEv.ThoughtSignature)
+	}
+
+	// Replay the captured call in history and assert the signature travels with
+	// the functionCall part, which is what Gemini 3 validates.
+	replay, err := prov.StreamChat(context.Background(), chat.ChatRequest{
+		ModelCode: "gemini-3-pro",
+		Messages: []chat.ChatMessage{
+			{Role: "user", Blocks: []chat.ChatBlock{{Type: protocol.BlockTypeText, Text: "inspect"}}},
+			{Role: "assistant", Blocks: []chat.ChatBlock{{
+				Type:             protocol.BlockTypeToolUse,
+				ToolCallID:       toolEv.ToolCallID,
+				ToolName:         toolEv.ToolName,
+				ArgumentsJSON:    toolEv.ArgumentsJSONDelta,
+				ThoughtSignature: toolEv.ThoughtSignature,
+			}}},
+			{Role: "tool", Blocks: []chat.ChatBlock{{
+				Type:       protocol.BlockTypeToolResult,
+				ToolCallID: toolEv.ToolCallID,
+				ToolName:   toolEv.ToolName,
+				ResultJSON: `{"ok":true}`,
+				IsError:    false,
+			}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("replay StreamChat: %v", err)
+	}
+	collectEvents(t, replay)
+
+	contents, ok := replayBody["contents"].([]any)
+	if !ok || len(contents) < 2 {
+		t.Fatalf("replay contents = %#v", replayBody["contents"])
+	}
+	assistantParts, ok := contents[1].(map[string]any)["parts"].([]any)
+	if !ok || len(assistantParts) == 0 {
+		t.Fatalf("replay assistant parts = %#v", contents[1])
+	}
+	part, ok := assistantParts[0].(map[string]any)
+	if !ok {
+		t.Fatalf("replay assistant part = %#v", assistantParts[0])
+	}
+	if part["thoughtSignature"] != "sig_call_123" {
+		t.Fatalf("replay functionCall thoughtSignature = %v, want sig_call_123", part["thoughtSignature"])
+	}
+	if _, ok := part["functionCall"].(map[string]any); !ok {
+		t.Fatalf("replay part is not a functionCall: %#v", part)
+	}
+}
+
+func TestOpenAIStreamEOFWithoutDoneIsIncomplete(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"partial code\"}}]}\n\n"))
+	}))
+	defer srv.Close()
+
+	prov, err := chat.NewProvider(chat.ProviderConfig{ProviderType: "openai_compatible", BaseURL: srv.URL})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	ch, err := prov.StreamChat(context.Background(), chat.ChatRequest{ModelCode: "gpt-4o"})
+	if err != nil {
+		t.Fatalf("StreamChat: %v", err)
+	}
+	events := collectEvents(t, ch)
+
+	sawCompleted := false
+	var streamErr error
+	for _, ev := range events {
+		switch ev.Type {
+		case chat.EventCompleted:
+			sawCompleted = true
+		case chat.EventError:
+			streamErr = ev.Error
+		}
+	}
+	if sawCompleted {
+		t.Fatalf("truncated stream reported EventCompleted: %+v", events)
+	}
+	if !errors.Is(streamErr, chat.ErrStreamUnexpectedEOF) {
+		t.Fatalf("stream error = %v, want ErrStreamUnexpectedEOF", streamErr)
+	}
+}
+
+func TestGeminiStreamEOFWithoutFinishReasonIsIncomplete(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial code\"}]}}]}\n\n"))
+	}))
+	defer srv.Close()
+
+	prov, err := chat.NewProvider(chat.ProviderConfig{ProviderType: "google", BaseURL: srv.URL})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	ch, err := prov.StreamChat(context.Background(), chat.ChatRequest{ModelCode: "gemini-3-pro"})
+	if err != nil {
+		t.Fatalf("StreamChat: %v", err)
+	}
+	events := collectEvents(t, ch)
+
+	sawCompleted := false
+	var streamErr error
+	for _, ev := range events {
+		switch ev.Type {
+		case chat.EventCompleted:
+			sawCompleted = true
+		case chat.EventError:
+			streamErr = ev.Error
+		}
+	}
+	if sawCompleted {
+		t.Fatalf("truncated stream reported EventCompleted: %+v", events)
+	}
+	if !errors.Is(streamErr, chat.ErrStreamUnexpectedEOF) {
+		t.Fatalf("stream error = %v, want ErrStreamUnexpectedEOF", streamErr)
+	}
+}
+
+func TestOpenAIStreamFinishReasonWithoutDoneCompletes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n"))
+	}))
+	defer srv.Close()
+
+	prov, err := chat.NewProvider(chat.ProviderConfig{ProviderType: "openai_compatible", BaseURL: srv.URL})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	ch, err := prov.StreamChat(context.Background(), chat.ChatRequest{ModelCode: "gpt-4o"})
+	if err != nil {
+		t.Fatalf("StreamChat: %v", err)
+	}
+	events := collectEvents(t, ch)
+	sawCompleted := false
+	for _, ev := range events {
+		if ev.Type == chat.EventError {
+			t.Fatalf("unexpected stream error: %v", ev.Error)
+		}
+		if ev.Type == chat.EventCompleted {
+			sawCompleted = true
+		}
+	}
+	if !sawCompleted {
+		t.Fatalf("finish_reason without [DONE] did not complete: %+v", events)
+	}
+}
+
+func TestAttachmentBlocksFailClearly(t *testing.T) {
+	providers := []struct {
+		name string
+		cfg  chat.ProviderConfig
+	}{
+		{"anthropic", chat.ProviderConfig{ProviderType: "anthropic", BaseURL: "http://127.0.0.1:9"}},
+		{"openai_compatible", chat.ProviderConfig{ProviderType: "openai_compatible", BaseURL: "http://127.0.0.1:9"}},
+		{"google", chat.ProviderConfig{ProviderType: "google", BaseURL: "http://127.0.0.1:9"}},
+		{"ollama", chat.ProviderConfig{ProviderType: "ollama", BaseURL: "http://127.0.0.1:9"}},
+	}
+	for _, tc := range providers {
+		t.Run(tc.name, func(t *testing.T) {
+			prov, err := chat.NewProvider(tc.cfg)
+			if err != nil {
+				t.Fatalf("NewProvider: %v", err)
+			}
+			_, err = prov.StreamChat(context.Background(), chat.ChatRequest{
+				ModelCode: "m",
+				Messages: []chat.ChatMessage{{
+					Role: "user",
+					Blocks: []chat.ChatBlock{
+						{Type: protocol.BlockTypeText, Text: "describe this"},
+						{Type: protocol.BlockTypeAttachment, AttachmentID: "11111111-1111-1111-1111-111111111111"},
+					},
+				}},
+			})
+			if !errors.Is(err, chat.ErrUnsupportedAttachment) {
+				t.Fatalf("StreamChat error = %v, want ErrUnsupportedAttachment", err)
+			}
+			if !strings.Contains(err.Error(), "11111111-1111-1111-1111-111111111111") {
+				t.Fatalf("error should name the rejected attachment: %v", err)
+			}
+
+			_, err = prov.StreamChat(context.Background(), chat.ChatRequest{
+				ModelCode: "m",
+				Messages: []chat.ChatMessage{{
+					Role:   "user",
+					Blocks: []chat.ChatBlock{{Type: protocol.BlockTypeAttachment}},
+				}},
+			})
+			if !errors.Is(err, chat.ErrInvalidRequest) {
+				t.Fatalf("missing attachment id error = %v, want ErrInvalidRequest", err)
+			}
+		})
+	}
 }

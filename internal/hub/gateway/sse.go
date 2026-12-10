@@ -658,12 +658,13 @@ func loadActiveBranchMessagesTx(
 
 	const qBlocks = `
 		SELECT
-			id, message_id, seq_index, block_type, content, payload,
-			tool_id, tool_call_id, attachment_id, created_at
-		FROM message_blocks
-		WHERE session_id = $1
-		  AND message_id = ANY($2::uuid[])
-		ORDER BY message_id ASC, seq_index ASC`
+			b.id, b.message_id, b.seq_index, b.block_type, b.content, b.payload,
+			b.tool_id, b.tool_call_id, b.attachment_id, b.created_at, m.status
+		FROM message_blocks b
+		JOIN messages m ON m.id = b.message_id AND m.session_id = b.session_id
+		WHERE b.session_id = $1
+		  AND b.message_id = ANY($2::uuid[])
+		ORDER BY b.message_id ASC, b.seq_index ASC`
 	bRows, err := tx.Query(ctx, qBlocks, sessionID, msgIDs)
 	if err != nil {
 		return nil, err
@@ -682,10 +683,11 @@ func loadActiveBranchMessagesTx(
 			toolCallID   *string
 			attachmentID *uuid.UUID
 			createdAt    time.Time
+			msgStatus    string
 		)
 		if err := bRows.Scan(
 			&id, &messageID, &seqIndex, &blockType, &content, &payload,
-			&toolID, &toolCallID, &attachmentID, &createdAt,
+			&toolID, &toolCallID, &attachmentID, &createdAt, &msgStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -701,6 +703,8 @@ func loadActiveBranchMessagesTx(
 				ToolCallId:   derefStr(toolCallID),
 				AttachmentId: uuidPtrStr(attachmentID),
 				CreatedAt:    timestamppb.New(createdAt),
+				IsFinal:      msgStatus != "streaming",
+				Status:       dbMessageStatusToProto(msgStatus),
 			})
 		}
 	}

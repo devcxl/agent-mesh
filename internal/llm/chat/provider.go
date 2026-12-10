@@ -28,6 +28,14 @@ var (
 	ErrUnsupportedProvider = errors.New("chat: unsupported provider type")
 	ErrInvalidRequest      = errors.New("chat: invalid chat request")
 	ErrStreamUnexpectedEOF = errors.New("chat: stream ended without completion event")
+	// ErrUnsupportedAttachment reports an attachment content block that the
+	// adapter cannot forward. ChatBlock only carries an attachment ID reference,
+	// not image/PDF bytes, so a provider-neutral adapter cannot build native
+	// multimodal parts (OpenAI image_url, Anthropic image, Gemini inlineData).
+	// Callers must inline attachment content before calling StreamChat; silently
+	// downgrading an image/PDF to text would let the model answer about content
+	// it never received.
+	ErrUnsupportedAttachment = errors.New("chat: attachment content blocks require inlined bytes")
 )
 
 // Provider is the unified streaming interface implemented by all Hub LLM adapters.
@@ -58,6 +66,28 @@ func NewProvider(cfg ProviderConfig) (Provider, error) {
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedProvider, cfg.ProviderType)
 	}
+}
+
+// validateAttachments rejects attachment blocks instead of silently replacing
+// them with a text placeholder. ChatBlock has no MIME type or byte source, so an
+// adapter cannot build a real multimodal part; failing loudly is required to
+// avoid sending an image/PDF reference the model silently cannot read.
+func validateAttachments(provider string, messages []ChatMessage) error {
+	for mi, m := range messages {
+		for bi, b := range m.Blocks {
+			if b.Type != protocol.BlockTypeAttachment {
+				continue
+			}
+			id := strings.TrimSpace(b.AttachmentID)
+			if id == "" {
+				return fmt.Errorf("%w: %s messages[%d].blocks[%d]: attachment block is missing attachment_id",
+					ErrInvalidRequest, provider, mi, bi)
+			}
+			return fmt.Errorf("%w: %s cannot forward attachment %q (messages[%d].blocks[%d]); inline image/PDF bytes or drop the block",
+				ErrUnsupportedAttachment, provider, id, mi, bi)
+		}
+	}
+	return nil
 }
 
 // ChatRequest is the provider-neutral input for a single LLM streaming turn.

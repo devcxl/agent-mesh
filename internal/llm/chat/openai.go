@@ -88,6 +88,9 @@ func (p *OpenAIProvider) StreamChat(ctx context.Context, req ChatRequest) (<-cha
 	if strings.TrimSpace(req.ModelCode) == "" {
 		return nil, fmt.Errorf("%w: model_code is required", ErrInvalidRequest)
 	}
+	if err := validateAttachments(p.providerType, req.Messages); err != nil {
+		return nil, err
+	}
 
 	payload := buildOpenAIRequest(req)
 	bodyBytes, err := json.Marshal(payload)
@@ -228,9 +231,9 @@ func buildOpenAIRequest(req ChatRequest) openAIChatRequest {
 						Content:    b.ResultJSON,
 					})
 				case protocol.BlockTypeAttachment:
-					if b.AttachmentID != "" {
-						textBuf.WriteString("[attachment:" + b.AttachmentID + "]")
-					}
+					// Rejected up-front by validateAttachments; never downgrade
+					// image/PDF payloads to a text placeholder.
+					continue
 				default:
 					textBuf.WriteString(b.Text)
 				}
@@ -282,6 +285,7 @@ func (p *OpenAIProvider) consumeSSE(ctx context.Context, body interface{ Read([]
 	hasUsage := false
 	stopReason := "stop"
 	completedSent := false
+	sawFinishReason := false
 
 	finalizeTools := func() bool {
 		for _, idx := range toolOrder {
@@ -449,6 +453,7 @@ func (p *OpenAIProvider) consumeSSE(ctx context.Context, body interface{ Read([]
 			}
 			if c.FinishReason != nil && *c.FinishReason != "" {
 				stopReason = *c.FinishReason
+				sawFinishReason = true
 				if !finalizeTools() {
 					return true, ctx.Err()
 				}
@@ -459,10 +464,19 @@ func (p *OpenAIProvider) consumeSSE(ctx context.Context, body interface{ Read([]
 	if err != nil {
 		return err
 	}
-	if !completedSent {
-		if !emitDone() {
-			return ctx.Err()
-		}
+	if completedSent {
+		return nil
+	}
+	// EOF without `[DONE]` or a finish_reason means the upstream connection was
+	// truncated. Some OpenAI-compatible servers close after the final
+	// finish_reason chunk without `[DONE]`, so a finish_reason alone is enough to
+	// complete; neither marker means the turn is incomplete and must not be
+	// reported as EventCompleted.
+	if !sawFinishReason {
+		return ErrStreamUnexpectedEOF
+	}
+	if !emitDone() {
+		return ctx.Err()
 	}
 	return nil
 }
