@@ -61,6 +61,9 @@ func (s *fallbackSecretStore) Get(key string) ([]byte, error) {
 
 func (s *fallbackSecretStore) Set(key string, value []byte) error {
 	if err := mygo.Secrets.Set(key, value); err == nil {
+		// The keychain write succeeded: drop any plaintext copy left behind by
+		// an earlier headless run before the OS store became available.
+		s.removeFallbackKey(key)
 		return nil
 	}
 	s.mu.Lock()
@@ -91,7 +94,44 @@ func (s *fallbackSecretStore) Delete(key string) error {
 		return nil
 	}
 	delete(m, key)
+	if len(m) == 0 {
+		return s.removeFileLocked()
+	}
 	return s.writeLocked(m)
+}
+
+// removeFallbackKey deletes one key from the plaintext fallback and removes
+// the file when it is empty. Errors are best-effort: the keychain already has
+// the authoritative value.
+func (s *fallbackSecretStore) removeFallbackKey(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err := s.readLocked()
+	if err != nil {
+		if errors.Is(err, ErrSecretNotFound) {
+			return
+		}
+		return
+	}
+	if _, ok := m[key]; !ok {
+		return
+	}
+	delete(m, key)
+	if len(m) == 0 {
+		_ = s.removeFileLocked()
+		return
+	}
+	_ = s.writeLocked(m)
+}
+
+func (s *fallbackSecretStore) removeFileLocked() error {
+	if s.path == "" {
+		return nil
+	}
+	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("desktop platform: remove secret file: %w", err)
+	}
+	return nil
 }
 
 func (s *fallbackSecretStore) readLocked() (map[string]string, error) {

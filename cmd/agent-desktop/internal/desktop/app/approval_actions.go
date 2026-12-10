@@ -156,7 +156,7 @@ func (a *App) ResolveApprovalAsync(approvalID, decision, modifiedArgumentsJSON, 
 	go func() {
 		ctx, cancel := a.actionContext(30 * time.Second)
 		defer cancel()
-		res, err := api.ResolveApproval(ctx, workspaceID, approvalID, string(dec), normalizedArgs, key)
+		res, err := api.ResolveApproval(ctx, workspaceID, approvalID, string(dec), normalizedArgs, note, key)
 		a.mu.Lock()
 		if err != nil {
 			if a.inbox != nil {

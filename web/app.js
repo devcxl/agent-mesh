@@ -2,12 +2,15 @@
 // read-only Kanban board, live session viewer, PWA routing.
 
 import {
+  AUTH_REFRESH_KEY,
+  clearAuth,
   currentUser,
   describeError,
   hasSession,
   loadStoredAuth,
   loginLocal,
   logoutLocal,
+  refreshAccessToken,
   rpc,
   setAuthLostHandler,
 } from "./api.js";
@@ -52,6 +55,14 @@ function boot() {
     board: new BoardView({
       showToast,
       onOpenSession: (sessionId, workspaceId) => openSession(sessionId, workspaceId),
+      onUnauthorized: async () => {
+        try {
+          await refreshAccessToken();
+          return true;
+        } catch {
+          return false;
+        }
+      },
     }),
     session: new SessionView({
       showToast,
@@ -77,6 +88,18 @@ function boot() {
   registerServiceWorker();
 
   window.addEventListener("popstate", () => applyLocation({ fromHistory: true }));
+  // Logging out in one tab removes the refresh token from localStorage; every
+  // other open tab must drop its in-memory session and show the login screen.
+  window.addEventListener("storage", (event) => {
+    if (event.key !== AUTH_REFRESH_KEY) return;
+    if (event.newValue) {
+      // Another tab logged in; adopt the new session on the next request.
+      loadStoredAuth();
+      return;
+    }
+    clearAuth();
+    handleAuthLost(true);
+  });
   window.addEventListener("unhandledrejection", (event) => {
     event.preventDefault();
     showToast(describeError(event.reason), "error");

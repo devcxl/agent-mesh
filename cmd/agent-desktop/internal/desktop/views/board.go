@@ -239,6 +239,13 @@ func (s *Shell) boardConfirm(c *ui.Context, board app.BoardState, readOnly bool)
 		title = "超出 WIP 上限"
 		body = fmt.Sprintf("目标列已达上限（%d/%d）。仍要把「%s」移入吗？", dialog.WIPCount, dialog.WIPLimit, dialog.TaskTitle)
 		confirmLabel = "强制移动"
+	case app.DialogStartOverride:
+		title = "存在未完成依赖"
+		body = fmt.Sprintf("任务「%s」仍有未完成的依赖。确认忽略依赖并启动会话吗？", dialog.TaskTitle)
+		if dialog.OverrideNote != "" {
+			body += " 理由：" + dialog.OverrideNote + "。"
+		}
+		confirmLabel = "忽略依赖并启动"
 	}
 	ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(t.Surface).Border(1, t.Warning).Children(func() {
 		ui.Column(c).Gap(6).Children(func() {
@@ -345,9 +352,9 @@ func chipTextColor(hex string, selected bool, t *ui.Theme) ui.Color {
 	if selected {
 		return t.AccentText
 	}
-	if c, ok := parseTagColor(hex); ok {
-		return contrastOn(c)
-	}
+	// Unselected chips sit on the light surface, so the tag's inverted color
+	// (chosen to contrast with the tag fill, not the surface) would be white
+	// on white. Keep the label readable instead.
 	return t.TextMuted
 }
 

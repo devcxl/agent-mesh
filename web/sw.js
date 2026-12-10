@@ -1,6 +1,6 @@
 /* Agent Mesh light-client service worker: app-shell cache, offline fallback, Web Push. */
 
-const CACHE = "agentmesh-shell-v1";
+const CACHE = "agentmesh-shell-v2";
 const SHELL = [
   "./",
   "./index.html",
@@ -20,6 +20,11 @@ const SHELL = [
 ];
 
 const INDEX_URL = new URL("./index.html", self.registration.scope).href;
+// Only the app shell is cached. Caching every same-origin GET would grow the
+// cache without bound as users navigate deep-linked SPA routes.
+const SHELL_PATHS = new Set(
+  SHELL.map((entry) => new URL(entry, self.registration.scope).pathname),
+);
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -53,19 +58,25 @@ self.addEventListener("fetch", (event) => {
   if (isApiRequest(url.pathname)) return;
 
   if (request.mode === "navigate") {
-    event.respondWith(networkFirst(request, INDEX_URL));
+    // Cache deep-linked routes under index.html only; otherwise every
+    // /workspace/<id>/task/<id> URL would create a permanent cache entry.
+    event.respondWith(networkFirst(request, INDEX_URL, INDEX_URL));
     return;
   }
 
-  event.respondWith(networkFirst(request, null));
+  if (!SHELL_PATHS.has(url.pathname)) {
+    event.respondWith(fetch(request));
+    return;
+  }
+  event.respondWith(networkFirst(request, null, request));
 });
 
-async function networkFirst(request, fallbackUrl) {
+async function networkFirst(request, fallbackUrl, cacheKey) {
   const cache = await caches.open(CACHE);
   try {
     const response = await fetch(request);
-    if (response && response.ok) {
-      cache.put(request, response.clone());
+    if (response && response.ok && cacheKey) {
+      cache.put(cacheKey, response.clone());
     }
     return response;
   } catch {
@@ -88,8 +99,11 @@ function isApiRequest(pathname) {
     pathname.startsWith("/hub.v1.") ||
     pathname.startsWith("/task.v1.") ||
     pathname.startsWith("/tool.v1.") ||
+    pathname.startsWith("/tagging.v1.") ||
+    pathname.startsWith("/a2a.v1.") ||
     pathname.startsWith("/enrollment.v1.") ||
     pathname.startsWith("/v1/streams/") ||
+    pathname === "/healthz" ||
     pathname.startsWith("/objects")
   );
 }
@@ -155,7 +169,10 @@ function toSameOrigin(raw) {
     let search = url.searchParams;
 
     if (host === "workspace") {
-      path = url.pathname || "/";
+      // agentmesh://workspace/<ws>/task/<id> maps to
+      // /workspace/<ws>/task/<id>; dropping the /workspace prefix breaks the
+      // SPA router.
+      path = `/workspace${url.pathname || "/"}`;
     } else if (host === "approval" && parts[0]) {
       search = new URLSearchParams(url.searchParams);
       search.set("approval", parts[0]);

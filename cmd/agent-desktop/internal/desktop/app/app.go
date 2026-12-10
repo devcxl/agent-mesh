@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,7 +39,7 @@ type ApprovalsAPI interface {
 // offline/test runs can leave decisions unconfigured (the inbox is then
 // read-only).
 type ApprovalActionsAPI interface {
-	ResolveApproval(ctx context.Context, workspaceID, approvalID, decision, modifiedArgumentsJSON, idempotencyKey string) (hubclient.ResolveApprovalResult, error)
+	ResolveApproval(ctx context.Context, workspaceID, approvalID, decision, modifiedArgumentsJSON, decisionNote, idempotencyKey string) (hubclient.ResolveApprovalResult, error)
 }
 
 // CheckpointAPI lists and restores conversation/code checkpoints.
@@ -90,11 +91,18 @@ type CacheAPI interface {
 	LoadApprovals(ctx context.Context, workspaceID string) ([]hubclient.Approval, error)
 	SaveSessionCursor(ctx context.Context, sessionID, lastEventID string) error
 	LoadSessionCursor(ctx context.Context, sessionID string) (string, error)
+	Clear(ctx context.Context) error
 }
 
 // Options wires the application to its services. Only Auth is required;
 // tests may leave the rest nil.
 type Options struct {
+	// HubURL is the configured control-plane origin.
+	HubURL string
+	// NeedsHubSetup starts the app in PhaseSetup so the login screen can
+	// collect and persist a Hub URL instead of the process exiting before the
+	// window appears.
+	NeedsHubSetup   bool
 	Auth            AuthAPI
 	Board           BoardAPI
 	BoardActions    BoardActionsAPI
@@ -134,6 +142,7 @@ type App struct {
 	nodeRunner         NodeRunner
 	nodeLaunch         NodeLaunchConfig
 	nodeExitCh         chan nodeExit
+	nodeExitWait       chan struct{}
 	nodeRun            nodeRunState
 	cache              CacheAPI
 	notify             func()
@@ -158,6 +167,10 @@ type App struct {
 	// depsCursor drops replayed dependency events (issue #44).
 	graphSync  *graphSyncDebouncer
 	depsCursor protocol.Cursor
+	// workspaceEpoch increases on every workspace switch. Async responses
+	// captured under an older epoch are dropped so a slow first workspace
+	// cannot overwrite the newly selected one.
+	workspaceEpoch uint64
 }
 
 // nodeRunState is the supervisor's bookkeeping for the child it owns. It is
@@ -187,6 +200,10 @@ func New(opts Options) *App {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	phase := PhaseLoggedOut
+	if opts.NeedsHubSetup {
+		phase = PhaseSetup
+	}
 	app := &App{
 		auth:               opts.Auth,
 		board:              opts.Board,
@@ -211,9 +228,10 @@ func New(opts Options) *App {
 		session:            &sessions.Store{},
 		inbox:              &approvals.State{},
 		state: State{
-			Phase: PhaseLoggedOut,
-			Tab:   TabBoard,
-			Board: BoardState{Source: SourceNone, Kanban: kanban.New()},
+			Phase:  phase,
+			HubURL: strings.TrimSpace(opts.HubURL),
+			Tab:    TabBoard,
+			Board:  BoardState{Source: SourceNone, Kanban: kanban.New()},
 			Approvals: ApprovalsState{
 				Source: SourceNone,
 			},
@@ -223,6 +241,43 @@ func New(opts Options) *App {
 	}
 	app.graphSync = newGraphSyncDebouncer(defaultGraphSyncDebounce, app.RefreshTaskGraphAsync)
 	return app
+}
+
+// Configure attaches Hub-backed services after the user supplies a Hub URL on
+// the setup screen. It leaves node supervision and the cache untouched so the
+// already-running desktop keeps its local node and offline store.
+func (a *App) Configure(hubURL string, opts Options) error {
+	hubURL = strings.TrimRight(strings.TrimSpace(hubURL), "/")
+	if hubURL == "" {
+		return errors.New("app: hub URL is required")
+	}
+	if opts.Auth == nil {
+		return errors.New("app: authentication is not configured")
+	}
+	a.mu.Lock()
+	a.auth = opts.Auth
+	a.board = opts.Board
+	a.boardActions = opts.BoardActions
+	a.approvals = opts.Approvals
+	a.approvalActions = opts.ApprovalActions
+	a.checkpoints = opts.Checkpoints
+	a.tagging = opts.Tagging
+	a.taskGraph = opts.TaskGraph
+	a.streams = opts.Streams
+	a.state.HubURL = hubURL
+	a.state.Phase = PhaseLoggedOut
+	a.state.LastError = ""
+	a.state.Banner = ""
+	a.state.UpdatedAt = a.now()
+	a.mu.Unlock()
+	a.graphSync.Reset()
+	a.publish()
+	return nil
+}
+
+// SetStartupError surfaces a configuration error on the login/setup screen.
+func (a *App) SetStartupError(msg string) {
+	a.update(func(s *State) { s.LastError = msg })
 }
 
 // SetNotify replaces the redraw hook (used after the window exists).
@@ -283,12 +338,16 @@ func (a *App) Start(ctx context.Context) {
 	}
 }
 
-// Stop cancels streams and the supervisor. It is called on window close.
+// Stop cancels streams and the supervisor, then waits for a managed agent-node
+// child to exit before escalating to Kill. It is called on window close and on
+// the tray Quit item so both paths run the same cleanup.
 func (a *App) Stop() {
 	a.mu.Lock()
 	cancel := a.rootCancel
 	boardCancel := a.boardCancel
 	sessionCancel := a.sessionCancel
+	proc := a.nodeRun.proc
+	waitCh := a.nodeExitWait
 	a.rootCancel, a.boardCancel, a.sessionCancel = nil, nil, nil
 	a.mu.Unlock()
 	if boardCancel != nil {
@@ -300,13 +359,37 @@ func (a *App) Stop() {
 	if cancel != nil {
 		cancel()
 	}
+	if proc == nil {
+		return
+	}
+	if waitCh == nil {
+		if err := proc.Stop(); err != nil {
+			a.logger.Warn("agent-node stop failed", "pid", proc.Pid(), "err", err)
+		}
+		return
+	}
+	select {
+	case <-waitCh:
+		return
+	case <-time.After(5 * time.Second):
+	}
+	a.logger.Warn("agent-node did not exit after interrupt; killing", "pid", proc.Pid())
+	if killer, ok := proc.(NodeProcessKiller); ok {
+		if err := killer.Kill(); err != nil {
+			a.logger.Warn("agent-node kill failed", "pid", proc.Pid(), "err", err)
+		}
+	}
 }
 
 // Restore signs in from persisted tokens and loads the last workspace.
 func (a *App) Restore(ctx context.Context) error {
-	if a.auth == nil || !a.auth.Authenticated() {
+	a.mu.Lock()
+	setup := a.state.Phase == PhaseSetup
+	a.mu.Unlock()
+	if setup || a.auth == nil || !a.auth.Authenticated() {
 		return nil
 	}
+	a.graphSync.Reset()
 	a.update(func(s *State) { s.Phase = PhaseLoading })
 	refreshFailed := false
 	if _, err := a.auth.RefreshNow(ctx); err != nil {
@@ -340,6 +423,12 @@ func (a *App) Restore(ctx context.Context) error {
 // Login authenticates, stores the token, lists workspaces and selects the
 // first one.
 func (a *App) Login(ctx context.Context, email, password string) error {
+	a.mu.Lock()
+	setup := a.state.Phase == PhaseSetup
+	a.mu.Unlock()
+	if setup {
+		return errors.New("app: configure the Hub URL before signing in")
+	}
 	if a.auth == nil {
 		return errors.New("app: authentication is not configured")
 	}
@@ -364,6 +453,9 @@ func (a *App) Login(ctx context.Context, email, password string) error {
 		})
 		return err
 	}
+	// A logout in the same process stopped the debouncer; re-arm it for the
+	// new session.
+	a.graphSync.Reset()
 	a.update(func(s *State) {
 		s.Phase = PhaseReady
 		s.UserName = tokens.UserName

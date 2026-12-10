@@ -5,6 +5,8 @@
 package sessions
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
@@ -31,6 +33,40 @@ const (
 	MessageCompleted = "completed"
 	MessageFailed    = "failed"
 )
+
+// parseToolMeta extracts the tool name and arguments JSON from a persisted
+// tool_use payload ({"tool_name":"bash","arguments":{…}}).
+func parseToolMeta(raw string) (name, arguments string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return "", ""
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+		return "", ""
+	}
+	for _, key := range []string{"tool_name", "name"} {
+		if v, ok := payload[key]; ok {
+			var s string
+			if json.Unmarshal(v, &s) == nil && strings.TrimSpace(s) != "" {
+				name = strings.TrimSpace(s)
+				break
+			}
+		}
+	}
+	if v, ok := payload["arguments"]; ok && len(v) > 0 {
+		arguments = compactJSON(v)
+	}
+	return name, arguments
+}
+
+func compactJSON(raw json.RawMessage) string {
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err == nil {
+		return buf.String()
+	}
+	return strings.TrimSpace(string(raw))
+}
 
 // Thinking preserves provider reasoning content and its replay signature.
 type Thinking struct {
@@ -66,19 +102,23 @@ func (d Diff) Pair() (oldText, newText string) {
 
 // Block is one assembled message block.
 type Block struct {
-	ID           string
-	MessageID    string
-	SeqIndex     int32
-	Type         string
-	Role         string
-	Content      string
-	PayloadJSON  string
-	ToolID       string
-	ToolCallID   string
-	AttachmentID string
-	Thinking     *Thinking
-	Status       string
-	Diff         *Diff
+	ID          string
+	MessageID   string
+	SeqIndex    int32
+	Type        string
+	Role        string
+	Content     string
+	PayloadJSON string
+	ToolID      string
+	ToolCallID  string
+	ToolName    string
+	// ToolArguments is the JSON argument object recorded in the tool_use
+	// payload. Views redact before rendering it.
+	ToolArguments string
+	AttachmentID  string
+	Thinking      *Thinking
+	Status        string
+	Diff          *Diff
 
 	// ApprovalID links this tool block to the pending approval that guards
 	// it, resolved by message block id or tool id.
@@ -333,6 +373,9 @@ func (s *Store) ApplySnapshot(snap hubclient.SessionSnapshot, eventID string) {
 			if b.Type == BlockToolResult {
 				b.Diff = ExtractDiff(b.PayloadJSON, b.Content)
 			}
+			if b.Type == BlockToolUse {
+				b.ToolName, b.ToolArguments = parseToolMeta(b.PayloadJSON)
+			}
 			s.putBlock(key, b)
 		}
 		// The snapshot does not carry a per-block final flag. A streaming
@@ -422,6 +465,9 @@ func (s *Store) ApplyDelta(d hubclient.SessionBlockDelta, eventID string) bool {
 	}
 	if b.Type == BlockToolResult {
 		b.Diff = ExtractDiff(b.PayloadJSON, b.Content)
+	}
+	if b.Type == BlockToolUse {
+		b.ToolName, b.ToolArguments = parseToolMeta(b.PayloadJSON)
 	}
 	if d.IsFinal {
 		s.markMessageCompleteIfDone(messageID)

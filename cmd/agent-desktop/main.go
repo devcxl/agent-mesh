@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -49,29 +50,28 @@ func main() {
 	defer cancel()
 
 	var (
-		desktop *app.App
-		win     *platform.Window
-		mu      sync.Mutex
-		queued  []string
+		rt     *desktopRuntime
+		mu     sync.Mutex
+		queued []string
 	)
 	forward := func(url string) {
 		mu.Lock()
-		if desktop == nil {
+		r := rt
+		if r == nil {
 			queued = append(queued, url)
 			mu.Unlock()
 			return
 		}
-		a := desktop
-		w := win
 		mu.Unlock()
 		go func() {
-			if err := a.HandleDeepLink(ctx, url); err != nil {
+			if err := r.app.HandleDeepLink(r.ctx, url); err != nil {
 				logger.Warn("deep link failed", "url", url, "err", err)
 			}
-			if w != nil {
-				w.Show()
-				w.Focus()
-			}
+			// Show/Focus must run on the UI thread, not this goroutine.
+			r.win.Update(func() {
+				r.win.Show()
+				r.win.Focus()
+			})
 		}()
 	}
 
@@ -83,34 +83,29 @@ func main() {
 	})
 
 	platform.WhenReady(func() {
-		var err error
-		desktop, win, err = build(cfg, logger)
+		r, err := build(cfg, logger, ctx)
 		if err != nil {
 			logger.Error("desktop startup failed", "err", err)
 			platform.Quit()
 			return
 		}
-		win.OnClose(func() {
-			desktop.Stop()
-			cancel()
-			platform.Quit()
-		})
 		mu.Lock()
-		desktopRef := desktop
+		rt = r
 		queuedURLs := queued
 		queued = nil
 		mu.Unlock()
+		r.win.OnClose(func() { r.shutdown(cancel) })
 
-		desktopRef.Start(ctx)
+		r.app.Start(ctx)
 		go func() {
 			restoreCtx, cancelRestore := context.WithTimeout(ctx, 30*time.Second)
 			defer cancelRestore()
-			if err := desktopRef.Restore(restoreCtx); err != nil {
+			if err := r.app.Restore(restoreCtx); err != nil {
 				logger.Warn("restore session failed", "err", err)
 			}
-			desktopRef.HandleArgs(restoreCtx, platform.ExtractDeepLinks(os.Args[1:]))
+			r.app.HandleArgs(restoreCtx, platform.ExtractDeepLinks(os.Args[1:]))
 			for _, url := range queuedURLs {
-				if err := desktopRef.HandleDeepLink(restoreCtx, url); err != nil {
+				if err := r.app.HandleDeepLink(restoreCtx, url); err != nil {
 					logger.Warn("queued deep link failed", "url", url, "err", err)
 				}
 			}
@@ -122,52 +117,96 @@ func main() {
 	}
 }
 
-func build(cfg config, logger *slog.Logger) (*app.App, *platform.Window, error) {
-	dataDir := cfg.DataDir
-	secrets := platform.NewSecretStore(filepath.Join(dataDir, "secrets.json"))
+// desktopRuntime owns the window, tray, cache and app so every shutdown path
+// (window close, tray Quit, startup failure) performs the same cleanup.
+type desktopRuntime struct {
+	app          *app.App
+	win          *platform.Window
+	tray         *platform.Tray
+	cache        *cache.Store
+	secrets      platform.SecretStore
+	cfg          config
+	logger       *slog.Logger
+	ctx          context.Context
+	shutdownOnce sync.Once
+}
+
+// shutdown stops streams and the managed node, closes SQLite and destroys the
+// tray exactly once. It always requests the final platform quit.
+func (r *desktopRuntime) shutdown(cancel context.CancelFunc) {
+	r.shutdownOnce.Do(func() {
+		if canvas := r.app; canvas != nil {
+			canvas.Stop()
+		}
+		if cancel != nil {
+			cancel()
+		}
+		if r.cache != nil {
+			_ = r.cache.Close()
+		}
+		if r.tray != nil {
+			r.tray.Destroy()
+		}
+		platform.Quit()
+	})
+}
+
+func newHubClient(cfg config, secrets platform.SecretStore) (*hubclient.Client, error) {
 	hub, err := hubclient.New(hubclient.Config{
 		BaseURL:  cfg.HubURL,
 		Store:    hubclient.NewJSONTokenStore(secrets),
 		DeviceID: cfg.DeviceID,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	loadCtx, cancelLoad := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancelLoad()
+	loadCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	if err := hub.Load(loadCtx); err != nil {
-		logger.Warn("stored token load failed", "err", err)
+		return nil, err
 	}
+	return hub, nil
+}
+
+func withHub(opts *app.Options, hub *hubclient.Client) {
+	opts.Auth = hub
+	opts.Board = hub
+	opts.BoardActions = hub
+	opts.Approvals = hub
+	opts.ApprovalActions = hub
+	opts.Checkpoints = hub
+	opts.Tagging = hub
+	opts.TaskGraph = hub
+	opts.Streams = hub
+}
+
+func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntime, error) {
+	secrets := platform.NewSecretStore(filepath.Join(cfg.DataDir, "secrets.json"))
 
 	node, err := nodeclient.New(nodeclient.Config{
 		SocketPath: cfg.NodeSocket,
 		TokenFile:  cfg.NodeTokenFile,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
-	store, err := cache.OpenDefault(filepath.Join(dataDir, "cache"), cache.Options{})
+	store, err := cache.OpenDefault(filepath.Join(cfg.DataDir, "cache"), cache.Options{})
 	if err != nil {
 		logger.Warn("cache unavailable; running without offline snapshots", "err", err)
 		store = nil
 	}
 
-	var win *platform.Window
-	var tray *platform.Tray
-	shell := &views.Shell{}
-	desktop := app.New(app.Options{
-		Auth:            hub,
-		Board:           hub,
-		BoardActions:    hub,
-		Approvals:       hub,
-		ApprovalActions: hub,
-		Checkpoints:     hub,
-		Tagging:         hub,
-		TaskGraph:       hub,
-		Streams:         hub,
-		Node:            node,
-		NodeRunner:      app.NewExecNodeRunner(),
+	rt := &desktopRuntime{
+		cache:   store,
+		secrets: secrets,
+		cfg:     cfg,
+		logger:  logger,
+		ctx:     ctx,
+	}
+	opts := app.Options{
+		Node:       node,
+		NodeRunner: app.NewExecNodeRunner(),
 		NodeLaunch: app.NodeLaunchConfig{
 			Enabled: cfg.NodeAutostart,
 			Path:    cfg.NodeBin,
@@ -175,8 +214,8 @@ func build(cfg config, logger *slog.Logger) (*app.App, *platform.Window, error) 
 		},
 		Cache: storeAdapter(store),
 		Notify: func() {
-			if win != nil {
-				win.Update(func() {})
+			if rt.win != nil {
+				rt.win.Update(func() {})
 			}
 		},
 		Notifier: func(title, body string) {
@@ -185,16 +224,35 @@ func build(cfg config, logger *slog.Logger) (*app.App, *platform.Window, error) 
 			}
 		},
 		OnPendingApprovals: func(n int) {
-			if tray != nil {
-				tray.SetPendingApprovals(n)
+			if rt.tray != nil {
+				rt.tray.SetPendingApprovals(n)
 			}
 		},
 		Logger: logger,
-	})
-	shell.State = desktop.State
-	shell.Actions = &shellActions{app: desktop}
+	}
+	opts.HubURL = cfg.HubURL
+	var startupErr error
+	if cfg.HubURL != "" {
+		hub, herr := newHubClient(cfg, secrets)
+		if herr != nil {
+			// A bad saved URL must not prevent the window from opening; fall
+			// back to the setup screen with the error visible.
+			logger.Warn("hub client unavailable; opening setup", "err", herr)
+			startupErr = herr
+			opts.HubURL = ""
+			opts.NeedsHubSetup = true
+		} else {
+			withHub(&opts, hub)
+		}
+	} else {
+		opts.NeedsHubSetup = true
+	}
 
-	win = platform.NewWindow(platform.WindowOptions{
+	rt.app = app.New(opts)
+	shell := &views.Shell{}
+	shell.State = rt.app.State
+	shell.Actions = &shellActions{app: rt.app, configureHub: rt.configureHub}
+	rt.win = platform.NewWindow(platform.WindowOptions{
 		Title:     "Agent Mesh",
 		Width:     1360,
 		Height:    900,
@@ -202,24 +260,72 @@ func build(cfg config, logger *slog.Logger) (*app.App, *platform.Window, error) 
 		MinHeight: 640,
 		StateKey:  "agent-desktop-main",
 	}, shell.View)
-	desktop.SetNotify(func() { win.Update(func() {}) })
+	rt.app.SetNotify(func() { rt.win.Update(func() {}) })
 
-	tray, err = platform.NewTray([]platform.MenuItem{
+	tray, terr := platform.NewTray([]platform.MenuItem{
 		{ID: "show", Label: "显示 Agent Mesh", Enabled: true, OnSelect: func() {
-			win.Show()
-			win.Focus()
+			rt.win.Update(func() {
+				rt.win.Show()
+				rt.win.Focus()
+			})
 		}},
-		{ID: "quit", Label: "退出", Enabled: true, OnSelect: platform.Quit},
+		{ID: "quit", Label: "退出", Enabled: true, OnSelect: func() {
+			rt.win.Update(func() { rt.shutdown(nil) })
+		}},
 	})
-	if err != nil {
-		logger.Warn("tray unavailable", "err", err)
+	if terr != nil {
+		logger.Warn("tray unavailable", "err", terr)
 		tray = nil
 	}
-	return desktop, win, nil
+	rt.tray = tray
+	if startupErr != nil {
+		rt.app.SetStartupError("Hub 地址不可用：" + startupErr.Error())
+	}
+	return rt, nil
 }
 
-type shellActions struct{ app *app.App }
+// configureHub builds the Hub client after the first-run setup screen and
+// persists the URL so the next launch skips the screen.
+func (r *desktopRuntime) configureHub(raw string) string {
+	url := strings.TrimRight(strings.TrimSpace(raw), "/")
+	cfg := r.cfg
+	cfg.HubURL = url
+	hub, err := newHubClient(cfg, r.secrets)
+	if err != nil {
+		return "Hub 地址无效：" + err.Error()
+	}
+	opts := app.Options{HubURL: url}
+	withHub(&opts, hub)
+	if err := r.app.Configure(url, opts); err != nil {
+		return err.Error()
+	}
+	if err := saveHubURL(r.cfg.DataDir, url); err != nil {
+		return "已连接，但保存 Hub 地址失败：" + err.Error()
+	}
+	r.cfg.HubURL = url
+	if hub.Authenticated() {
+		go func() {
+			restoreCtx, cancelRestore := context.WithTimeout(r.ctx, 30*time.Second)
+			defer cancelRestore()
+			if err := r.app.Restore(restoreCtx); err != nil {
+				r.logger.Warn("restore after hub setup failed", "err", err)
+			}
+		}()
+	}
+	return ""
+}
 
+type shellActions struct {
+	app          *app.App
+	configureHub func(url string) string
+}
+
+func (s *shellActions) ConfigureHub(url string) string {
+	if s.configureHub == nil {
+		return "Hub 配置未就绪"
+	}
+	return s.configureHub(url)
+}
 func (s *shellActions) Login(email, password string) { s.app.LoginAsync(email, password) }
 func (s *shellActions) Logout()                      { s.app.LogoutAsync() }
 func (s *shellActions) SelectWorkspace(id string)    { s.app.SelectWorkspaceAsync(id) }
@@ -340,6 +446,9 @@ func (c *cacheAdapter) SaveSessionCursor(ctx context.Context, sessionID, lastEve
 func (c *cacheAdapter) LoadSessionCursor(ctx context.Context, sessionID string) (string, error) {
 	return c.store.LoadSessionCursor(ctx, sessionID)
 }
+func (c *cacheAdapter) Clear(ctx context.Context) error {
+	return c.store.Clear(ctx)
+}
 
 type config struct {
 	HubURL        string
@@ -379,10 +488,6 @@ func loadConfig() config {
 	})
 	flag.Parse()
 
-	if cfg.HubURL == "" {
-		fmt.Fprintln(os.Stderr, "agent-desktop: AGENT_MESH_HUB_URL or --hub-url is required")
-		os.Exit(2)
-	}
 	if cfg.NodeAutostart {
 		if cfg.NodeBin == "" {
 			fmt.Fprintln(os.Stderr, "agent-desktop: --node-autostart requires AGENT_MESH_NODE_BIN or --node-bin")
@@ -401,6 +506,19 @@ func loadConfig() config {
 	if cfg.DataDir == "" {
 		cfg.DataDir = dir
 	}
+	// Persist the Hub URL so the next double-click launch does not need the
+	// flag. Without one the app opens the setup screen instead of exiting.
+	cfg.HubURL = strings.TrimRight(strings.TrimSpace(cfg.HubURL), "/")
+	if cfg.HubURL == "" {
+		if saved, err := readHubURL(cfg.DataDir); err == nil {
+			cfg.HubURL = saved
+		}
+	}
+	if cfg.HubURL != "" {
+		if err := saveHubURL(cfg.DataDir, cfg.HubURL); err != nil {
+			fmt.Fprintf(os.Stderr, "agent-desktop: save hub url: %v\n", err)
+		}
+	}
 	if cfg.DeviceID == "" {
 		cfg.DeviceID, err = loadOrCreateDeviceID(cfg.DataDir)
 		if err != nil {
@@ -409,6 +527,37 @@ func loadConfig() config {
 		}
 	}
 	return cfg
+}
+
+func hubURLPath(dataDir string) string {
+	return filepath.Join(dataDir, "hub-url")
+}
+
+func readHubURL(dataDir string) (string, error) {
+	data, err := os.ReadFile(hubURLPath(dataDir))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(strings.TrimSpace(string(data)), "/"), nil
+}
+
+func saveHubURL(dataDir, raw string) error {
+	url := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if url == "" {
+		return errors.New("empty hub url")
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
+	}
+	tmp := hubURLPath(dataDir) + ".tmp"
+	if err := os.WriteFile(tmp, []byte(url+"\n"), 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, hubURLPath(dataDir))
 }
 
 func defaultNodeTokenFile() string {

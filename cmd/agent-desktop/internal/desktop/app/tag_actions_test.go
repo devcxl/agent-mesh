@@ -146,6 +146,18 @@ func (f *fakeTagging) archiveCall() (string, bool) {
 	return f.lastArchive.ID, f.lastArchive.Archive
 }
 
+func (f *fakeTagging) setArchivedTag(tagID string, archived bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.tags {
+		if f.tags[i].ID == tagID {
+			f.tags[i].Archived = archived
+			return
+		}
+	}
+	f.tags = append(f.tags, hubclient.Tag{ID: tagID, Name: "bug", Archived: archived})
+}
+
 func (f *fakeTagging) counts() (accept, dismiss, upsert, archive int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -275,10 +287,30 @@ func TestUpsertAndArchiveTag(t *testing.T) {
 	}
 	createdID := a.State().Tags.Vocabulary[0].ID
 	a.ArchiveTag(createdID, true)
-	waitFor(t, "tag archived", func() bool { return a.State().Tags.Vocabulary[0].Archived })
+	waitFor(t, "archived tag hidden by default", func() bool {
+		return len(a.State().Tags.Vocabulary) == 0
+	})
 	if id, archive := tagging.archiveCall(); id != createdID || !archive {
 		t.Fatalf("archive call = %s archive=%v", id, archive)
 	}
+
+	// Archived tags stay visible when the filter explicitly includes them.
+	tagging.setArchivedTag(createdID, true)
+	a.update(func(s *State) { s.Tags.IncludeArchived = true })
+	a.ArchiveTag(createdID, true)
+	waitFor(t, "archived tag listed", func() bool {
+		list := a.State().Tags.Vocabulary
+		return len(list) == 1 && list[0].Archived
+	})
+
+	// Restoring a tag keeps it in the default (hide archived) list.
+	tagging.setArchivedTag(createdID, false)
+	a.update(func(s *State) { s.Tags.IncludeArchived = false })
+	a.ArchiveTag(createdID, false)
+	waitFor(t, "restored tag visible", func() bool {
+		list := a.State().Tags.Vocabulary
+		return len(list) == 1 && !list[0].Archived
+	})
 }
 
 func TestUpsertTagRejectsEmptyName(t *testing.T) {

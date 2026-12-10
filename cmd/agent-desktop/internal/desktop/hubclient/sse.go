@@ -57,6 +57,9 @@ func (c *Client) StreamBoard(ctx context.Context, workspaceID, initialLastEventI
 			if err := json.Unmarshal(ev.payload, &snap); err != nil {
 				return fmt.Errorf("hubclient: decode board snapshot: %w", err)
 			}
+			// The gateway's board snapshot omits WIP limits and rich task
+			// fields; callers merge it instead of replacing their board.
+			snap.Sparse = true
 			if h.OnSnapshot != nil {
 				h.OnSnapshot(snap)
 			}
@@ -409,6 +412,9 @@ func decodeBoardDelta(payload []byte) (*BoardEvent, *BoardSnapshot, error) {
 			var snap BoardSnapshot
 			if err := json.Unmarshal(probe.Data, &snap); err != nil {
 				return nil, nil, fmt.Errorf("hubclient: decode board snapshot delta: %w", err)
+			}
+			if snap.Columns != nil || snap.Tasks != nil {
+				snap.Sparse = true
 			}
 			return event, &snap, nil
 		}

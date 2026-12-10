@@ -29,6 +29,9 @@ type ApprovalsModel interface {
 // Actions are the user intents the shell can raise. Implementations must not
 // block the UI thread.
 type Actions interface {
+	// ConfigureHub validates and persists the Hub URL on the setup screen. It
+	// returns a human-readable error, or "" on success.
+	ConfigureHub(url string) string
 	Login(email, password string)
 	Logout()
 	SelectWorkspace(id string)
@@ -103,6 +106,10 @@ type Shell struct {
 
 	loginEmail    string
 	loginPassword string
+	hubURL        string
+	setupErr      string
+	lastWorkspace string
+	workspaceInit bool
 
 	boardLists map[string]*ui.ListState
 
@@ -161,6 +168,25 @@ func (s *Shell) state() app.State {
 		return app.State{Phase: app.PhaseLoggedOut}
 	}
 	return s.State()
+}
+
+// resetWorkspaceScoped drops per-workspace UI caches (list scroll state,
+// open thinking/tool diffs, tag drafts) so a workspace switch cannot leak
+// memory or show another workspace's expanded blocks.
+func (s *Shell) resetWorkspaceScoped() {
+	s.boardLists = nil
+	s.sessionList = nil
+	s.thinkingOpen = nil
+	s.diffs = nil
+	s.checkpointList = nil
+	s.approvalList = nil
+	s.approvalDraft = nil
+	s.createOpen = false
+	s.decomposeOpen = false
+	s.tagEditingID = ""
+	s.graphTaskID = ""
+	s.reviewNote = ""
+	s.overrideNote = ""
 }
 
 func (s *Shell) listFor(columnID string) *ui.ListState {

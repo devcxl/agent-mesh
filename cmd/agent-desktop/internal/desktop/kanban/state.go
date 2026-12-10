@@ -92,6 +92,7 @@ func (s *State) ApplySnapshot(snap hubclient.BoardSnapshot) {
 	s.BoardName = snap.BoardName
 	s.Order = s.Order[:0]
 	oldCards := s.Cards
+	oldCols := s.Cols
 	s.Cols = map[string]*Column{}
 	s.Cards = map[string]*Card{}
 	for _, col := range snap.Columns {
@@ -102,6 +103,14 @@ func (s *State) ApplySnapshot(snap hubclient.BoardSnapshot) {
 			IsDefault: col.IsDefault,
 			WIPLimit:  col.WIPLimit,
 		}
+		// The compact gateway snapshot omits wip_limit entirely; keep the
+		// limit loaded over ConnectRPC rather than silently disabling the WIP
+		// hard block.
+		if snap.Sparse {
+			if old := oldCols[col.ID]; old != nil {
+				c.WIPLimit = old.WIPLimit
+			}
+		}
 		s.Cols[col.ID] = c
 		s.Order = append(s.Order, col.ID)
 	}
@@ -111,8 +120,10 @@ func (s *State) ApplySnapshot(snap hubclient.BoardSnapshot) {
 		if _, ok := s.Cols[card.ColumnID]; !ok {
 			continue
 		}
-		if old := oldCards[card.ID]; old != nil {
-			mergeCard(card, old)
+		if snap.Sparse {
+			if old := oldCards[card.ID]; old != nil {
+				mergeCard(card, old)
+			}
 		}
 		s.Cards[card.ID] = card
 		col := s.Cols[card.ColumnID]
@@ -315,9 +326,11 @@ func cardFromTask(t hubclient.BoardTask) *Card {
 	}
 }
 
-// mergeCard keeps rich fields a sparse gateway SSE snapshot omits (position,
-// tags, parent, review note, …) when the same card was already loaded over
-// ConnectRPC. Non-empty wire values always win.
+// mergeCard keeps the rich fields a sparse gateway SSE snapshot omits
+// (position, tags, description, …) when the same card was already loaded over
+// ConnectRPC. ActiveSessionID and ReviewNote are deliberately NOT backfilled:
+// the snapshot may have cleared a finished session or a resubmitted review,
+// and resurrecting the old value would leave a permanent stale badge.
 func mergeCard(card, old *Card) {
 	if old == nil {
 		return
@@ -327,9 +340,6 @@ func mergeCard(card, old *Card) {
 	}
 	if card.Description == "" {
 		card.Description = old.Description
-	}
-	if card.ActiveSessionID == "" {
-		card.ActiveSessionID = old.ActiveSessionID
 	}
 	if card.AssigneeAgentID == "" {
 		card.AssigneeAgentID = old.AssigneeAgentID
@@ -342,9 +352,6 @@ func mergeCard(card, old *Card) {
 	}
 	if card.PreferredDeviceID == "" {
 		card.PreferredDeviceID = old.PreferredDeviceID
-	}
-	if card.ReviewNote == "" {
-		card.ReviewNote = old.ReviewNote
 	}
 	if len(card.Tags) == 0 && len(old.Tags) > 0 {
 		card.Tags = append([]hubclient.TaskTag(nil), old.Tags...)

@@ -68,6 +68,22 @@ func (d *graphSyncDebouncer) flush() {
 	}
 }
 
+// Reset re-enables a stopped debouncer. Logout stops it to drop pending
+// refreshes; a later login in the same process must make it usable again.
+func (d *graphSyncDebouncer) Reset() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.stopped = false
+	d.taskID = ""
+	if d.timer != nil {
+		d.timer.Stop()
+		d.timer = nil
+	}
+	d.mu.Unlock()
+}
+
 // Stop cancels any pending refresh; safe to call multiple times.
 func (d *graphSyncDebouncer) Stop() {
 	if d == nil {

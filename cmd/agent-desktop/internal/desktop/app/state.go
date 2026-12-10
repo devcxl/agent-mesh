@@ -14,6 +14,7 @@ import (
 type Phase string
 
 const (
+	PhaseSetup     Phase = "setup"
 	PhaseLoggedOut Phase = "logged-out"
 	PhaseLoading   Phase = "loading"
 	PhaseReady     Phase = "ready"
@@ -249,6 +250,7 @@ type NodeState struct {
 // not mutate it; App replaces slices instead of editing them in place.
 type State struct {
 	Phase            Phase
+	HubURL           string
 	UserName         string
 	Workspaces       []Workspace
 	CurrentWorkspace string

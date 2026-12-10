@@ -141,6 +141,14 @@ func (f *fakeCache) LoadBoard(_ context.Context, ws string) (hubclient.BoardSnap
 	}
 	return snap, nil
 }
+func (f *fakeCache) Clear(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.boards = map[string]hubclient.BoardSnapshot{}
+	f.approvals = map[string][]hubclient.Approval{}
+	f.cursors = map[string]string{}
+	return nil
+}
 func (f *fakeCache) ListWorkspaceIDs(context.Context) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -366,5 +374,72 @@ func TestRestoreOfflineShowsCachedBoard(t *testing.T) {
 	}
 	if st.Board.Source != SourceCache || len(st.Board.Snapshot.Tasks) != 1 {
 		t.Fatalf("board = %+v", st.Board)
+	}
+}
+
+func TestNeedsHubSetupStartsInSetupAndConfigureFlipsPhase(t *testing.T) {
+	a := New(Options{NeedsHubSetup: true, Now: func() time.Time { return time.Unix(1000, 0) }})
+	if st := a.State(); st.Phase != PhaseSetup {
+		t.Fatalf("phase = %q, want setup", st.Phase)
+	}
+	if err := a.Login(context.Background(), "a", "b"); err == nil {
+		t.Fatal("login must be blocked before the Hub URL is configured")
+	}
+	auth := &fakeAuth{workspaces: []hubclient.Workspace{{ID: "ws-1"}}}
+	board := &fakeBoard{snap: testSnapshot()}
+	if err := a.Configure("https://hub.example.com/", Options{Auth: auth, Board: board}); err != nil {
+		t.Fatal(err)
+	}
+	st := a.State()
+	if st.Phase != PhaseLoggedOut {
+		t.Fatalf("phase = %q, want logged-out", st.Phase)
+	}
+	if st.HubURL != "https://hub.example.com" {
+		t.Fatalf("hub url = %q", st.HubURL)
+	}
+	if err := a.Login(context.Background(), "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTailBufferKeepsLastBytes(t *testing.T) {
+	buf := newTailBuffer(8)
+	if _, err := buf.Write([]byte("0123456789")); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); got != "23456789" {
+		t.Fatalf("tail = %q", got)
+	}
+	if got := nodeStderrTail(nil); got != "" {
+		t.Fatalf("nil tail = %q", got)
+	}
+}
+
+func TestSparseBoardSnapshotKeepsWIPLimit(t *testing.T) {
+	a := newTestApp(&fakeAuth{}, &fakeBoard{}, &fakeApprovals{}, nil, newFakeCache())
+	rich := hubclient.BoardSnapshot{
+		WorkspaceID: "ws-1", BoardID: "b1", BoardName: "Board",
+		Columns: []hubclient.BoardColumn{{ID: "c1", Name: "Ready", WIPLimit: 2}},
+		Tasks:   []hubclient.BoardTask{{ID: "t1", ColumnID: "c1", Title: "Fix", Tags: []hubclient.TaskTag{{ID: "tag-1", Name: "bug"}}}},
+	}
+	a.applyBoardSnapshot(rich, false)
+	stored := a.applyBoardSnapshot(hubclient.BoardSnapshot{
+		Sparse:      true,
+		WorkspaceID: "ws-1",
+		Columns:     []hubclient.BoardColumn{{ID: "c1", Name: "Ready"}},
+		Tasks:       []hubclient.BoardTask{{ID: "t1", ColumnID: "c1", Title: "Fix v2"}},
+	}, false)
+	if stored.Sparse {
+		t.Fatal("persisted snapshot must be the merged rich form")
+	}
+	st := a.State()
+	if got := st.Board.Kanban.Column("c1").WIPLimit; got != 2 {
+		t.Fatalf("WIP limit = %d, want 2", got)
+	}
+	if len(st.Board.Snapshot.Tasks[0].Tags) != 1 {
+		t.Fatalf("tags lost: %+v", st.Board.Snapshot.Tasks[0])
+	}
+	if st.Board.Snapshot.Tasks[0].Title != "Fix v2" {
+		t.Fatalf("title = %q", st.Board.Snapshot.Tasks[0].Title)
 	}
 }
