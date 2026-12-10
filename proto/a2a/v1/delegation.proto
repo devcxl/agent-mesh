@@ -12,6 +12,10 @@ option go_package = "github.com/devcxl/agent-mesh/gen/proto/a2a/v1;a2av1";
 // registration; agent nodes own SubmitTask / FetchReturnArtifact / Cancel.
 // Every node-facing RPC carries a short-lived Delegation Ticket JWT that the
 // receiving node must verify (signature, exp, issuer, audience) before acting.
+//
+// Tickets currently use symmetric HS256 with a shared Hub/node key
+// (AGENT_MESH_A2A_TICKET_KEY). Per-device asymmetric keys (Ed25519) are future
+// work and intentionally out of scope for this contract.
 service DelegationService {
   // IssueTicket creates an agent_delegations row, atomically reserves budget on
   // the parent session via session_budget_reserve, and returns a short-lived
@@ -29,6 +33,12 @@ service DelegationService {
   // FetchReturnArtifact fetches the B -> A return commit/patch artifact metadata
   // once the target node has finished the delegated task.
   rpc FetchReturnArtifact(FetchReturnArtifactRequest) returns (FetchReturnArtifactResponse);
+
+  // RegisterReturnArtifact records the B -> A return state on the delegation
+  // after the source node has applied the returned commit/patch. A successful
+  // merge settles the reserved budget exactly once; conflict/pending states
+  // keep the reservation until it is resolved or cancelled.
+  rpc RegisterReturnArtifact(RegisterReturnArtifactRequest) returns (RegisterReturnArtifactResponse);
 
   // Cancel propagates cancellation along the call_chain and terminates the
   // remote process tree on the executing node.
@@ -55,9 +65,13 @@ enum MergeStatus {
   MERGE_STATUS_UNSPECIFIED = 0;
   MERGE_STATUS_NONE = 1;
   MERGE_STATUS_PENDING = 2;
+  // MERGE_STATUS_APPLIED is the canonical persisted state for a merged return.
   MERGE_STATUS_APPLIED = 3;
   MERGE_STATUS_CONFLICT = 4;
   MERGE_STATUS_REJECTED = 5;
+  // MERGE_STATUS_MERGED is an accepted input alias for MERGE_STATUS_APPLIED;
+  // responses always report the canonical MERGE_STATUS_APPLIED.
+  MERGE_STATUS_MERGED = 6;
 }
 
 enum CollaborationMode {
@@ -183,6 +197,38 @@ message FetchReturnArtifactResponse {
   GitArtifactRef return_artifact = 6;
   MergeStatus merge_status = 7;
   string reason = 8;
+}
+
+message RegisterReturnArtifactRequest {
+  string delegation_id = 1;
+  // Short-lived Delegation Ticket JWT issued by the Hub. The Hub verifies the
+  // signature/expiry plus the row-bound jti, target device and workspace.
+  string ticket = 2;
+  string workspace_id = 3;
+  string return_commit_sha = 4;
+  // Uploaded patch/bundle attachment holding the returned diff, if any.
+  optional string return_patch_attachment_id = 5;
+  // MERGE_STATUS_APPLIED/MERGED settles the reserved budget; CONFLICT and
+  // PENDING keep it reserved until resolved or cancelled.
+  MergeStatus merge_status = 6;
+  // Normalization metadata observed while applying the return patch.
+  bool normalized_lf = 7;
+  // Distinct paths that differ only by case. Any entry forces merge_status to
+  // conflict without overwriting the returned commit.
+  repeated string case_collisions = 8;
+  string idempotency_key = 9;
+}
+
+message RegisterReturnArtifactResponse {
+  string delegation_id = 1;
+  DelegationStatus status = 2;
+  MergeStatus merge_status = 3;
+  string return_commit_sha = 4;
+  string return_patch_attachment_id = 5;
+  // Fixed-point USD released back to the parent session by this call.
+  string released_budget_usd = 6;
+  // True when the reserved budget was settled (released or already settled).
+  bool budget_settled = 7;
 }
 
 message CancelRequest {

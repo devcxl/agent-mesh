@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	a2av1 "github.com/devcxl/agent-mesh/gen/proto/a2a/v1"
@@ -597,14 +599,14 @@ func (s *DelegationService) Cancel(
 					return err
 				}
 			}
-			if isTerminalDelegationStatus(row.Status) {
-				continue
-			}
+			// Reserve-bearing rows are released regardless of status: a
+			// completed delegation whose return merge was conflict/pending
+			// still holds its reservation until it is resolved or cancelled.
 			parentID := row.ParentSessionID
-			if parentID == uuid.Nil || !row.ReservedBudgetUSD.Valid {
+			if parentID == uuid.Nil || !row.ReservedBudgetUsd.Valid {
 				continue
 			}
-			amt, err := protocol.FromPGNumeric(row.ReservedBudgetUSD)
+			amt, err := protocol.FromPGNumeric(row.ReservedBudgetUsd)
 			if err != nil || amt <= 0 {
 				continue
 			}
@@ -622,6 +624,44 @@ func (s *DelegationService) Cancel(
 		if err != nil {
 			return err
 		}
+		// Cancel completed delegations that still hold a conflict/pending
+		// reservation, and zero every released reservation in the same tx so a
+		// concurrent or repeated Cancel cannot release it twice.
+		heldRows, err := tx.Query(ctx, `
+			UPDATE agent_delegations
+			SET status              = 'cancelled',
+			    completed_at        = COALESCE(completed_at, now()),
+			    reserved_budget_usd = 0,
+			    updated_at          = now()
+			WHERE id = ANY($1::uuid[])
+			  AND status = 'completed'
+			  AND reserved_budget_usd > 0
+			RETURNING id`, uuidSliceToPG(ids))
+		if err != nil {
+			return err
+		}
+		heldIDs := make([]pgtype.UUID, 0, len(ids))
+		for heldRows.Next() {
+			var id pgtype.UUID
+			if err := heldRows.Scan(&id); err != nil {
+				heldRows.Close()
+				return err
+			}
+			heldIDs = append(heldIDs, id)
+		}
+		if err := heldRows.Err(); err != nil {
+			heldRows.Close()
+			return err
+		}
+		heldRows.Close()
+		if _, err := tx.Exec(ctx, `
+			UPDATE agent_delegations
+			SET reserved_budget_usd = 0, updated_at = now()
+			WHERE id = ANY($1::uuid[]) AND reserved_budget_usd > 0`,
+			uuidSliceToPG(ids)); err != nil {
+			return err
+		}
+		cancelled = append(cancelled, heldIDs...)
 
 		var releasedTotal protocol.USDAmount
 		for parentID, amt := range releaseAmounts {
@@ -732,80 +772,346 @@ type ReturnArtifactParams struct {
 	ReturnCommitSHA         string
 	ReturnPatchAttachmentID *uuid.UUID
 	ReturnGitSyncRef        string
-	OutputPayload           []byte
+	// OutputPayload replaces the stored output only when non-nil.
+	OutputPayload []byte
 	// CaseCollision forces merge_status='conflict' without overwriting.
 	CaseCollision bool
+	// NormalizedLF is recorded as return normalization metadata.
+	NormalizedLF bool
+	// CaseCollisions lists paths that differ only by case; any entry forces
+	// merge_status='conflict' and keeps the reservation until resolved.
+	CaseCollisions []string
 }
 
-// RegisterReturnArtifact records return_commit_sha / patch attachment / merge
-// status. Case collisions are recorded as conflicts and never overwrite.
-func (s *DelegationService) RegisterReturnArtifact(ctx context.Context, scope db.Scope, params ReturnArtifactParams) (*db.AgentDelegation, error) {
-	if params.WorkspaceID == uuid.Nil || params.DelegationID == uuid.Nil {
-		return nil, errors.New("orchestrator: workspace_id and delegation_id are required")
-	}
-	if scope.WorkspaceID == nil || *scope.WorkspaceID != params.WorkspaceID {
-		return nil, errors.New("orchestrator: scope workspace mismatch")
-	}
-	status, err := normalizeDelegationStatus(params.Status)
+type returnArtifactOutcome struct {
+	row      db.AgentDelegation
+	released protocol.USDAmount
+	settled  bool
+}
+
+// RegisterReturnArtifact records the B -> A return state after verifying the
+// Delegation Ticket and binding it to the locked delegation row. A merged
+// result releases the reserved budget exactly once; conflict/pending results
+// keep the reservation until resolved or cancelled.
+func (s *DelegationService) RegisterReturnArtifact(
+	ctx context.Context,
+	req *connect.Request[a2av1.RegisterReturnArtifactRequest],
+) (*connect.Response[a2av1.RegisterReturnArtifactResponse], error) {
+	msg := req.Msg
+	delegationID, err := requireUUID(msg.GetDelegationId(), "delegation_id")
 	if err != nil {
 		return nil, err
 	}
-	mergeStatus, err := normalizeMergeStatus(params.MergeStatus)
+	claims, err := s.verifyTicket(msg.GetTicket(), msg.GetWorkspaceId(), delegationID)
 	if err != nil {
 		return nil, err
 	}
-	if params.CaseCollision {
-		mergeStatus = "conflict"
+	if claims.WorkspaceID != msg.GetWorkspaceId() {
+		return nil, connect.NewError(connect.CodePermissionDenied, ErrDelegationTicketInvalid)
 	}
-	commitSHA := strings.TrimSpace(params.ReturnCommitSHA)
-	if commitSHA != "" {
-		if err := validateCommitSHA(commitSHA); err != nil {
-			return nil, err
-		}
-	}
-	payload := params.OutputPayload
-	if payload == nil {
-		payload = []byte("{}")
+	scope, err := s.resolveScope(ctx, msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
 	}
 
-	var out *db.AgentDelegation
+	mergeStatus, err := mergeStatusFromProto(msg.GetMergeStatus())
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	commitSHA := strings.TrimSpace(msg.GetReturnCommitSha())
+	if commitSHA != "" {
+		if err := validateCommitSHA(commitSHA); err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
+	}
+	attachmentID, err := parseOptionalUUID(msg.GetReturnPatchAttachmentId(), "return_patch_attachment_id")
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	idemKey := strings.TrimSpace(msg.GetIdempotencyKey())
+	if len(idemKey) > idempotency.MaxKeyLen {
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			fmt.Errorf("idempotency_key exceeds %d characters", idempotency.MaxKeyLen))
+	}
+	caseCollisions := normalizeCaseCollisions(msg.GetCaseCollisions())
+
+	params := ReturnArtifactParams{
+		WorkspaceID:             *scope.WorkspaceID,
+		DelegationID:            delegationID,
+		Status:                  "completed",
+		MergeStatus:             mergeStatus,
+		ReturnCommitSHA:         commitSHA,
+		ReturnPatchAttachmentID: attachmentID,
+		NormalizedLF:            msg.GetNormalizedLf(),
+		CaseCollisions:          caseCollisions,
+		CaseCollision:           len(caseCollisions) > 0,
+	}
+
+	var resp *a2av1.RegisterReturnArtifactResponse
 	txErr := db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
-		q := db.New(tx)
-		if params.ReturnPatchAttachmentID != nil {
-			var exists bool
-			if err := tx.QueryRow(ctx, `
-				SELECT EXISTS (SELECT 1 FROM attachments WHERE id = $1 AND workspace_id = $2)`,
-				*params.ReturnPatchAttachmentID, params.WorkspaceID,
-			).Scan(&exists); err != nil {
+		respMsg := &a2av1.RegisterReturnArtifactResponse{}
+		if idemKey != "" {
+			// The ticket authenticates the call but is not part of the request
+			// identity, so a refreshed ticket can replay the same operation.
+			idemReq, ok := proto.Clone(msg).(*a2av1.RegisterReturnArtifactRequest)
+			if !ok {
+				return errors.New("orchestrator: clone register return request")
+			}
+			idemReq.Ticket = ""
+			replayed, err := idempotency.Acquire(ctx, tx, *scope.WorkspaceID, idemKey,
+				"a2a:register_return_artifact", idemReq, respMsg, s.now(), idempotency.DefaultTTL)
+			if err != nil {
 				return err
 			}
-			if !exists {
-				return connect.NewError(connect.CodeNotFound, errors.New("return patch attachment not found in workspace"))
+			if replayed {
+				resp = respMsg
+				return nil
 			}
 		}
-		row, err := q.DelegationRegisterReturn(ctx, db.DelegationRegisterReturnParams{
-			ReturnCommitSha:         optionalString(commitSHA),
-			ReturnPatchAttachmentID: uuidPtrToPG(params.ReturnPatchAttachmentID),
-			ReturnGitSyncRef:        optionalString(params.ReturnGitSyncRef),
-			MergeStatus:             mergeStatus,
-			OutputPayload:           payload,
-			Status:                  status,
-			ID:                      uuidToPG(params.DelegationID),
-			WorkspaceID:             uuidToPG(params.WorkspaceID),
-		})
+		out, err := s.registerReturnArtifactTx(ctx, tx, scope, claims, params)
 		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, ErrDelegationNotFound)
-			}
 			return err
 		}
-		out = &row
+		respMsg = returnArtifactResponse(out)
+		if idemKey != "" {
+			if err := idempotency.Complete(ctx, tx, *scope.WorkspaceID, idemKey, respMsg); err != nil {
+				return err
+			}
+		}
+		resp = respMsg
 		return nil
 	})
 	if txErr != nil {
 		return nil, mapDelegationError(txErr)
 	}
+	return connect.NewResponse(resp), nil
+}
+
+// registerReturnArtifactTx locks the delegation row, validates ticket binding
+// and attachment ownership, records the return state and settles the reserved
+// budget at most once.
+func (s *DelegationService) registerReturnArtifactTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	scope db.Scope,
+	claims *DelegationTicketClaims,
+	params ReturnArtifactParams,
+) (*returnArtifactOutcome, error) {
+	if params.WorkspaceID == uuid.Nil || params.DelegationID == uuid.Nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			errors.New("workspace_id and delegation_id are required"))
+	}
+	if scope.WorkspaceID == nil || *scope.WorkspaceID != params.WorkspaceID {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("scope workspace mismatch"))
+	}
+	status, err := normalizeDelegationStatus(params.Status)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	mergeStatus, err := normalizeMergeStatus(params.MergeStatus)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	if params.CaseCollision || len(params.CaseCollisions) > 0 {
+		mergeStatus = "conflict"
+	}
+
+	q := db.New(tx)
+	current, err := q.DelegationGetForUpdate(ctx, uuidToPG(params.DelegationID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, connect.NewError(connect.CodeNotFound, ErrDelegationNotFound)
+		}
+		return nil, err
+	}
+	if pgToUUID(current.WorkspaceID) != params.WorkspaceID {
+		return nil, connect.NewError(connect.CodePermissionDenied, ErrDelegationTicketInvalid)
+	}
+	if err := verifyDelegationTicketBinding(claims, current.TicketJti, current.TargetDeviceID); err != nil {
+		return nil, err
+	}
+	if isTerminalDelegationStatus(current.Status) && current.Status != "completed" {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, ErrDelegationTerminal)
+	}
+	// A merged result is immutable: subsequent retries must not downgrade the
+	// artifact to conflict. Settle only a leftover reservation (e.g. legacy
+	// rows); a normal retry releases nothing because the hold is already zero.
+	if current.Status == "completed" && current.MergeStatus == "applied" {
+		released, err := settleDelegationReservation(ctx, tx, current)
+		if err != nil {
+			return nil, err
+		}
+		current.ReservedBudgetUsd = protocol.USDAmount(0).ToPGNumeric()
+		return &returnArtifactOutcome{row: current, released: released, settled: true}, nil
+	}
+
+	if params.ReturnPatchAttachmentID != nil {
+		var exists bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM attachments WHERE id = $1 AND workspace_id = $2)`,
+			*params.ReturnPatchAttachmentID, params.WorkspaceID,
+		).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("return patch attachment not found in workspace"))
+		}
+	}
+
+	row, err := q.DelegationRegisterReturn(ctx, db.DelegationRegisterReturnParams{
+		ReturnCommitSha:         optionalString(strings.TrimSpace(params.ReturnCommitSHA)),
+		ReturnPatchAttachmentID: uuidPtrToPG(params.ReturnPatchAttachmentID),
+		ReturnGitSyncRef:        optionalString(params.ReturnGitSyncRef),
+		MergeStatus:             mergeStatus,
+		OutputPayload:           params.OutputPayload,
+		Status:                  status,
+		ID:                      uuidToPG(params.DelegationID),
+		WorkspaceID:             uuidToPG(params.WorkspaceID),
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, connect.NewError(connect.CodeNotFound, ErrDelegationNotFound)
+		}
+		return nil, err
+	}
+
+	out := &returnArtifactOutcome{row: row}
+	// Failure and successful merge both end the delegation's budget hold. A
+	// conflict or pending merge keeps it reserved for resolution/cancellation.
+	if status == "failed" || (status == "completed" && mergeStatus != "conflict" && mergeStatus != "pending") {
+		released, err := settleDelegationReservation(ctx, tx, current)
+		if err != nil {
+			return nil, err
+		}
+		out.released = released
+		out.settled = true
+		if released > 0 {
+			out.row.ReservedBudgetUsd = protocol.USDAmount(0).ToPGNumeric()
+		}
+	}
+
+	if params.NormalizedLF || len(params.CaseCollisions) > 0 {
+		meta, err := json.Marshal(map[string]any{
+			"normalized_lf":   params.NormalizedLF,
+			"case_collisions": params.CaseCollisions,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE agent_delegations
+			SET output_payload = jsonb_set(COALESCE(output_payload, '{}'::jsonb), '{_a2a_return}', $3::jsonb, true),
+			    updated_at = now()
+			WHERE id = $1 AND workspace_id = $2`,
+			params.DelegationID, params.WorkspaceID, meta); err != nil {
+			return nil, err
+		}
+	}
+
 	return out, nil
+}
+
+// settleDelegationReservation zeroes the locked row's reservation and releases
+// exactly that amount back to the parent session. An absent or already-zeroed
+// hold is a no-op so callers can retry without double-releasing.
+func settleDelegationReservation(ctx context.Context, tx pgx.Tx, row db.AgentDelegation) (protocol.USDAmount, error) {
+	if !row.ReservedBudgetUsd.Valid {
+		return 0, nil
+	}
+	amount, err := protocol.FromPGNumeric(row.ReservedBudgetUsd)
+	if err != nil {
+		return 0, err
+	}
+	if amount <= 0 {
+		return 0, nil
+	}
+	if !row.ParentSessionID.Valid {
+		return 0, errors.New("orchestrator: delegation has no parent session to settle")
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE agent_delegations
+		SET reserved_budget_usd = 0, updated_at = now()
+		WHERE id = $1 AND workspace_id = $2 AND reserved_budget_usd > 0`,
+		row.ID, row.WorkspaceID)
+	if err != nil {
+		return 0, err
+	}
+	if tag.RowsAffected() == 0 {
+		return 0, nil
+	}
+	var released bool
+	if err := tx.QueryRow(ctx, `
+		SELECT released FROM session_budget_release($1::uuid, $2::numeric, $3::numeric)`,
+		row.ParentSessionID, amount.ToPGNumeric(), protocol.USDAmount(0).ToPGNumeric(),
+	).Scan(&released); err != nil {
+		return 0, err
+	}
+	if !released {
+		return 0, errors.New("orchestrator: parent session not found while settling delegation budget")
+	}
+	return amount, nil
+}
+
+func returnArtifactResponse(out *returnArtifactOutcome) *a2av1.RegisterReturnArtifactResponse {
+	resp := &a2av1.RegisterReturnArtifactResponse{
+		DelegationId:      pgToUUID(out.row.ID).String(),
+		Status:            delegationStatusToProto(out.row.Status),
+		MergeStatus:       mergeStatusToProto(out.row.MergeStatus),
+		ReturnCommitSha:   derefString(out.row.ReturnCommitSha),
+		ReleasedBudgetUsd: out.released.String(),
+		BudgetSettled:     out.settled,
+	}
+	if out.row.ReturnPatchAttachmentID.Valid {
+		resp.ReturnPatchAttachmentId = pgToUUID(out.row.ReturnPatchAttachmentID).String()
+	}
+	return resp
+}
+
+func mergeStatusFromProto(status a2av1.MergeStatus) (string, error) {
+	switch status {
+	case a2av1.MergeStatus_MERGE_STATUS_UNSPECIFIED:
+		return "pending", nil
+	case a2av1.MergeStatus_MERGE_STATUS_PENDING:
+		return "pending", nil
+	case a2av1.MergeStatus_MERGE_STATUS_APPLIED, a2av1.MergeStatus_MERGE_STATUS_MERGED:
+		return "applied", nil
+	case a2av1.MergeStatus_MERGE_STATUS_CONFLICT:
+		return "conflict", nil
+	default:
+		return "", fmt.Errorf("invalid merge_status %v", status)
+	}
+}
+
+func mergeStatusToProto(status string) a2av1.MergeStatus {
+	switch status {
+	case "pending":
+		return a2av1.MergeStatus_MERGE_STATUS_PENDING
+	case "applied":
+		return a2av1.MergeStatus_MERGE_STATUS_APPLIED
+	case "conflict":
+		return a2av1.MergeStatus_MERGE_STATUS_CONFLICT
+	case "rejected":
+		return a2av1.MergeStatus_MERGE_STATUS_REJECTED
+	default:
+		return a2av1.MergeStatus_MERGE_STATUS_NONE
+	}
+}
+
+func normalizeCaseCollisions(paths []string) []string {
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		clean := strings.TrimSpace(p)
+		if clean == "" {
+			continue
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
 }
 
 func (s *DelegationService) resolveScope(ctx context.Context, rawWorkspaceID string) (db.Scope, error) {
@@ -974,7 +1280,7 @@ func validateCommitSHA(sha string) error {
 type cancelDelegationRow struct {
 	ID                uuid.UUID
 	ParentSessionID   uuid.UUID
-	ReservedBudgetUSD pgtype.Numeric
+	ReservedBudgetUsd pgtype.Numeric
 	Status            string
 	TicketJti         pgtype.UUID
 	TargetDeviceID    pgtype.UUID
@@ -1000,7 +1306,7 @@ func lockDelegationsForCancel(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (
 	out := make([]cancelDelegationRow, 0, len(ids))
 	for rows.Next() {
 		var row cancelDelegationRow
-		if err := rows.Scan(&row.ID, &row.ParentSessionID, &row.ReservedBudgetUSD, &row.Status, &row.TicketJti, &row.TargetDeviceID); err != nil {
+		if err := rows.Scan(&row.ID, &row.ParentSessionID, &row.ReservedBudgetUsd, &row.Status, &row.TicketJti, &row.TargetDeviceID); err != nil {
 			return nil, err
 		}
 		out = append(out, row)

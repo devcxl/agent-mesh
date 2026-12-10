@@ -474,6 +474,15 @@ func (s *Server) FetchReturnArtifact(
 	return connect.NewResponse(resp), nil
 }
 
+// RegisterReturnArtifact is owned by the Hub; the node endpoint rejects it so a
+// ticket scoped to this node cannot be used to mutate Hub settlement state.
+func (s *Server) RegisterReturnArtifact(
+	context.Context,
+	*connect.Request[a2av1.RegisterReturnArtifactRequest],
+) (*connect.Response[a2av1.RegisterReturnArtifactResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("a2a: register_return_artifact is handled by the hub"))
+}
+
 // Cancel terminates the remote process tree and propagates along the call_chain.
 func (s *Server) Cancel(
 	ctx context.Context,
