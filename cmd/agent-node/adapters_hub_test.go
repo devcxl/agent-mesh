@@ -97,6 +97,47 @@ func TestBlockSinkAdapterRemembersPersistedIDs(t *testing.T) {
 	}
 }
 
+func TestBlockSinkIdempotencyKeyIncludesFullBlockIdentity(t *testing.T) {
+	adapter := &blockSinkAdapter{sessionID: uuid.NewString(), prefix: "test-"}
+	msgID := uuid.New()
+	base := runtime.OutboundBlock{
+		AssembledBlock: protocol.AssembledBlock{
+			MessageID:  msgID,
+			SeqIndex:   0,
+			BlockType:  protocol.BlockTypeToolUse,
+			ToolCallID: "call_1",
+			InputJSON:  `{"command":"echo one"}`,
+		},
+		ToolName: "bash",
+		Final:    true,
+		Status:   runtime.MessageStatusCompleted,
+	}
+	key := func(mut func(*runtime.OutboundBlock)) string {
+		b := base
+		mut(&b)
+		return adapter.idempotencyKey([]runtime.OutboundBlock{b})
+	}
+	orig := key(func(*runtime.OutboundBlock) {})
+
+	variants := map[string]func(*runtime.OutboundBlock){
+		"tool_call_id": func(b *runtime.OutboundBlock) { b.ToolCallID = "call_2" },
+		"input_json":   func(b *runtime.OutboundBlock) { b.InputJSON = `{"command":"echo two"}` },
+		"final":        func(b *runtime.OutboundBlock) { b.Final = false },
+		"status":       func(b *runtime.OutboundBlock) { b.Status = runtime.MessageStatusStreaming },
+		"block_type":   func(b *runtime.OutboundBlock) { b.BlockType = protocol.BlockTypeToolResult },
+		"tool_name":    func(b *runtime.OutboundBlock) { b.ToolName = "pwsh" },
+	}
+	for name, mut := range variants {
+		if got := key(mut); got == orig {
+			t.Fatalf("%s variant collided with the base idempotency key", name)
+		}
+	}
+	// The same batch must hash identically so a retry is actually idempotent.
+	if again := key(func(*runtime.OutboundBlock) {}); again != orig {
+		t.Fatalf("identical block hashed differently: %q vs %q", orig, again)
+	}
+}
+
 // ---- approval --------------------------------------------------------------
 
 type fakeApprovalHandler struct {

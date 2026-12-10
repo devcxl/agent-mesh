@@ -86,6 +86,7 @@ type Config struct {
 
 // LoadConfig parses flags and environment variables.
 func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
+	defaultSocket := defaultSocketPath()
 	cfg := &Config{
 		HubURL:                  envOr("AGENT_MESH_HUB_URL", ""),
 		Token:                   envOr("AGENT_MESH_TOKEN", ""),
@@ -95,7 +96,7 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 		WorktreeID:              envOr("AGENT_MESH_WORKTREE_ID", ""),
 		WorktreeDir:             envOr("AGENT_MESH_WORKTREE_DIR", ""),
 		NodeID:                  envOr("AGENT_MESH_NODE_ID", ""),
-		SocketPath:              envOr("AGENT_MESH_NODE_SOCKET", defaultSocketPath()),
+		SocketPath:              envOr("AGENT_MESH_NODE_SOCKET", defaultSocket),
 		StateDir:                envOr("AGENT_MESH_STATE_DIR", defaultStateDir()),
 		ProtocolVersion:         envOr("AGENT_MESH_PROTOCOL_VERSION", "v1"),
 		LeaseSeconds:            60,
@@ -177,8 +178,15 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	cfg.LeaseSeconds = int32(leaseSeconds)
 	cfg.ExecutionTimeoutSeconds = int32(executionSeconds)
 
+	// Multiple agent-node processes (one per worktree) share the state dir. Scope
+	// the default UDS/Named Pipe and local token by worktree id so a second node
+	// cannot delete the first node's socket or overwrite its bearer token. An
+	// explicit --socket / AGENT_MESH_NODE_SOCKET is respected as-is.
+	if cfg.SocketPath == defaultSocket {
+		cfg.SocketPath = worktreeScopedPath(defaultSocket, cfg.WorktreeID)
+	}
 	cfg.HubURL = strings.TrimRight(strings.TrimSpace(cfg.HubURL), "/")
-	cfg.TokenPath = filepath.Join(cfg.StateDir, "local-service.token")
+	cfg.TokenPath = filepath.Join(cfg.StateDir, tokenFileName(cfg.WorktreeID))
 	if strings.TrimSpace(cfg.A2ARoot) == "" {
 		cfg.A2ARoot = filepath.Join(cfg.StateDir, "a2a")
 	}
@@ -382,4 +390,27 @@ func (c *Config) EnsureDirs() error {
 // LockPath returns the per-worktree local PID/flock file path.
 func (c *Config) LockPath() string {
 	return filepath.Join(c.StateDir, "locks", c.WorktreeID+".lock")
+}
+
+// worktreeScopedPath inserts a worktree id before the path's extension so
+// concurrent worktrees get distinct sockets/pipes while keeping the platform
+// convention (e.g. /run/user/1000/agent-node-<id>.sock, \\.\pipe\agent-node-<id>).
+func worktreeScopedPath(base, worktreeID string) string {
+	id := strings.TrimSpace(worktreeID)
+	if id == "" {
+		return base
+	}
+	if ext := filepath.Ext(base); ext != "" {
+		return strings.TrimSuffix(base, ext) + "-" + id + ext
+	}
+	return base + "-" + id
+}
+
+// tokenFileName scopes the local-service bearer token file by worktree id.
+func tokenFileName(worktreeID string) string {
+	id := strings.TrimSpace(worktreeID)
+	if id == "" {
+		return "local-service.token"
+	}
+	return "local-service-" + id + ".token"
 }

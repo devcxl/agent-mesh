@@ -55,3 +55,39 @@ func TestPlanCompaction_TurnBoundaryPreservesPairsAndSignatures(t *testing.T) {
 		t.Fatalf("thinking signature lost: %+v", converted[0].Thinking)
 	}
 }
+
+// TestPlanCompaction_BacksOffWhenMinTurnsUnmet covers the P1-21 fallback bug:
+// when the forward boundary leaves too few turns, PlanCompaction must search
+// backwards for an earlier user boundary instead of refusing to compact.
+func TestPlanCompaction_BacksOffWhenMinTurnsUnmet(t *testing.T) {
+	branch := make([]HistoryMessage, 0, 8)
+	var prev uuid.UUID
+	for i := 0; i < 8; i++ {
+		id := uuid.New()
+		if i%2 == 0 {
+			branch = append(branch, userHistory(id, prev, "turn"))
+		} else {
+			branch = append(branch, assistantHistory(id, prev, Block{Type: protocol.BlockTypeText, Content: "answer"}))
+		}
+		prev = id
+	}
+
+	// cut = 8-2 = 6 (a user message) leaves only one turn; MinTurns=2 must walk
+	// back to index 4, which keeps two user turns.
+	plan, err := PlanCompaction(branch, CompactionOptions{MaxMessages: 6, KeepMessages: 2, MinTurns: 2})
+	if err != nil {
+		t.Fatalf("PlanCompaction: %v", err)
+	}
+	if !plan.Changed() {
+		t.Fatal("expected compaction after backing off for MinTurns")
+	}
+	if plan.BoundaryIndex != 4 {
+		t.Fatalf("boundary = %d, want 4", plan.BoundaryIndex)
+	}
+	if countTurns(plan.Keep) < 2 {
+		t.Fatalf("keep turns = %d, want >= 2", countTurns(plan.Keep))
+	}
+	if plan.CompactedUpTo != branch[3].ID {
+		t.Fatalf("compacted_up_to = %s, want %s", plan.CompactedUpTo, branch[3].ID)
+	}
+}

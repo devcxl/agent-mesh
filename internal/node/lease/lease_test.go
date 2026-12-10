@@ -2,6 +2,7 @@ package lease
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -34,12 +35,14 @@ type fakeHub struct {
 	forceStale    bool
 	acquireResult *AcquireResult
 	renewReason   string
+	lastAcquire   AcquireRequest
 }
 
 func (f *fakeHub) AcquireWorktreeLease(_ context.Context, req AcquireRequest) (AcquireResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.acquireCalls++
+	f.lastAcquire = req
 	if f.acquireResult != nil {
 		return *f.acquireResult, nil
 	}
@@ -96,6 +99,7 @@ func newTestGuard(t *testing.T, hub *fakeHub) *Guard {
 	if err != nil {
 		t.Fatalf("NewGuard: %v", err)
 	}
+	t.Cleanup(g.StopHeartbeat)
 	return g
 }
 
@@ -289,5 +293,125 @@ func TestNewOwnerID_ProcessUnique(t *testing.T) {
 	}
 	if len(a) > maxOwnerIDLen {
 		t.Fatalf("owner id too long: %d", len(a))
+	}
+}
+
+func TestRenewIntervalForTracksShortLease(t *testing.T) {
+	cases := []struct {
+		leaseSeconds int32
+		want         time.Duration
+	}{
+		{leaseSeconds: 90, want: 20 * time.Second},
+		{leaseSeconds: 60, want: 20 * time.Second},
+		{leaseSeconds: 30, want: 10 * time.Second},
+		{leaseSeconds: 9, want: 3 * time.Second},
+		{leaseSeconds: 1, want: 333333333 * time.Nanosecond},
+	}
+	for _, tc := range cases {
+		if got := renewIntervalFor(tc.leaseSeconds); got != tc.want {
+			t.Fatalf("renewIntervalFor(%d) = %s, want %s", tc.leaseSeconds, got, tc.want)
+		}
+	}
+}
+
+func TestGuard_AcquireStartsHeartbeat(t *testing.T) {
+	hub := &fakeHub{}
+	g, err := NewGuard(Config{
+		Client:                  hub,
+		WorktreeID:              "11111111-1111-4111-8111-111111111111",
+		SessionID:               "22222222-2222-4222-8222-222222222222",
+		OwnerID:                 "test-node-1",
+		RenewInterval:           5 * time.Millisecond,
+		ExecutionTimeoutSeconds: 300,
+	})
+	if err != nil {
+		t.Fatalf("NewGuard: %v", err)
+	}
+	t.Cleanup(g.StopHeartbeat)
+	if _, err := g.Acquire(context.Background()); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		hub.mu.Lock()
+		n := hub.renewCalls
+		hub.mu.Unlock()
+		if n > 0 {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatal("Acquire did not start the heartbeat")
+}
+
+func TestGuard_AcquirePassesIdempotencyKey(t *testing.T) {
+	hub := &fakeHub{}
+	g := newTestGuard(t, hub)
+	if _, err := g.Acquire(context.Background()); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	hub.mu.Lock()
+	key := hub.lastAcquire.IdempotencyKey
+	hub.mu.Unlock()
+	if key == "" {
+		t.Fatal("Acquire did not send an idempotency key")
+	}
+	if len(key) > 160 {
+		t.Fatalf("idempotency key too long: %d", len(key))
+	}
+}
+
+func TestGuard_TerminalRenewClearsHeldAndNotifies(t *testing.T) {
+	hub := &fakeHub{}
+	g := newTestGuard(t, hub)
+	lost := make(chan error, 2)
+	g.cfg.OnLeaseLost = func(err error) { lost <- err }
+
+	if _, err := g.Acquire(context.Background()); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	hub.mu.Lock()
+	hub.renewReason = "expired"
+	hub.mu.Unlock()
+
+	if _, err := g.Renew(context.Background()); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("Renew error = %v, want ErrLeaseLost", err)
+	}
+	if g.Held() {
+		t.Fatal("guard still reports held after terminal renew failure")
+	}
+	select {
+	case err := <-lost:
+		if !errors.Is(err, ErrLeaseLost) {
+			t.Fatalf("OnLeaseLost error = %v", err)
+		}
+	default:
+		t.Fatal("OnLeaseLost was not invoked")
+	}
+	// A second terminal failure must not invoke the callback twice.
+	if _, err := g.Renew(context.Background()); !errors.Is(err, ErrLeaseNotHeld) {
+		t.Fatalf("Renew after loss = %v, want ErrLeaseNotHeld", err)
+	}
+	select {
+	case err := <-lost:
+		t.Fatalf("OnLeaseLost invoked twice: %v", err)
+	default:
+	}
+}
+
+func TestGuard_StaleRenewFencingTokenClearsHeld(t *testing.T) {
+	hub := &fakeHub{}
+	g := newTestGuard(t, hub)
+	if _, err := g.Acquire(context.Background()); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	hub.mu.Lock()
+	hub.forceStale = true
+	hub.mu.Unlock()
+	if _, err := g.Renew(context.Background()); !errors.Is(err, ErrStaleFencingToken) {
+		t.Fatalf("Renew error = %v, want ErrStaleFencingToken", err)
+	}
+	if g.Held() {
+		t.Fatal("guard still reports held after stale fencing token")
 	}
 }

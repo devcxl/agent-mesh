@@ -103,14 +103,9 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 		checkpoint = cp
 	}
 
-	// Actively release the write lease while the human decides. Hub has no release
-	// RPC, so this stops renewals and relies on TTL expiry before re-acquire.
-	if e.cfg.Lease != nil {
-		if err := e.cfg.Lease.Release(ctx); err != nil {
-			return nil, fmt.Errorf("runtime: release lease before approval: %w", err)
-		}
-	}
-
+	// Create the batch while the lease is still held. Releasing first opens a
+	// preemption window in which another process can acquire the worktree and
+	// invalidate the checkpoint/tree the batch is pinned to.
 	items := make([]ApprovalItem, 0, len(pending))
 	var missing []Block
 	for _, p := range pending {
@@ -133,12 +128,19 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 		})
 	}
 	if len(missing) > 0 {
-		if _, err := e.reacquire(ctx); err != nil {
-			return nil, fmt.Errorf("runtime: re-acquire lease after approval: %w", err)
+		// Abort the whole batch: every pending tool needs a tool_result so the
+		// LLM transcript keeps tool_use/tool_result pairing intact.
+		missingIDs := make(map[string]struct{}, len(missing))
+		for _, tool := range missing {
+			missingIDs[tool.ToolCallID] = struct{}{}
 		}
 		out := make([]Block, 0, len(pending))
-		for _, tool := range missing {
-			out = append(out, errorResult(tool, "approval requires a persisted message block id; Hub did not return one for this tool call"))
+		for _, p := range pending {
+			if _, ok := missingIDs[p.tool.ToolCallID]; ok {
+				out = append(out, errorResult(p.tool, "approval requires a persisted message block id; Hub did not return one for this tool call"))
+				continue
+			}
+			out = append(out, errorResult(p.tool, "approval batch aborted: a sibling tool call had no persisted message block id"))
 		}
 		return out, nil
 	}
@@ -151,8 +153,16 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 		IdempotencyKey:       fmt.Sprintf("%sbatch-%s", e.idempotencyPrefix(), uuid.New().String()),
 	})
 	if err != nil {
-		_, _ = e.reacquire(ctx)
 		return nil, fmt.Errorf("runtime: create approval batch: %w", err)
+	}
+
+	// The human decision can take arbitrarily long; stop renewing so the TTL
+	// expires and the worktree is not held hostage. Reacquisition after the wait
+	// starts the heartbeat again.
+	if e.cfg.Lease != nil {
+		if err := e.cfg.Lease.Release(ctx); err != nil {
+			return nil, fmt.Errorf("runtime: release lease before approval: %w", err)
+		}
 	}
 
 	resolutions, waitErr := e.cfg.Approvals.Wait(ctx, batch.BatchID)
@@ -212,6 +222,12 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 		}
 		if res.Rejected {
 			out = append(out, errorResult(p.tool, "rejected by user: "+res.Note))
+			continue
+		}
+		if !res.Approved {
+			// A resolution that is neither approved nor rejected (e.g. a stale or
+			// malformed row) must never authorise execution.
+			out = append(out, errorResult(p.tool, "approval was not granted"))
 			continue
 		}
 		args := ArgumentsForBlock(p.tool)

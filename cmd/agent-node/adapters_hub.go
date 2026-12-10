@@ -103,7 +103,24 @@ func (a *blockSinkAdapter) idempotencyKey(blocks []runtime.OutboundBlock) string
 	h := sha256.New()
 	fmt.Fprintf(h, "%s|", a.sessionID)
 	for _, b := range blocks {
-		fmt.Fprintf(h, "%s:%d:%s:%s|", b.MessageID, b.SeqIndex, b.BlockType, b.Content)
+		// Hash the full persisted identity, not just message/seq/type/content:
+		// otherwise two deltas that differ only in tool_call_id, input JSON,
+		// payload, final flag, or message status collide into one idempotency
+		// key and the Hub drops the later write.
+		fmt.Fprintf(h, "%s|%d|%s|%s|%s|%s|%s|%s|%s|%t|%s|%s|",
+			b.MessageID,
+			b.SeqIndex,
+			b.BlockType,
+			b.Role,
+			optionalUUIDString(b.ParentMessageID),
+			b.ToolCallID,
+			b.InputJSON,
+			b.Content,
+			string(payloadForBlock(b)),
+			b.Final,
+			b.Status,
+			b.ToolName,
+		)
 	}
 	return a.prefix + hex.EncodeToString(h.Sum(nil))[:48]
 }

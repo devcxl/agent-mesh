@@ -59,17 +59,34 @@ func (e *Engine) consume(ctx context.Context, req ChatRequest) (*assistantTurn, 
 	)
 	seenMessages := map[uuid.UUID]struct{}{messageID: {}}
 	toolNames := make(map[string]string)
-	// StreamChatResponse.seq_index is a per-event sequence, not a block index.
-	// Assign stable block indexes so multi-delta text/thinking/tool blocks merge.
-	blockIndex := make(map[string]int32)
+	// SeqIndex is a stable position in the assistant message's block list, not a
+	// stream event counter. A text/thinking segment gets a fresh index whenever
+	// the block kind switches (thinking→text→tool_use→text), otherwise the later
+	// text segment would be appended onto the earlier one. A tool_use keeps one
+	// index per tool_call_id so interleaved tool calls still merge correctly.
 	nextIndex := int32(0)
-	indexFor := func(key string) int32 {
-		if idx, ok := blockIndex[key]; ok {
-			return idx
-		}
+	activeKind := ""
+	activeIndex := int32(0)
+	toolIndex := make(map[string]int32)
+	alloc := func() int32 {
 		idx := nextIndex
 		nextIndex++
-		blockIndex[key] = idx
+		return idx
+	}
+	indexForKind := func(kind string) int32 {
+		if activeKind != kind {
+			activeIndex = alloc()
+			activeKind = kind
+		}
+		return activeIndex
+	}
+	indexForTool := func(key string) int32 {
+		activeKind = ""
+		if idx, ok := toolIndex[key]; ok {
+			return idx
+		}
+		idx := alloc()
+		toolIndex[key] = idx
 		return idx
 	}
 	turn := &assistantTurn{MessageID: messageID}
@@ -115,7 +132,7 @@ func (e *Engine) consume(ctx context.Context, req ChatRequest) (*assistantTurn, 
 		case EventTextDelta:
 			_, _ = assembler.ApplyDelta(protocol.BlockDelta{
 				MessageID: messageID,
-				SeqIndex:  indexFor("text"),
+				SeqIndex:  indexForKind("text"),
 				BlockType: protocol.BlockTypeText,
 				TextDelta: ev.Text,
 			})
@@ -123,7 +140,7 @@ func (e *Engine) consume(ctx context.Context, req ChatRequest) (*assistantTurn, 
 		case EventThinkingDelta:
 			_, _ = assembler.ApplyDelta(protocol.BlockDelta{
 				MessageID: messageID,
-				SeqIndex:  indexFor("thinking"),
+				SeqIndex:  indexForKind("thinking"),
 				BlockType: protocol.BlockTypeThinking,
 				Thinking:  ev.Thinking,
 			})
@@ -140,7 +157,7 @@ func (e *Engine) consume(ctx context.Context, req ChatRequest) (*assistantTurn, 
 			}
 			_, _ = assembler.ApplyDelta(protocol.BlockDelta{
 				MessageID:      messageID,
-				SeqIndex:       indexFor(toolKey),
+				SeqIndex:       indexForTool(toolKey),
 				BlockType:      protocol.BlockTypeToolUse,
 				InputJSONDelta: ev.ArgumentsDelta,
 				ToolCallID:     ev.ToolCallID,
