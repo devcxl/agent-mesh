@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -369,17 +370,24 @@ func TestDelegationExecuteAccessAndConcurrencyIntegration(t *testing.T) {
 		t.Fatal("expected concurrency limit rejection")
 	}
 
-	// Complete the first delegation to free capacity.
-	if _, err := svc.RegisterReturnArtifact(ctx, db.Scope{UserID: &f.userID, WorkspaceID: &f.workspaceID}, ReturnArtifactParams{
-		WorkspaceID:     f.workspaceID,
-		DelegationID:    uuid.MustParse(first.Msg.GetDelegationId()),
-		Status:          "completed",
-		MergeStatus:     "applied",
-		ReturnCommitSHA: "abc1234",
-		OutputPayload:   []byte(`{"ok":true}`),
-	}); err != nil {
+	// Complete the first delegation to free capacity and settle its budget.
+	reg, err := svc.RegisterReturnArtifact(ctx, connect.NewRequest(&a2av1.RegisterReturnArtifactRequest{
+		DelegationId:    first.Msg.GetDelegationId(),
+		Ticket:          first.Msg.GetTicket(),
+		WorkspaceId:     f.workspaceID.String(),
+		MergeStatus:     a2av1.MergeStatus_MERGE_STATUS_APPLIED,
+		ReturnCommitSha: "abc1234",
+	}))
+	if err != nil {
 		t.Fatalf("RegisterReturnArtifact: %v", err)
 	}
+	if !reg.Msg.GetBudgetSettled() || reg.Msg.GetReleasedBudgetUsd() != "1.000000" {
+		t.Fatalf("settlement = %+v, want released 1.000000", reg.Msg)
+	}
+	if reg.Msg.GetStatus() != a2av1.DelegationStatus_DELEGATION_STATUS_COMPLETED {
+		t.Fatalf("status = %v, want COMPLETED", reg.Msg.GetStatus())
+	}
+	assertSessionReserved(t, sysPool, f.parentSess, "0.000000")
 	if _, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000"))); err != nil {
 		t.Fatalf("IssueTicket after completion: %v", err)
 	}
@@ -439,25 +447,340 @@ func TestDelegationReturnArtifactConflictIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IssueTicket: %v", err)
 	}
-	delegationID := uuid.MustParse(issued.Msg.GetDelegationId())
 
-	scope := db.Scope{UserID: &f.userID, WorkspaceID: &f.workspaceID}
-	row, err := svc.RegisterReturnArtifact(ctx, scope, ReturnArtifactParams{
-		WorkspaceID:     f.workspaceID,
-		DelegationID:    delegationID,
-		Status:          "completed",
-		MergeStatus:     "applied",
-		ReturnCommitSHA: "deadbee",
-		CaseCollision:   true,
-	})
+	reg, err := svc.RegisterReturnArtifact(ctx, connect.NewRequest(&a2av1.RegisterReturnArtifactRequest{
+		DelegationId:    issued.Msg.GetDelegationId(),
+		Ticket:          issued.Msg.GetTicket(),
+		WorkspaceId:     f.workspaceID.String(),
+		MergeStatus:     a2av1.MergeStatus_MERGE_STATUS_APPLIED,
+		ReturnCommitSha: "deadbee",
+		CaseCollisions:  []string{"src/A.go", "src/a.go"},
+		NormalizedLf:    true,
+	}))
 	if err != nil {
 		t.Fatalf("RegisterReturnArtifact: %v", err)
 	}
-	if row.MergeStatus != "conflict" {
-		t.Fatalf("merge_status = %q, want conflict", row.MergeStatus)
+	if reg.Msg.GetMergeStatus() != a2av1.MergeStatus_MERGE_STATUS_CONFLICT {
+		t.Fatalf("merge_status = %v, want conflict", reg.Msg.GetMergeStatus())
 	}
-	if row.ReturnCommitSha == nil || *row.ReturnCommitSha != "deadbee" {
-		t.Fatalf("return_commit_sha = %v", row.ReturnCommitSha)
+	if reg.Msg.GetBudgetSettled() || reg.Msg.GetReleasedBudgetUsd() != "0.000000" {
+		t.Fatalf("conflict must hold budget: %+v", reg.Msg)
+	}
+	if reg.Msg.GetReturnCommitSha() != "deadbee" {
+		t.Fatalf("return_commit_sha = %q", reg.Msg.GetReturnCommitSha())
+	}
+	assertSessionReserved(t, sysPool, f.parentSess, "1.000000")
+
+	var meta []byte
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT output_payload -> '_a2a_return'
+			FROM agent_delegations
+			WHERE id = $1`, issued.Msg.GetDelegationId()).Scan(&meta)
+	}); err != nil {
+		t.Fatalf("read return metadata: %v", err)
+	}
+	if !strings.Contains(string(meta), "normalized_lf") || !strings.Contains(string(meta), "src/A.go") {
+		t.Fatalf("return normalization metadata missing: %s", meta)
+	}
+
+	// Resolving the conflict releases the reservation exactly once.
+	resolved, err := svc.RegisterReturnArtifact(ctx, connect.NewRequest(&a2av1.RegisterReturnArtifactRequest{
+		DelegationId:    issued.Msg.GetDelegationId(),
+		Ticket:          issued.Msg.GetTicket(),
+		WorkspaceId:     f.workspaceID.String(),
+		MergeStatus:     a2av1.MergeStatus_MERGE_STATUS_MERGED,
+		ReturnCommitSha: "deadbee",
+	}))
+	if err != nil {
+		t.Fatalf("resolved RegisterReturnArtifact: %v", err)
+	}
+	if resolved.Msg.GetMergeStatus() != a2av1.MergeStatus_MERGE_STATUS_APPLIED {
+		t.Fatalf("resolved merge_status = %v, want applied", resolved.Msg.GetMergeStatus())
+	}
+	if !resolved.Msg.GetBudgetSettled() || resolved.Msg.GetReleasedBudgetUsd() != "1.000000" {
+		t.Fatalf("resolved settlement = %+v", resolved.Msg)
+	}
+	assertSessionReserved(t, sysPool, f.parentSess, "0.000000")
+}
+
+func TestDelegationRegisterReturnArtifactIdempotentIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 4)
+	svc, _ := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	issued, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000")))
+	if err != nil {
+		t.Fatalf("IssueTicket: %v", err)
+	}
+	req := &a2av1.RegisterReturnArtifactRequest{
+		DelegationId:    issued.Msg.GetDelegationId(),
+		Ticket:          issued.Msg.GetTicket(),
+		WorkspaceId:     f.workspaceID.String(),
+		MergeStatus:     a2av1.MergeStatus_MERGE_STATUS_APPLIED,
+		ReturnCommitSha: "abc1234",
+		IdempotencyKey:  "return-idem-1",
+	}
+	first, err := svc.RegisterReturnArtifact(ctx, connect.NewRequest(req))
+	if err != nil {
+		t.Fatalf("first RegisterReturnArtifact: %v", err)
+	}
+	if !first.Msg.GetBudgetSettled() || first.Msg.GetReleasedBudgetUsd() != "1.000000" {
+		t.Fatalf("first settlement = %+v", first.Msg)
+	}
+
+	// A retry with a refreshed ticket must replay the same settlement.
+	replay, err := svc.RegisterReturnArtifact(ctx, connect.NewRequest(&a2av1.RegisterReturnArtifactRequest{
+		DelegationId:    issued.Msg.GetDelegationId(),
+		Ticket:          issued.Msg.GetTicket(),
+		WorkspaceId:     f.workspaceID.String(),
+		MergeStatus:     a2av1.MergeStatus_MERGE_STATUS_APPLIED,
+		ReturnCommitSha: "abc1234",
+		IdempotencyKey:  "return-idem-1",
+	}))
+	if err != nil {
+		t.Fatalf("replayed RegisterReturnArtifact: %v", err)
+	}
+	if replay.Msg.GetDelegationId() != first.Msg.GetDelegationId() ||
+		replay.Msg.GetReleasedBudgetUsd() != first.Msg.GetReleasedBudgetUsd() {
+		t.Fatalf("replay = %+v, want %+v", replay.Msg, first.Msg)
+	}
+	assertSessionReserved(t, sysPool, f.parentSess, "0.000000")
+
+	// Reusing the key with a different payload is a conflict, not a second
+	// settlement.
+	if _, err := svc.RegisterReturnArtifact(ctx, connect.NewRequest(&a2av1.RegisterReturnArtifactRequest{
+		DelegationId:    issued.Msg.GetDelegationId(),
+		Ticket:          issued.Msg.GetTicket(),
+		WorkspaceId:     f.workspaceID.String(),
+		MergeStatus:     a2av1.MergeStatus_MERGE_STATUS_APPLIED,
+		ReturnCommitSha: "cafebabe",
+		IdempotencyKey:  "return-idem-1",
+	})); connect.CodeOf(err) != connect.CodeAlreadyExists {
+		t.Fatalf("changed idempotent request error = %v, want AlreadyExists", err)
+	}
+	assertSessionReserved(t, sysPool, f.parentSess, "0.000000")
+}
+
+func TestDelegationRegisterReturnArtifactConcurrentSettlementIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 4)
+	svc, _ := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	issued, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000")))
+	if err != nil {
+		t.Fatalf("IssueTicket: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	released := make([]string, 2)
+	errs := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			resp, err := svc.RegisterReturnArtifact(ctx, connect.NewRequest(&a2av1.RegisterReturnArtifactRequest{
+				DelegationId:    issued.Msg.GetDelegationId(),
+				Ticket:          issued.Msg.GetTicket(),
+				WorkspaceId:     f.workspaceID.String(),
+				MergeStatus:     a2av1.MergeStatus_MERGE_STATUS_APPLIED,
+				ReturnCommitSha: "abc1234",
+				IdempotencyKey:  fmt.Sprintf("return-concurrent-%d", i),
+			}))
+			errs[i] = err
+			if err == nil {
+				released[i] = resp.Msg.GetReleasedBudgetUsd()
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	total := 0.0
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("RegisterReturnArtifact %d: %v", i, err)
+		}
+		parsed, err := strconv.ParseFloat(released[i], 64)
+		if err != nil {
+			t.Fatalf("parse released %q: %v", released[i], err)
+		}
+		total += parsed
+	}
+	if math.Abs(total-1.0) > 1e-9 {
+		t.Fatalf("total released = %f, want 1.0", total)
+	}
+	assertSessionReserved(t, sysPool, f.parentSess, "0.000000")
+}
+
+func TestDelegationRegisterReturnArtifactRejectsForgedTicketIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 4)
+	svc, issuer := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	issued, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000")))
+	if err != nil {
+		t.Fatalf("IssueTicket: %v", err)
+	}
+	claims, err := issuer.Verify(issued.Msg.GetTicket())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	forgedJTI := *claims
+	forgedJTI.ID = uuid.NewString()
+	forgedJTITicket, _, err := issuer.Issue(forgedJTI, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RegisterReturnArtifact(ctx, connect.NewRequest(&a2av1.RegisterReturnArtifactRequest{
+		DelegationId:    issued.Msg.GetDelegationId(),
+		Ticket:          forgedJTITicket,
+		WorkspaceId:     f.workspaceID.String(),
+		MergeStatus:     a2av1.MergeStatus_MERGE_STATUS_APPLIED,
+		ReturnCommitSha: "abc1234",
+	})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("forged jti error = %v, want PermissionDenied", err)
+	}
+
+	forgedDevice := *claims
+	forgedDevice.TargetDeviceID = uuid.NewString()
+	forgedDeviceTicket, _, err := issuer.Issue(forgedDevice, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RegisterReturnArtifact(ctx, connect.NewRequest(&a2av1.RegisterReturnArtifactRequest{
+		DelegationId:    issued.Msg.GetDelegationId(),
+		Ticket:          forgedDeviceTicket,
+		WorkspaceId:     f.workspaceID.String(),
+		MergeStatus:     a2av1.MergeStatus_MERGE_STATUS_APPLIED,
+		ReturnCommitSha: "abc1234",
+	})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("forged device error = %v, want PermissionDenied", err)
+	}
+
+	missing := uuid.NewString()
+	if _, err := svc.RegisterReturnArtifact(ctx, connect.NewRequest(&a2av1.RegisterReturnArtifactRequest{
+		DelegationId:            issued.Msg.GetDelegationId(),
+		Ticket:                  issued.Msg.GetTicket(),
+		WorkspaceId:             f.workspaceID.String(),
+		MergeStatus:             a2av1.MergeStatus_MERGE_STATUS_APPLIED,
+		ReturnCommitSha:         "abc1234",
+		ReturnPatchAttachmentId: &missing,
+	})); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("missing attachment error = %v, want NotFound", err)
+	}
+	assertSessionReserved(t, sysPool, f.parentSess, "1.000000")
+}
+
+func TestDelegationCancelReleasesConflictHeldBudgetIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 4)
+	svc, _ := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	issued, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000")))
+	if err != nil {
+		t.Fatalf("IssueTicket: %v", err)
+	}
+	if _, err := svc.RegisterReturnArtifact(ctx, connect.NewRequest(&a2av1.RegisterReturnArtifactRequest{
+		DelegationId:    issued.Msg.GetDelegationId(),
+		Ticket:          issued.Msg.GetTicket(),
+		WorkspaceId:     f.workspaceID.String(),
+		MergeStatus:     a2av1.MergeStatus_MERGE_STATUS_CONFLICT,
+		ReturnCommitSha: "deadbee",
+	})); err != nil {
+		t.Fatalf("RegisterReturnArtifact conflict: %v", err)
+	}
+	assertSessionReserved(t, sysPool, f.parentSess, "1.000000")
+
+	cancelResp, err := svc.Cancel(ctx, connect.NewRequest(&a2av1.CancelRequest{
+		DelegationId: issued.Msg.GetDelegationId(),
+		Ticket:       issued.Msg.GetTicket(),
+		WorkspaceId:  f.workspaceID.String(),
+		Reason:       "resolve conflict by cancelling",
+	}))
+	if err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if !cancelResp.Msg.GetCancelled() || cancelResp.Msg.GetReleasedBudgetUsd() != "1.000000" {
+		t.Fatalf("cancel response = %+v", cancelResp.Msg)
+	}
+	assertSessionReserved(t, sysPool, f.parentSess, "0.000000")
+
+	// A cancelled delegation cannot be revived by a late artifact.
+	if _, err := svc.RegisterReturnArtifact(ctx, connect.NewRequest(&a2av1.RegisterReturnArtifactRequest{
+		DelegationId:    issued.Msg.GetDelegationId(),
+		Ticket:          issued.Msg.GetTicket(),
+		WorkspaceId:     f.workspaceID.String(),
+		MergeStatus:     a2av1.MergeStatus_MERGE_STATUS_APPLIED,
+		ReturnCommitSha: "deadbee",
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("late artifact error = %v, want FailedPrecondition", err)
+	}
+}
+
+func TestDelegationTimeoutConvergeReleasesBudgetIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 4)
+	svc, _ := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	issued, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000")))
+	if err != nil {
+		t.Fatalf("IssueTicket: %v", err)
+	}
+	delegationID := uuid.MustParse(issued.Msg.GetDelegationId())
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE agent_delegations
+			SET deadline_at = now() - interval '1 minute',
+			    lease_expires_at = now() - interval '1 minute'
+			WHERE id = $1`, delegationID)
+		return err
+	}); err != nil {
+		t.Fatalf("expire delegation: %v", err)
+	}
+
+	converged, err := svc.ConvergeLifecycle(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ConvergeLifecycle: %v", err)
+	}
+	found := false
+	for _, result := range converged {
+		if result.DelegationID != delegationID {
+			continue
+		}
+		found = true
+		if result.NewStatus != "timed_out" {
+			t.Fatalf("new status = %q, want timed_out", result.NewStatus)
+		}
+		if result.ReleasedBudget.String() != "1.000000" {
+			t.Fatalf("released = %s, want 1.000000", result.ReleasedBudget)
+		}
+	}
+	if !found {
+		t.Fatalf("delegation %s not converged: %+v", delegationID, converged)
+	}
+	assertSessionReserved(t, sysPool, f.parentSess, "0.000000")
+}
+
+func assertSessionReserved(t *testing.T, sysPool *pgxpool.Pool, sessionID uuid.UUID, want string) {
+	t.Helper()
+	var reserved pgtype.Numeric
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT reserved_budget_usd FROM sessions WHERE id = $1`, sessionID).Scan(&reserved)
+	}); err != nil {
+		t.Fatalf("read reserved budget: %v", err)
+	}
+	got, err := numericString(reserved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("reserved_budget_usd = %s, want %s", got, want)
 	}
 }
 

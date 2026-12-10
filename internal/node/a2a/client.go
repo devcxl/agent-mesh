@@ -72,6 +72,22 @@ func (c *Client) FetchReturnArtifact(ctx context.Context, req *a2av1.FetchReturn
 	return resp.Msg, nil
 }
 
+// RegisterReturnArtifact records the B -> A return state with the Hub.
+func (c *Client) RegisterReturnArtifact(ctx context.Context, req *a2av1.RegisterReturnArtifactRequest) (*a2av1.RegisterReturnArtifactResponse, error) {
+	if req == nil {
+		return nil, errors.New("a2a: register return artifact request is required")
+	}
+	req.Ticket = c.withTicket(req.GetTicket())
+	if req.GetTicket() == "" {
+		return nil, ErrTicketInvalid
+	}
+	resp, err := c.svc.RegisterReturnArtifact(ctx, connect.NewRequest(req))
+	if err != nil {
+		return nil, err
+	}
+	return resp.Msg, nil
+}
+
 // Cancel propagates cancellation to the target node.
 func (c *Client) Cancel(ctx context.Context, req *a2av1.CancelRequest) (*a2av1.CancelResponse, error) {
 	if req == nil {

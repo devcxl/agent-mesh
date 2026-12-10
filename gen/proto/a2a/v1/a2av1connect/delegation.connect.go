@@ -45,6 +45,9 @@ const (
 	// DelegationServiceFetchReturnArtifactProcedure is the fully-qualified name of the
 	// DelegationService's FetchReturnArtifact RPC.
 	DelegationServiceFetchReturnArtifactProcedure = "/a2a.v1.DelegationService/FetchReturnArtifact"
+	// DelegationServiceRegisterReturnArtifactProcedure is the fully-qualified name of the
+	// DelegationService's RegisterReturnArtifact RPC.
+	DelegationServiceRegisterReturnArtifactProcedure = "/a2a.v1.DelegationService/RegisterReturnArtifact"
 	// DelegationServiceCancelProcedure is the fully-qualified name of the DelegationService's Cancel
 	// RPC.
 	DelegationServiceCancelProcedure = "/a2a.v1.DelegationService/Cancel"
@@ -68,6 +71,11 @@ type DelegationServiceClient interface {
 	// FetchReturnArtifact fetches the B -> A return commit/patch artifact metadata
 	// once the target node has finished the delegated task.
 	FetchReturnArtifact(context.Context, *connect.Request[v1.FetchReturnArtifactRequest]) (*connect.Response[v1.FetchReturnArtifactResponse], error)
+	// RegisterReturnArtifact records the B -> A return state on the delegation
+	// after the source node has applied the returned commit/patch. A successful
+	// merge settles the reserved budget exactly once; conflict/pending states
+	// keep the reservation until it is resolved or cancelled.
+	RegisterReturnArtifact(context.Context, *connect.Request[v1.RegisterReturnArtifactRequest]) (*connect.Response[v1.RegisterReturnArtifactResponse], error)
 	// Cancel propagates cancellation along the call_chain and terminates the
 	// remote process tree on the executing node.
 	Cancel(context.Context, *connect.Request[v1.CancelRequest]) (*connect.Response[v1.CancelResponse], error)
@@ -111,6 +119,12 @@ func NewDelegationServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(delegationServiceMethods.ByName("FetchReturnArtifact")),
 			connect.WithClientOptions(opts...),
 		),
+		registerReturnArtifact: connect.NewClient[v1.RegisterReturnArtifactRequest, v1.RegisterReturnArtifactResponse](
+			httpClient,
+			baseURL+DelegationServiceRegisterReturnArtifactProcedure,
+			connect.WithSchema(delegationServiceMethods.ByName("RegisterReturnArtifact")),
+			connect.WithClientOptions(opts...),
+		),
 		cancel: connect.NewClient[v1.CancelRequest, v1.CancelResponse](
 			httpClient,
 			baseURL+DelegationServiceCancelProcedure,
@@ -128,12 +142,13 @@ func NewDelegationServiceClient(httpClient connect.HTTPClient, baseURL string, o
 
 // delegationServiceClient implements DelegationServiceClient.
 type delegationServiceClient struct {
-	issueTicket         *connect.Client[v1.IssueTicketRequest, v1.IssueTicketResponse]
-	submitTask          *connect.Client[v1.SubmitTaskRequest, v1.SubmitTaskResponse]
-	heartbeat           *connect.Client[v1.HeartbeatRequest, v1.HeartbeatResponse]
-	fetchReturnArtifact *connect.Client[v1.FetchReturnArtifactRequest, v1.FetchReturnArtifactResponse]
-	cancel              *connect.Client[v1.CancelRequest, v1.CancelResponse]
-	converge            *connect.Client[v1.ConvergeRequest, v1.ConvergeResponse]
+	issueTicket            *connect.Client[v1.IssueTicketRequest, v1.IssueTicketResponse]
+	submitTask             *connect.Client[v1.SubmitTaskRequest, v1.SubmitTaskResponse]
+	heartbeat              *connect.Client[v1.HeartbeatRequest, v1.HeartbeatResponse]
+	fetchReturnArtifact    *connect.Client[v1.FetchReturnArtifactRequest, v1.FetchReturnArtifactResponse]
+	registerReturnArtifact *connect.Client[v1.RegisterReturnArtifactRequest, v1.RegisterReturnArtifactResponse]
+	cancel                 *connect.Client[v1.CancelRequest, v1.CancelResponse]
+	converge               *connect.Client[v1.ConvergeRequest, v1.ConvergeResponse]
 }
 
 // IssueTicket calls a2a.v1.DelegationService.IssueTicket.
@@ -154,6 +169,11 @@ func (c *delegationServiceClient) Heartbeat(ctx context.Context, req *connect.Re
 // FetchReturnArtifact calls a2a.v1.DelegationService.FetchReturnArtifact.
 func (c *delegationServiceClient) FetchReturnArtifact(ctx context.Context, req *connect.Request[v1.FetchReturnArtifactRequest]) (*connect.Response[v1.FetchReturnArtifactResponse], error) {
 	return c.fetchReturnArtifact.CallUnary(ctx, req)
+}
+
+// RegisterReturnArtifact calls a2a.v1.DelegationService.RegisterReturnArtifact.
+func (c *delegationServiceClient) RegisterReturnArtifact(ctx context.Context, req *connect.Request[v1.RegisterReturnArtifactRequest]) (*connect.Response[v1.RegisterReturnArtifactResponse], error) {
+	return c.registerReturnArtifact.CallUnary(ctx, req)
 }
 
 // Cancel calls a2a.v1.DelegationService.Cancel.
@@ -181,6 +201,11 @@ type DelegationServiceHandler interface {
 	// FetchReturnArtifact fetches the B -> A return commit/patch artifact metadata
 	// once the target node has finished the delegated task.
 	FetchReturnArtifact(context.Context, *connect.Request[v1.FetchReturnArtifactRequest]) (*connect.Response[v1.FetchReturnArtifactResponse], error)
+	// RegisterReturnArtifact records the B -> A return state on the delegation
+	// after the source node has applied the returned commit/patch. A successful
+	// merge settles the reserved budget exactly once; conflict/pending states
+	// keep the reservation until it is resolved or cancelled.
+	RegisterReturnArtifact(context.Context, *connect.Request[v1.RegisterReturnArtifactRequest]) (*connect.Response[v1.RegisterReturnArtifactResponse], error)
 	// Cancel propagates cancellation along the call_chain and terminates the
 	// remote process tree on the executing node.
 	Cancel(context.Context, *connect.Request[v1.CancelRequest]) (*connect.Response[v1.CancelResponse], error)
@@ -220,6 +245,12 @@ func NewDelegationServiceHandler(svc DelegationServiceHandler, opts ...connect.H
 		connect.WithSchema(delegationServiceMethods.ByName("FetchReturnArtifact")),
 		connect.WithHandlerOptions(opts...),
 	)
+	delegationServiceRegisterReturnArtifactHandler := connect.NewUnaryHandler(
+		DelegationServiceRegisterReturnArtifactProcedure,
+		svc.RegisterReturnArtifact,
+		connect.WithSchema(delegationServiceMethods.ByName("RegisterReturnArtifact")),
+		connect.WithHandlerOptions(opts...),
+	)
 	delegationServiceCancelHandler := connect.NewUnaryHandler(
 		DelegationServiceCancelProcedure,
 		svc.Cancel,
@@ -242,6 +273,8 @@ func NewDelegationServiceHandler(svc DelegationServiceHandler, opts ...connect.H
 			delegationServiceHeartbeatHandler.ServeHTTP(w, r)
 		case DelegationServiceFetchReturnArtifactProcedure:
 			delegationServiceFetchReturnArtifactHandler.ServeHTTP(w, r)
+		case DelegationServiceRegisterReturnArtifactProcedure:
+			delegationServiceRegisterReturnArtifactHandler.ServeHTTP(w, r)
 		case DelegationServiceCancelProcedure:
 			delegationServiceCancelHandler.ServeHTTP(w, r)
 		case DelegationServiceConvergeProcedure:
@@ -269,6 +302,10 @@ func (UnimplementedDelegationServiceHandler) Heartbeat(context.Context, *connect
 
 func (UnimplementedDelegationServiceHandler) FetchReturnArtifact(context.Context, *connect.Request[v1.FetchReturnArtifactRequest]) (*connect.Response[v1.FetchReturnArtifactResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("a2a.v1.DelegationService.FetchReturnArtifact is not implemented"))
+}
+
+func (UnimplementedDelegationServiceHandler) RegisterReturnArtifact(context.Context, *connect.Request[v1.RegisterReturnArtifactRequest]) (*connect.Response[v1.RegisterReturnArtifactResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("a2a.v1.DelegationService.RegisterReturnArtifact is not implemented"))
 }
 
 func (UnimplementedDelegationServiceHandler) Cancel(context.Context, *connect.Request[v1.CancelRequest]) (*connect.Response[v1.CancelResponse], error) {

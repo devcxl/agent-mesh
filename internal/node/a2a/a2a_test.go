@@ -15,11 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	a2av1 "github.com/devcxl/agent-mesh/gen/proto/a2a/v1"
+	"github.com/devcxl/agent-mesh/gen/proto/a2a/v1/a2av1connect"
 	"github.com/devcxl/agent-mesh/internal/node/sandbox"
 )
 
@@ -286,6 +288,88 @@ func TestFetchReturnArtifactProducesPatch(t *testing.T) {
 	}
 	if art.GetSizeBytes() <= 0 || art.GetSha256() == "" {
 		t.Fatalf("artifact metadata missing: %+v", art)
+	}
+}
+
+// returnRegistrationRecorder captures RegisterReturnArtifact calls so the node
+// client contract can be tested without a Hub database.
+type returnRegistrationRecorder struct {
+	a2av1connect.UnimplementedDelegationServiceHandler
+	got *a2av1.RegisterReturnArtifactRequest
+}
+
+func (r *returnRegistrationRecorder) RegisterReturnArtifact(
+	_ context.Context,
+	req *connect.Request[a2av1.RegisterReturnArtifactRequest],
+) (*connect.Response[a2av1.RegisterReturnArtifactResponse], error) {
+	r.got = req.Msg
+	return connect.NewResponse(&a2av1.RegisterReturnArtifactResponse{
+		DelegationId:      req.Msg.GetDelegationId(),
+		Status:            a2av1.DelegationStatus_DELEGATION_STATUS_COMPLETED,
+		MergeStatus:       req.Msg.GetMergeStatus(),
+		ReturnCommitSha:   req.Msg.GetReturnCommitSha(),
+		ReleasedBudgetUsd: "1.000000",
+		BudgetSettled:     true,
+	}), nil
+}
+
+func TestClientRegisterReturnArtifactInjectsTicket(t *testing.T) {
+	recorder := &returnRegistrationRecorder{}
+	path, handler := a2av1connect.NewDelegationServiceHandler(recorder)
+	mux := http.NewServeMux()
+	mux.Handle(path, handler)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	client, err := NewClient(ts.Client(), ts.URL, "ticket-abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	delegationID := uuid.NewString()
+	resp, err := client.RegisterReturnArtifact(context.Background(), &a2av1.RegisterReturnArtifactRequest{
+		DelegationId:    delegationID,
+		WorkspaceId:     uuid.NewString(),
+		ReturnCommitSha: "abc1234",
+		MergeStatus:     a2av1.MergeStatus_MERGE_STATUS_MERGED,
+	})
+	if err != nil {
+		t.Fatalf("RegisterReturnArtifact: %v", err)
+	}
+	if recorder.got == nil || recorder.got.GetTicket() != "ticket-abc" {
+		t.Fatalf("client did not attach the delegation ticket: %+v", recorder.got)
+	}
+	if resp.GetDelegationId() != delegationID || !resp.GetBudgetSettled() {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+
+	noTicket, err := NewClient(ts.Client(), ts.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := noTicket.RegisterReturnArtifact(context.Background(), &a2av1.RegisterReturnArtifactRequest{
+		DelegationId: delegationID,
+	}); !errors.Is(err, ErrTicketInvalid) {
+		t.Fatalf("missing ticket error = %v, want ErrTicketInvalid", err)
+	}
+}
+
+func TestNodeServerRejectsRegisterReturnArtifact(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	_, ts, _ := newTestServer(t, key, nil)
+	delegationID := uuid.NewString()
+	workspaceID := uuid.NewString()
+	ticket := signTicket(t, key, delegationID, workspaceID, time.Now().Add(time.Minute))
+	client, err := NewClient(ts.Client(), ts.URL, ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.RegisterReturnArtifact(context.Background(), &a2av1.RegisterReturnArtifactRequest{
+		DelegationId: delegationID,
+		WorkspaceId:  workspaceID,
+		MergeStatus:  a2av1.MergeStatus_MERGE_STATUS_MERGED,
+	})
+	if connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("node RegisterReturnArtifact error = %v, want Unimplemented", err)
 	}
 }
 

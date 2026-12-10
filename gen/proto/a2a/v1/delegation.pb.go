@@ -95,9 +95,13 @@ const (
 	MergeStatus_MERGE_STATUS_UNSPECIFIED MergeStatus = 0
 	MergeStatus_MERGE_STATUS_NONE        MergeStatus = 1
 	MergeStatus_MERGE_STATUS_PENDING     MergeStatus = 2
-	MergeStatus_MERGE_STATUS_APPLIED     MergeStatus = 3
-	MergeStatus_MERGE_STATUS_CONFLICT    MergeStatus = 4
-	MergeStatus_MERGE_STATUS_REJECTED    MergeStatus = 5
+	// MERGE_STATUS_APPLIED is the canonical persisted state for a merged return.
+	MergeStatus_MERGE_STATUS_APPLIED  MergeStatus = 3
+	MergeStatus_MERGE_STATUS_CONFLICT MergeStatus = 4
+	MergeStatus_MERGE_STATUS_REJECTED MergeStatus = 5
+	// MERGE_STATUS_MERGED is an accepted input alias for MERGE_STATUS_APPLIED;
+	// responses always report the canonical MERGE_STATUS_APPLIED.
+	MergeStatus_MERGE_STATUS_MERGED MergeStatus = 6
 )
 
 // Enum value maps for MergeStatus.
@@ -109,6 +113,7 @@ var (
 		3: "MERGE_STATUS_APPLIED",
 		4: "MERGE_STATUS_CONFLICT",
 		5: "MERGE_STATUS_REJECTED",
+		6: "MERGE_STATUS_MERGED",
 	}
 	MergeStatus_value = map[string]int32{
 		"MERGE_STATUS_UNSPECIFIED": 0,
@@ -117,6 +122,7 @@ var (
 		"MERGE_STATUS_APPLIED":     3,
 		"MERGE_STATUS_CONFLICT":    4,
 		"MERGE_STATUS_REJECTED":    5,
+		"MERGE_STATUS_MERGED":      6,
 	}
 )
 
@@ -1177,6 +1183,216 @@ func (x *FetchReturnArtifactResponse) GetReason() string {
 	return ""
 }
 
+type RegisterReturnArtifactRequest struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	DelegationId string                 `protobuf:"bytes,1,opt,name=delegation_id,json=delegationId,proto3" json:"delegation_id,omitempty"`
+	// Short-lived Delegation Ticket JWT issued by the Hub. The Hub verifies the
+	// signature/expiry plus the row-bound jti, target device and workspace.
+	Ticket          string `protobuf:"bytes,2,opt,name=ticket,proto3" json:"ticket,omitempty"`
+	WorkspaceId     string `protobuf:"bytes,3,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ReturnCommitSha string `protobuf:"bytes,4,opt,name=return_commit_sha,json=returnCommitSha,proto3" json:"return_commit_sha,omitempty"`
+	// Uploaded patch/bundle attachment holding the returned diff, if any.
+	ReturnPatchAttachmentId *string `protobuf:"bytes,5,opt,name=return_patch_attachment_id,json=returnPatchAttachmentId,proto3,oneof" json:"return_patch_attachment_id,omitempty"`
+	// MERGE_STATUS_APPLIED/MERGED settles the reserved budget; CONFLICT and
+	// PENDING keep it reserved until resolved or cancelled.
+	MergeStatus MergeStatus `protobuf:"varint,6,opt,name=merge_status,json=mergeStatus,proto3,enum=a2a.v1.MergeStatus" json:"merge_status,omitempty"`
+	// Normalization metadata observed while applying the return patch.
+	NormalizedLf bool `protobuf:"varint,7,opt,name=normalized_lf,json=normalizedLf,proto3" json:"normalized_lf,omitempty"`
+	// Distinct paths that differ only by case. Any entry forces merge_status to
+	// conflict without overwriting the returned commit.
+	CaseCollisions []string `protobuf:"bytes,8,rep,name=case_collisions,json=caseCollisions,proto3" json:"case_collisions,omitempty"`
+	IdempotencyKey string   `protobuf:"bytes,9,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *RegisterReturnArtifactRequest) Reset() {
+	*x = RegisterReturnArtifactRequest{}
+	mi := &file_a2a_v1_delegation_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterReturnArtifactRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterReturnArtifactRequest) ProtoMessage() {}
+
+func (x *RegisterReturnArtifactRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_a2a_v1_delegation_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterReturnArtifactRequest.ProtoReflect.Descriptor instead.
+func (*RegisterReturnArtifactRequest) Descriptor() ([]byte, []int) {
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *RegisterReturnArtifactRequest) GetDelegationId() string {
+	if x != nil {
+		return x.DelegationId
+	}
+	return ""
+}
+
+func (x *RegisterReturnArtifactRequest) GetTicket() string {
+	if x != nil {
+		return x.Ticket
+	}
+	return ""
+}
+
+func (x *RegisterReturnArtifactRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *RegisterReturnArtifactRequest) GetReturnCommitSha() string {
+	if x != nil {
+		return x.ReturnCommitSha
+	}
+	return ""
+}
+
+func (x *RegisterReturnArtifactRequest) GetReturnPatchAttachmentId() string {
+	if x != nil && x.ReturnPatchAttachmentId != nil {
+		return *x.ReturnPatchAttachmentId
+	}
+	return ""
+}
+
+func (x *RegisterReturnArtifactRequest) GetMergeStatus() MergeStatus {
+	if x != nil {
+		return x.MergeStatus
+	}
+	return MergeStatus_MERGE_STATUS_UNSPECIFIED
+}
+
+func (x *RegisterReturnArtifactRequest) GetNormalizedLf() bool {
+	if x != nil {
+		return x.NormalizedLf
+	}
+	return false
+}
+
+func (x *RegisterReturnArtifactRequest) GetCaseCollisions() []string {
+	if x != nil {
+		return x.CaseCollisions
+	}
+	return nil
+}
+
+func (x *RegisterReturnArtifactRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type RegisterReturnArtifactResponse struct {
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	DelegationId            string                 `protobuf:"bytes,1,opt,name=delegation_id,json=delegationId,proto3" json:"delegation_id,omitempty"`
+	Status                  DelegationStatus       `protobuf:"varint,2,opt,name=status,proto3,enum=a2a.v1.DelegationStatus" json:"status,omitempty"`
+	MergeStatus             MergeStatus            `protobuf:"varint,3,opt,name=merge_status,json=mergeStatus,proto3,enum=a2a.v1.MergeStatus" json:"merge_status,omitempty"`
+	ReturnCommitSha         string                 `protobuf:"bytes,4,opt,name=return_commit_sha,json=returnCommitSha,proto3" json:"return_commit_sha,omitempty"`
+	ReturnPatchAttachmentId string                 `protobuf:"bytes,5,opt,name=return_patch_attachment_id,json=returnPatchAttachmentId,proto3" json:"return_patch_attachment_id,omitempty"`
+	// Fixed-point USD released back to the parent session by this call.
+	ReleasedBudgetUsd string `protobuf:"bytes,6,opt,name=released_budget_usd,json=releasedBudgetUsd,proto3" json:"released_budget_usd,omitempty"`
+	// True when the reserved budget was settled (released or already settled).
+	BudgetSettled bool `protobuf:"varint,7,opt,name=budget_settled,json=budgetSettled,proto3" json:"budget_settled,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegisterReturnArtifactResponse) Reset() {
+	*x = RegisterReturnArtifactResponse{}
+	mi := &file_a2a_v1_delegation_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterReturnArtifactResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterReturnArtifactResponse) ProtoMessage() {}
+
+func (x *RegisterReturnArtifactResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_a2a_v1_delegation_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterReturnArtifactResponse.ProtoReflect.Descriptor instead.
+func (*RegisterReturnArtifactResponse) Descriptor() ([]byte, []int) {
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *RegisterReturnArtifactResponse) GetDelegationId() string {
+	if x != nil {
+		return x.DelegationId
+	}
+	return ""
+}
+
+func (x *RegisterReturnArtifactResponse) GetStatus() DelegationStatus {
+	if x != nil {
+		return x.Status
+	}
+	return DelegationStatus_DELEGATION_STATUS_UNSPECIFIED
+}
+
+func (x *RegisterReturnArtifactResponse) GetMergeStatus() MergeStatus {
+	if x != nil {
+		return x.MergeStatus
+	}
+	return MergeStatus_MERGE_STATUS_UNSPECIFIED
+}
+
+func (x *RegisterReturnArtifactResponse) GetReturnCommitSha() string {
+	if x != nil {
+		return x.ReturnCommitSha
+	}
+	return ""
+}
+
+func (x *RegisterReturnArtifactResponse) GetReturnPatchAttachmentId() string {
+	if x != nil {
+		return x.ReturnPatchAttachmentId
+	}
+	return ""
+}
+
+func (x *RegisterReturnArtifactResponse) GetReleasedBudgetUsd() string {
+	if x != nil {
+		return x.ReleasedBudgetUsd
+	}
+	return ""
+}
+
+func (x *RegisterReturnArtifactResponse) GetBudgetSettled() bool {
+	if x != nil {
+		return x.BudgetSettled
+	}
+	return false
+}
+
 type CancelRequest struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	DelegationId string                 `protobuf:"bytes,1,opt,name=delegation_id,json=delegationId,proto3" json:"delegation_id,omitempty"`
@@ -1192,7 +1408,7 @@ type CancelRequest struct {
 
 func (x *CancelRequest) Reset() {
 	*x = CancelRequest{}
-	mi := &file_a2a_v1_delegation_proto_msgTypes[9]
+	mi := &file_a2a_v1_delegation_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1204,7 +1420,7 @@ func (x *CancelRequest) String() string {
 func (*CancelRequest) ProtoMessage() {}
 
 func (x *CancelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_a2a_v1_delegation_proto_msgTypes[9]
+	mi := &file_a2a_v1_delegation_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1217,7 +1433,7 @@ func (x *CancelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelRequest.ProtoReflect.Descriptor instead.
 func (*CancelRequest) Descriptor() ([]byte, []int) {
-	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{9}
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *CancelRequest) GetDelegationId() string {
@@ -1269,7 +1485,7 @@ type CancelResponse struct {
 
 func (x *CancelResponse) Reset() {
 	*x = CancelResponse{}
-	mi := &file_a2a_v1_delegation_proto_msgTypes[10]
+	mi := &file_a2a_v1_delegation_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1281,7 +1497,7 @@ func (x *CancelResponse) String() string {
 func (*CancelResponse) ProtoMessage() {}
 
 func (x *CancelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_a2a_v1_delegation_proto_msgTypes[10]
+	mi := &file_a2a_v1_delegation_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1294,7 +1510,7 @@ func (x *CancelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelResponse.ProtoReflect.Descriptor instead.
 func (*CancelResponse) Descriptor() ([]byte, []int) {
-	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{10}
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *CancelResponse) GetCancelled() bool {
@@ -1341,7 +1557,7 @@ type ConvergeRequest struct {
 
 func (x *ConvergeRequest) Reset() {
 	*x = ConvergeRequest{}
-	mi := &file_a2a_v1_delegation_proto_msgTypes[11]
+	mi := &file_a2a_v1_delegation_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1353,7 +1569,7 @@ func (x *ConvergeRequest) String() string {
 func (*ConvergeRequest) ProtoMessage() {}
 
 func (x *ConvergeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_a2a_v1_delegation_proto_msgTypes[11]
+	mi := &file_a2a_v1_delegation_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1366,7 +1582,7 @@ func (x *ConvergeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConvergeRequest.ProtoReflect.Descriptor instead.
 func (*ConvergeRequest) Descriptor() ([]byte, []int) {
-	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{11}
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ConvergeRequest) GetLimit() int32 {
@@ -1388,7 +1604,7 @@ type ConvergeResult struct {
 
 func (x *ConvergeResult) Reset() {
 	*x = ConvergeResult{}
-	mi := &file_a2a_v1_delegation_proto_msgTypes[12]
+	mi := &file_a2a_v1_delegation_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1400,7 +1616,7 @@ func (x *ConvergeResult) String() string {
 func (*ConvergeResult) ProtoMessage() {}
 
 func (x *ConvergeResult) ProtoReflect() protoreflect.Message {
-	mi := &file_a2a_v1_delegation_proto_msgTypes[12]
+	mi := &file_a2a_v1_delegation_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1413,7 +1629,7 @@ func (x *ConvergeResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConvergeResult.ProtoReflect.Descriptor instead.
 func (*ConvergeResult) Descriptor() ([]byte, []int) {
-	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{12}
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ConvergeResult) GetDelegationId() string {
@@ -1446,7 +1662,7 @@ type ConvergeResponse struct {
 
 func (x *ConvergeResponse) Reset() {
 	*x = ConvergeResponse{}
-	mi := &file_a2a_v1_delegation_proto_msgTypes[13]
+	mi := &file_a2a_v1_delegation_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1458,7 +1674,7 @@ func (x *ConvergeResponse) String() string {
 func (*ConvergeResponse) ProtoMessage() {}
 
 func (x *ConvergeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_a2a_v1_delegation_proto_msgTypes[13]
+	mi := &file_a2a_v1_delegation_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1471,7 +1687,7 @@ func (x *ConvergeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConvergeResponse.ProtoReflect.Descriptor instead.
 func (*ConvergeResponse) Descriptor() ([]byte, []int) {
-	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{13}
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ConvergeResponse) GetResults() []*ConvergeResult {
@@ -1584,7 +1800,26 @@ const file_a2a_v1_delegation_proto_rawDesc = "" +
 	"\x13return_git_sync_ref\x18\x05 \x01(\tR\x10returnGitSyncRef\x12?\n" +
 	"\x0freturn_artifact\x18\x06 \x01(\v2\x16.a2a.v1.GitArtifactRefR\x0ereturnArtifact\x126\n" +
 	"\fmerge_status\x18\a \x01(\x0e2\x13.a2a.v1.MergeStatusR\vmergeStatus\x12\x16\n" +
-	"\x06reason\x18\b \x01(\tR\x06reason\"\xa5\x01\n" +
+	"\x06reason\x18\b \x01(\tR\x06reason\"\xbb\x03\n" +
+	"\x1dRegisterReturnArtifactRequest\x12#\n" +
+	"\rdelegation_id\x18\x01 \x01(\tR\fdelegationId\x12\x16\n" +
+	"\x06ticket\x18\x02 \x01(\tR\x06ticket\x12!\n" +
+	"\fworkspace_id\x18\x03 \x01(\tR\vworkspaceId\x12*\n" +
+	"\x11return_commit_sha\x18\x04 \x01(\tR\x0freturnCommitSha\x12@\n" +
+	"\x1areturn_patch_attachment_id\x18\x05 \x01(\tH\x00R\x17returnPatchAttachmentId\x88\x01\x01\x126\n" +
+	"\fmerge_status\x18\x06 \x01(\x0e2\x13.a2a.v1.MergeStatusR\vmergeStatus\x12#\n" +
+	"\rnormalized_lf\x18\a \x01(\bR\fnormalizedLf\x12'\n" +
+	"\x0fcase_collisions\x18\b \x03(\tR\x0ecaseCollisions\x12'\n" +
+	"\x0fidempotency_key\x18\t \x01(\tR\x0eidempotencyKeyB\x1d\n" +
+	"\x1b_return_patch_attachment_id\"\xef\x02\n" +
+	"\x1eRegisterReturnArtifactResponse\x12#\n" +
+	"\rdelegation_id\x18\x01 \x01(\tR\fdelegationId\x120\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x18.a2a.v1.DelegationStatusR\x06status\x126\n" +
+	"\fmerge_status\x18\x03 \x01(\x0e2\x13.a2a.v1.MergeStatusR\vmergeStatus\x12*\n" +
+	"\x11return_commit_sha\x18\x04 \x01(\tR\x0freturnCommitSha\x12;\n" +
+	"\x1areturn_patch_attachment_id\x18\x05 \x01(\tR\x17returnPatchAttachmentId\x12.\n" +
+	"\x13released_budget_usd\x18\x06 \x01(\tR\x11releasedBudgetUsd\x12%\n" +
+	"\x0ebudget_settled\x18\a \x01(\bR\rbudgetSettled\"\xa5\x01\n" +
 	"\rCancelRequest\x12#\n" +
 	"\rdelegation_id\x18\x01 \x01(\tR\fdelegationId\x12\x16\n" +
 	"\x06ticket\x18\x02 \x01(\tR\x06ticket\x12!\n" +
@@ -1615,14 +1850,15 @@ const file_a2a_v1_delegation_proto_rawDesc = "" +
 	"\x1bDELEGATION_STATUS_COMPLETED\x10\x05\x12\x1c\n" +
 	"\x18DELEGATION_STATUS_FAILED\x10\x06\x12\x1f\n" +
 	"\x1bDELEGATION_STATUS_TIMED_OUT\x10\a\x12\x1f\n" +
-	"\x1bDELEGATION_STATUS_CANCELLED\x10\b*\xac\x01\n" +
+	"\x1bDELEGATION_STATUS_CANCELLED\x10\b*\xc5\x01\n" +
 	"\vMergeStatus\x12\x1c\n" +
 	"\x18MERGE_STATUS_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11MERGE_STATUS_NONE\x10\x01\x12\x18\n" +
 	"\x14MERGE_STATUS_PENDING\x10\x02\x12\x18\n" +
 	"\x14MERGE_STATUS_APPLIED\x10\x03\x12\x19\n" +
 	"\x15MERGE_STATUS_CONFLICT\x10\x04\x12\x19\n" +
-	"\x15MERGE_STATUS_REJECTED\x10\x05*\xba\x01\n" +
+	"\x15MERGE_STATUS_REJECTED\x10\x05\x12\x17\n" +
+	"\x13MERGE_STATUS_MERGED\x10\x06*\xba\x01\n" +
 	"\x11CollaborationMode\x12\"\n" +
 	"\x1eCOLLABORATION_MODE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bCOLLABORATION_MODE_DELEGATE\x10\x01\x12\x1e\n" +
@@ -1632,13 +1868,14 @@ const file_a2a_v1_delegation_proto_rawDesc = "" +
 	"\x0fGitArtifactKind\x12!\n" +
 	"\x1dGIT_ARTIFACT_KIND_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18GIT_ARTIFACT_KIND_BUNDLE\x10\x01\x12\x1b\n" +
-	"\x17GIT_ARTIFACT_KIND_PATCH\x10\x022\xba\x03\n" +
+	"\x17GIT_ARTIFACT_KIND_PATCH\x10\x022\xa3\x04\n" +
 	"\x11DelegationService\x12F\n" +
 	"\vIssueTicket\x12\x1a.a2a.v1.IssueTicketRequest\x1a\x1b.a2a.v1.IssueTicketResponse\x12C\n" +
 	"\n" +
 	"SubmitTask\x12\x19.a2a.v1.SubmitTaskRequest\x1a\x1a.a2a.v1.SubmitTaskResponse\x12@\n" +
 	"\tHeartbeat\x12\x18.a2a.v1.HeartbeatRequest\x1a\x19.a2a.v1.HeartbeatResponse\x12^\n" +
-	"\x13FetchReturnArtifact\x12\".a2a.v1.FetchReturnArtifactRequest\x1a#.a2a.v1.FetchReturnArtifactResponse\x127\n" +
+	"\x13FetchReturnArtifact\x12\".a2a.v1.FetchReturnArtifactRequest\x1a#.a2a.v1.FetchReturnArtifactResponse\x12g\n" +
+	"\x16RegisterReturnArtifact\x12%.a2a.v1.RegisterReturnArtifactRequest\x1a&.a2a.v1.RegisterReturnArtifactResponse\x127\n" +
 	"\x06Cancel\x12\x15.a2a.v1.CancelRequest\x1a\x16.a2a.v1.CancelResponse\x12=\n" +
 	"\bConverge\x12\x17.a2a.v1.ConvergeRequest\x1a\x18.a2a.v1.ConvergeResponseB\x8b\x01\n" +
 	"\n" +
@@ -1657,62 +1894,69 @@ func file_a2a_v1_delegation_proto_rawDescGZIP() []byte {
 }
 
 var file_a2a_v1_delegation_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_a2a_v1_delegation_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_a2a_v1_delegation_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_a2a_v1_delegation_proto_goTypes = []any{
-	(DelegationStatus)(0),               // 0: a2a.v1.DelegationStatus
-	(MergeStatus)(0),                    // 1: a2a.v1.MergeStatus
-	(CollaborationMode)(0),              // 2: a2a.v1.CollaborationMode
-	(GitArtifactKind)(0),                // 3: a2a.v1.GitArtifactKind
-	(*GitArtifactRef)(nil),              // 4: a2a.v1.GitArtifactRef
-	(*IssueTicketRequest)(nil),          // 5: a2a.v1.IssueTicketRequest
-	(*IssueTicketResponse)(nil),         // 6: a2a.v1.IssueTicketResponse
-	(*SubmitTaskRequest)(nil),           // 7: a2a.v1.SubmitTaskRequest
-	(*SubmitTaskResponse)(nil),          // 8: a2a.v1.SubmitTaskResponse
-	(*HeartbeatRequest)(nil),            // 9: a2a.v1.HeartbeatRequest
-	(*HeartbeatResponse)(nil),           // 10: a2a.v1.HeartbeatResponse
-	(*FetchReturnArtifactRequest)(nil),  // 11: a2a.v1.FetchReturnArtifactRequest
-	(*FetchReturnArtifactResponse)(nil), // 12: a2a.v1.FetchReturnArtifactResponse
-	(*CancelRequest)(nil),               // 13: a2a.v1.CancelRequest
-	(*CancelResponse)(nil),              // 14: a2a.v1.CancelResponse
-	(*ConvergeRequest)(nil),             // 15: a2a.v1.ConvergeRequest
-	(*ConvergeResult)(nil),              // 16: a2a.v1.ConvergeResult
-	(*ConvergeResponse)(nil),            // 17: a2a.v1.ConvergeResponse
-	(*timestamppb.Timestamp)(nil),       // 18: google.protobuf.Timestamp
+	(DelegationStatus)(0),                  // 0: a2a.v1.DelegationStatus
+	(MergeStatus)(0),                       // 1: a2a.v1.MergeStatus
+	(CollaborationMode)(0),                 // 2: a2a.v1.CollaborationMode
+	(GitArtifactKind)(0),                   // 3: a2a.v1.GitArtifactKind
+	(*GitArtifactRef)(nil),                 // 4: a2a.v1.GitArtifactRef
+	(*IssueTicketRequest)(nil),             // 5: a2a.v1.IssueTicketRequest
+	(*IssueTicketResponse)(nil),            // 6: a2a.v1.IssueTicketResponse
+	(*SubmitTaskRequest)(nil),              // 7: a2a.v1.SubmitTaskRequest
+	(*SubmitTaskResponse)(nil),             // 8: a2a.v1.SubmitTaskResponse
+	(*HeartbeatRequest)(nil),               // 9: a2a.v1.HeartbeatRequest
+	(*HeartbeatResponse)(nil),              // 10: a2a.v1.HeartbeatResponse
+	(*FetchReturnArtifactRequest)(nil),     // 11: a2a.v1.FetchReturnArtifactRequest
+	(*FetchReturnArtifactResponse)(nil),    // 12: a2a.v1.FetchReturnArtifactResponse
+	(*RegisterReturnArtifactRequest)(nil),  // 13: a2a.v1.RegisterReturnArtifactRequest
+	(*RegisterReturnArtifactResponse)(nil), // 14: a2a.v1.RegisterReturnArtifactResponse
+	(*CancelRequest)(nil),                  // 15: a2a.v1.CancelRequest
+	(*CancelResponse)(nil),                 // 16: a2a.v1.CancelResponse
+	(*ConvergeRequest)(nil),                // 17: a2a.v1.ConvergeRequest
+	(*ConvergeResult)(nil),                 // 18: a2a.v1.ConvergeResult
+	(*ConvergeResponse)(nil),               // 19: a2a.v1.ConvergeResponse
+	(*timestamppb.Timestamp)(nil),          // 20: google.protobuf.Timestamp
 }
 var file_a2a_v1_delegation_proto_depIdxs = []int32{
 	3,  // 0: a2a.v1.GitArtifactRef.kind:type_name -> a2a.v1.GitArtifactKind
 	2,  // 1: a2a.v1.IssueTicketRequest.collaboration_mode:type_name -> a2a.v1.CollaborationMode
-	18, // 2: a2a.v1.IssueTicketResponse.ticket_expires_at:type_name -> google.protobuf.Timestamp
-	18, // 3: a2a.v1.IssueTicketResponse.deadline_at:type_name -> google.protobuf.Timestamp
+	20, // 2: a2a.v1.IssueTicketResponse.ticket_expires_at:type_name -> google.protobuf.Timestamp
+	20, // 3: a2a.v1.IssueTicketResponse.deadline_at:type_name -> google.protobuf.Timestamp
 	0,  // 4: a2a.v1.IssueTicketResponse.status:type_name -> a2a.v1.DelegationStatus
 	4,  // 5: a2a.v1.SubmitTaskRequest.input_artifact:type_name -> a2a.v1.GitArtifactRef
-	18, // 6: a2a.v1.SubmitTaskRequest.deadline_at:type_name -> google.protobuf.Timestamp
+	20, // 6: a2a.v1.SubmitTaskRequest.deadline_at:type_name -> google.protobuf.Timestamp
 	0,  // 7: a2a.v1.SubmitTaskResponse.status:type_name -> a2a.v1.DelegationStatus
-	18, // 8: a2a.v1.SubmitTaskResponse.accepted_at:type_name -> google.protobuf.Timestamp
-	18, // 9: a2a.v1.HeartbeatResponse.lease_expires_at:type_name -> google.protobuf.Timestamp
+	20, // 8: a2a.v1.SubmitTaskResponse.accepted_at:type_name -> google.protobuf.Timestamp
+	20, // 9: a2a.v1.HeartbeatResponse.lease_expires_at:type_name -> google.protobuf.Timestamp
 	0,  // 10: a2a.v1.HeartbeatResponse.status:type_name -> a2a.v1.DelegationStatus
 	0,  // 11: a2a.v1.FetchReturnArtifactResponse.status:type_name -> a2a.v1.DelegationStatus
 	4,  // 12: a2a.v1.FetchReturnArtifactResponse.return_artifact:type_name -> a2a.v1.GitArtifactRef
 	1,  // 13: a2a.v1.FetchReturnArtifactResponse.merge_status:type_name -> a2a.v1.MergeStatus
-	0,  // 14: a2a.v1.ConvergeResult.new_status:type_name -> a2a.v1.DelegationStatus
-	16, // 15: a2a.v1.ConvergeResponse.results:type_name -> a2a.v1.ConvergeResult
-	5,  // 16: a2a.v1.DelegationService.IssueTicket:input_type -> a2a.v1.IssueTicketRequest
-	7,  // 17: a2a.v1.DelegationService.SubmitTask:input_type -> a2a.v1.SubmitTaskRequest
-	9,  // 18: a2a.v1.DelegationService.Heartbeat:input_type -> a2a.v1.HeartbeatRequest
-	11, // 19: a2a.v1.DelegationService.FetchReturnArtifact:input_type -> a2a.v1.FetchReturnArtifactRequest
-	13, // 20: a2a.v1.DelegationService.Cancel:input_type -> a2a.v1.CancelRequest
-	15, // 21: a2a.v1.DelegationService.Converge:input_type -> a2a.v1.ConvergeRequest
-	6,  // 22: a2a.v1.DelegationService.IssueTicket:output_type -> a2a.v1.IssueTicketResponse
-	8,  // 23: a2a.v1.DelegationService.SubmitTask:output_type -> a2a.v1.SubmitTaskResponse
-	10, // 24: a2a.v1.DelegationService.Heartbeat:output_type -> a2a.v1.HeartbeatResponse
-	12, // 25: a2a.v1.DelegationService.FetchReturnArtifact:output_type -> a2a.v1.FetchReturnArtifactResponse
-	14, // 26: a2a.v1.DelegationService.Cancel:output_type -> a2a.v1.CancelResponse
-	17, // 27: a2a.v1.DelegationService.Converge:output_type -> a2a.v1.ConvergeResponse
-	22, // [22:28] is the sub-list for method output_type
-	16, // [16:22] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	1,  // 14: a2a.v1.RegisterReturnArtifactRequest.merge_status:type_name -> a2a.v1.MergeStatus
+	0,  // 15: a2a.v1.RegisterReturnArtifactResponse.status:type_name -> a2a.v1.DelegationStatus
+	1,  // 16: a2a.v1.RegisterReturnArtifactResponse.merge_status:type_name -> a2a.v1.MergeStatus
+	0,  // 17: a2a.v1.ConvergeResult.new_status:type_name -> a2a.v1.DelegationStatus
+	18, // 18: a2a.v1.ConvergeResponse.results:type_name -> a2a.v1.ConvergeResult
+	5,  // 19: a2a.v1.DelegationService.IssueTicket:input_type -> a2a.v1.IssueTicketRequest
+	7,  // 20: a2a.v1.DelegationService.SubmitTask:input_type -> a2a.v1.SubmitTaskRequest
+	9,  // 21: a2a.v1.DelegationService.Heartbeat:input_type -> a2a.v1.HeartbeatRequest
+	11, // 22: a2a.v1.DelegationService.FetchReturnArtifact:input_type -> a2a.v1.FetchReturnArtifactRequest
+	13, // 23: a2a.v1.DelegationService.RegisterReturnArtifact:input_type -> a2a.v1.RegisterReturnArtifactRequest
+	15, // 24: a2a.v1.DelegationService.Cancel:input_type -> a2a.v1.CancelRequest
+	17, // 25: a2a.v1.DelegationService.Converge:input_type -> a2a.v1.ConvergeRequest
+	6,  // 26: a2a.v1.DelegationService.IssueTicket:output_type -> a2a.v1.IssueTicketResponse
+	8,  // 27: a2a.v1.DelegationService.SubmitTask:output_type -> a2a.v1.SubmitTaskResponse
+	10, // 28: a2a.v1.DelegationService.Heartbeat:output_type -> a2a.v1.HeartbeatResponse
+	12, // 29: a2a.v1.DelegationService.FetchReturnArtifact:output_type -> a2a.v1.FetchReturnArtifactResponse
+	14, // 30: a2a.v1.DelegationService.RegisterReturnArtifact:output_type -> a2a.v1.RegisterReturnArtifactResponse
+	16, // 31: a2a.v1.DelegationService.Cancel:output_type -> a2a.v1.CancelResponse
+	19, // 32: a2a.v1.DelegationService.Converge:output_type -> a2a.v1.ConvergeResponse
+	26, // [26:33] is the sub-list for method output_type
+	19, // [19:26] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_a2a_v1_delegation_proto_init() }
@@ -1722,13 +1966,14 @@ func file_a2a_v1_delegation_proto_init() {
 	}
 	file_a2a_v1_delegation_proto_msgTypes[1].OneofWrappers = []any{}
 	file_a2a_v1_delegation_proto_msgTypes[3].OneofWrappers = []any{}
+	file_a2a_v1_delegation_proto_msgTypes[9].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_a2a_v1_delegation_proto_rawDesc), len(file_a2a_v1_delegation_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   14,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
