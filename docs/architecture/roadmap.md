@@ -1,5 +1,38 @@
 # 实施路线图与 MVP 分期
 
+> **一句话总结**：这一章说明项目分几步走、现在走到哪一步、还差哪些人工验证。
+>
+> **读完你会知道**：
+> 1. 已经交付了哪些能力；
+> 2. 三期计划各自负责什么；
+> 3. 为什么 Spike 验证 #4 还开着。
+>
+> **适合谁**：想了解进度、安排验收或准备接手的同学。先看[核心概念](../guide/core-concepts.md)，查词用[术语表](../guide/glossary.md)。
+
+## 0. 先打个比方
+
+像装修进度表：水电、泥瓦、木工分别做到哪一步，哪些已经验收，哪些还要业主到场确认。下面的“当前状态”就是这张表的最新一栏。
+
+### 0.1 当前状态（2026-12）
+
+**已交付（代码已落地）**
+
+- **服务端**：Hub 控制面与双平面 Gateway、WireGuard 星型中继与零配置入网、LLM Gateway、审批状态机、任务看板与内置控制面工具、标签自动分类（`00007` / `00008`）、跨设备 A2A 委派与双向 Git 同步、长期记忆队列与混合检索。
+- **端侧**：零出站沙箱、Shell AST 策略、Worktree 租约与 Checkpoint 回滚。
+- **客户端**：MyGo 桌面端 Phase 1 核心视图（看板 / 会话 / Diff / 审批 / 标签）、Web/PWA 轻客户端（[#18](https://github.com/devcxl/agent-mesh/issues/18)、[#19](https://github.com/devcxl/agent-mesh/issues/19)）、443/TCP WSS 弱网降级（[#24](https://github.com/devcxl/agent-mesh/issues/24)）。
+
+**仍需人工处理**
+
+- **#4 MyGo 前置 Spike（当前最明确的人工验证项）**：Linux 已 **PASS（5/5，2026-12-08）**；macOS、Windows 仍为 **PENDING / NOT RUN**，需要在真实桌面验证中文 IME、看板拖拽、大 Diff、流式 Markdown 与剪贴板截图粘贴（详见 [§2.1](#21-spike-验证工程4)）。
+- **其它跟踪项**：Windows AppContainer 代码路径已实现、仍需真实环境收尾验证 [#42](https://github.com/devcxl/agent-mesh/issues/42)、端到端 Trace 覆盖 [#48](https://github.com/devcxl/agent-mesh/issues/48)，以及 [#43–#52](https://github.com/devcxl/agent-mesh/issues/43) 中的后续增强。
+
+**容易搞错的边界**
+
+- 桌面端**默认只观察**本地 node；自动拉起是显式 opt-in（需 `AGENT_MESH_NODE_AUTOSTART=1` + 二进制绝对路径）。
+- node 的入站 A2A **默认关闭**，必须显式 `--a2a-listen` 才开门。
+- OTel 的 SDK 与导出器**已经接线**，但“端到端全链路 Trace 都覆盖”仍待 #48，不能把两者混为一谈。
+- 当前 Node 是“一会话一进程”，多会话编排仍是缺口（见 Phase 1 验收）。
+
 当前数据库迁移（`00001`~`00010`）已将 37 张表、复合外键、Fail-Closed PostgreSQL RLS、执行生命周期/队列契约与租约对账收敛齐备，避免后续大规模重构表结构；但在**代码落地阶段严格分三期推进**，先交付可用的最小闭环，防止首版范围失控。可复制粘贴的部署步骤见[自托管部署指南](../ops/self-hosting.md)。
 
 ## 1. Go Workspace 模块解耦
