@@ -53,11 +53,24 @@ VAPID public key lookup order:
 2. `GET ./config.json` → `{"vapidPublicKey":"..."}`
 
 The checked-in `config.json` is empty, so the Alerts button reports that Web
-Push is not configured instead of failing the app.
+Push is not configured instead of failing the app. In production the Hub
+overlays `config.json` with `web.WithVAPIDPublicKey` and only the public key is
+exposed.
 
-The Hub's Web Push sender also needs a VAPID signing secret on the notification
-channel (`secret_plaintext`/Vault) at dispatch time. The browser client
-deliberately never handles that private key; the Hub operator provisions it.
+The Hub signs pushes with its managed VAPID key:
+
+```sh
+# P-256 private key as base64 (raw scalar), hex, PEM, or
+# {"vapid_private_key":"..."} JSON. The public key is derived and checked.
+export AGENT_MESH_VAPID_PRIVATE_KEY="..."
+export AGENT_MESH_VAPID_PUBLIC_KEY="..."   # optional; must match if set
+# Local development only: generate an ephemeral pair when no key is configured.
+export AGENT_MESH_VAPID_ALLOW_EPHEMERAL=true
+```
+
+A notification channel may still carry its own Vault secret for a dedicated
+key; when it does not, the Hub-managed key is used. The browser client
+deliberately never handles the private key.
 
 ## Transport notes
 
@@ -77,10 +90,11 @@ deliberately never handles that private key; the Hub operator provisions it.
 `web/embed.go` exports:
 
 ```go
-//go:embed all:*
+//go:embed index.html app.js ... config.json
 var Assets embed.FS
 
 func Handler() http.Handler // embedded app shell + SPA fallback
+func WithVAPIDPublicKey(base fs.FS, key string) fs.FS // runtime config.json overlay
 ```
 
 The gateway takes an injected `fs.FS` (`ServerDeps.WebFS`). Wave 4 consolidation
