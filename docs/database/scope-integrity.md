@@ -1,5 +1,16 @@
 # 同域完整性（00005）
 
+> **一句话总结**：00005 让数据库自己拒绝“A 空间的任务挂到 B 空间的看板”这类跨域引用，而不是等应用层记得检查。
+>
+> **读完你会知道**：
+> 1. 为什么“两个 ID 各自都存在”还不够，必须“属于同一个工作空间”；
+> 2. 复合外键、派生列和触发器如何分工；
+> 3. 历史脏数据导致迁移失败时，怎么定位和修复。
+>
+> **适合谁**：改数据库约束、排查跨空间串数据、准备升级到 00005 的开发者。新手先读[核心概念](../guide/core-concepts.md)与[术语表](../guide/glossary.md)。
+
+**生活类比**：坐飞机时，登机牌上只有“座位号”不够，必须同时有“航班号 + 座位号”才允许登机；单独看两个编号都合法，组合起来可能是别的航班。复合外键（composite FK）就是这种“必须成对出现”的编号：它把 `(board_id, workspace_id)` 一起拿去比对，防止任务和看板来自不同空间。普通外键（FK）只查“这个 ID 存不存在”，复合外键还查“这两个 ID 是不是一家人”。
+
 > 对应迁移：`sql/migrations/00005_scope_integrity.sql`。测试：`tests/db/check_scope.sql`。
 > 本文只描述 00005 的约束与升级语义；不改变既有 `schema.md` 的表结构说明。
 
@@ -13,7 +24,7 @@
 - 审批与消息块不属于同一会话；
 - 上下文压缩水位线指向别的会话的消息。
 
-00005 用**派生 scope 键 + 复合外键**把这些关系收敛为数据库可验证的不变量。历史业务列（board/column/task/tag/policy/session id）一律不改写、不删除。
+00005 用**派生 scope 键 + 复合外键**把这些关系收敛为数据库可验证的不变量。派生列（derived column）不是手工填的，而是从父行自动带出的 `workspace_id` 这类“归属编号”。历史业务列（board/column/task/tag/policy/session id）一律不改写、不删除。
 
 ## 2. 不变量与约束
 
@@ -46,7 +57,7 @@
 | `task_tag_links` | `workspace_id` | `tasks.workspace_id` |
 | `tag_classification_runs` | `workspace_id` | `tasks.workspace_id`（任务侧为准） |
 
-插入时若省略这些派生列，`BEFORE INSERT` 触发器会从父行填充；显式写入的值仍由复合外键校验。分类 run 的 policy 与 task 由复合外键同时校验，因此不存在只靠触发器“猜” workspace 的空窗。
+插入时若省略这些派生列，`BEFORE INSERT` 触发器（在插入前自动执行的小函数）会从父行填充；显式写入的值仍由复合外键校验。分类 run 的 policy 与 task 由复合外键同时校验，因此不存在只靠触发器“猜” workspace 的空窗。
 
 以下唯一键作为复合 FK 的引用目标（ID 本身已唯一，只是补齐 scope 列）：
 
@@ -62,6 +73,8 @@
 - `tag_classification_runs (id, task_id)`（00007 的 `superseded_by` 同任务约束复用）
 
 ## 3. 删除与更新语义
+
+三种删除动作先分清：`CASCADE` = 父行没了，子行跟着删；`SET NULL` = 只把引用列清空，保留子行；`RESTRICT` = 有子行就拒绝删父行，逼你先处理。
 
 - 可空引用统一使用 **`ON DELETE SET NULL (column)`**：
   - `tasks.worktree_id` / `tasks.active_session_id`
@@ -126,15 +139,22 @@ WHERE m.session_id <> s.id;
 ## 6. 残余边界（未由 00005 强制）
 
 - `sessions.agent_id`、`tasks.assignee_agent_id`、`task_events.actor_agent_id` 允许引用全局（`workspace_id IS NULL`）agent 或同 workspace agent；“全局或同域”无法用单个复合 FK 表达，仍由应用层校验。
-- `task_events.from_column_id / to_column_id` 是否属于任务当前看板未在 00005 中约束；事件是 append-only 审计，跨看板历史事件可能合法。
-- `tag_classification_runs.applied_tag_ids` 是 `UUID[]`，`suggestions` 是 JSONB，无法用外键逐项校验；写链由 00007 的完成函数与 `task_tag_links` 复核。
+- `task_events.from_column_id / to_column_id` 是否属于任务当前看板未在 00005 中约束；事件是 append-only（只追加、不修改）审计，跨看板历史事件可能合法。
+- `tag_classification_runs.applied_tag_ids` 是 `UUID[]`（UUID 数组），`suggestions` 是 JSONB，无法用外键逐项校验；写链由 00007 的完成函数与 `task_tag_links` 复核。
 - `attachments`、`memories`、`checkpoints`、`agent_delegations` 的 workspace 一致性不属于 00005 范围，需按各自链路单独审计。
 - 00005 只保证 worktree / session / task 属于同一 workspace，不强制 `sessions.device_id = worktrees.device_id`，也不强制 `worktrees.lease_device_id = worktrees.device_id`；设备维度由租约函数校验。
 - 已存在的合法全局对象（全局 tools/agents）不受影响；本迁移只收紧工作空间内实体之间的引用。
 
 > **2026-12-08 补充（00008）**：上述 `attachments`、`memories`、`checkpoints`、`agent_delegations`、`task_events` 的残余复合外键，以及 `agents`/`tools`/`secrets` 的“同域或全局”触发器校验、`DELETE FROM workspaces` 级联修复与 31 张表 Fail-Closed RLS 已在 `sql/migrations/00008_auth_rls_delegation_hardening.sql` 中补齐（详见 [ADR-0014](../adr/0014-composite-fk-and-rls-isolation.md) 与 `tests/db/check_auth_rls.sql`）。
 
-## 7. 验证
+## 7. 常见错误
+
+- **只修一个 ID**：看到 `23503` 就把外键值改成另一个存在的 ID，可能只是把“跨看板”换成“跨空间”。先确认 `workspace_id` 也一致。
+- **用 `NOT VALID` 跳过历史数据**：00005 刻意 fail-closed，不会放过脏数据；跳过校验等于把问题留到线上。
+- **迁移中手工改数据**：迁移本身不删除、不重写、不“猜”修复历史行；修复方案由业务确认后再执行。
+- **先跑 00006/00007 再补 00005**：这是 out-of-order，测试库应重建，生产不要这样操作。
+
+## 8. 验证
 
 ```bash
 # 干净库
@@ -147,3 +167,5 @@ psql -X -v ON_ERROR_STOP=1 -f tests/db/check_scope.sql
 ```
 
 `check_scope.sql` 覆盖：目录存在性、派生键、全部跨域插入/更新拒绝、父级 reparent RESTRICT、nullable 删除只清引用列、CASCADE 清理。历史错配的 fail-closed 由迁移升级演练验证；迁移不会静默跳过或改写历史行。
+
+**怎么确认成功**：干净库 `goose up` 后 `check_scope.sql` 无报错；再手工尝试插入一条跨看板任务，应收到 `23503` 且错误信息里能读到具体约束名（如 `fk_tasks_board_column`）。
