@@ -296,6 +296,9 @@ func (a *UAPITransportApplier) sendSocket(ctx context.Context, payload string) e
 }
 
 // MemoryTransportApplier records WireGuard UAPI updates in memory for unprivileged tests.
+// It never configures a kernel interface or userspace WireGuard device, so StartWithEnrollment
+// rejects it unless Config.AllowTestTransport is set: a production --wg-enabled node must not
+// silently run without a real tunnel.
 type MemoryTransportApplier struct {
 	mu              sync.RWMutex
 	AppliedPayloads []string
@@ -343,9 +346,12 @@ type Config struct {
 	KeyPair             *KeyPair
 	LookupIP            LookupIPFunc
 	Transport           TransportApplier
-	TUNFactory          func(cfg TUNConfig) (TUNDevice, error)
-	NetstackFactory     func(localIP netip.Addr) (Netstack, error)
-	OnEndpointError     func(error)
+	// AllowTestTransport opts into MemoryTransportApplier, which only records UAPI payloads and
+	// does not create a WireGuard tunnel. Tests set it; production --wg-enabled must not.
+	AllowTestTransport bool
+	TUNFactory         func(cfg TUNConfig) (TUNDevice, error)
+	NetstackFactory    func(localIP netip.Addr) (Netstack, error)
+	OnEndpointError    func(error)
 }
 
 func (c Config) withDefaults() Config {
@@ -464,6 +470,9 @@ func (c *Client) StartWithEnrollment(ctx context.Context, kp KeyPair, resp *enro
 	if resp == nil {
 		return errors.New("wgclient: join response is required")
 	}
+	if _, isMemory := c.cfg.Transport.(*MemoryTransportApplier); isMemory && !c.cfg.AllowTestTransport {
+		return errors.New("wgclient: memory transport does not establish a WireGuard tunnel; configure a real UAPI/TUN transport (tests must set AllowTestTransport)")
+	}
 	assignedIP, err := netip.ParseAddr(strings.TrimSpace(resp.GetAssignedIp()))
 	if err != nil || !assignedIP.Is4() {
 		return fmt.Errorf("wgclient: invalid assigned_ip %q", resp.GetAssignedIp())
@@ -563,7 +572,9 @@ func (c *Client) StartWithEnrollment(ctx context.Context, kp KeyPair, resp *enro
 	c.resolver = resolver
 	c.mu.Unlock()
 
-	resolver.Start(ctx, func(_, next netip.AddrPort) {
+	// The resolver outlives the enrollment call: callers commonly pass a short startup context
+	// with `defer cancel()`, which must not stop background DNS re-resolution. Close stops it.
+	resolver.Start(context.WithoutCancel(ctx), func(_, next netip.AddrPort) {
 		c.handleEndpointChange(next)
 	}, c.cfg.OnEndpointError)
 

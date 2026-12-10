@@ -198,6 +198,7 @@ func (t *TunnelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	var body []byte
 	if req.Body != nil {
+		defer req.Body.Close()
 		limited := io.LimitReader(req.Body, t.cfg.MaxPayloadBytes+1)
 		var err error
 		body, err = io.ReadAll(limited)
@@ -209,12 +210,16 @@ func (t *TunnelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 
+	headers, err := tunnelHeaders(req.Header)
+	if err != nil {
+		return nil, err
+	}
 	frame := &TunnelFrame{
 		Kind:    "request",
 		ID:      t.frameID(),
 		Method:  req.Method,
 		Path:    req.URL.RequestURI(),
-		Headers: tunnelHeaders(req.Header),
+		Headers: headers,
 		Body:    body,
 	}
 
@@ -224,7 +229,12 @@ func (t *TunnelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	respFrame, err := conn.roundTrip(ctx, frame)
 	if err != nil {
-		t.drop(conn)
+		// A per-call deadline/cancellation only abandons this request; the WebSocket may still
+		// be healthy for every other in-flight RPC. Only drop connections that the read loop or
+		// a write failure has actually closed (protocol/transport errors).
+		if conn.isClosed() {
+			t.drop(conn)
+		}
 		return nil, err
 	}
 	if respFrame.Kind == "error" {
@@ -504,6 +514,10 @@ func (c *tunnelClientConn) closeErrLocked() error {
 }
 
 func (t *TunnelTransport) streamRoundTrip(ctx context.Context, req *http.Request) (*http.Response, error) {
+	headers, err := tunnelHeaders(req.Header)
+	if err != nil {
+		return nil, err
+	}
 	conn, err := t.connection(ctx)
 	if err != nil {
 		return nil, err
@@ -517,7 +531,7 @@ func (t *TunnelTransport) streamRoundTrip(ctx context.Context, req *http.Request
 		ID:      st.id,
 		Method:  req.Method,
 		Path:    req.URL.RequestURI(),
-		Headers: tunnelHeaders(req.Header),
+		Headers: headers,
 	}
 	if err := conn.writeTunnelFrame(open); err != nil {
 		conn.unregisterStream(st.id)

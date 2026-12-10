@@ -700,6 +700,25 @@ func TestEnrollmentLifecycleAndNOBYPASSRLSIntegration(t *testing.T) {
 		t.Fatal("expected dev1Pub to be replayed into WireGuardManager")
 	}
 
+	// A peer with no fresh handshake and no recent sighting must be marked offline rather than
+	// staying "online" forever.
+	if _, err := sysPool.Exec(ctx, `UPDATE devices SET wg_last_handshake_at = now() - interval '10 minutes', last_seen_at = now() - interval '10 minutes' WHERE id = $1`, dev1ID); err != nil {
+		t.Fatalf("age dev1 handshake: %v", err)
+	}
+	wgMgr.mu.Lock()
+	wgMgr.Handshakes[dev1Pub] = time.Time{}
+	wgMgr.mu.Unlock()
+	if err := ctrl.RefreshHandshakes(ctx); err != nil {
+		t.Fatalf("RefreshHandshakes stale sweep: %v", err)
+	}
+	var staleStatus string
+	if err := sysPool.QueryRow(ctx, `SELECT status FROM devices WHERE id = $1`, dev1ID).Scan(&staleStatus); err != nil {
+		t.Fatalf("query stale status: %v", err)
+	}
+	if staleStatus != "offline" {
+		t.Fatalf("expected stale peer offline, got %q", staleStatus)
+	}
+
 	// RevokeDevice fail-closed authorization checks.
 	for _, tc := range []struct {
 		name     string
@@ -791,6 +810,13 @@ func TestEnrollmentLifecycleAndNOBYPASSRLSIntegration(t *testing.T) {
 	}
 	if status != "revoked" || authVer != 2 {
 		t.Fatalf("expected status='revoked' auth_token_version=2, got status=%s auth_token_version=%d", status, authVer)
+	}
+	var releasedWGIP *netip.Prefix
+	if err := sysPool.QueryRow(ctx, `SELECT wg_ip FROM devices WHERE id = $1`, dev1ID).Scan(&releasedWGIP); err != nil {
+		t.Fatalf("query released wg_ip: %v", err)
+	}
+	if releasedWGIP != nil {
+		t.Fatalf("revoked device must release wg_ip for IPAM reuse, got %s", releasedWGIP)
 	}
 }
 

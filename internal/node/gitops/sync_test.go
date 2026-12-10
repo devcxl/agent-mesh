@@ -1,6 +1,7 @@
 package gitops
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -175,5 +176,98 @@ func TestNormalizeLF(t *testing.T) {
 	out := NormalizeLF(in)
 	if string(out) != "a\nb\nc" {
 		t.Fatalf("NormalizeLF = %q", out)
+	}
+}
+
+func TestPackOutboundResolvesUpstreamBase(t *testing.T) {
+	remote := t.TempDir()
+	runGitT(t, remote, "init", "--bare", "--quiet")
+
+	dir := initRepo(t)
+	base := commitFile(t, dir, "file.txt", "one\n", "base")
+	runGitT(t, dir, "remote", "add", "origin", remote)
+	runGitT(t, dir, "push", "--quiet", "-u", "origin", "main")
+	head := commitFile(t, dir, "file.txt", "two\n", "head")
+
+	art, err := PackOutbound(context.Background(), dir, OutboundOptions{
+		OutputDir:    t.TempDir(),
+		DelegationID: "d-upstream",
+	})
+	if err != nil {
+		t.Fatalf("PackOutbound: %v", err)
+	}
+	if art.Kind != KindGitBundle {
+		t.Fatalf("kind = %q, want bundle", art.Kind)
+	}
+	if art.BaseCommitSHA != base || art.HeadCommitSHA != head {
+		t.Fatalf("base/head = %q/%q, want %q/%q", art.BaseCommitSHA, art.HeadCommitSHA, base, head)
+	}
+	runGitT(t, dir, "bundle", "verify", art.Path)
+}
+
+func TestPackOutboundRefusesDirtyWorktreeWithUnpushedCommits(t *testing.T) {
+	dir := initRepo(t)
+	base := commitFile(t, dir, "file.txt", "one\n", "base")
+	commitFile(t, dir, "file.txt", "two\n", "head")
+	if err := os.WriteFile(filepath.Join(dir, "untracked.txt"), []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := PackOutbound(context.Background(), dir, OutboundOptions{
+		BaseCommitSHA: base,
+		OutputDir:     t.TempDir(),
+		DelegationID:  "d-dirty",
+	})
+	if !errors.Is(err, ErrDirtyWorktree) {
+		t.Fatalf("expected ErrDirtyWorktree, got %v", err)
+	}
+}
+
+func TestPackOutboundPatchIncludesUntracked(t *testing.T) {
+	src := initRepo(t)
+	commitFile(t, src, "file.txt", "one\n", "base")
+	if err := os.WriteFile(filepath.Join(src, "file.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "new.txt"), []byte("untracked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	art, err := PackOutbound(context.Background(), src, OutboundOptions{
+		OutputDir:    t.TempDir(),
+		DelegationID: "d-untracked",
+	})
+	if err != nil {
+		t.Fatalf("PackOutbound: %v", err)
+	}
+	if art.Kind != KindGitPatch {
+		t.Fatalf("kind = %q, want patch", art.Kind)
+	}
+
+	cloneDir := filepath.Join(t.TempDir(), "clone")
+	if out, err := exec.Command("git", "clone", "--quiet", src, cloneDir).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v (%s)", err, out)
+	}
+	runGitT(t, cloneDir, "checkout", "--quiet", art.HeadCommitSHA)
+	runGitT(t, cloneDir, "config", "user.email", "test@example.invalid")
+	runGitT(t, cloneDir, "config", "user.name", "Test")
+
+	if _, err := ApplyIncomingPatch(context.Background(), cloneDir, art.Path); err != nil {
+		t.Fatalf("ApplyIncomingPatch: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(cloneDir, "new.txt"))
+	if err != nil || string(got) != "untracked\n" {
+		t.Fatalf("untracked file not applied: %q err=%v", got, err)
+	}
+}
+
+func TestNormalizeOutboundPatchKeepsBinaryBytes(t *testing.T) {
+	binary := []byte("diff --git a/x b/x\r\nGIT binary patch\r\nliteral 3\r\nabc\r\n")
+	if got := normalizeOutboundPatch(binary); !bytes.Equal(got, binary) {
+		t.Fatalf("binary patch was rewritten: %q", got)
+	}
+	text := []byte("diff --git a/x b/x\r\n--- a/x\r\n+++ b/x\r\n")
+	if got := normalizeOutboundPatch(text); string(got) != "diff --git a/x b/x\n--- a/x\n+++ b/x\n" {
+		t.Fatalf("text patch not normalized: %q", got)
 	}
 }

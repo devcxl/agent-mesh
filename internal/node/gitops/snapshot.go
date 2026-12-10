@@ -26,7 +26,12 @@ var defaultSensitivePatterns = []string{
 
 // SnapshotOptions configures checkpoint snapshot creation.
 type SnapshotOptions struct {
-	CheckpointID     string
+	// CheckpointID names the refs/agent-checkpoints/<id> anchor. Required when AnchorRef is true.
+	CheckpointID string
+	// AnchorRef keeps the snapshot tree reachable across git gc by writing
+	// refs/agent-checkpoints/<CheckpointID>. Leave false for transient reads (for example the
+	// runtime's CurrentTree check) so every check does not leak a permanent ref.
+	AnchorRef        bool
 	MaxFileSizeBytes int64
 	ExcludePatterns  []string
 }
@@ -43,18 +48,23 @@ type SnapshotResult struct {
 
 // CreateSnapshot captures the working tree (including uncommitted tracked/untracked changes)
 // into a Git tree object using an isolated temporary GIT_INDEX_FILE, excluding .gitignore
-// entries, files larger than MaxFileSizeBytes (default 10MB), and sensitive files (.env*, *.pem, id_rsa),
-// then anchors the tree at refs/agent-checkpoints/<id>.
+// entries, files larger than MaxFileSizeBytes (default 10MB), and sensitive files (.env*, *.pem, id_rsa).
+// When AnchorRef is true it also anchors the tree at refs/agent-checkpoints/<id> so git gc keeps
+// it; otherwise the tree is transient and only the returned TreeSHA keeps it alive.
 func CreateSnapshot(ctx context.Context, repoDir string, opts SnapshotOptions) (*SnapshotResult, error) {
 	if strings.TrimSpace(repoDir) == "" {
 		return nil, errors.New("repoDir is required")
 	}
-	if strings.TrimSpace(opts.CheckpointID) == "" {
-		return nil, errors.New("CheckpointID is required")
-	}
-	refName := CheckpointRefPrefix + opts.CheckpointID
-	if _, err := runGit(ctx, repoDir, nil, nil, "check-ref-format", refName); err != nil {
-		return nil, fmt.Errorf("invalid checkpoint ref %q: %w", refName, err)
+
+	var refName string
+	if opts.AnchorRef {
+		if strings.TrimSpace(opts.CheckpointID) == "" {
+			return nil, errors.New("CheckpointID is required when AnchorRef is set")
+		}
+		refName = CheckpointRefPrefix + opts.CheckpointID
+		if _, err := runGit(ctx, repoDir, nil, nil, "check-ref-format", refName); err != nil {
+			return nil, fmt.Errorf("invalid checkpoint ref %q: %w", refName, err)
+		}
 	}
 
 	maxSize := opts.MaxFileSizeBytes
@@ -171,8 +181,10 @@ func CreateSnapshot(ctx context.Context, repoDir string, opts SnapshotOptions) (
 	}
 	res.TreeSHA = strings.TrimSpace(treeOut)
 
-	if _, err := runGit(ctx, repoDir, nil, nil, "update-ref", refName, res.TreeSHA); err != nil {
-		return nil, fmt.Errorf("git update-ref %s: %w", refName, err)
+	if opts.AnchorRef {
+		if _, err := runGit(ctx, repoDir, nil, nil, "update-ref", refName, res.TreeSHA); err != nil {
+			return nil, fmt.Errorf("git update-ref %s: %w", refName, err)
+		}
 	}
 
 	return res, nil

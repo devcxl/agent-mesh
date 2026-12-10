@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -156,15 +157,17 @@ func (c *tunnelClientConn) readLoop() {
 			c.fail(err)
 			return
 		}
-		opcode, payload, err := readWSMessage(c.br, c.cfg.MaxPayloadBytes)
+		opcode, payload, err := readWSMessage(c.br, c.cfg.MaxPayloadBytes, func(op byte, control []byte) error {
+			if op == wsOpPing {
+				return c.writeMessage(wsOpPong, control)
+			}
+			return nil
+		})
 		if err != nil {
 			c.fail(err)
 			return
 		}
 		switch opcode {
-		case wsOpPing:
-			_ = c.writeMessage(wsOpPong, payload)
-		case wsOpPong:
 		case wsOpClose:
 			c.fail(io.EOF)
 			return
@@ -226,9 +229,11 @@ func encodeClientFrame(opcode byte, payload []byte, mask [4]byte) []byte {
 	return frame
 }
 
-// readWSMessage reads one complete data message or one control frame. Server-to-client frames
-// must be unmasked per RFC 6455 §5.1.
-func readWSMessage(br *bufio.Reader, maxPayload int64) (byte, []byte, error) {
+// readWSMessage reads one complete data message. Control frames interleaved inside a fragmented
+// data message are handled inline via onControl and never discard the fragments already read.
+// Close frames are returned to the caller so it can terminate the connection. Server-to-client
+// frames must be unmasked per RFC 6455 §5.1.
+func readWSMessage(br *bufio.Reader, maxPayload int64, onControl func(opcode byte, payload []byte) error) (byte, []byte, error) {
 	var (
 		messageOpcode byte
 		message       []byte
@@ -246,7 +251,15 @@ func readWSMessage(br *bufio.Reader, maxPayload int64) (byte, []byte, error) {
 			if len(payload) > 125 {
 				return 0, nil, errors.New("wgclient: control frame too large")
 			}
-			return opcode, payload, nil
+			if opcode == wsOpClose {
+				return opcode, payload, nil
+			}
+			if onControl != nil {
+				if err := onControl(opcode, payload); err != nil {
+					return 0, nil, err
+				}
+			}
+			continue
 		}
 		if !inMessage {
 			if opcode == wsOpContinuation {
@@ -329,16 +342,49 @@ var hopByHopHeaders = map[string]struct{}{
 	"Upgrade":             {},
 }
 
-func tunnelHeaders(header http.Header) map[string][]string {
+func tunnelHeaders(header http.Header) (map[string][]string, error) {
 	if len(header) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make(map[string][]string, len(header))
 	for key, values := range header {
+		if !validHeaderName(key) {
+			return nil, fmt.Errorf("wgclient: invalid tunnel request header name %q", key)
+		}
 		if _, skip := hopByHopHeaders[http.CanonicalHeaderKey(key)]; skip {
 			continue
 		}
+		for _, value := range values {
+			if strings.ContainsAny(value, "\r\n") {
+				return nil, fmt.Errorf("wgclient: invalid tunnel request header value for %q", key)
+			}
+		}
 		out[key] = append([]string(nil), values...)
 	}
-	return out
+	return out, nil
+}
+
+// validHeaderName accepts RFC 7230 token characters only, rejecting CR/LF and separators.
+func validHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		if !isTokenByte(name[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isTokenByte(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	}
+	switch c {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
+	return false
 }

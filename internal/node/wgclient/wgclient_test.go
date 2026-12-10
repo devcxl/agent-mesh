@@ -213,6 +213,7 @@ func TestClientDualModeTUNAndNetstack(t *testing.T) {
 		DNSRefreshInterval: 15 * time.Millisecond,
 		LookupIP:           lookup,
 		Transport:          memTransport,
+		AllowTestTransport: true,
 		TUNFactory: func(cfg TUNConfig) (TUNDevice, error) {
 			createdTUN = NewMemoryTUNDevice(cfg)
 			return createdTUN, nil
@@ -279,6 +280,7 @@ func TestClientDualModeTUNAndNetstack(t *testing.T) {
 		DNSRefreshInterval: time.Hour,
 		LookupIP:           lookup,
 		Transport:          nsTransport,
+		AllowTestTransport: true,
 		NetstackFactory: func(localIP netip.Addr) (Netstack, error) {
 			memNS = NewMemoryNetstack(localIP)
 			return memNS, nil
@@ -321,5 +323,84 @@ func TestClientDualModeTUNAndNetstack(t *testing.T) {
 	_ = resp.Body.Close()
 	if string(body) != "mesh-ok" {
 		t.Fatalf("expected 'mesh-ok', got %q", string(body))
+	}
+}
+
+func testJoinResponse(t *testing.T) (*KeyPair, *enrollmentv1.JoinMeshResponse) {
+	t.Helper()
+	kp, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubKP, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &kp, &enrollmentv1.JoinMeshResponse{
+		AssignedIp:   "10.66.0.2",
+		MeshCidr:     "10.66.0.0/16",
+		HubPublicKey: hubKP.PublicKey,
+		HubEndpoint:  "hub.mesh.invalid:443",
+	}
+}
+
+func TestStartWithEnrollmentRejectsMemoryTransport(t *testing.T) {
+	kp, resp := testJoinResponse(t)
+	client := NewClient(Config{
+		Mode: ModeNetstack,
+		LookupIP: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("203.0.113.1")}, nil
+		},
+		Transport: &MemoryTransportApplier{},
+		NetstackFactory: func(ip netip.Addr) (Netstack, error) {
+			return NewMemoryNetstack(ip), nil
+		},
+	})
+	err := client.StartWithEnrollment(context.Background(), *kp, resp)
+	if err == nil || !strings.Contains(err.Error(), "does not establish a WireGuard tunnel") {
+		t.Fatalf("expected fail-closed memory transport error, got %v", err)
+	}
+}
+
+func TestStartWithEnrollmentResolverSurvivesCallerCancel(t *testing.T) {
+	kp, resp := testJoinResponse(t)
+	var phase atomic.Int32
+	phase.Store(1)
+	lookup := func(context.Context, string) ([]netip.Addr, error) {
+		if phase.Load() == 1 {
+			return []netip.Addr{netip.MustParseAddr("203.0.113.1")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("203.0.113.2")}, nil
+	}
+	transport := &MemoryTransportApplier{}
+	client := NewClient(Config{
+		Mode:               ModeNetstack,
+		DNSRefreshInterval: 15 * time.Millisecond,
+		LookupIP:           lookup,
+		Transport:          transport,
+		AllowTestTransport: true,
+		NetstackFactory: func(ip netip.Addr) (Netstack, error) {
+			return NewMemoryNetstack(ip), nil
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := client.StartWithEnrollment(ctx, *kp, resp); err != nil {
+		t.Fatalf("StartWithEnrollment: %v", err)
+	}
+	cancel() // simulate the caller's deferred startup-context cancel
+	defer func() { _ = client.Close() }()
+
+	phase.Store(2)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		updates := transport.SnapshotUpdates()
+		if len(updates) > 0 && updates[len(updates)-1] == netip.MustParseAddrPort("203.0.113.2:443") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("resolver stopped after caller cancel; endpoint updates: %+v", updates)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

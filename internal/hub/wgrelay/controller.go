@@ -40,6 +40,7 @@ const (
 	maxEnrollmentTokenTTL           = 7 * 24 * time.Hour
 	defaultSessionTokenTTL          = 24 * time.Hour
 	defaultHandshakeRefreshInterval = 30 * time.Second
+	defaultPeerStaleAfter           = 3 * defaultHandshakeRefreshInterval
 	wireGuardKeyBytes               = 32
 )
 
@@ -88,8 +89,11 @@ type Config struct {
 	DefaultTokenTTL          time.Duration
 	SessionTokenTTL          time.Duration
 	HandshakeRefreshInterval time.Duration
-	ACLConfig                ACLConfig
-	ActorExtractor           ActorExtractor
+	// PeerStaleAfter marks a peer offline when neither a handshake nor last_seen_at is newer
+	// than this window. Defaults to three handshake refresh intervals (90s).
+	PeerStaleAfter time.Duration
+	ACLConfig      ACLConfig
+	ActorExtractor ActorExtractor
 }
 
 func (c Config) withDefaults() Config {
@@ -107,6 +111,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.HandshakeRefreshInterval <= 0 {
 		c.HandshakeRefreshInterval = defaultHandshakeRefreshInterval
+	}
+	if c.PeerStaleAfter <= 0 {
+		c.PeerStaleAfter = defaultPeerStaleAfter
 	}
 	c.ACLConfig = c.ACLConfig.withDefaults()
 	if c.ACLConfig.InterfaceName == "" {
@@ -126,6 +133,11 @@ type Controller struct {
 	issuer    DeviceTokenIssuer
 	cfg       Config
 	nowFn     func() time.Time
+
+	// reconcileMu serializes DB state reads plus kernel reconciliation. RevokeDevice holds it
+	// across commit -> peer removal -> conntrack flush -> wg_ip release so a concurrent
+	// RefreshACL can never re-apply an older ruleset after a revocation.
+	reconcileMu sync.Mutex
 }
 
 var _ enrollmentv1connect.EnrollmentServiceHandler = (*Controller)(nil)
@@ -380,8 +392,6 @@ func (c *Controller) JoinMesh(
 		workspaceIDs     []uuid.UUID
 		authTokenVersion int32
 		sessionToken     string
-		oldPubKeyToClean string
-		peerAdded        bool
 	)
 
 	err = db.WithSystemTx(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -478,9 +488,6 @@ func (c *Controller) JoinMesh(
 		}
 
 		if foundExisting {
-			if existingPubKey != nil && *existingPubKey != "" && *existingPubKey != wgPubKey {
-				oldPubKeyToClean = *existingPubKey
-			}
 			const qUpdateDevice = `
 				UPDATE devices
 				SET name                   = $2,
@@ -562,30 +569,16 @@ func (c *Controller) JoinMesh(
 			return connect.NewError(connect.CodeInternal, fmt.Errorf("issue device token: %w", err))
 		}
 
-		// 7. Hot-add WireGuard peer and refresh nftables ACL ruleset.
-		if oldPubKeyToClean != "" {
-			if err := c.wg.RemovePeer(ctx, oldPubKeyToClean); err != nil {
-				return connect.NewError(connect.CodeInternal, fmt.Errorf("remove rotated wg peer: %w", err))
-			}
-		}
-		if err := c.wg.SetPeer(ctx, PeerSpec{
-			PublicKey: wgPubKey,
-			AllowedIP: assignedPrefix,
-		}); err != nil {
-			return connect.NewError(connect.CodeInternal, fmt.Errorf("add wg peer: %w", err))
-		}
-		peerAdded = true
-
-		if err := c.refreshACLInTx(ctx, tx); err != nil {
-			return connect.NewError(connect.CodeInternal, fmt.Errorf("refresh nftables acl: %w", err))
-		}
 		return nil
 	})
 	if err != nil {
-		if peerAdded {
-			_ = c.wg.RemovePeer(context.WithoutCancel(ctx), wgPubKey)
-		}
 		return nil, err
+	}
+
+	// Kernel state is reconciled only after the transaction commits, so a rollback can never
+	// leave a peer or firewall rule that the database does not know about.
+	if err := c.reconcile(ctx); err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("reconcile wireguard relay state: %w", err))
 	}
 
 	wsStrs := make([]string, len(workspaceIDs))
@@ -629,18 +622,23 @@ func (c *Controller) RevokeDevice(
 
 	now := c.nowFn().UTC()
 
+	// Serialize with RefreshACL and other reconciles: the firewall ruleset must never be
+	// rewritten from a snapshot taken before this revocation commits.
+	c.reconcileMu.Lock()
+	defer c.reconcileMu.Unlock()
+
+	var (
+		wgIP     *netip.Prefix
+		wgPubKey *string
+		status   string
+	)
 	err = db.WithSystemTx(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
 		isSysAdmin, err := c.authorizeHumanCaller(ctx, tx, callerUserID, callerDeviceID)
 		if err != nil {
 			return err
 		}
 
-		var (
-			wgIP        *netip.Prefix
-			wgPubKey    *string
-			status      string
-			ownerUserID *uuid.UUID
-		)
+		var ownerUserID *uuid.UUID
 		const qLock = `
 			SELECT wg_ip, wg_public_key, status, owner_user_id
 			FROM devices
@@ -683,25 +681,34 @@ func (c *Controller) RevokeDevice(
 			}
 		}
 
-		if wgPubKey != nil && *wgPubKey != "" {
-			if err := c.wg.RemovePeer(ctx, *wgPubKey); err != nil {
-				return connect.NewError(connect.CodeInternal, fmt.Errorf("remove wg peer: %w", err))
-			}
-		}
-
-		if err := c.refreshACLInTx(ctx, tx); err != nil {
-			return connect.NewError(connect.CodeInternal, fmt.Errorf("refresh nftables acl: %w", err))
-		}
-
-		if wgIP != nil && wgIP.IsValid() {
-			if err := c.conntrack.FlushPeerFlows(ctx, wgIP.Addr()); err != nil {
-				return connect.NewError(connect.CodeInternal, fmt.Errorf("flush conntrack flows: %w", err))
-			}
-		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	// Post-commit kernel reconciliation. Every step is idempotent, so a retry after a partial
+	// failure converges instead of relying on the (already committed) transaction to roll back.
+	if wgPubKey != nil && *wgPubKey != "" {
+		if err := c.wg.RemovePeer(ctx, *wgPubKey); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("remove wg peer: %w", err))
+		}
+	}
+	if wgIP != nil && wgIP.IsValid() {
+		if err := c.conntrack.FlushPeerFlows(ctx, wgIP.Addr()); err != nil {
+			// Keep wg_ip so a retry can flush again before the address is reused.
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("flush conntrack flows: %w", err))
+		}
+		if err := db.WithSystemTx(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
+			// chk_devices_wg_config requires wg_ip and wg_public_key to be cleared together.
+			_, err := tx.Exec(ctx, `UPDATE devices SET wg_ip = NULL, wg_public_key = NULL WHERE id = $1 AND status = 'revoked'`, deviceID)
+			return err
+		}); err != nil {
+			return nil, mapDBError(err, "release revoked device wg_ip")
+		}
+	}
+	if err := c.reconcileLocked(ctx); err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("reconcile wireguard relay state: %w", err))
 	}
 
 	return connect.NewResponse(&enrollmentv1.RevokeDeviceResponse{
@@ -759,45 +766,7 @@ func (c *Controller) authorizeHumanCaller(ctx context.Context, tx pgx.Tx, caller
 
 // ReplayPeers reloads all non-revoked WireGuard peers and nftables ACL rules on Hub startup.
 func (c *Controller) ReplayPeers(ctx context.Context) error {
-	return db.WithSystemTx(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
-		const qPeers = `
-			SELECT wg_ip, wg_public_key
-			FROM devices
-			WHERE wg_ip IS NOT NULL
-			  AND wg_public_key IS NOT NULL
-			  AND status <> 'revoked'
-			ORDER BY wg_ip ASC`
-		rows, err := tx.Query(ctx, qPeers)
-		if err != nil {
-			return fmt.Errorf("wgrelay: query active peers: %w", err)
-		}
-		var specs []PeerSpec
-		for rows.Next() {
-			var ip netip.Prefix
-			var pubKey string
-			if err := rows.Scan(&ip, &pubKey); err != nil {
-				rows.Close()
-				return fmt.Errorf("wgrelay: scan active peer: %w", err)
-			}
-			specs = append(specs, PeerSpec{
-				PublicKey: pubKey,
-				AllowedIP: ip,
-			})
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return fmt.Errorf("wgrelay: iterate active peers: %w", err)
-		}
-		rows.Close()
-
-		if err := c.wg.SyncPeers(ctx, specs); err != nil {
-			return fmt.Errorf("wgrelay: sync wg peers: %w", err)
-		}
-		if err := c.refreshACLInTx(ctx, tx); err != nil {
-			return fmt.Errorf("wgrelay: apply startup nftables acl: %w", err)
-		}
-		return nil
-	})
+	return c.reconcile(ctx)
 }
 
 // RefreshHandshakes polls WireGuard peer handshake timestamps and persists updates to PostgreSQL.
@@ -806,9 +775,7 @@ func (c *Controller) RefreshHandshakes(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("wgrelay: list handshakes: %w", err)
 	}
-	if len(handshakes) == 0 {
-		return nil
-	}
+	staleBefore := c.nowFn().UTC().Add(-c.cfg.PeerStaleAfter)
 
 	return db.WithSystemTx(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
 		const qUpdate = `
@@ -827,15 +794,27 @@ func (c *Controller) RefreshHandshakes(ctx context.Context) error {
 				return fmt.Errorf("wgrelay: update handshake for %s: %w", hs.PublicKey, err)
 			}
 		}
+
+		// No handshake and no recent sighting means the peer is unreachable even though its
+		// config row still exists. Mark it offline so routing/UI state does not claim liveness.
+		const qStale = `
+			UPDATE devices
+			SET status = 'offline'
+			WHERE status IN ('online', 'busy')
+			  AND wg_public_key IS NOT NULL
+			  AND COALESCE(wg_last_handshake_at, last_seen_at, TIMESTAMPTZ 'epoch') < $1`
+		if _, err := tx.Exec(ctx, qStale, staleBefore); err != nil {
+			return fmt.Errorf("wgrelay: mark stale peers offline: %w", err)
+		}
 		return nil
 	})
 }
 
 // RefreshACL rebuilds and applies the `table inet agent_mesh` nftables ruleset from database state.
+// It shares the reconciliation lock with RevokeDevice so an older snapshot cannot overwrite a
+// newer firewall state.
 func (c *Controller) RefreshACL(ctx context.Context) error {
-	return db.WithSystemTx(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return c.refreshACLInTx(ctx, tx)
-	})
+	return c.reconcile(ctx)
 }
 
 // Start replays active peers on startup and refreshes wg_last_handshake_at every 30s until ctx is cancelled.
@@ -857,16 +836,78 @@ func (c *Controller) Start(ctx context.Context) error {
 	}
 }
 
-func (c *Controller) refreshACLInTx(ctx context.Context, tx pgx.Tx) error {
-	peers, err := loadACLPeers(ctx, tx)
+// reconcile reads the committed relay state in one system-scoped transaction, then applies
+// kernel state outside that transaction. The lock makes concurrent reconciles idempotent and
+// ordered: each caller re-reads the latest committed rows before touching wg/nftables.
+func (c *Controller) reconcile(ctx context.Context) error {
+	c.reconcileMu.Lock()
+	defer c.reconcileMu.Unlock()
+	return c.reconcileLocked(ctx)
+}
+
+func (c *Controller) reconcileLocked(ctx context.Context) error {
+	if c.pool == nil {
+		return db.ErrNilPool
+	}
+	var (
+		specs []PeerSpec
+		peers []ACLPeer
+	)
+	err := db.WithSystemTx(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		specs, err = loadPeerSpecs(ctx, tx)
+		if err != nil {
+			return err
+		}
+		peers, err = loadACLPeers(ctx, tx)
+		return err
+	})
 	if err != nil {
 		return err
+	}
+
+	if err := c.wg.SyncPeers(ctx, specs); err != nil {
+		return fmt.Errorf("wgrelay: sync wg peers: %w", err)
 	}
 	ruleset, err := BuildNFTablesRuleset(c.cfg.ACLConfig, peers)
 	if err != nil {
 		return err
 	}
-	return c.nft.ApplyRuleset(ctx, ruleset)
+	if err := c.nft.ApplyRuleset(ctx, ruleset); err != nil {
+		return fmt.Errorf("wgrelay: apply nftables acl: %w", err)
+	}
+	return nil
+}
+
+func loadPeerSpecs(ctx context.Context, tx pgx.Tx) ([]PeerSpec, error) {
+	const qPeers = `
+		SELECT wg_ip, wg_public_key
+		FROM devices
+		WHERE wg_ip IS NOT NULL
+		  AND wg_public_key IS NOT NULL
+		  AND status <> 'revoked'
+		ORDER BY wg_ip ASC`
+	rows, err := tx.Query(ctx, qPeers)
+	if err != nil {
+		return nil, fmt.Errorf("wgrelay: query active peers: %w", err)
+	}
+	defer rows.Close()
+	var specs []PeerSpec
+	for rows.Next() {
+		var ip netip.Prefix
+		var pubKey string
+		if err := rows.Scan(&ip, &pubKey); err != nil {
+			return nil, fmt.Errorf("wgrelay: scan active peer: %w", err)
+		}
+		specs = append(specs, PeerSpec{
+			PublicKey: pubKey,
+			AllowedIP: ip,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("wgrelay: iterate active peers: %w", err)
+	}
+	return specs, nil
 }
 
 func loadACLPeers(ctx context.Context, tx pgx.Tx) ([]ACLPeer, error) {
@@ -1223,16 +1264,19 @@ func (m *UAPIWireGuardManager) SyncPeers(ctx context.Context, peers []PeerSpec) 
 	}
 
 	existing, err := m.ListHandshakes(ctx)
-	if err == nil {
-		desired := make(map[string]struct{}, len(peers))
-		for _, p := range peers {
-			desired[p.PublicKey] = struct{}{}
-		}
-		for _, ex := range existing {
-			if _, ok := desired[ex.PublicKey]; !ok {
-				if remErr := m.RemovePeer(ctx, ex.PublicKey); remErr != nil {
-					return remErr
-				}
+	if err != nil {
+		// Without the current peer list we cannot safely remove stale peers; surface the error
+		// rather than leaving revoked peers configured on the interface.
+		return fmt.Errorf("wgrelay: list peers before sync: %w", err)
+	}
+	desired := make(map[string]struct{}, len(peers))
+	for _, p := range peers {
+		desired[p.PublicKey] = struct{}{}
+	}
+	for _, ex := range existing {
+		if _, ok := desired[ex.PublicKey]; !ok {
+			if remErr := m.RemovePeer(ctx, ex.PublicKey); remErr != nil {
+				return remErr
 			}
 		}
 	}
