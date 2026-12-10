@@ -1,0 +1,68 @@
+/**
+ * Agent-Mesh 文档主题
+ * 品牌色取自仓库图标 web/icon.svg 的 teal → sky 渐变。
+ */
+
+:root {
+  --vp-c-brand-1: #0f766e;
+  --vp-c-brand-2: #0d9488;
+  --vp-c-brand-3: #14b8a6;
+  --vp-c-brand-soft: rgba(13, 148, 136, 0.14);
+
+  --vp-c-tip-1: #0f766e;
+  --vp-c-tip-soft: rgba(13, 148, 136, 0.12);
+
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, #0f766e 20%, #0ea5e9 80%);
+  --vp-home-hero-image-background-image: linear-gradient(
+    -45deg,
+    rgba(15, 118, 110, 0.35) 30%,
+    rgba(14, 165, 233, 0.35)
+  );
+  --vp-home-hero-image-filter: blur(48px);
+}
+
+.dark {
+  --vp-c-brand-1: #5eead4;
+  --vp-c-brand-2: #2dd4bf;
+  --vp-c-brand-3: #14b8a6;
+  --vp-c-brand-soft: rgba(45, 212, 191, 0.16);
+
+  --vp-home-hero-name-background: linear-gradient(120deg, #5eead4 20%, #7dd3fc 80%);
+}
+
+/* 首页特性卡片：轻边框 + 悬停上浮，避免默认的纯色大色块 */
+.VPFeature {
+  border: 1px solid var(--vp-c-divider);
+  background: var(--vp-c-bg-soft);
+  transition: border-color 0.25s, transform 0.25s;
+}
+
+.VPFeature:hover {
+  border-color: var(--vp-c-brand-3);
+  transform: translateY(-2px);
+}
+
+/* 首页 hero 的 tagline 略放大，便于阅读中文说明 */
+.VPHomeHero .tagline {
+  max-width: 40rem;
+  line-height: 1.7;
+}
+
+/* 表格在窄屏可横向滚动，避免概念表被挤压 */
+.vp-doc table {
+  display: table;
+}
+
+@media (max-width: 640px) {
+  .vp-doc table {
+    display: block;
+    overflow-x: auto;
+  }
+}
+
+/* Mermaid 图在深色模式下保持可读的背景 */
+.mermaid {
+  margin: 1.5rem 0;
+  text-align: center;
+}
