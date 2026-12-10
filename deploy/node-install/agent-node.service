@@ -1,6 +1,10 @@
+# TEMPLATE ONLY: agent-node executes exactly one session per process and exits.
+# For multiple sessions, start one unit instance per session (for example an
+# agent-node@.service template) or let agent-desktop / an external supervisor
+# spawn a process per session. See docs/ops/self-hosting.md §4.5.
 [Unit]
-Description=Agent-Mesh node execution runtime
-Documentation=https://github.com/devcxl/agent-mesh
+Description=Agent-Mesh node execution runtime (single session template)
+Documentation=https://github.com/devcxl/agent-mesh/blob/main/docs/ops/self-hosting.md
 After=network-online.target
 Wants=network-online.target
 

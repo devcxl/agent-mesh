@@ -1,0 +1,461 @@
+# 自托管部署指南（v0.0.1-beta）
+
+> 适用版本：**v0.0.1-beta**（首个公开测试版）。数据库迁移版本 **10**。
+> 适用范围：单机公网 Hub（Linux VPS）+ PostgreSQL 16/pgvector + WireGuard 星型中继；Node 支持 Linux/macOS/Windows；Desktop 支持 Linux/macOS/Windows。
+>
+> 本文只覆盖**部署与运维**。架构与协议见 [overview.md](../architecture/overview.md)、[hub.md](../architecture/hub.md)、[node.md](../architecture/node.md)。数据库升级见 [migrations.md](../database/migrations.md)，密钥托管见 [backup-secrets.md](backup-secrets.md)，灾难恢复见 [dr-runbook.md](dr-runbook.md)，观测见 [observability.md](observability.md)。
+
+## 1. 拓扑、端口与前置条件
+
+```text
+Desktop/CLI ── HTTPS 443/TCP ──┐
+Node ── WireGuard 443/UDP ─────┼── Hub (agent-hub) ── PostgreSQL 16 + pgvector
+Node ── HTTP 10.66.0.1:7443 ───┘         │
+                                         └── 对象存储（local/S3/R2/MinIO）
+```
+
+| 端口/地址 | 协议 | 用途 | 暴露范围 |
+|---|---|---|---|
+| `443/TCP` | HTTPS / ConnectRPC / SSE / WSS | 登录、入网、Web/PWA、443 弱网回退隧道 | 公网 |
+| `443/UDP` | WireGuard | 星型中继，Hub `wg0=10.66.0.1/16`，MTU 1280 | 公网 |
+| `10.66.0.1:7443/TCP` | 明文 h2c ConnectRPC | Node 心跳/租约/LLM 代理/流式 Block | 仅 WireGuard 内网 |
+| `5432/TCP` | PostgreSQL | 仅本机或私网 | 不暴露公网 |
+
+**Hub 前置条件**：Linux（x86_64/arm64）、root/sudo、PostgreSQL 16 + `vector` + `pg_trgm` 扩展、`wireguard-tools`、`nftables`、可用的 `wg`/`nft` 命令、公网 443/TCP+UDP、域名与证书（ACME 或自有证书）、Go 1.27+（仅用于安装 goose）。
+
+**Node 前置条件**：Linux/macOS/Windows；出站 443/UDP 与 443/TCP；Linux 需要 `wireguard-tools`；Windows 需要 Wintun（或只用 443/TCP 回退）；目标 worktree 目录可读写。
+
+**Desktop 前置条件**：Linux 需 GTK 3；macOS/Windows 直接运行发布产物。发布产物**未签名/未公证**，首次运行需手动放行（见 §8）。
+
+## 2. 发布产物与校验
+
+从 [v0.0.1-beta Release](https://github.com/devcxl/agent-mesh/releases/tag/v0.0.1-beta) 下载。产物命名固定为 `<bin>_<version>_<os>_<arch>[.exe]`：
+
+| 组件 | 主要产物 |
+|---|---|
+| Hub | `agent-hub_0.0.1-beta_linux_amd64`、`..._linux_arm64` |
+| Node | `agent-node_0.0.1-beta_{linux_amd64,linux_arm64,windows_amd64.exe,darwin_amd64,darwin_arm64}` |
+| CLI | `agent-cli_0.0.1-beta_{linux_amd64,windows_amd64.exe,darwin_arm64}` |
+| Desktop | `agent-desktop-0.0.1-beta-linux-amd64.tar.gz`、`agent-desktop_0.0.1-beta_amd64.deb`、`agent-desktop-0.0.1-beta-1.x86_64.rpm`、`agent-desktop_0.0.1-beta_windows_amd64.exe`、`agent-desktop_0.0.1-beta_darwin_universal.zip` |
+| 校验 | `SHA256SUMS` |
+
+```bash
+VERSION=0.0.1-beta
+BASE="https://github.com/devcxl/agent-mesh/releases/download/v${VERSION}"
+curl -fLO "${BASE}/agent-hub_${VERSION}_linux_amd64"
+curl -fLO "${BASE}/agent-cli_${VERSION}_linux_amd64"
+curl -fLO "${BASE}/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS
+sudo install -m 0755 agent-cli_${VERSION}_linux_amd64 /usr/local/bin/agent-cli
+```
+
+`--ignore-missing` 只校验当前目录已下载的文件；任一 mismatch 立即停止，不要继续安装。
+
+## 3. 单机 Hub 快速部署
+
+### 3.1 PostgreSQL 16 + pgvector
+
+以下以 Debian/Ubuntu 为例；RHEL 系用 `dnf install postgresql16-server pgvector_16`，包名按发行版调整。
+
+```bash
+sudo apt update
+sudo apt install -y postgresql-16 postgresql-16-pgvector postgresql-client-16
+sudo systemctl enable --now postgresql
+```
+
+创建迁移角色与数据库。`agent_mesh` 是**迁移/运维角色**，需要 `BYPASSRLS` 以满足 00009 的 `SECURITY DEFINER` 助手函数；`agent_mesh_app` 是 Hub 运行角色，必须 `NOSUPERUSER NOBYPASSRLS`，保证 RLS 失效即拒绝（Fail-Closed）。
+
+```bash
+sudo -u postgres psql <<'SQL'
+CREATE ROLE agent_mesh LOGIN PASSWORD 'REPLACE_MIGRATION_PASSWORD'
+  BYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
+CREATE DATABASE agent_mesh OWNER agent_mesh;
+\c agent_mesh
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+GRANT ALL ON SCHEMA public TO agent_mesh;
+SQL
+```
+
+> pgvector 扩展通常需要超级用户创建；先由 `postgres` 建好扩展，再让 `agent_mesh` 执行 goose。迁移 00009 必须由拥有 `BYPASSRLS` 或超级用户的角色执行，否则 RLS 递归会以 SQLSTATE `54001` 复现。
+
+### 3.2 安装 goose 并迁移到 v10
+
+```bash
+go install github.com/pressly/goose/v3/cmd/goose@v3.30.2
+export PATH="$(go env GOPATH)/bin:$PATH"
+goose -version   # 确认 v3.30.2
+
+export MIGRATION_URL='postgres://agent_mesh:REPLACE_MIGRATION_PASSWORD@127.0.0.1:5432/agent_mesh?sslmode=disable'
+goose -dir sql/migrations postgres "$MIGRATION_URL" up
+goose -dir sql/migrations postgres "$MIGRATION_URL" status
+goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 10
+```
+
+> 迁移文件与部署模板以仓库 `main` 分支为准；v0.0.1-beta tag 内的 systemd 单元含已废弃的 `--wg-*` 标志，本指南的 `deploy/hub-systemd/agent-hub.service` 已修正。迁移只允许前进；不要把 `goose down` 当恢复手段，详见 [migrations.md](../database/migrations.md)。
+
+创建应用角色并授予 CI 同款权限：
+
+```bash
+sudo -u postgres psql -d agent_mesh <<'SQL'
+CREATE ROLE agent_mesh_app LOGIN PASSWORD 'REPLACE_APP_PASSWORD'
+  NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+GRANT USAGE ON SCHEMA public TO agent_mesh_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO agent_mesh_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO agent_mesh_app;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO agent_mesh_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE agent_mesh IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO agent_mesh_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE agent_mesh IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO agent_mesh_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE agent_mesh IN SCHEMA public
+  GRANT EXECUTE ON FUNCTIONS TO agent_mesh_app;
+SQL
+```
+
+### 3.3 创建系统用户、目录并安装二进制
+
+```bash
+sudo useradd --system --home /var/lib/agent-hub --no-create-home \
+  --shell /usr/sbin/nologin agent-hub
+sudo install -d -m 0755 -o root -g root /usr/local/bin
+sudo install -m 0755 agent-hub_0.0.1-beta_linux_amd64 /usr/local/bin/agent-hub
+sudo install -d -m 0700 -o agent-hub -g agent-hub \
+  /var/lib/agent-hub /var/lib/agent-mesh
+sudo install -d -m 0750 -o root -g agent-hub /etc/agent-mesh
+```
+
+安装 systemd 单元与内核参数：
+
+```bash
+# 使用 main 分支的修正版单元；v0.0.1-beta tag 内的旧单元含不存在的 --wg-* 标志
+sudo install -m 0644 deploy/hub-systemd/agent-hub.service \
+  /etc/systemd/system/agent-hub.service
+sudo install -m 0644 deploy/hub-systemd/99-agent-mesh.conf \
+  /etc/sysctl.d/99-agent-mesh.conf
+sudo sysctl --system
+```
+
+### 3.4 生成密钥并填写 hub.env
+
+```bash
+sudo install -m 0600 -o root -g root \
+  deploy/hub-systemd/hub.env.example /etc/agent-mesh/hub.env
+
+openssl rand -hex 32        # AGENT_MESH_JWT_SIGNING_KEY（>=16 字节）
+openssl rand -base64 32     # AGENT_MESH_VAULT_KEK（32 字节的 base64）
+openssl rand -hex 32        # AGENT_MESH_STORAGE_SIGNING_SECRET（local 存储可选）
+sudo editor /etc/agent-mesh/hub.env
+sudo chmod 0600 /etc/agent-mesh/hub.env
+```
+
+`AGENT_MESH_VAULT_KEK` 必须是 **32 原始字节**：64 位 hex（`openssl rand -hex 32`）或 base64（标准/URL-safe，带/不带 padding 均可）。默认版本标签 `v1`；轮换时把旧 KEK 放到 `AGENT_MESH_VAULT_KEK_PREVIOUS`，必要时用 `AGENT_MESH_VAULT_KEK_PREVIOUS_VERSION` 显式标注旧版本。JWT 签名密钥也会签 A2A Delegation Ticket，因此 Node 的 `AGENT_MESH_A2A_TICKET_KEY` 必须与它相同。
+
+### 3.5 WireGuard 中继（Hub 侧）
+
+**Hub 进程不创建 `wg0`、也不读取私钥**；它只通过 UAPI/`wg` 增删 Peer、刷新 nftables。先由系统创建接口：
+
+```bash
+sudo install -d -m 0700 /etc/wireguard
+wg genkey | sudo tee /etc/wireguard/wg0.key | wg pubkey | sudo tee /etc/wireguard/wg0.pub
+sudo chmod 600 /etc/wireguard/wg0.key
+sudo tee /etc/wireguard/wg0.conf >/dev/null <<EOF
+[Interface]
+Address = 10.66.0.1/16
+ListenPort = 443
+PrivateKey = $(sudo cat /etc/wireguard/wg0.key)
+MTU = 1280
+SaveConfig = false
+EOF
+sudo systemctl enable --now wg-quick@wg0
+```
+
+若主机是纯 nftables、`wg-quick` 的 iptables 调用失败，改用等价的内核命令：
+
+```bash
+sudo ip link add wg0 type wireguard
+sudo ip addr add 10.66.0.1/16 dev wg0
+sudo wg setconf wg0 <(printf '[Interface]\nPrivateKey = %s\nListenPort = 443\nMTU = 1280\n' "$(sudo cat /etc/wireguard/wg0.key)")
+sudo ip link set dev wg0 mtu 1280 up
+```
+
+在 `hub.env` 中启用并填入公开值：
+
+```ini
+AGENT_MESH_WG_ENABLED=true
+AGENT_MESH_WG_INTERFACE=wg0
+AGENT_MESH_WG_UAPI_DIR=/run/wireguard
+AGENT_MESH_HUB_WG_PUBLIC_KEY=<粘贴 wg pubkey < /etc/wireguard/wg0.key 的输出>
+AGENT_MESH_HUB_WG_ENDPOINT=hub.example.com:443
+AGENT_MESH_HUB_JOIN_URL=https://hub.example.com
+```
+
+防火墙只需放行 `443/tcp` 与 `443/udp`；**不需要**为控制面做 MASQUERADE/NAT。Hub 的 `table inet agent_mesh` 由 `agent-hub` 独占管理：它只新增自己的表，不改动 Docker/UFW/fail2ban 规则；`FORWARD` 默认拒绝，仅放行已注册的 `device_endpoints`，`INPUT` 仅放行 `10.66.0.1:7443`，并拦截来自 `wg0` 的 22/5432/2112/9090/9100。`deploy/hub-systemd/99-agent-mesh.conf` 已开启 `ip_forward`、`rp_filter=2`、`fq`+`bbr` 与 UDP 缓冲。
+
+### 3.6 TLS：ACME 或自有证书
+
+- **ACME**：`AGENT_MESH_ACME_DOMAINS=hub.example.com`、`AGENT_MESH_ACME_EMAIL=ops@example.com`、`AGENT_MESH_ACME_CACHE_DIR=/var/lib/agent-mesh/acme`。要求公网 443/TCP 直达、DNS 指向本机，且**不要**把 Cloudflare 代理打开（TLS-ALPN/HTTP-01 会被拦截）。
+- **自有证书**：同时设置 `AGENT_MESH_TLS_CERT` 与 `AGENT_MESH_TLS_KEY`；两者只设一个会启动失败。证书优先于 ACME。
+- **开发模式**：`AGENT_MESH_ALLOW_INSECURE_HTTP=true` 才允许公网明文 HTTP；生产禁用。
+- 若既无证书/ACME 又未开启不安全 HTTP，Hub 启动时报 `public plane requires TLS cert/key or ACME domains`。
+
+### 3.7 Bootstrap、启动与验收
+
+```bash
+# bootstrap 使用迁移/运维角色；serve 使用 agent_mesh_app
+sudo -u agent-hub env \
+  DATABASE_URL='postgres://agent_mesh:REPLACE_MIGRATION_PASSWORD@127.0.0.1:5432/agent_mesh?sslmode=disable' \
+  /usr/local/bin/agent-hub bootstrap \
+  --owner-email owner@example.com --owner-name Owner \
+  --workspace-name Personal --json | sudo tee /root/bootstrap.json
+```
+
+保存输出中的 `GeneratedPassword` 与 `EnrollmentToken`。如需自定密码，加 `--owner-password '...'`；省略时生成并打印。bootstrap 是幂等的；已有 owner 时用 `--force-new-token` 重新签发入网令牌。
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now agent-hub
+sudo systemctl status agent-hub --no-pager
+curl -fsS http://10.66.0.1:7443/healthz          # 内网平面
+curl -fsS https://hub.example.com/healthz        # 公网平面
+journalctl -u agent-hub -n 50 --no-pager
+```
+
+CLI 验收（CLI 走公网 443）：
+
+```bash
+agent-cli login \
+  --hub https://hub.example.com --email owner@example.com --password 'REPLACE_PASSWORD'
+agent-cli me
+```
+
+`GET /healthz` 在两个平面都返回 `{"status":"ok"}`；`me` 应打印用户与 workspace membership。CLI 只接受命令行密码；为避免 shell history 泄露，可先 `read -rs PASSWORD` 再用 `--password "$PASSWORD"`。
+
+## 4. Node 入网
+
+### 4.1 签发入网令牌并生成节点密钥
+
+在已登录的 CLI 上：
+
+```bash
+agent-cli node token --role worker_node \
+  --workspaces <WORKSPACE_UUID> --ttl 24h --note node-a
+```
+
+在目标 Node 上生成密钥（私钥永不离开节点）：
+
+```bash
+wg genkey | tee node.key | wg pubkey > node.pub
+chmod 600 node.key
+```
+
+### 4.2 加入 Mesh 并保存设备令牌
+
+```bash
+agent-cli node join --hub https://hub.example.com \
+  --enroll-token '<ENROLLMENT_TOKEN>' \
+  --wg-public-key "$(cat node.pub)" \
+  --type server_node --name node-a --json | tee join.json
+chmod 600 join.json   # 含 sessionToken，按密钥对待
+```
+
+返回字段的含义：
+
+| 字段 | 用途 |
+|---|---|
+| `deviceId` | 设备 UUID；后续 `node revoke/grant/ungrant` 使用 |
+| `assignedIp` | 节点 WireGuard 地址（如 `10.66.0.2`） |
+| `sessionToken` | 设备 JWT；写入 Node 的 `AGENT_MESH_TOKEN_FILE`，作为 `AGENT_MESH_TOKEN` 使用 |
+| `hubPublicKey` / `hubEndpoint` | Node 的 WireGuard `[Peer]` 配置 |
+| `aclRole` / `workspaceIds` | 授权角色与预授权工作空间 |
+
+> `agent-cli node join` 的普通输出只打印摘要；**必须加 `--json`** 才能拿到 `sessionToken`。该令牌是设备 JWT（`typ=device`），过期或设备被 revoke 后需重新 join。
+
+### 4.3 Node 的 WireGuard 与 443/TCP 回退
+
+Node 的生产数据面是**操作系统 WireGuard 接口**（不是 agent-node 的 `--wg-enabled`）。用 `join.json` 写 `/etc/wireguard/wg0.conf`：
+
+```ini
+[Interface]
+PrivateKey = <node.key 内容>
+Address = <assignedIp>/32
+MTU = 1280
+
+[Peer]
+PublicKey = <hubPublicKey>
+Endpoint = <hubEndpoint>
+AllowedIPs = 10.66.0.0/16
+PersistentKeepalive = 25
+```
+
+`wg-quick up wg0` 后，Node 用 `AGENT_MESH_HUB_URL=http://10.66.0.1:7443` 访问内网平面。内网平面是**明文 h2c**，必须用 `http://`；`https://10.66.0.1:7443` 会握手失败。
+
+弱网/ UDP 被封锁时设置 `AGENT_MESH_FALLBACK_URL=https://hub.example.com`：Node 探测直连健康度，连续失败后自动切到 Hub 公网 443/TCP 的 `/v1/node/tunnel` WSS 隧道；恢复后切回。需要出站 443/TCP 与有效证书。
+
+### 4.4 安装 Node 二进制与配置
+
+```bash
+VERSION=0.0.1-beta
+BASE="https://github.com/devcxl/agent-mesh/releases/download/v${VERSION}"
+curl -fLO "${BASE}/agent-node_${VERSION}_linux_amd64"
+curl -fLO "${BASE}/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS
+sudo ./deploy/node-install/install-linux.sh ./agent-node_${VERSION}_linux_amd64
+```
+
+> 脚本末尾会 `systemctl enable --now`；此时 `node.env` 仍是占位 UUID、worktree 也可能不存在，首次启动失败是预期的。先完成下面的配置，再 `systemctl restart`。
+
+安装脚本会创建 `agent-mesh-node` 用户、`/etc/agent-node`、`/var/lib/agent-node`、`/run/agent-node`、systemd 单元与初始 `node.env`。然后：
+
+```bash
+sudo install -m 0600 -o agent-mesh-node -g agent-mesh-node /dev/null /etc/agent-node/token
+sudo sh -c 'jq -r .sessionToken join.json > /etc/agent-node/token'
+sudo chown agent-mesh-node:agent-mesh-node /etc/agent-node/token
+sudo install -m 0640 -o root -g agent-mesh-node \
+  deploy/node-install/node.env.example /etc/agent-node/node.env
+sudo editor /etc/agent-node/node.env   # 填 workspace/session/worktree 与路径
+sudo install -d -m 0750 -o agent-mesh-node -g agent-mesh-node /srv/agent-worktrees/example
+
+# worktree 必须显式加入 ReadWritePaths（按实际路径修改）
+sudo install -d -m 0755 /etc/systemd/system/agent-node.service.d
+sudo tee /etc/systemd/system/agent-node.service.d/override.conf >/dev/null <<'EOF'
+[Service]
+ReadWritePaths=/srv/agent-worktrees/example
+EOF
+sudo systemctl daemon-reload
+sudo systemctl restart agent-node
+```
+
+`node.env` 的关键项见 [deploy/node-install/node.env.example](../../deploy/node-install/node.env.example)：`AGENT_MESH_HUB_URL=http://10.66.0.1:7443`、`AGENT_MESH_TOKEN_FILE=/etc/agent-node/token`、三个必填 UUID、`AGENT_MESH_WORKTREE_DIR`、`AGENT_MESH_FALLBACK_URL`、A2A 与 AppContainer 开关。
+
+> `WORKSPACE_ID` / `SESSION_ID` / `WORKTREE_ID` 必须来自 Hub 中真实存在的记录（由 Desktop 或控制面创建会话/worktree 时生成），不能随意填占位 UUID；`WORKTREE_DIR` 必须是该 worktree 在本机的实际路径。
+
+### 4.5 **关键限制：Node 是一会话一进程**
+
+当前 `agent-node` 启动时要求 `WORKSPACE_ID`、`SESSION_ID`、`WORKTREE_ID`、`WORKTREE_DIR`，执行**一次** `RunTurn` + `Finish` 后以 0 退出。它**不是**可长期驻留、自动接单的多会话守护进程；仓库里的 `deploy/node-install/agent-node.service` 只是单会话模板。
+
+三种可行运行方式：
+
+1. **Desktop 监督**：`AGENT_MESH_NODE_AUTOSTART=1`、`AGENT_MESH_NODE_BIN=/usr/local/bin/agent-node`、`AGENT_MESH_NODE_ARGS="--workspace-id ... --session-id ... --worktree-id ... --worktree-dir ..."`，由桌面端为当前会话拉起并在干净退出后不重启。
+2. **每会话 unit 实例**：把 `agent-node.service` 改成 `agent-node@.service`，用 `%i` 注入 session ID，由外部调度器（systemd transient unit、Nomad、自研 supervisor）在会话创建时启动。
+3. **一次性 CLI/容器**：由上层编排器为每个会话准备 worktree 与 token，执行一次 `agent-node` 并回收。
+
+**多会话调度缺口**：v0.0.1-beta 没有“常驻 Node 自动领取 Hub 会话”的实现；不要把 `agent-node.service` 当成多会话 daemon，也不要依赖 `Restart=on-failure` 自动接新会话（成功退出不会重启）。这是当前版本最重要的部署限制。
+
+### 4.6 Windows / macOS 补充
+
+- **Windows**：`agent-node_0.0.1-beta_windows_amd64.exe` + `install-windows.ps1`（管理员 PowerShell）。需要 Wintun 才能用 443/UDP 直连；没有 Wintun 时仍可通过 `-FallbackURL https://hub.example.com` 走 443/TCP。AppContainer：`AGENT_MESH_WINDOWS_APPCONTAINER=auto|require|off`，高风险工具在不可用时 **fail closed**；仅显式 `AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK=true` 时非高风险工具才回退 Job Object。
+- **macOS**：`agent-node_0.0.1-beta_darwin_arm64`（或 amd64）+ `com.agentmesh.node.plist`，放入 `~/Library/LaunchAgents` 或 `/Library/LaunchDaemons` 并 `launchctl load`。plist 内的 `AGENT_MESH_HUB_URL` 必须是 `http://10.66.0.1:7443`，并填入三个 UUID、token 路径与 worktree 路径。
+
+## 5. Desktop
+
+按 OS 选择产物安装：
+
+```bash
+# Linux (Debian/Ubuntu)
+sudo apt install ./agent-desktop_0.0.1-beta_amd64.deb
+# Linux (RHEL/Fedora)
+sudo dnf install ./agent-desktop-0.0.1-beta-1.x86_64.rpm
+# 或解压 tar.gz 后运行 agent-desktop
+```
+
+- **macOS**：解压 `agent-desktop_0.0.1-beta_darwin_universal.zip`，把 `.app` 拖入 Applications。未签名/未公证：首次右键“打开”，或 `xattr -dr com.apple.quarantine /Applications/agent-desktop.app`。
+- **Windows**：运行 `agent-desktop_0.0.1-beta_windows_amd64.exe`；未签名，SmartScreen 需“仍要运行”。
+
+```bash
+AGENT_MESH_HUB_URL=https://hub.example.com agent-desktop
+```
+
+桌面端使用 `LoginLocal` 登录并持久化到系统凭据库（不可用时回退到 `<data-dir>/secrets.json`，0600）。登录后选择 workspace。若同机有 Node，设置 `AGENT_MESH_NODE_SOCKET` / `AGENT_MESH_NODE_TOKEN_FILE`；需要桌面拉起 Node 时再显式开启 `AGENT_MESH_NODE_AUTOSTART=1` 并给出绝对路径 `AGENT_MESH_NODE_BIN`（不会从 PATH 查找）。
+
+深链接：`agentmesh://workspace/<id>`、`agentmesh://workspace/<id>/task/<id>`、`agentmesh://workspace/<id>/session/<id>`、`agentmesh://approval/<id>?workspace=<id>`。Linux 找不到处理器时，需要把 `.desktop` 的 `MimeType=x-scheme-handler/agentmesh` 注册到默认应用。
+
+## 6. 日常运维
+
+### 6.1 升级
+
+```bash
+# 1) 备份数据库 + 对象存储 + 离线 KEK/WG 私钥（见 backup-secrets.md）
+# 2) 停写并停止 Hub
+sudo systemctl stop agent-hub
+# 3) 替换二进制（保留旧文件以便回滚）
+sudo install -m 0755 agent-hub_NEW /usr/local/bin/agent-hub
+# 4) 迁移到目标版本
+goose -dir sql/migrations postgres "$MIGRATION_URL" up
+goose -dir sql/migrations postgres "$MIGRATION_URL" version
+# 5) 新表/新函数重新授权给应用角色
+sudo -u postgres psql -d agent_mesh -c \
+  'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO agent_mesh_app;
+   GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO agent_mesh_app;
+   GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO agent_mesh_app;'
+# 6) 启动并冒烟
+sudo systemctl start agent-hub
+curl -fsS https://hub.example.com/healthz
+journalctl -u agent-hub -n 50 --no-pager
+```
+
+**00010 down 警告**：`goose down` 会先 `DELETE FROM task_tag_dismissals WHERE tag_id IS NULL` 再恢复非空主键，提案名拒绝记录会丢失。回滚前先导出这些行；`goose down` 不是数据恢复手段。
+
+### 6.2 密钥轮换
+
+- **JWT 签名密钥**：没有 kid/双密钥并存机制。更换后所有 access/refresh/device token 立即失效；用户需重新登录，Node 需重新 `node join`。安排在维护窗口；若启用 A2A，同步更新 Node 的 `AGENT_MESH_A2A_TICKET_KEY`。
+- **Vault KEK**：新 KEK 设为 `AGENT_MESH_VAULT_KEK`，旧 KEK 设为 `AGENT_MESH_VAULT_KEK_PREVIOUS` 并标注版本，重启后旧密文仍可解密。`vault.Service.RotateKEK` 已在代码中提供，但 v0.0.1-beta **没有对应 CLI**；在提供重加密工具前，保留 previous KEK，不要删除。
+- **Hub WG 私钥**：轮换后更新 `AGENT_MESH_HUB_WG_PUBLIC_KEY`，节点重新 join 获取新 `hubPublicKey`；旧私钥归档销毁。
+
+### 6.3 常用调优项（hub.env）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `AGENT_MESH_REAPER_INTERVAL` | `15s` | 过期租约/审批/幂等键巡检周期 |
+| `AGENT_MESH_REAPER_LIMIT` | `200` | 单轮扫描上限 |
+| `AGENT_MESH_REAPER_LEASE_GRACE_SECONDS` | `30` | 重启宽限，避免误杀存活会话 |
+| `AGENT_MESH_QUEUE_DISPATCH_INTERVAL` | `15s` | 离线排队会话派发；`0` 关闭 |
+| `AGENT_MESH_BLOCK_FLUSH_INTERVAL` | `750ms` | 流式 Block 批量落盘间隔 |
+| `AGENT_MESH_RATE_LIMIT_RPS` / `_BURST` | `50` / `100` | 公网按 IP+Token 限流 |
+| `AGENT_MESH_MAX_BODY_BYTES` | `4194304` | 公网请求体上限（4 MiB） |
+| `AGENT_MESH_SHUTDOWN_TIMEOUT` | `30s` | SIGTERM 优雅停机上限 |
+
+**记忆 LLM**：默认 `AGENT_MESH_MEMORY_EXTRACTOR=deterministic`（无网络）。改为 `llm` 时需先通过 Vault/模型目录配置 provider，并用 `AGENT_MESH_MEMORY_MODEL_ID` / `_MODEL_CODE` / `_PROVIDER` 选择模型；配置失败会 fail-open 回退确定性提取，不会阻止启动。
+
+**存储**：`local` 用 `AGENT_MESH_STORAGE_LOCAL_DIR`；S3/R2/MinIO 用 `AGENT_MESH_S3_*` 与 `AGENT_MESH_S3_FORCE_PATH_STYLE`，并按 [ADR-0006](../adr/0006-object-storage-direct-transfer.md) 使用预签名直传。
+
+**观测**：OTel 变量见 [observability.md](observability.md)。未配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 或设置 `OTEL_SDK_DISABLED=true` 时自动 no-op，不影响启动。
+
+**备份/DR**：[pgbackrest.conf](../../deploy/backup/pgbackrest.conf)、[wal-g.env.example](../../deploy/backup/wal-g.env.example)、[restore-drill.sh](../../deploy/backup/restore-drill.sh)；完整步骤见 [dr-runbook.md](dr-runbook.md) 与 [backup-secrets.md](backup-secrets.md)。
+
+## 7. 故障排查
+
+| 现象 | 可能原因 | 处理 |
+|---|---|---|
+| Hub 启动报 `permission denied for table ...`（SQLSTATE `42501`） | `DATABASE_URL` 用了迁移角色或应用角色缺表权限 | 用 `agent_mesh_app` 连接；重跑 §3.2 的 GRANT（每次迁移后） |
+| RLS 策略报 `stack depth limit exceeded`（`54001`） | 迁移 00009 未在 `BYPASSRLS`/超级用户角色下执行 | 用 `agent_mesh` 执行 `ALTER FUNCTION app_can_read_workspace(uuid) SECURITY DEFINER`（及 `app_can_write_workspace` / `app_is_workspace_admin`），确认函数所有者；或按指南重建库 |
+| ACME 申请失败 / 443 被占用 | 反向代理、Cloudflare 代理、或旧进程占用 443 | 释放 443/TCP；关闭 TLS 终止代理；确认 DNS 直达 |
+| `wg show wg0` 无 peer / 节点握手失败 | Hub 未设置 `AGENT_MESH_HUB_WG_*`，443/UDP 被防火墙拦截，或 Node 未 join | 检查 `AGENT_MESH_WG_ENABLED=true`、公钥/Endpoint；放行 443/UDP；重新 join |
+| Node 显示 `queued`/`offline` | Node 进程已退出（一会话一进程）或租约未续 | 为每个会话启动新进程；检查 `journalctl -u agent-node` 的 lease 错误 |
+| `missing access token` / `invalid or expired access token` | CLI 未登录、token 过期、设备被 revoke | `agent-cli login`；重新 `node join` 并更新 token 文件 |
+| `sha256sum` 校验失败 | 下载不完整或被篡改 | 删除重下；核对 `SHA256SUMS` 与 Release 页面 |
+| Desktop 一直 offline | `AGENT_MESH_HUB_URL` 错、证书不受信、或 443 不可达 | 用 `curl -v https://hub.example.com/healthz` 排查；检查系统时间与 CA |
+| Node 连 `https://10.66.0.1:7443` 失败 | 内网平面是明文 h2c | 改为 `http://10.66.0.1:7443` |
+| `goose` 报 extension 不存在 | 未以超级用户预建 `vector`/`pg_trgm` | 以 `postgres` 执行 `CREATE EXTENSION` 后再迁移 |
+
+## 8. 安全清单与已知限制
+
+**上线前必做**：
+
+- [ ] `hub.env` 0600、root 所有；KEK/JWT/S3 密钥不在仓库、日志、命令行或工单中。
+- [ ] Hub 使用 `agent_mesh_app`（`NOBYPASSRLS`）运行；迁移角色只用于 goose/bootstrap。
+- [ ] 公网仅开放 443/TCP+UDP；5432、22、7443 不对公网暴露。
+- [ ] ACME 或自有证书有效；生产未开启 `AGENT_MESH_ALLOW_INSECURE_HTTP`。
+- [ ] Node token 文件 0600；worktree 目录最小权限；沙箱默认断网。
+- [ ] 已配置数据库 WAL 归档 + 离线 KEK/WG 私钥托管，并完成一次恢复演练。
+- [ ] 定期轮换 JWT/KEK；吊销离职设备（`agent-cli node revoke`）。
+
+**v0.0.1-beta 已知限制**：
+
+- **Node 一会话一进程**：没有多会话常驻调度，需外部 supervisor/每会话 unit；`agent-node.service` 仅为模板。
+- **Windows AppContainer**：`auto` 依赖系统能力；不可用时高风险工具 fail closed。`#42` 的真实桌面验证仍待完成。
+- **无签名/公证**：macOS `.app`、Windows `.exe` 均未签名；无 `.dmg`、无 Windows 安装器。
+- **`#4` 手工视觉检查**：macOS/Windows 的 IME、拖拽、大 Diff、流式 Markdown、剪贴板截图仍需人工验证。
+- **A2A 端点**：默认关闭；开启即远程命令执行入口，必须只在 WireGuard 内网监听并保持短 TTL。
+- **KEK 重加密无 CLI**：轮换期间保留 previous KEK；不要删除旧密钥。
+- **入网命令提示**：`CreateEnrollmentTokenResponse.join_command` 是提示字符串；实际请使用 `agent-cli node join`（不是 `agent-node join`）。

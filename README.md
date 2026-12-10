@@ -13,6 +13,12 @@
 - 已交付：MyGo 桌面端 Phase 1 核心视图（看板 / 会话 / Diff / 审批 / 标签）、Web/PWA 轻客户端（[#18](https://github.com/devcxl/agent-mesh/issues/18)、[#19](https://github.com/devcxl/agent-mesh/issues/19)）与 443/TCP WSS 弱网降级（[#24](https://github.com/devcxl/agent-mesh/issues/24)）；
 - 仍开放：MyGo 前置 Spike 收尾（[#4](https://github.com/devcxl/agent-mesh/issues/4)）、Windows AppContainer（[#42](https://github.com/devcxl/agent-mesh/issues/42)）及 [#43–#52](https://github.com/devcxl/agent-mesh/issues/43) 中的后续增强。
 
+## 部署与自托管
+
+v0.0.1-beta 支持在单台 Linux VPS 上自托管 Hub（PostgreSQL 16 + pgvector + WireGuard 星型中继），Node 与 Desktop 按平台发布。完整、可复制粘贴的步骤（发布校验、systemd/密钥/迁移、443/TCP+UDP、Node 入网、Desktop 安装、升级与故障排查）见 **[docs/ops/self-hosting.md](docs/ops/self-hosting.md)**。
+
+> 当前版本 Node 是**一会话一进程**运行时，不是常驻多会话 daemon；多会话编排需外部 supervisor，详见指南 §4.5。
+
 ## 文档导航
 
 | 文档 | 内容 |
@@ -26,6 +32,7 @@
 | [docs/architecture/tag-classification.md](docs/architecture/tag-classification.md) | 标签自动分类：TypeSafe / OpenCode Console / Gemini 接入、队列契约与拒绝反馈 |
 | [docs/architecture/memory.md](docs/architecture/memory.md) | 长期记忆提炼：确定性/LLM 提取器、Vault+模型目录接线、费用与隐私边界 |
 | [docs/architecture/runtime-flows.md](docs/architecture/runtime-flows.md) | 核心运行时闭环（入网、审批 TOCTOU、双向委派、对账、看板、分类、流式续传） |
+| [docs/ops/self-hosting.md](docs/ops/self-hosting.md) | **自托管部署指南**：Hub/PostgreSQL/WireGuard/TLS、Node 入网、Desktop 安装与运维 |
 | [docs/architecture/tech-stack.md](docs/architecture/tech-stack.md) | Go 技术栈选型、`go.work` 多模块解耦与 Monorepo 结构 |
 | [docs/database/schema.md](docs/database/schema.md) | 37 张表数据库设计、复合外键、RLS 行级安全与写入契约 |
 | [docs/adr/](docs/adr/) | 关键架构决策记录（ADR-0001 ~ 0015） |
@@ -48,7 +55,7 @@ agent-mesh/
 ├── cmd/               # agent-hub / agent-node / agent-desktop（独立 go.mod）/ agent-cli
 ├── web/               # 极简 Web / PWA 轻客户端（审批收件箱 + 只读浏览，go:embed 托管）
 ├── proto/             # ConnectRPC 协议定义
-├── sql/migrations/    # goose 迁移脚本（00001 ~ 00009）
+├── sql/migrations/    # goose 迁移脚本（00001 ~ 00010）
 ├── tests/db/          # PostgreSQL 迁移升级与契约测试（check_scope/execution/queue/auth_rls）
 ├── internal/          # db / hub / node / llm / protocol
 ├── cmd/agent-desktop/internal/desktop/  # MyGo 桌面端（app/views/kanban/tags 等视图与客户端）
