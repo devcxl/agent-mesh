@@ -24,6 +24,9 @@ type WorkerConfig struct {
 	Interval  time.Duration
 	// ReapLimit bounds expired-lease reconciliation per call.
 	ReapLimit int
+	// ReapInterval bounds how often expired leases are reconciled while running.
+	// Zero reuses Interval.
+	ReapInterval time.Duration
 
 	Logger  *slog.Logger
 	Metrics Metrics
@@ -31,15 +34,16 @@ type WorkerConfig struct {
 
 // Worker drains tag_classification_runs with claim tokens and per-run heartbeats.
 type Worker struct {
-	service   *Service
-	store     Store
-	workerID  string
-	lease     time.Duration
-	batchSize int
-	interval  time.Duration
-	reapLimit int
-	logger    *slog.Logger
-	metrics   Metrics
+	service      *Service
+	store        Store
+	workerID     string
+	lease        time.Duration
+	batchSize    int
+	interval     time.Duration
+	reapLimit    int
+	reapInterval time.Duration
+	logger       *slog.Logger
+	metrics      Metrics
 }
 
 // ProcessStats summarises one drain iteration.
@@ -97,20 +101,25 @@ func NewWorker(cfg WorkerConfig) (*Worker, error) {
 	if reapLimit <= 0 {
 		reapLimit = DefaultReapLimit
 	}
+	reapInterval := cfg.ReapInterval
+	if reapInterval <= 0 {
+		reapInterval = interval
+	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Worker{
-		service:   cfg.Service,
-		store:     store,
-		workerID:  workerID,
-		lease:     lease,
-		batchSize: batchSize,
-		interval:  interval,
-		reapLimit: reapLimit,
-		logger:    logger,
-		metrics:   cfg.Metrics,
+		service:      cfg.Service,
+		store:        store,
+		workerID:     workerID,
+		lease:        lease,
+		batchSize:    batchSize,
+		interval:     interval,
+		reapLimit:    reapLimit,
+		reapInterval: reapInterval,
+		logger:       logger,
+		metrics:      cfg.Metrics,
 	}, nil
 }
 
@@ -176,6 +185,8 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
+	reapTicker := time.NewTicker(w.reapInterval)
+	defer reapTicker.Stop()
 	for {
 		stats, err := w.ProcessOnce(ctx)
 		if err != nil {
@@ -192,6 +203,10 @@ func (w *Worker) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-reapTicker.C:
+			if err := w.Reap(ctx); err != nil && ctx.Err() == nil {
+				w.logger.WarnContext(ctx, "tagging reap failed", "error", err)
+			}
 		case <-ticker.C:
 		}
 	}

@@ -494,11 +494,12 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	// background; create/update hooks enqueue runs after commit.
 	tagStore := tagging.NewStore(pool)
 	tagSvc, err := tagging.NewService(tagging.ServiceConfig{
-		Store:   tagStore,
-		Secrets: vaultSvc,
-		Logger:  logger,
-		Metrics: obsTaggingMetrics{instruments: instruments},
-		Tracer:  tracer,
+		Store:     tagStore,
+		Secrets:   vaultSvc,
+		Publisher: boardPublisher,
+		Logger:    logger,
+		Metrics:   obsTaggingMetrics{instruments: instruments},
+		Tracer:    tracer,
 	})
 	if err != nil {
 		return fmt.Errorf("init tagging service: %w", err)
@@ -594,10 +595,28 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		return fmt.Errorf("init flusher: %w", err)
 	}
 
+	// Hub-managed Web Push signing key. A configured key is validated at startup;
+	// an ephemeral key is generated only for explicit local development.
+	var webPushVAPID *approval.VAPIDKeyPair
+	if cfg.VAPIDPrivateKey != "" {
+		webPushVAPID, err = approval.ParseVAPIDKeyPair(cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey)
+		if err != nil {
+			return fmt.Errorf("load Web Push VAPID key: %w", err)
+		}
+	} else if cfg.VAPIDAllowEphemeral {
+		webPushVAPID, err = approval.GenerateVAPIDKeyPair()
+		if err != nil {
+			return fmt.Errorf("generate ephemeral Web Push VAPID key: %w", err)
+		}
+		logger.Warn("web push is using an ephemeral VAPID key; existing subscriptions break on restart",
+			slog.String("hint", "set AGENT_MESH_VAPID_PRIVATE_KEY"))
+	}
+
 	// Approval notifier dispatches redacted summaries asynchronously; Wait drains in-flight sends on shutdown.
 	notifier := approval.NewNotifier(approval.NotifierConfig{
-		Pool:  pool,
-		Vault: vaultSvc,
+		Pool:         pool,
+		Vault:        vaultSvc,
+		WebPushVAPID: webPushVAPID,
 		OnError: func(channelID uuid.UUID, channelType authv1.NotificationChannelType, err error) {
 			// Never log upstream response bodies or secrets: redact before logging.
 			redacted, _ := protocol.DefaultRedactor.RedactText(err.Error())
@@ -695,7 +714,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 			DelegationService:          delegationSvc,
 			LocalStorageHandler:        localHandler,
 			GatewayServer:              gwServer,
-			WebFS:                      web.Assets,
+			WebFS:                      web.WithVAPIDPublicKey(web.Assets, webPushVAPID.PublicKey()),
 			WSSTunnelAuthenticator:     deviceAuthenticator,
 			Interceptors:               []connect.Interceptor{authInterceptor, gateway.NewTracingInterceptor(tracer)},
 		},

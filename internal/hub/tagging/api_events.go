@@ -107,7 +107,13 @@ func appendTaskEvent(
 
 // publishTaskEvent fans one committed task event out to board subscribers.
 func (a *API) publishTaskEvent(ctx context.Context, workspaceID uuid.UUID, ev *taskv1.TaskEvent) {
-	if a.publisher == nil || ev == nil || ev.GetCreatedAt() == nil {
+	publishTaskEvent(ctx, a.publisher, workspaceID, ev)
+}
+
+// publishTaskEvent fans one committed task event out to board subscribers. It is
+// shared by the review API and the classification worker (auto-applied tags).
+func publishTaskEvent(ctx context.Context, publisher EventPublisher, workspaceID uuid.UUID, ev *taskv1.TaskEvent) {
+	if publisher == nil || ev == nil || ev.GetCreatedAt() == nil {
 		return
 	}
 	ts := ev.GetCreatedAt().AsTime().UTC()
@@ -124,7 +130,7 @@ func (a *API) publishTaskEvent(ctx context.Context, workspaceID uuid.UUID, ev *t
 	if err != nil {
 		return
 	}
-	_ = a.publisher.Publish(ctx, protocol.SSEEvent{
+	_ = publisher.Publish(ctx, protocol.SSEEvent{
 		ID:        cursor,
 		Topic:     protocol.WorkspaceBoardTopic(workspaceID.String()),
 		Kind:      protocol.SSEKindDelta,

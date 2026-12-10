@@ -3,6 +3,7 @@
 import { newIdempotencyKey, rpc } from "./api.js";
 
 const SW_URL = "/sw.js";
+const WEB_PUSH_TYPE = "NOTIFICATION_CHANNEL_TYPE_WEB_PUSH";
 
 export function pushSupported() {
   return (
@@ -40,6 +41,43 @@ export async function loadVAPIDPublicKey() {
   }
 }
 
+// getPushSubscription returns the browser subscription without prompting for
+// permission. Safe to call on load to render the subscribed state.
+export async function getPushSubscription() {
+  if (!pushSupported()) return null;
+  try {
+    const registration =
+      (await navigator.serviceWorker.getRegistration("/")) ||
+      (await navigator.serviceWorker.ready);
+    if (!registration || !registration.pushManager) return null;
+    return registration.pushManager.getSubscription();
+  } catch {
+    return null;
+  }
+}
+
+export async function isWebPushSubscribed() {
+  return Boolean(await getPushSubscription());
+}
+
+// webPushStatus reports both browser-level and Hub-level state for the current
+// workspace so the toggle can render "Alerts" / "Alerts on" correctly.
+export async function webPushStatus(options = {}) {
+  if (!pushSupported()) {
+    return { supported: false, subscribed: false, registered: false };
+  }
+  const subscription = await getPushSubscription();
+  if (!subscription) {
+    return { supported: true, subscribed: false, registered: false };
+  }
+  const channel = await findExistingChannel(options.workspaceId || "", subscription.endpoint);
+  return { supported: true, subscribed: true, registered: Boolean(channel) };
+}
+
+// enableWebPush subscribes the browser and registers the subscription with the
+// Hub. workspaceId === "" means an explicit all-workspaces (user-global)
+// channel: the field and header are omitted rather than sent as an empty value
+// that some intermediaries reject.
 export async function enableWebPush(options = {}) {
   if (!pushSupported()) {
     throw new Error("This browser does not support Web Push.");
@@ -99,32 +137,86 @@ export async function enableWebPush(options = {}) {
     return { channel: existing, created: false };
   }
 
+  const body = {
+    channelType: WEB_PUSH_TYPE,
+    name: pushChannelName(),
+    configJson,
+    isEnabled: true,
+    idempotencyKey: newIdempotencyKey(),
+  };
+  if (workspaceId) body.workspaceId = workspaceId;
+
   const response = await rpc(
     "/auth.v1.NotificationChannelService/CreateNotificationChannel",
-    {
-      workspaceId,
-      channelType: "NOTIFICATION_CHANNEL_TYPE_WEB_PUSH",
-      name: pushChannelName(),
-      configJson,
-      isEnabled: true,
-      idempotencyKey: newIdempotencyKey(),
-    },
-    { workspaceId },
+    body,
+    rpcOptions(workspaceId),
   );
 
   return { channel: response.channel || null, created: true };
 }
 
+// disableWebPush deletes the matching Hub channel and unsubscribes the browser.
+export async function disableWebPush(options = {}) {
+  const workspaceId = options.workspaceId || "";
+  const subscription = await getPushSubscription();
+  const endpoint = subscription ? subscription.endpoint : "";
+  let removedChannel = false;
+
+  if (endpoint) {
+    const channel = await findExistingChannel(workspaceId, endpoint);
+    if (channel && channel.id) {
+      await rpc(
+        "/auth.v1.NotificationChannelService/DeleteNotificationChannel",
+        { channelId: channel.id, idempotencyKey: newIdempotencyKey() },
+        rpcOptions(workspaceId),
+      );
+      removedChannel = true;
+    }
+  }
+  if (subscription && typeof subscription.unsubscribe === "function") {
+    await subscription.unsubscribe();
+  }
+  return { unsubscribed: Boolean(subscription), removedChannel };
+}
+
+// sendTestWebPush delivers a Hub test notification through the saved channel.
+export async function sendTestWebPush(options = {}) {
+  const workspaceId = options.workspaceId || "";
+  const subscription = await getPushSubscription();
+  if (!subscription) {
+    throw new Error("Enable alerts before sending a test notification.");
+  }
+  const channel = await findExistingChannel(workspaceId, subscription.endpoint);
+  if (!channel || !channel.id) {
+    throw new Error("No Web Push channel is registered for this browser.");
+  }
+  const response = await rpc(
+    "/auth.v1.NotificationChannelService/TestNotificationChannel",
+    { channelId: channel.id },
+    rpcOptions(workspaceId),
+  );
+  if (!response.delivered) {
+    throw new Error(response.errorMessage || "The test notification was not delivered.");
+  }
+  return response;
+}
+
+function rpcOptions(workspaceId) {
+  return workspaceId ? { workspaceId } : {};
+}
+
 async function findExistingChannel(workspaceId, endpoint) {
+  if (!endpoint) return null;
   try {
+    const body = workspaceId ? { workspaceId } : {};
     const response = await rpc(
       "/auth.v1.NotificationChannelService/ListNotificationChannels",
-      { workspaceId },
-      { workspaceId },
+      body,
+      rpcOptions(workspaceId),
     );
     const channels = Array.isArray(response.channels) ? response.channels : [];
     for (const channel of channels) {
-      if (!channel || channel.channelType !== "NOTIFICATION_CHANNEL_TYPE_WEB_PUSH") continue;
+      if (!channel || channel.channelType !== WEB_PUSH_TYPE) continue;
       try {
         const config = JSON.parse(channel.configJson || "{}");
         if (config.endpoint === endpoint) return channel;

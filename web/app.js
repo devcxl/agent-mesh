@@ -24,7 +24,14 @@ import {
 } from "./deeplink.js";
 import { clear, el, shortID } from "./dom.js";
 import { InboxView } from "./inbox.js";
-import { enableWebPush, pushSupported, registerServiceWorker } from "./pwa.js";
+import {
+  disableWebPush,
+  enableWebPush,
+  pushSupported,
+  registerServiceWorker,
+  sendTestWebPush,
+  webPushStatus,
+} from "./pwa.js";
 import { SessionView } from "./session.js";
 
 const TABS = ["inbox", "board", "session"];
@@ -83,9 +90,19 @@ function boot() {
     refs.pushBtn.hidden = false;
   } else {
     refs.pushBtn.hidden = true;
+    if (refs.pushTestBtn) refs.pushTestBtn.hidden = true;
   }
 
   registerServiceWorker();
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      if (!event.data || event.data.type !== "PUSH_SUBSCRIPTION_CHANGED") return;
+      // The browser rotated the endpoint; re-register it with the Hub.
+      enableWebPush({ workspaceId: state.workspaceId })
+        .then(() => refreshPushState())
+        .catch(() => {});
+    });
+  }
 
   window.addEventListener("popstate", () => applyLocation({ fromHistory: true }));
   // Logging out in one tab removes the refresh token from localStorage; every
@@ -124,6 +141,7 @@ function cacheRefs() {
   refs.workspaceSelect = document.getElementById("workspace-select");
   refs.refreshBtn = document.getElementById("refresh-btn");
   refs.pushBtn = document.getElementById("push-btn");
+  refs.pushTestBtn = document.getElementById("push-test-btn");
   refs.logoutBtn = document.getElementById("logout-btn");
   refs.tablist = document.getElementById("tabs");
   refs.toast = document.getElementById("toast");
@@ -162,6 +180,7 @@ function wireHeader() {
     state.workspaceId = refs.workspaceSelect.value || "";
     storeWorkspace(state.workspaceId);
     reloadCurrentView({ autoWorkspace: false });
+    refreshPushState();
   });
 
   refs.refreshBtn?.addEventListener("click", async () => {
@@ -184,22 +203,63 @@ function wireHeader() {
 
   refs.pushBtn?.addEventListener("click", async () => {
     if (refs.pushBtn) refs.pushBtn.disabled = true;
-    refs.pushBtn.textContent = "Enabling…";
     try {
-      const result = await enableWebPush({ workspaceId: state.workspaceId });
-      showToast(
-        result.created
-          ? "Web Push enabled for this browser."
-          : "Web Push is already enabled for this browser.",
-      );
-      refs.pushBtn.textContent = "Alerts on";
+      const status = await webPushStatus({ workspaceId: state.workspaceId });
+      if (status.registered) {
+        refs.pushBtn.textContent = "Disabling…";
+        await disableWebPush({ workspaceId: state.workspaceId });
+        showToast("Web Push alerts disabled for this browser.");
+      } else {
+        refs.pushBtn.textContent = "Enabling…";
+        const result = await enableWebPush({ workspaceId: state.workspaceId });
+        showToast(
+          result.created
+            ? "Web Push enabled for this browser."
+            : "Web Push is already enabled for this browser.",
+        );
+      }
     } catch (err) {
       showToast(describeError(err), "error");
-      refs.pushBtn.textContent = "Alerts";
     } finally {
-      if (refs.pushBtn) refs.pushBtn.disabled = false;
+      await refreshPushState();
     }
   });
+
+  refs.pushTestBtn?.addEventListener("click", async () => {
+    if (refs.pushTestBtn) refs.pushTestBtn.disabled = true;
+    try {
+      await sendTestWebPush({ workspaceId: state.workspaceId });
+      showToast("Test notification sent.");
+    } catch (err) {
+      showToast(describeError(err), "error");
+    } finally {
+      if (refs.pushTestBtn) refs.pushTestBtn.disabled = false;
+      await refreshPushState();
+    }
+  });
+}
+
+async function refreshPushState() {
+  if (!refs.pushBtn) return;
+  if (!pushSupported()) {
+    refs.pushBtn.hidden = true;
+    if (refs.pushTestBtn) refs.pushTestBtn.hidden = true;
+    return;
+  }
+  let status = { subscribed: false, registered: false };
+  try {
+    status = await webPushStatus({ workspaceId: state.workspaceId });
+  } catch {
+    // Rendering the header must never fail because push state could not load.
+  }
+  refs.pushBtn.hidden = false;
+  refs.pushBtn.disabled = false;
+  refs.pushBtn.textContent = status.registered ? "Alerts on" : "Alerts";
+  refs.pushBtn.setAttribute("aria-pressed", status.registered ? "true" : "false");
+  refs.pushBtn.title = status.registered
+    ? "Disable Web Push notifications"
+    : "Enable Web Push notifications";
+  if (refs.pushTestBtn) refs.pushTestBtn.hidden = !status.registered;
 }
 
 function wireTabs() {
@@ -232,6 +292,8 @@ async function enterApp() {
   }
 
   if (!refs.loginView.hidden) return; // auth was lost while loading workspaces
+
+  refreshPushState();
 
   const link = parseDeepLink(window.location.href);
   if (link.hasTarget) {

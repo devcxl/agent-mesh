@@ -1,6 +1,7 @@
 package web
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,6 +39,28 @@ func TestHandlerServesShellAndSPAFallback(t *testing.T) {
 		if tc.wantAbsent != "" && strings.Contains(rec.Body.String(), tc.wantAbsent) {
 			t.Fatalf("%s: body unexpectedly contains %q", tc.path, tc.wantAbsent)
 		}
+	}
+}
+
+func TestWithVAPIDPublicKeyOverlaysConfig(t *testing.T) {
+	underlying := WithVAPIDPublicKey(Assets, "BH_test_key")
+	raw, err := fs.ReadFile(underlying, "config.json")
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	if !strings.Contains(string(raw), `"vapidPublicKey": "BH_test_key"`) {
+		t.Fatalf("config.json missing runtime key: %s", raw)
+	}
+
+	static, err := fs.ReadFile(Assets, "config.json")
+	if err != nil {
+		t.Fatalf("read static config: %v", err)
+	}
+	if strings.Contains(string(static), "BH_test_key") {
+		t.Fatalf("static embedded config must stay untouched: %s", static)
+	}
+	if WithVAPIDPublicKey(Assets, "  ") != fs.FS(Assets) {
+		t.Fatal("an empty key must return the static fallback FS")
 	}
 }
 

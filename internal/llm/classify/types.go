@@ -11,6 +11,7 @@
 //   - KindChat: OpenAI-compatible chat completions with response_format
 //     json_schema (OpenCode Chat gateway).
 //   - KindOllama: local Ollama /api/chat with a JSON format schema.
+//   - KindAnthropic: Anthropic Messages API with a forced structured tool call.
 //
 // Adapters never invent tags: unknown names are dropped, and empty/unsafe
 // output produces a typed error so the caller can fall back deterministically.
@@ -41,6 +42,8 @@ const (
 	KindChat Kind = "opencode_chat"
 	// KindOllama is a local (internal network) Ollama /api/chat endpoint.
 	KindOllama Kind = "ollama"
+	// KindAnthropic is the Anthropic Messages API with a forced tool call.
+	KindAnthropic Kind = "anthropic"
 )
 
 // Strategy mirrors tag_classification_policies.strategy.
@@ -266,6 +269,8 @@ func NewAdapter(kind Kind, cfg Config) (Adapter, error) {
 		return NewChat(cfg), nil
 	case KindOllama:
 		return NewOllama(cfg), nil
+	case KindAnthropic:
+		return NewAnthropic(cfg), nil
 	default:
 		return nil, &Error{Kind: ErrorUnsupported, Message: fmt.Sprintf("unknown classifier kind %q", kind)}
 	}

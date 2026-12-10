@@ -14,7 +14,9 @@ import (
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
+	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
 	"github.com/devcxl/agent-mesh/internal/hub/catalog"
 	"github.com/devcxl/agent-mesh/internal/llm/classify"
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -27,6 +29,7 @@ type ServiceConfig struct {
 	Adapters   AdapterFactory
 	Redactor   *protocol.Redactor
 	HTTPClient *http.Client
+	Publisher  EventPublisher
 	Logger     *slog.Logger
 	Metrics    Metrics
 	Tracer     trace.Tracer
@@ -46,6 +49,7 @@ type Service struct {
 	adapters     AdapterFactory
 	redactor     *protocol.Redactor
 	httpClient   *http.Client
+	publisher    EventPublisher
 	logger       *slog.Logger
 	metrics      Metrics
 	tracer       trace.Tracer
@@ -90,6 +94,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		adapters:     adapters,
 		redactor:     redactor,
 		httpClient:   cfg.HTTPClient,
+		publisher:    cfg.Publisher,
 		logger:       logger,
 		metrics:      cfg.Metrics,
 		tracer:       cfg.Tracer,
@@ -198,7 +203,12 @@ func (s *Service) ClassifyRun(ctx context.Context, run RunView) (outcome Outcome
 	if err != nil {
 		return OutcomeFailed, err
 	}
-	tags, dismissedNames := filterDismissed(tags, dismissedIDs)
+	dismissedNames, err := s.store.DismissedTagNames(ctx, run.WorkspaceID, run.TaskID)
+	if err != nil {
+		return OutcomeFailed, err
+	}
+	tags, idNames := filterDismissed(tags, dismissedIDs, dismissedNames)
+	mergeNameSet(dismissedNames, idNames)
 	if len(tags) == 0 {
 		return s.completeEmpty(ctx, run, log)
 	}
@@ -222,8 +232,12 @@ func (s *Service) ClassifyRun(ctx context.Context, run RunView) (outcome Outcome
 		modelCode = usedModel.ModelCode
 	}
 	if lastErr != nil {
-		if errors.Is(lastErr, context.Canceled) || errors.Is(lastErr, context.DeadlineExceeded) {
-			// The worker's heartbeat cancels the run when the lease is lost.
+		// Distinguish a lost lease from a per-call timeout. The worker's
+		// heartbeat cancels the parent ctx when the lease is lost; the 8s
+		// per-attempt deadline only cancels the child call ctx, leaving the
+		// parent live. Treating the latter as LeaseLost would skip both the
+		// circuit-breaker failure counter and the retryable terminal failure.
+		if ctx.Err() != nil {
 			return OutcomeLeaseLost, nil
 		}
 		if _, recErr := s.store.RecordPolicyFailure(ctx, policy.ID, runtimeCfg.CircuitFailureThreshold, runtimeCfg.CircuitOpenDuration); recErr != nil {
@@ -278,11 +292,77 @@ func (s *Service) ClassifyRun(ctx context.Context, run RunView) (outcome Outcome
 	if err := s.store.RecordPolicySuccess(ctx, policy.ID); err != nil {
 		log.WarnContext(ctx, "reset policy circuit", "error", err)
 	}
+	s.publishAppliedTags(ctx, run, policy, usedModel, completion, result.Suggestions, log)
 	log.InfoContext(ctx, "classification completed",
 		"suggestion_count", len(suggestions),
 		"applied_count", len(completion.AppliedTagIDs),
 		"model_id", usedModel.ModelID.String())
 	return OutcomeSucceeded, nil
+}
+
+// publishAppliedTags broadcasts one tag_added board event per auto-applied tag.
+// Without it auto-applied tags only become visible on the next manual board
+// refresh. The authoritative classification_applied row is still written by the
+// SQL settlement; these events carry the same tag identity for live subscribers.
+func (s *Service) publishAppliedTags(
+	ctx context.Context,
+	run RunView,
+	policy *Policy,
+	model ModelConfig,
+	completion *CompleteResult,
+	suggestions []classify.Suggestion,
+	log *slog.Logger,
+) {
+	if s.publisher == nil || completion == nil || len(completion.AppliedTagIDs) == 0 {
+		return
+	}
+	type tagMeta struct {
+		name       string
+		confidence float64
+		reason     string
+	}
+	meta := make(map[uuid.UUID]tagMeta, len(suggestions))
+	for _, suggestion := range suggestions {
+		if suggestion.TagID != uuid.Nil {
+			meta[suggestion.TagID] = tagMeta{
+				name:       suggestion.TagName,
+				confidence: suggestion.Confidence,
+				reason:     suggestion.Reason,
+			}
+		}
+	}
+	now := time.Now().UTC()
+	for _, tagID := range completion.AppliedTagIDs {
+		info := meta[tagID]
+		if info.name == "" {
+			info.name = tagID.String()
+		}
+		payload, err := json.Marshal(map[string]any{
+			"kind":              "tag_added",
+			"task_id":           run.TaskID.String(),
+			"tag_id":            tagID.String(),
+			"tag_name":          info.name,
+			"source":            "classifier",
+			"classifier_run_id": run.ID.String(),
+			"policy_id":         policy.ID.String(),
+			"model_id":          model.ModelID.String(),
+			"confidence":        roundConfidence(info.confidence),
+			"reason":            info.reason,
+		})
+		if err != nil {
+			log.WarnContext(ctx, "marshal auto-applied tag event", "error", err)
+			continue
+		}
+		publishTaskEvent(ctx, s.publisher, run.WorkspaceID, &taskv1.TaskEvent{
+			Id:          uuid.NewString(),
+			WorkspaceId: run.WorkspaceID.String(),
+			TaskId:      run.TaskID.String(),
+			ActorType:   taskv1.ActorType_ACTOR_TYPE_SYSTEM,
+			EventType:   taskv1.TaskEventType_TASK_EVENT_TYPE_TAG_ADDED,
+			PayloadJson: string(payload),
+			CreatedAt:   timestamppb.New(now),
+		})
+	}
 }
 
 func (s *Service) buildRequest(snapshot *InputSnapshot, tags []classify.Tag, cfg RuntimeConfig) classify.Request {
@@ -467,9 +547,9 @@ func roundConfidence(value float64) float64 {
 	return float64(int(value*1000+0.5)) / 1000
 }
 
-func filterDismissed(tags []classify.Tag, dismissedIDs map[uuid.UUID]struct{}) ([]classify.Tag, map[string]struct{}) {
+func filterDismissed(tags []classify.Tag, dismissedIDs map[uuid.UUID]struct{}, dismissedNames map[string]struct{}) ([]classify.Tag, map[string]struct{}) {
 	names := make(map[string]struct{}, len(dismissedIDs))
-	if len(dismissedIDs) == 0 {
+	if len(dismissedIDs) == 0 && len(dismissedNames) == 0 {
 		return tags, names
 	}
 	kept := make([]classify.Tag, 0, len(tags))
@@ -478,9 +558,23 @@ func filterDismissed(tags []classify.Tag, dismissedIDs map[uuid.UUID]struct{}) (
 			names[strings.ToLower(strings.TrimSpace(tag.Name))] = struct{}{}
 			continue
 		}
+		// A proposed-name dismissal also hides a vocabulary tag that later
+		// adopted the same name.
+		if isDismissedName(tag.Name, dismissedNames) {
+			continue
+		}
 		kept = append(kept, tag)
 	}
 	return kept, names
+}
+
+func mergeNameSet(dst, src map[string]struct{}) {
+	if len(src) == 0 {
+		return
+	}
+	for name := range src {
+		dst[name] = struct{}{}
+	}
 }
 
 func isDismissedName(name string, dismissedNames map[string]struct{}) bool {

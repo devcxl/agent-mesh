@@ -226,6 +226,8 @@ func AdapterKind(classifierKind, strategy, providerType string) (classify.Kind, 
 			return classify.KindGemini, nil
 		case "ollama":
 			return classify.KindOllama, nil
+		case "anthropic":
+			return classify.KindAnthropic, nil
 		case "opencode", "openai_compatible", "typesafe":
 			return classify.KindChat, nil
 		default:

@@ -96,9 +96,12 @@ type NotifierConfig struct {
 	HTTPClient     *http.Client
 	EmailTransport EmailTransport
 	Senders        map[authv1.NotificationChannelType]ChannelSender
-	Now            func() time.Time
-	MaxConcurrent  int
-	OnError        func(channelID uuid.UUID, channelType authv1.NotificationChannelType, err error)
+	// WebPushVAPID is the Hub-managed key used when a web_push channel has no
+	// per-channel VAPID secret. Defaults to a disabled Web Push sender.
+	WebPushVAPID  *VAPIDKeyPair
+	Now           func() time.Time
+	MaxConcurrent int
+	OnError       func(channelID uuid.UUID, channelType authv1.NotificationChannelType, err error)
 }
 
 // Notifier dispatches redacted approval summaries and deep links across self-hosted notification channels.
@@ -129,7 +132,7 @@ func NewNotifier(cfg NotifierConfig) *Notifier {
 	}
 
 	senders := map[authv1.NotificationChannelType]ChannelSender{
-		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEB_PUSH: NewWebPushSender(client, nowFn),
+		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEB_PUSH: NewWebPushSender(client, nowFn, cfg.WebPushVAPID),
 		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEBHOOK:  NewWebhookSender(client, nowFn),
 		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_NTFY:     NewNtfySender(client),
 		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_BARK:     NewBarkSender(client),

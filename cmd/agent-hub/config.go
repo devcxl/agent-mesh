@@ -47,6 +47,13 @@ type Config struct {
 	HubWGEndpoint   string
 	HubJoinURL      string
 
+	// Web Push VAPID key pair (P-256). The private key can be base64, hex, PEM
+	// or the JSON {"vapid_private_key":...} form. Empty disables Web Push unless
+	// VAPIDAllowEphemeral is set for local development.
+	VAPIDPublicKey      string
+	VAPIDPrivateKey     string
+	VAPIDAllowEphemeral bool
+
 	// Object storage backend ("local", "s3", "r2", "minio")
 	StorageBackend       string
 	StorageLocalDir      string
@@ -108,6 +115,9 @@ func LoadConfigFromEnv() Config {
 		HubWGPublicKey:           strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_WG_PUBLIC_KEY")),
 		HubWGEndpoint:            strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_WG_ENDPOINT")),
 		HubJoinURL:               strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_JOIN_URL")),
+		VAPIDPublicKey:           strings.TrimSpace(os.Getenv("AGENT_MESH_VAPID_PUBLIC_KEY")),
+		VAPIDPrivateKey:          strings.TrimSpace(os.Getenv("AGENT_MESH_VAPID_PRIVATE_KEY")),
+		VAPIDAllowEphemeral:      envBool("AGENT_MESH_VAPID_ALLOW_EPHEMERAL", false),
 		StorageBackend:           strings.ToLower(envOrDefault("AGENT_MESH_STORAGE_BACKEND", "local")),
 		StorageLocalDir:          envOrDefault("AGENT_MESH_STORAGE_LOCAL_DIR", "./data/objects"),
 		StorageLocalBaseURL:      strings.TrimSpace(os.Getenv("AGENT_MESH_STORAGE_LOCAL_BASE_URL")),
@@ -146,6 +156,9 @@ func (c Config) ValidateServe() error {
 	}
 	if c.A2ATicketKey != "" && len(c.A2ATicketKey) < 16 {
 		return errors.New("AGENT_MESH_A2A_TICKET_KEY must be at least 16 bytes when set")
+	}
+	if c.VAPIDPrivateKey == "" && c.VAPIDPublicKey != "" {
+		return errors.New("AGENT_MESH_VAPID_PRIVATE_KEY is required when AGENT_MESH_VAPID_PUBLIC_KEY is set")
 	}
 	switch c.StorageBackend {
 	case "local", "s3", "r2", "minio":

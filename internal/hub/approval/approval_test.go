@@ -1339,6 +1339,58 @@ func TestNotificationChannelPayloadsRedactionAndDeepLinks(t *testing.T) {
 		assertNoSecrets(t, string(decrypted))
 	})
 
+	// 2b. Web Push with the Hub-managed VAPID key (no per-channel secret).
+	t.Run("webpush_hub_managed_vapid", func(t *testing.T) {
+		hubVAPID, err := approval.GenerateVAPIDKeyPair()
+		if err != nil {
+			t.Fatalf("GenerateVAPIDKeyPair: %v", err)
+		}
+		uaPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("gen ua key: %v", err)
+		}
+		authSecret := make([]byte, 16)
+		if _, err := io.ReadFull(rand.Reader, authSecret); err != nil {
+			t.Fatalf("rand auth: %v", err)
+		}
+
+		var gotAuthHeader string
+		var gotBody []byte
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotAuthHeader = r.Header.Get("Authorization")
+			gotBody, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusCreated)
+		}))
+		defer srv.Close()
+
+		n := approval.NewNotifier(approval.NotifierConfig{
+			HTTPClient:   srv.Client(),
+			WebPushVAPID: hubVAPID,
+		})
+		cfgJSON, _ := json.Marshal(map[string]any{
+			"endpoint": srv.URL + "/push/hub-key",
+			"subject":  "mailto:ops@agent-mesh.local",
+			"keys": map[string]string{
+				"p256dh": base64.RawURLEncoding.EncodeToString(uaPriv.PublicKey().Bytes()),
+				"auth":   base64.RawURLEncoding.EncodeToString(authSecret),
+			},
+		})
+		ch := approval.ChannelRecord{
+			ID:          uuid.New(),
+			ChannelType: authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEB_PUSH,
+			ConfigJSON:  cfgJSON,
+		}
+		// Empty secret: the Hub key must be used instead of failing.
+		if err := n.SendToChannel(context.Background(), ch, nil, rawPayload); err != nil {
+			t.Fatalf("Hub-managed WebPush SendToChannel: %v", err)
+		}
+		if !strings.Contains(gotAuthHeader, "k="+hubVAPID.PublicKey()) {
+			t.Fatalf("Authorization must advertise the Hub VAPID key: %q", gotAuthHeader)
+		}
+		decrypted := decryptRFC8291ForTest(t, gotBody, uaPriv, authSecret)
+		assertNoSecrets(t, string(decrypted))
+	})
+
 	// 3. ntfy
 	t.Run("ntfy", func(t *testing.T) {
 		var gotHeaders http.Header

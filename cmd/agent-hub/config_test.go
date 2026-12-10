@@ -59,6 +59,26 @@ func TestValidateServeA2ATicketKey(t *testing.T) {
 	}
 }
 
+func TestValidateServeVAPIDPair(t *testing.T) {
+	base := Config{
+		DatabaseURL:     "postgres://example.invalid/db",
+		JWTSigningKey:   strings.Repeat("k", 32),
+		StorageBackend:  "local",
+		MemoryExtractor: "deterministic",
+	}
+	if err := base.ValidateServe(); err != nil {
+		t.Fatalf("missing VAPID keys must be allowed (Web Push disabled): %v", err)
+	}
+	base.VAPIDPublicKey = "BH_public_only"
+	if err := base.ValidateServe(); err == nil {
+		t.Fatal("a public key without a private key must be rejected")
+	}
+	base.VAPIDPrivateKey = strings.Repeat("a", 32)
+	if err := base.ValidateServe(); err != nil {
+		t.Fatalf("a configured pair must pass structural validation: %v", err)
+	}
+}
+
 func TestValidateServeMemoryExtractor(t *testing.T) {
 	base := Config{
 		DatabaseURL:    "postgres://example.invalid/db",

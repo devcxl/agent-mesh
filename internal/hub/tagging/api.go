@@ -174,16 +174,18 @@ func (a *API) AcceptTagSuggestion(
 	var resp *taggingv1.AcceptTagSuggestionResponse
 	var events []*taskv1.TaskEvent
 	var idemKey string
+	replayed := false
 	err = db.WithScopeTx(ctx, a.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		idemKey = strings.TrimSpace(req.Msg.GetIdempotencyKey())
 		if idemKey != "" {
 			cached := &taggingv1.AcceptTagSuggestionResponse{}
-			replayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "tagging.accept_suggestion",
+			wasReplayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "tagging.accept_suggestion",
 				req.Msg, cached, a.now(), defaultTaggingIdemTTL)
 			if err != nil {
 				return err
 			}
-			if replayed {
+			if wasReplayed {
+				replayed = true
 				resp = cached
 				return nil
 			}
@@ -277,7 +279,10 @@ func (a *API) AcceptTagSuggestion(
 	if err != nil {
 		return nil, mapTaggingError(err)
 	}
-	if idemKey == "" {
+	// Publish whenever this call produced a fresh mutation. Idempotent requests
+	// are not replayed only when they did real work, so keyed accepts must still
+	// broadcast their tag_added event.
+	if !replayed {
 		for _, ev := range events {
 			a.publishTaskEvent(ctx, workspaceID, ev)
 		}
@@ -317,16 +322,18 @@ func (a *API) DismissTagSuggestion(
 	var resp *taggingv1.DismissTagSuggestionResponse
 	var events []*taskv1.TaskEvent
 	var idemKey string
+	replayed := false
 	err = db.WithScopeTx(ctx, a.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		idemKey = strings.TrimSpace(req.Msg.GetIdempotencyKey())
 		if idemKey != "" {
 			cached := &taggingv1.DismissTagSuggestionResponse{}
-			replayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "tagging.dismiss_suggestion",
+			wasReplayed, err := idempotency.Acquire(ctx, tx, workspaceID, idemKey, "tagging.dismiss_suggestion",
 				req.Msg, cached, a.now(), defaultTaggingIdemTTL)
 			if err != nil {
 				return err
 			}
-			if replayed {
+			if wasReplayed {
+				replayed = true
 				resp = cached
 				return nil
 			}
@@ -421,7 +428,7 @@ func (a *API) DismissTagSuggestion(
 	if err != nil {
 		return nil, mapTaggingError(err)
 	}
-	if idemKey == "" {
+	if !replayed {
 		for _, ev := range events {
 			a.publishTaskEvent(ctx, workspaceID, ev)
 		}
