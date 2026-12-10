@@ -58,11 +58,15 @@ processors:
     hash_seed: 22
 
 exporters:
-  # Placeholder: OTLP/gRPC to the trace/metrics backend.
+  # OTLP/gRPC to the trace/metrics backend. There is deliberately no loopback
+  # default: this receiver also listens on 127.0.0.1:4317, so falling back to
+  # that address would make the collector export to itself forever. Leave
+  # OTEL_BACKEND_ENDPOINT unset only if you remove otlp/backend from the
+  # pipelines; an unset value makes the collector fail fast instead of looping.
   otlp/backend:
-    endpoint: ${env:OTEL_BACKEND_ENDPOINT:-127.0.0.1:4317}
+    endpoint: ${env:OTEL_BACKEND_ENDPOINT}
     tls:
-      insecure: ${env:OTEL_BACKEND_INSECURE:-true}
+      insecure: ${env:OTEL_BACKEND_INSECURE:-false}
     timeout: 10s
 
   # Placeholder: Prometheus scrape endpoint for the Hub's own dashboard/rules.

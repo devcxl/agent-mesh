@@ -1,0 +1,15 @@
+# WireGuard wg0 interface tuning — apply AFTER the interface exists.
+#
+# Deliberately not named *.conf under /etc/sysctl.d: sysctl --system runs at
+# boot before wg0 is created, and would fail with
+# "cannot stat /proc/sys/net/ipv4/conf/wg0". Instead:
+#
+#   sudo install -m 0644 deploy/hub-systemd/agent-mesh-wg0.sysctl \
+#     /etc/agent-mesh/wg0.sysctl
+#   # after `wg-quick up wg0` / `ip link add wg0 ...`:
+#   sudo sysctl -p /etc/agent-mesh/wg0.sysctl
+#
+# MTU 1280 is safe over PPPoE / CGNAT / mobile LTE and is also set with
+# `ip link set dev wg0 mtu 1280` at creation time.
+
+net.ipv4.conf.wg0.rp_filter = 2

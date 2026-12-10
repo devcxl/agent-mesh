@@ -145,7 +145,8 @@ sudo -u postgres deploy/backup/restore-drill.sh \
 脚本流程：
 
 1. 恢复 base backup + 回放归档 WAL 到 scratch 集群（仅 unix socket，无 TCP）；
-2. `goose status`（无 goose 时校验 `goose_db_version >= 8`）；
+2. `goose version` + `goose status`，要求**没有 `Pending` 迁移**；无论是否有 goose，
+   都独立校验 `goose_db_version >= 10`（覆盖 `00008`~`00010`）；
 3. `SELECT * FROM hub_startup_reconcile(200, 30);`
 4. 计时，`≤ --rto-seconds` 打印 **PASS**，否则 **FAIL** 并以退出码 1 结束。
 
@@ -172,10 +173,18 @@ After=postgresql.service
 [Service]
 Type=oneshot
 User=postgres
+# WorkingDirectory matters: --goose-dir defaults to the relative path
+# sql/migrations, so the unit must start from the repository root (or pass an
+# absolute --goose-dir below).
+WorkingDirectory=/opt/agent-mesh
 ExecStart=/opt/agent-mesh/deploy/backup/restore-drill.sh \
   --tool pgbackrest --stanza agent_mesh \
+  --pgbin /usr/lib/postgresql/16/bin \
+  --goose-dir /opt/agent-mesh/sql/migrations \
   --scratch-dir /var/tmp/agent-mesh-drill \
   --scratch-port 55432 --rto-seconds 300
+# Optional: let systemd stop a stuck restore (script itself has no hard timeout).
+TimeoutStartSec=30min
 ```
 
 配合 `deploy/observability/prometheus-rules.yaml` 的 `AgentMeshTelemetryAbsent`，

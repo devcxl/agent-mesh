@@ -202,21 +202,26 @@ if psql "${DSN_HOST_ARGS[@]}" -tAc "SELECT pg_is_in_recovery();" | grep -q '^t$'
 fi
 
 # ---------------------------------------------------------------------------
-# Migration status: prefer `goose status`; fall back to goose_db_version check.
+# Migration status: `goose version` + `goose status` (no Pending lines), and an
+# independent goose_db_version floor. goose v3 prints "Pending" for every
+# migration that has not run; the old grep '^Applied' counted only the header.
 # ---------------------------------------------------------------------------
+GOOSE_DSN="host=$SCRATCH_SOCK port=$SCRATCH_PORT user=$DB_USER dbname=$DB_NAME sslmode=disable"
+MAXV="$(psql "${DSN_HOST_ARGS[@]}" -tAc "SELECT COALESCE(max(version_id),0) FROM goose_db_version;" || echo 0)"
+# >= 10: 00008/00009 harden auth + RLS and fix the 54001 recursion bug; 00010
+# adds tag dismissals/proposed_name. A backup older than this is not current.
+[ "$MAXV" -ge 10 ] || fail "goose_db_version max=$MAXV, expected >= 10 (00008-00010)"
+
 if command -v goose >/dev/null 2>&1; then
-  log "running goose status"
-  GOOSE_DSN="host=$SCRATCH_SOCK port=$SCRATCH_PORT user=$DB_USER dbname=$DB_NAME sslmode=disable"
-  goose -dir "$GOOSE_DIR" postgres "$GOOSE_DSN" status || fail "goose status failed"
-  APPLIED="$(goose -dir "$GOOSE_DIR" postgres "$GOOSE_DSN" status 2>/dev/null | grep -c '^Applied' || true)"
-  log "goose reports $APPLIED applied migrations"
+  log "goose version: $(goose version 2>&1)"
+  STATUS_OUT="$(goose -dir "$GOOSE_DIR" postgres "$GOOSE_DSN" status 2>&1)" || fail "goose status failed"
+  printf '%s\n' "$STATUS_OUT" >&2
+  if printf '%s\n' "$STATUS_OUT" | grep -q 'Pending'; then
+    fail "goose status reports pending migrations (restored backup is behind $GOOSE_DIR)"
+  fi
+  log "goose reports no pending migrations; goose_db_version max=$MAXV"
 else
-  warn "goose not found; verifying goose_db_version instead"
-  MAXV="$(psql "${DSN_HOST_ARGS[@]}" -tAc "SELECT COALESCE(max(version_id),0) FROM goose_db_version;" || echo 0)"
-  # >= 9: a 00008-only database still has the RLS helper recursion bug (54001),
-  #   fixed by 00009_fix_rls_helper_recursion.sql.
-  [ "$MAXV" -ge 9 ] || fail "goose_db_version max=$MAXV, expected >= 9 (00009 RLS helper fix)"
-  log "goose_db_version max=$MAXV"
+  warn "goose not found; verified goose_db_version max=$MAXV without a Pending check"
 fi
 
 # ---------------------------------------------------------------------------

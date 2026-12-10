@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Migration upgrade tests for sql/migrations/00003..00007.
+# Migration upgrade tests for sql/migrations/00003..00010.
 #
 # Safety contract:
 #   * every scenario creates its own new disposable database whose name ends in
@@ -30,9 +30,9 @@ if ! command -v "$GOOSE_BIN" >/dev/null 2>&1; then
     echo "goose binary '$GOOSE_BIN' not found in PATH" >&2
     exit 1
 fi
-for required_file in "$SEED_FILE" "$VERIFY_FILE"; do
+for required_file in "$SEED_FILE" "$VERIFY_FILE" "$SCRIPT_DIR/00008_0010_assert.sql"; do
     if [[ ! -f "$required_file" ]]; then
-        echo "required v3 fixture '$required_file' is missing" >&2
+        echo "required migration fixture '$required_file' is missing" >&2
         exit 1
     fi
 done
@@ -237,5 +237,15 @@ insert_label_fixtures
 goose_up_to 3
 goose_down_to 2
 psql_db -f "$SCRIPT_DIR/00003_rollback_assert.sql"
+
+# ---------------------------------------------------------------------------
+# Scenario 4: upgrading a v7 database through the 00008-00010 window keeps
+#            all additive auth/RLS/queue objects and reaches the current floor.
+# ---------------------------------------------------------------------------
+echo "== scenario 4: 00008-00010 upgrade from v7 =="
+create_db s4
+goose_up_to 7
+goose_up
+psql_db -f "$SCRIPT_DIR/00008_0010_assert.sql"
 
 echo "all migration upgrade tests passed"

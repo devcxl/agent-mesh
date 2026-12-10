@@ -67,7 +67,7 @@ flowchart LR
 ```
 
 - 桌面端**不直接读写用户文件、不执行任意命令**；与本地 `agent-node` 通过 **Unix Domain Socket（UDS，本机进程间通信套接字，`0600` 权限 + `SO_PEERCRED` 校验对端身份）/ Windows Named Pipe + 启动随机 Token** 通信，防同机其他进程与浏览器 CSRF（跨站请求伪造）越权。唯一例外是用户在显式配置后授权桌面端启动的 `agent-node` 子进程（见下）；
-- **单一事实流（避免双流竞态）**：会话消息流与状态变更统一以 **Hub SSE（Server-Sent Events，服务器单向推送事件流，带 `Last-Event-ID` 断线续传）** 为准；本地 UDS 仅负责节点健康、版本/协议、WireGuard 握手时间、租约与运行时长，以及本机目录选择/Diff 预览；
+- **单一事实流（避免双流竞态）**：会话消息流与状态变更统一以 **Hub SSE（Server-Sent Events，服务器单向推送事件流，带 `Last-Event-ID` 断线续传）** 为准；本地 UDS **目前只有** `/healthz` 与 `/v1/status`，提供节点健康、版本/协议、WireGuard 握手时间、租约与运行时长；目录选择/Diff 预览的本地端点尚未实现；
 - **本地 node 监督**：
   - **默认仅观察**：每 5s 调用 `/healthz` 与 `/v1/status`，把状态映射到节点面板；不启动任何进程。**常见误解**：以为桌面端会顺便把 node 拉起来——默认不会；
   - **可选自动启动**：仅当显式设置 `AGENT_MESH_NODE_AUTOSTART=1`（或 `--node-autostart`）**且** `AGENT_MESH_NODE_BIN`/`--node-bin` 给出绝对路径时才启用；额外参数用 `AGENT_MESH_NODE_ARGS` 或重复的 `--node-arg`。子进程继承桌面端环境，不经 shell；
@@ -81,8 +81,8 @@ flowchart LR
 ## 4. 内部结构
 
 ```text
-cmd/agent-desktop/            # 独立 go.mod（go.work 串联，Go 1.27.3+）：MyGo 入口
-internal/desktop/
+cmd/agent-desktop/            # 独立 go.mod（刻意不列入 go.work，Go 1.27.3+）：MyGo 入口
+cmd/agent-desktop/internal/desktop/
 ├── app/                      # 窗口管理、单实例、托盘、通知、快捷键
 ├── platform/                 # MyGo API 隔离适配层（降低 v0.11.x 变更影响）
 ├── views/                    # MyGo ui.View 页面（状态驱动，每帧重建）
@@ -188,7 +188,7 @@ go tool mygo build -platform darwin/universal,windows/amd64,linux/amd64
 
 ## 9. 约束与风险
 
-- **工具链版本与解耦**：MyGo 要求 Go 1.27.3+，通过根目录 `go.work` 与 `cmd/agent-desktop/go.mod` 与服务端解耦，不强制提升 `agent-hub` / `agent-node` 的工具链版本；
+- **工具链版本与解耦**：MyGo 要求 Go 1.27.3+；桌面端用独立 `cmd/agent-desktop/go.mod`（**不列入**根 `go.work`，以 `GOWORK=off` 构建）与服务端解耦，不强制提升 `agent-hub` / `agent-node` 的工具链版本；
 - **前置 Spike 验证**：写业务 UI 前完成中文 IME（Input Method Editor，输入法）、看板拖拽、大 Diff、流式 Markdown 与剪贴板截图粘贴验证（见 [实施路线图](roadmap.md#2-前置-spike-验证写业务前-12-天)）；
 - **框架成熟度**：MyGo v0.11.x 仍在快速演进，锁定版本并在 `internal/desktop/platform` 封装适配层，降低 API 变更影响；
 - **Linux 依赖**：GTK 3 为原生 UI 必需；WebKitGTK 仅在使用 WebView 窗口时需要；

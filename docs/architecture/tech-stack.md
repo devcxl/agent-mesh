@@ -21,15 +21,19 @@
 | 主键生成 | `google/uuid`（UUIDv7） | UUIDv7 是“按时间递增”的 UUID。时间单调递增，避免 B-Tree 索引页分裂，天然支持按 ID 粗排序；DB 侧 `gen_random_uuid()` 仅兜底 |
 | RPC 与流式通信 | `connectrpc.com/connect`（Protobuf） | ConnectRPC 是一套同时兼容 gRPC 与普通 HTTP/JSON 的 RPC 框架。一套 `.proto` 同时支撑节点间 gRPC（WireGuard 内网双向流）与浏览器/移动端 HTTPS/JSON/SSE |
 | 桌面 UI | `github.com/egoist/mygo`（native UI `ui` 包） | 纯 Go、无 cgo（cgo 指 Go 调用 C 代码的机制）、GPU 原生渲染；内置虚拟化列表、拖拽、代码编辑器/Diff、Markdown、托盘/通知/深链接；单二进制打包三平台 |
-| WireGuard（Hub） | `wgctrl-go` + 内核 `wg0` | Hub 数据面交给 Linux 内核：零拷贝、不吃 Go GC（垃圾回收），`CAP_NET_ADMIN` 即可热增删 Peer |
-| WireGuard（Node） | `wireguard-go` + `gvisor/pkg/tcpip`（netstack） | 纯 Go 免 Root 嵌入式虚拟网卡；主力机可切换系统 TUN 模式 |
-| 防火墙 ACL | `google/nftables` | Hub 默认拒绝 + 按 `acl_role` 动态下发 FORWARD 规则 |
-| 对象存储 | `aws-sdk-go-v2/service/s3` | 统一对接 S3 / Cloudflare R2 / MinIO，签发 Presigned URL |
+| WireGuard（Hub） | **系统 `wg` CLI / UAPI** + 内核 `wg0`（未引入 `wgctrl-go`） | Hub 数据面交给 Linux 内核：零拷贝、不吃 Go GC（垃圾回收）；进程通过宿主机 `wg` 命令增删 Peer，不依赖 Go WireGuard 库 |
+| WireGuard（Node） | **操作系统 WireGuard 接口**（`wg-quick`，外部管理）；进程内 `--wg-enabled` 仍是占位 netstack | 生产路径由系统 TUN 承载，宿主机程序可直接访问 `10.66.0.x`；纯 Go `wireguard-go` + `gvisor/tcpip` 是**规划项**，尚未落地 |
+| 防火墙 ACL | **系统 `nft` CLI**（未引入 `google/nftables`） | Hub 默认拒绝 + 按 `acl_role` 动态下发 FORWARD 规则；以文本命令方式调用，避免额外 Go 依赖 |
+| 对象存储 | **标准库 `net/http` + 手写 SigV4**（未引入 `aws-sdk-go-v2`） | 统一对接 S3 / Cloudflare R2 / MinIO，签发 Presigned URL；只用 stdlib 控制依赖面 |
 | Git 操作 | **系统 `git`**（`os/exec.CommandContext`） | 显式调用宿主机 git，规避 Go 库对 worktree / sparse-checkout / `write-tree` 支持不完整的问题 |
 | Shell AST 与路径安全 | `mvdan.cc/sh/v3/syntax` + Go `os.Root` | AST 是 Abstract Syntax Tree（抽象语法树）。解析 Shell AST 拒绝链式/管道/替换/重定向自动放行；`os.Root` 把文件访问锁在指定根目录内，防 symlink 逃逸 |
 | 执行隔离 | macOS `sandbox-exec`（Seatbelt）/ Linux `bubblewrap` / Docker | 默认完全断网（Zero Egress）的 OS 级沙箱，联网走宿主受控代理；覆盖第三方 MCP 与任意命令。Seatbelt 是 macOS 自带沙箱，bubblewrap 是 Linux 的轻量沙箱工具 |
-| 并发与生命周期 | `errgroup` + `context.Context` | `errgroup` 是 Go 的并发任务分组工具。管理 Sub-Agent 扇出、超时取消、信号停机与跨节点取消传播 |
+| 并发与生命周期 | `context.Context` + `sync`/`WaitGroup`（未直接引入 `errgroup`） | 用标准库管理 Sub-Agent 扇出、超时取消、信号停机与跨节点取消传播；`golang.org/x/sync` 仅作为间接依赖存在 |
 | 可观测性 | `log/slog` + OpenTelemetry | 结构化日志 + 全链路 Trace（用户提问 → 主 Agent → 内网 RPC → 子 Agent → 工具）。OpenTelemetry（OTel）是可观测性数据的统一标准 |
+
+> 依赖以根 `go.mod` 为准：当前直接依赖只有 ConnectRPC、pgx、pgvector、JWT、uuid、
+> OTel、`golang.org/x/crypto`、`golang.org/x/time`、protobuf 与 `mvdan.cc/sh/v3`。
+> 表中标注“系统 CLI / 标准库”的组件**没有**对应 Go 依赖；标注“规划项”的请勿按已实现使用。
 
 ## 2. 关键依赖说明
 
@@ -68,7 +72,7 @@ agent-mesh/
 │   ├── db/                    # sqlc 自动生成的数据访问层
 │   ├── hub/                   # 14 个包
 │   │   ├── auth/              # users / RBAC / Access JWT / Refresh Rotation / bootstrap
-│   │   ├── wgrelay/           # wgctrl-go 热管理 + nftables（table inet agent_mesh）+ IPAM
+│   │   ├── wgrelay/           # 宿主 `wg`/UAPI 热管理 + `nft` ACL（table inet agent_mesh）+ IPAM
 │   │   ├── vault/             # AES-256-GCM + AAD 凭证库与 KEK 轮换
 │   │   ├── llmgw/             # 云端 LLM 统一代理、429/5xx 熔断与真实计费结算
 │   │   ├── gateway/           # ConnectRPC 双平面 + SSE cursor + 流式节流落盘 + 优雅停机

@@ -2,12 +2,14 @@ package obs
 
 import (
 	"context"
+	"math"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
 // metricExportInterval is the OTLP metric flush cadence used when a metric
@@ -22,7 +24,9 @@ const metricExportInterval = 60 * time.Second
 //   - OTEL_EXPORTER_OTLP_ENDPOINT / *_TRACES_ENDPOINT / *_METRICS_ENDPOINT ->
 //     OTLP/HTTP JSON exporting for the configured signals.
 //   - OTEL_EXPORTER_OTLP_HEADERS -> extra export headers (comma-separated k=v).
-//   - OTEL_TRACES_SAMPLER_ARG -> trace sample ratio when Config.SampleRatio is 0.
+//   - OTEL_TRACES_SAMPLER / OTEL_TRACES_SAMPLER_ARG -> standard sampler override
+//     (always_on, always_off, traceidratio, parentbased_*). An explicit
+//     ARG=0 disables tracing instead of falling back to always-sample.
 //
 // Bad exporter configuration never aborts startup: the affected signal is
 // disabled and a human-readable warning is returned for the caller to log.
@@ -35,9 +39,18 @@ func NewFromEnv(ctx context.Context, cfg Config, opts ...Option) (*Provider, []s
 	if strings.TrimSpace(cfg.Environment) == "" {
 		cfg.Environment = strings.TrimSpace(os.Getenv("OTEL_DEPLOYMENT_ENVIRONMENT"))
 	}
-	if cfg.SampleRatio == 0 {
+	if sampler, ok := samplerFromEnv(); ok {
+		// The standard OTEL_TRACES_SAMPLER setting wins over Config.SampleRatio.
+		opts = append(opts, WithSampler(sampler))
+	} else if cfg.SampleRatio == 0 {
 		if ratio, ok := parseFloatEnv("OTEL_TRACES_SAMPLER_ARG"); ok {
-			cfg.SampleRatio = ratio
+			if ratio <= 0 {
+				// OTEL_TRACES_SAMPLER_ARG=0 means "never sample"; the Config
+				// zero value means "unset" and would otherwise always-sample.
+				opts = append(opts, WithSampler(sdktrace.NeverSample()))
+			} else {
+				cfg.SampleRatio = math.Min(ratio, 1)
+			}
 		}
 	}
 
@@ -61,6 +74,39 @@ func NewFromEnv(ctx context.Context, cfg Config, opts ...Option) (*Provider, []s
 
 	p, err := New(ctx, cfg, opts...)
 	return p, warnings, err
+}
+
+// samplerFromEnv resolves the standard OTEL_TRACES_SAMPLER /
+// OTEL_TRACES_SAMPLER_ARG pair. Unknown sampler names fall through to the
+// caller-provided ratio so a typo cannot silently disable tracing.
+func samplerFromEnv() (sdktrace.Sampler, bool) {
+	name := strings.ToLower(strings.TrimSpace(os.Getenv("OTEL_TRACES_SAMPLER")))
+	if name == "" {
+		return nil, false
+	}
+	ratio, hasRatio := parseFloatEnv("OTEL_TRACES_SAMPLER_ARG")
+	if !hasRatio {
+		ratio = 1
+	}
+	ratio = math.Min(math.Max(ratio, 0), 1)
+	ratioBased := sdktrace.TraceIDRatioBased(ratio)
+
+	switch name {
+	case "always_on":
+		return sdktrace.AlwaysSample(), true
+	case "always_off":
+		return sdktrace.NeverSample(), true
+	case "traceidratio":
+		return ratioBased, true
+	case "parentbased_always_on":
+		return sdktrace.ParentBased(sdktrace.AlwaysSample()), true
+	case "parentbased_always_off":
+		return sdktrace.ParentBased(sdktrace.NeverSample()), true
+	case "parentbased_traceidratio":
+		return sdktrace.ParentBased(ratioBased), true
+	default:
+		return nil, false
+	}
 }
 
 func envTruthy(key string) bool {

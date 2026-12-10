@@ -42,7 +42,7 @@ v0.0.1-beta 支持在单台 Linux VPS 上自托管 Hub（PostgreSQL 16 + pgvecto
 
 - **数据库**：PostgreSQL 16+（composite FK、`ON DELETE SET NULL (col)`、`FORCE ROW LEVEL SECURITY`、`NUMERIC(18,6)`）、pgvector 0.8+（HNSW `iterative_scan`）、pg_trgm
 - **网络**：WireGuard 星型中继（Hub 固定 `10.66.0.1/16`，监听 443/UDP）+ 已交付的 443/TCP WSS 弱网降级（[#24](https://github.com/devcxl/agent-mesh/issues/24)）
-- **语言/框架**：Go（`go.work` 仅串联服务端根模块；`cmd/agent-desktop` 为独立 `go.mod`，刻意不列入 `go.work`，以 `GOWORK=off` 单独构建/测试，桌面端 Go 1.27.3+）、pgx/v5、sqlc、goose、ConnectRPC、wgctrl-go
+- **语言/框架**：Go（`go.work` 仅串联服务端根模块；`cmd/agent-desktop` 为独立 `go.mod`，刻意不列入 `go.work`，以 `GOWORK=off` 单独构建/测试，桌面端 Go 1.27.3+）、pgx/v5、sqlc、goose、ConnectRPC；WireGuard/防火墙通过系统 `wg`、`nft` CLI 管理（未引入 `wgctrl-go`/`google/nftables`）
 - **桌面端**：MyGo（`github.com/egoist/mygo`，原生 UI `ui` 包，纯 Go 无 cgo）
 - **标签分类**：TypeSafe System One / OpenCode Console System One / Gemini API / 本地 Ollama（统一 `TagClassifier` 适配层）
 - **存储**：对象存储（S3 / Cloudflare R2 / MinIO），按工作空间隔离预签名直传 + `storage_objects` 引用计数

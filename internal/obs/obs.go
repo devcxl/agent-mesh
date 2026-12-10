@@ -139,6 +139,10 @@ func New(ctx context.Context, cfg Config, opts ...Option) (*Provider, error) {
 		return nil, fmt.Errorf("obs: create instruments: %w", err)
 	}
 
+	// Seed zero-valued series so healthy idle processes remain visible to the
+	// absent() based telemetry-health alert (see instruments.go).
+	inst.primeZeroSeries(ctx)
+
 	p := &Provider{tracerProvider: tp, meterProvider: mp, instruments: inst}
 	if o.useGlobal {
 		otel.SetTracerProvider(tp)

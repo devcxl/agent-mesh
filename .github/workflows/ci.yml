@@ -19,6 +19,8 @@ env:
   PROTOC_GEN_GO_VERSION: v1.36.12
   PROTOC_GEN_CONNECT_GO_VERSION: v1.21.1
   GITLEAKS_VERSION: "8.28.0"
+  PROMETHEUS_VERSION: "3.16.0"
+  PROMETHEUS_LINUX_AMD64_SHA256: "68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34"
   PGHOST: 127.0.0.1
   PGPORT: "5432"
   PGUSER: agent_mesh
@@ -59,8 +61,12 @@ jobs:
         run: |
           set -euo pipefail
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl -sSfL -o "/tmp/${archive}" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          checksums="gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -sSfL -o "/tmp/${archive}" "${base}/${archive}"
+          curl -sSfL -o "/tmp/${checksums}" "${base}/${checksums}"
+          # Verify the release checksum before executing the downloaded binary.
+          (cd /tmp && grep "  ${archive}\$" "${checksums}" | sha256sum -c -)
           tar -xzf "/tmp/${archive}" -C /tmp gitleaks
           /tmp/gitleaks dir . \
             --config .gitleaks.toml \
@@ -149,6 +155,24 @@ jobs:
             echo "::endgroup::"
           done
 
+      # Maintenance scripts are only run by operators, so CI executes them in a
+      # transaction and rolls back. This catches syntax/typo/object-reference
+      # regressions without deleting any fixture rows.
+      - name: Validate maintenance SQL (parse and rollback)
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(sql/maintenance/*.sql)
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::sql/maintenance/*.sql is required but no file was found"
+            exit 1
+          fi
+          for file in "${files[@]}"; do
+            echo "::group::validate ${file}"
+            printf 'BEGIN;\n\\i %s\nROLLBACK;\n' "$file" | psql -X -v ON_ERROR_STOP=1 -f -
+            echo "::endgroup::"
+          done
+
       - name: Provision NOSUPERUSER NOBYPASSRLS application role
         run: |
           psql -X -v ON_ERROR_STOP=1 <<'SQL'
@@ -168,6 +192,18 @@ jobs:
 
       - name: Lint Protobuf schemas (buf lint)
         run: buf lint
+
+      - name: Validate Prometheus rules (promtool)
+        run: |
+          set -euo pipefail
+          archive="prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
+          curl -sSfL -o "/tmp/${archive}" \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${archive}"
+          echo "${PROMETHEUS_LINUX_AMD64_SHA256}  /tmp/${archive}" | sha256sum -c -
+          tar -xzf "/tmp/${archive}" -C /tmp \
+            "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
+          "/tmp/prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool" check rules \
+            deploy/observability/prometheus-rules.yaml
 
       - name: Verify generated code and Go module cleanliness
         run: |
@@ -198,7 +234,17 @@ jobs:
           go build ./...
           GOOS=windows GOARCH=amd64 go build ./...
           GOOS=darwin GOARCH=arm64 go build ./...
+          go vet ./...
           go test ./...
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+
+      - name: Test agent-desktop with race detector
+        working-directory: cmd/agent-desktop
+        env:
+          GOWORK: "off"
+          CGO_ENABLED: "1"
+        run: go test -race ./...
 
       - name: Final goose status
         if: always()

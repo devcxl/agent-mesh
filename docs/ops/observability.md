@@ -11,13 +11,13 @@
 
 **生活类比**：指标（metric）像体温计和血压计，隔几秒读一次，告诉你“现在正不正常”；Trace 像行车记录仪，把一次请求经过的每个路口按顺序拍下来；日志像值班笔记，记录“几点几分发生了什么”。三者用同一个 `trace_id` 串起来，才能从“体温高了”一路查到“是哪段路堵了”。OTel（OpenTelemetry）就是统一的仪表盘接口标准，OTLP 是把数据送到后端的“快递协议”。
 
-> 代码入口：`internal/obs/`（OTel provider + slog 关联 + 标准指标；slog 是 Go 标准库的结构化日志包）。当前该包只是**库**，尚未接入 `agent-hub` / `agent-node` 运行时（接线跟踪 [#48](https://github.com/devcxl/agent-mesh/issues/48)）；下文的 provider、指标与日志骨架可直接复用，但生产进程目前不会自动产生这些信号。
+> 代码入口：`internal/obs/`（OTel provider + slog 关联 + 标准指标；slog 是 Go 标准库的结构化日志包）。`agent-hub` / `agent-node` 都已调用 `obs.NewFromEnv` 产生指标；**Hub 的入站 ConnectRPC `traceparent` 已接线**（`gateway.NewTracingInterceptor`）。缺少的是**出站/跨进程全链路 Trace 传播**（跟踪 [#48](https://github.com/devcxl/agent-mesh/issues/48)）。配置导出端点后进程会自动上报指标与入站 span。
 > 采集配置：[`deploy/observability/otel-collector.yaml`](../../deploy/observability/otel-collector.yaml)。
 > 告警：[`deploy/observability/prometheus-rules.yaml`](../../deploy/observability/prometheus-rules.yaml)。
 > 看板：[`deploy/observability/grafana-dashboard.json`](../../deploy/observability/grafana-dashboard.json)。
 
-目标（待接线落地）：用 `log/slog` + OpenTelemetry 串起「用户提问 → 主 Agent → 内网 RPC → 子 Agent →
-工具调用」全链路，并让四类关键信号（租约到期、队列积压、分类成本、审批延迟）可告警。当前仅库与采集配置就绪，运行时接线见 [#48](https://github.com/devcxl/agent-mesh/issues/48)。
+目标：用 `log/slog` + OpenTelemetry 串起「用户提问 → 主 Agent → 内网 RPC → 子 Agent →
+工具调用」全链路，并让四类关键信号（租约到期、队列积压、分类成本、审批延迟）可告警。当前指标与入站 Trace 已可用，出站全链路仍见 [#48](https://github.com/devcxl/agent-mesh/issues/48)。
 
 ## 1. 初始化
 
@@ -50,7 +50,8 @@ defer func() {
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP 基地址，自动拼 `/v1/traces`、`/v1/metrics` |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `..._METRICS_ENDPOINT` | 覆盖单信号完整 URL |
 | `OTEL_EXPORTER_OTLP_HEADERS` | 逗号分隔 `k=v` 导出头（如鉴权） |
-| `OTEL_TRACES_SAMPLER_ARG` | trace 采样比例（0~1） |
+| `OTEL_TRACES_SAMPLER` | 标准采样器名：`always_on` / `always_off` / `traceidratio` / `parentbased_*`；优先于 `SampleRatio` |
+| `OTEL_TRACES_SAMPLER_ARG` | trace 采样比例（0~1）；显式 `0` 表示**不采样**（不是回退到全采样） |
 | `OTEL_SERVICE_NAME` / `OTEL_DEPLOYMENT_ENVIRONMENT` | 覆盖 service.name / 环境 |
 
 - 空 endpoint 或 `OTEL_SDK_DISABLED=true` 时 provider 仍创建，instrument 安全记录但无导出。
@@ -67,8 +68,8 @@ histogram 加 `_seconds_*`）。三种常见指标类型：counter = 只增不�
 |---|---|---|---|---|
 | `agent_mesh.lease.expirations` | `agent_mesh_lease_expirations_total` | counter | `lease_kind`(worktree/session), `reason` | 到期被回收的租约数（Hub reaper：`session` + `reconcile`） |
 | `agent_mesh.lease.active` | `agent_mesh_lease_active` | gauge | `lease_kind`(worktree) | 本进程当前持有(1)/释放(0)租约；节点 guard acquire/renew/release 时更新 |
-| `agent_mesh.queue.backlog` | `agent_mesh_queue_backlog` | gauge | `queue`(session_dispatch/tag_classification), `state`(queued/running) | 队列积压：调度器每轮领取前的 queued 会话数；tagging 每轮领取的 running 数 |
-| `agent_mesh.classification.cost_usd` | `agent_mesh_classification_cost_usd_total` | counter(float) | `model`, `outcome`(succeeded/failed/skipped) | 分类花费（USD，6 位小数语义；由 token_usage × pricing_per_1m 固定点计算） |
+| `agent_mesh.queue.backlog` | `agent_mesh_queue_backlog` | gauge | `queue`(session_dispatch/tag_classification), `state`(queued/running/dead_letter) | 队列积压：调度器领取前的 queued 会话数；tagging 每轮领取的 running 数；`dead_letter` 目前只预置为 0，等 worker 上报 |
+| `agent_mesh.classification.cost_usd` | `agent_mesh_classification_cost_usd_total` | counter(float) | `model`, `outcome`(succeeded/failed/skipped) | 分类花费（USD，6 位小数语义；由 token_usage × pricing_per_1m 固定点计算）。unit 用 `{USD}` 注解，避免 exporter 再追加一次 `_USD` |
 | `agent_mesh.classification.runs` | `agent_mesh_classification_runs_total` | counter | `model`, `outcome`(succeeded/failed/skipped/deferred/lease_lost) | 分类 run 数；无 pricing 时仍可观测调用量 |
 | `agent_mesh.approval.latency` | `agent_mesh_approval_latency_seconds_{bucket,sum,count}` | histogram(s) | `decision`(approved/rejected/expired/cancelled) | 审批请求→决策延迟（ResolveApproval 时按 created_at→decided_at 计算） |
 | `agent_mesh.approval.pending` | `agent_mesh_approval_pending` | gauge | 无 | 请求面上观察到的待审批数：创建批次的条数、列表返回条数、决议后批次剩余数 |
@@ -92,13 +93,16 @@ inst.RecordApprovalPending(ctx, 7)
 > 以 exporter 实际输出的 `_seconds` / `_total` 为准（见 `prometheus-rules.yaml` 中的
 > 记录规则）。新增信号时同步更新本表、规则和看板，避免三处漂移。
 
+provider 启动时会给上表的队列/租约/待审批序列写入 0 值（`primeZeroSeries`），这样
+**空闲但健康**的 Hub 也有指标可查，`AgentMeshTelemetryAbsent` 不会因为“没有流量”而误报。
+
 ### 2.1 派生信号（recording rules）
 
 `prometheus-rules.yaml` 预先计算：
 
 - `agent_mesh:lease_expirations:rate5m`（按 `lease_kind`）
 - `agent_mesh:queue_backlog:max` / `agent_mesh:queue_dead_letter:max`（按 `queue`）
-- `agent_mesh:classification_cost_usd:rate1h`
+- `agent_mesh:classification_cost_usd:per_hour`（`rate(...[1h]) * 3600`，单位 USD/小时）
 - `agent_mesh:approval_latency:p95_15m`（按 `decision`）
 
 ### 2.2 告警
@@ -121,9 +125,12 @@ inst.RecordApprovalPending(ctx, 7)
 队列积压（按 queue/state 堆叠）、分类成本 USD/h、审批延迟 p50/p95、死信深度、
 审批决策计数。数据源通过模板变量 `DS_PROMETHEUS` 选择。
 
-## 3. Trace 传播（目标设计，尚未接线）
+## 3. Trace 传播（入站已接线，出站全链路待 #48）
 
-以下为 `internal/obs` 提供的能力与目标传播约定；在 [#48](https://github.com/devcxl/agent-mesh/issues/48) 完成前，服务进程不会自动注入/提取 `traceparent`，也不存在可验证的端到端 Trace。
+以下为 `internal/obs` 提供的能力与传播约定。**入站** ConnectRPC 已经解析/注入
+`traceparent` 并创建 server span；**出站到其他进程**（Hub → Node、A2A、LLM 上游）
+的自动注入仍是缺口，在 [#48](https://github.com/devcxl/agent-mesh/issues/48) 完成前，
+不存在完整可验证的端到端 Trace。
 
 - **入口**：ConnectRPC 请求由 `gateway.NewTracingInterceptor` 手工创建 server span
   （span = 调用链中的一段，像行车记录仪里的一段视频；`hub.rpc.<Method>`），并解析 `traceparent` 重建远端上下文；HTTP/SSE 可继续用
@@ -178,14 +185,28 @@ logger.InfoContext(ctx, "lease acquired", slog.String("worktree_id", id))
 
 ## 6. 常见错误
 
-- **以为部署了 `internal/obs` 就有数据**：它目前只是库，运行时还没接线（见 [#48](https://github.com/devcxl/agent-mesh/issues/48)）；看不到 trace/metrics 先确认进程是否调用了 `obs.NewFromEnv`。
+- **以为部署了 `internal/obs` 就有数据**：SDK/指标/入站 Trace 已接线，但必须先配置
+  `OTEL_EXPORTER_OTLP_ENDPOINT`（或单信号端点）并让进程调用 `obs.NewFromEnv`；没有端点时
+  provider 仍在，但只记录到 no-op。出站全链路 Trace 仍待 [#48](https://github.com/devcxl/agent-mesh/issues/48)。
 - **把模型/工具/工作空间拼进 span name**：会导致时间线基数爆炸；这些维度应放 span attribute。
 - **忽略 `warnings`**：非法 exporter URL/header 只告警并降级为 no-op，不处理就会“以为在上报，其实没数据”。
 - **在日志里记消息正文、密钥或审批参数**：只记录 id、计数、耗时和错误码。
 - **指标名三处不一致**：新增信号要同步更新 `internal/obs/instruments.go`、Prometheus 规则和 Grafana 看板。
 
-## 7. 怎么确认成功
+## 7. 已知缺口（按 issue 跟踪）
+
+- **`/readyz`**：目前只有 `/healthz`（固定 200，不查数据库），还没有带 DB `Ping`
+  的 `/readyz`；网关 readiness 探测暂不可用。
+- **队列深度**：`session_dispatch/queued` 与 `tag_classification/running` 由各自 worker
+  在每轮领取时上报；`memory_extraction` 与真正的 `dead_letter` 计数尚未接线，规则/看板
+  先预置 0 序列避免误报。周期性的数据库队列深度采集是后续任务。
+- **出站 Trace**：见 §3，只有入站 span，跨进程全链路待 #48。
+- **Collector 自环**：`otel-collector.yaml` 不再默认把 backend 指回 `127.0.0.1:4317`；
+  未设置 `OTEL_BACKEND_ENDPOINT` 时 collector 会启动失败，而不是静默自环。
+
+## 8. 怎么确认成功
 
 - 进程启动时调用了 `obs.NewFromEnv`，且日志没有 exporter 配置 warning；
-- 接线后，Prometheus 能查到 `agent_mesh_*` 指标，Grafana 看板有曲线；
-- 接线后，一次请求的日志里带 `trace_id` / `span_id`，且能在 trace 后端按同一 ID 找到对应 span。
+- 配置 endpoint 后，Prometheus 能查到 `agent_mesh_*` 指标（空闲时也应看到 0 值序列），
+  Grafana 看板有曲线；
+- 一次请求的日志里带 `trace_id` / `span_id`，且能在 trace 后端按同一 ID 找到入站 span。
