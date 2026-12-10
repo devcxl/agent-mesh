@@ -165,10 +165,13 @@ export async function disableWebPush(options = {}) {
   if (endpoint) {
     const channel = await findExistingChannel(workspaceId, endpoint);
     if (channel && channel.id) {
+      // A specific-workspace channel can be found while the UI is in
+      // "All workspaces" mode; delete it under its own workspace scope.
+      const channelWorkspace = channel.workspaceId || workspaceId;
       await rpc(
         "/auth.v1.NotificationChannelService/DeleteNotificationChannel",
         { channelId: channel.id, idempotencyKey: newIdempotencyKey() },
-        rpcOptions(workspaceId),
+        rpcOptions(channelWorkspace),
       );
       removedChannel = true;
     }
@@ -190,10 +193,11 @@ export async function sendTestWebPush(options = {}) {
   if (!channel || !channel.id) {
     throw new Error("No Web Push channel is registered for this browser.");
   }
+  const channelWorkspace = channel.workspaceId || workspaceId;
   const response = await rpc(
     "/auth.v1.NotificationChannelService/TestNotificationChannel",
     { channelId: channel.id },
-    rpcOptions(workspaceId),
+    rpcOptions(channelWorkspace),
   );
   if (!response.delivered) {
     throw new Error(response.errorMessage || "The test notification was not delivered.");
