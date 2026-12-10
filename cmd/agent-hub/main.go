@@ -36,7 +36,11 @@ import (
 	"github.com/devcxl/agent-mesh/internal/hub/tagging"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/hub/wgrelay"
+	"github.com/devcxl/agent-mesh/internal/protocol"
 	"github.com/devcxl/agent-mesh/web"
+
+	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
+	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 )
 
 // version is set at build time with -ldflags "-X main.version=<version>";
@@ -245,6 +249,10 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 
 	// 1. Initialize Reaper & run synchronous startup reconciliation before serving traffic.
+	// postReconcile is populated once the board/approval services exist (below);
+	// the startup pass runs before that and the periodic passes pick up any
+	// terminal sessions the SQL convergence already transitioned.
+	var postReconcile func(context.Context)
 	reap, err := reaper.New(
 		pool,
 		reaper.WithInterval(cfg.ReaperInterval),
@@ -256,6 +264,9 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 			// execution_lifecycle_converge clears expired session/worktree
 			// leases; expose the converged count as the lease-expiry signal.
 			instruments.RecordLeaseExpirations(ctx, "session", "reconcile", int64(stats.SessionsReconciled))
+			if postReconcile != nil {
+				postReconcile(ctx)
+			}
 		}),
 	)
 	if err != nil {
@@ -481,6 +492,15 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	notifier := approval.NewNotifier(approval.NotifierConfig{
 		Pool:  pool,
 		Vault: vaultSvc,
+		OnError: func(channelID uuid.UUID, channelType authv1.NotificationChannelType, err error) {
+			// Never log upstream response bodies or secrets: redact before logging.
+			redacted, _ := protocol.DefaultRedactor.RedactText(err.Error())
+			logger.Warn("notification channel dispatch failed",
+				slog.String("channel_id", channelID.String()),
+				slog.String("channel_type", channelType.String()),
+				slog.String("error", redacted),
+			)
+		},
 	})
 	defer notifier.Wait()
 
@@ -490,10 +510,27 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		Notifier:        notifier,
 		ScopeExtractor:  auth.ScopeFromContext,
 		WakeupPublisher: &sessionWakeupPublisher{broker: broker},
+		Lifecycle:       &approvalLifecyclePublisher{broker: broker},
 		Metrics:         obsApprovalMetrics{instruments: instruments},
 	})
 	if err != nil {
 		return fmt.Errorf("init approval service: %w", err)
+	}
+
+	// Reaper convergence is applied after the SQL pass: sessions it transitioned
+	// still need board auto-transition/retry and child-budget release, and
+	// sessions stranded in waiting_approval by an expired approval must resume.
+	postReconcile = func(ctx context.Context) {
+		if n, err := boardSvc.ConvergeTerminalSessions(ctx, cfg.ReaperLimit); err != nil {
+			logger.Warn("board terminal convergence failed", slog.Any("error", err))
+		} else if n > 0 {
+			logger.Info("board terminal convergence applied", slog.Int("sessions", n))
+		}
+		if n, err := approvalSvc.ReconcileExpiredApprovals(ctx, cfg.ReaperLimit); err != nil {
+			logger.Warn("approval expiration convergence failed", slog.Any("error", err))
+		} else if n > 0 {
+			logger.Info("approval expiration convergence applied", slog.Int("sessions", n))
+		}
 	}
 
 	gwServer, err := gateway.NewServer(gateway.ServerConfig{
@@ -501,6 +538,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		Broker:       broker,
 		Flusher:      flusher,
 		ChatStreamer: llmGw,
+		Board:        boardSvc,
 		Logger:       logger,
 		Tracer:       tracer,
 		HTTPAuthenticator: func(r *http.Request) (db.Scope, error) {
@@ -863,4 +901,64 @@ func authenticateHTTPViaJWT(r *http.Request, jwtMgr *auth.JWTManager, pool *pgxp
 		UserID:      &uid,
 		WorkspaceID: wsID,
 	}, nil
+}
+
+// approvalLifecyclePublisher fans approval lifecycle changes onto session SSE
+// topics. It is fail-open: notifying subscribers must never fail a committed
+// approval mutation.
+type approvalLifecyclePublisher struct {
+	broker *gateway.Broker
+}
+
+var _ approval.LifecyclePublisher = (*approvalLifecyclePublisher)(nil)
+
+// PublishApprovalBatch pushes ApprovalRequired plus a WAITING_APPROVAL status
+// transition. Each ToolApproval carries the checkpoint, expected tree SHA and
+// fencing token frozen for the batch.
+func (p *approvalLifecyclePublisher) PublishApprovalBatch(_ context.Context, ev approval.ApprovalBatchEvent) error {
+	sessionID := ev.SessionID.String()
+	_, _ = p.broker.PublishApprovalRequired(sessionID, &hubv1.ApprovalRequiredEvent{
+		ApprovalBatchId: ev.ApprovalBatchID.String(),
+		Approvals:       ev.Approvals,
+	})
+	_, _ = p.broker.PublishSessionStatus(sessionID, &hubv1.SessionStatusEvent{
+		PreviousStatus: hubv1.SessionStatus_SESSION_STATUS_ACTIVE,
+		NewStatus:      hubv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL,
+		Reason:         "approval_required",
+	})
+	return nil
+}
+
+// PublishSessionStatus forwards a lifecycle transition (e.g. expired approval
+// returning a session to active).
+func (p *approvalLifecyclePublisher) PublishSessionStatus(_ context.Context, _ uuid.UUID, sessionID uuid.UUID, previousStatus, status, reason string) error {
+	_, _ = p.broker.PublishSessionStatus(sessionID.String(), &hubv1.SessionStatusEvent{
+		PreviousStatus: dbSessionStatusToProtoMain(previousStatus),
+		NewStatus:      dbSessionStatusToProtoMain(status),
+		Reason:         reason,
+	})
+	return nil
+}
+
+func dbSessionStatusToProtoMain(status string) hubv1.SessionStatus {
+	switch status {
+	case "queued":
+		return hubv1.SessionStatus_SESSION_STATUS_QUEUED
+	case "active":
+		return hubv1.SessionStatus_SESSION_STATUS_ACTIVE
+	case "waiting_approval":
+		return hubv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL
+	case "paused":
+		return hubv1.SessionStatus_SESSION_STATUS_PAUSED
+	case "completed":
+		return hubv1.SessionStatus_SESSION_STATUS_COMPLETED
+	case "failed":
+		return hubv1.SessionStatus_SESSION_STATUS_FAILED
+	case "aborted":
+		return hubv1.SessionStatus_SESSION_STATUS_ABORTED
+	case "archived":
+		return hubv1.SessionStatus_SESSION_STATUS_ARCHIVED
+	default:
+		return hubv1.SessionStatus_SESSION_STATUS_UNSPECIFIED
+	}
 }

@@ -372,3 +372,59 @@ func TestFlusherRequiresPersistBackend(t *testing.T) {
 		t.Fatal("expected error when neither Pool nor PersistFn is provided")
 	}
 }
+
+// TestFlusherFinalBlockIsAuthoritative pins P1-5: a final block may carry the
+// cumulative text that was already streamed as deltas, so it must replace the
+// assembled content instead of being appended to it. Re-delivering the same
+// final block (idempotent retry) must also remain stable.
+func TestFlusherFinalBlockIsAuthoritative(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	p := &recordingPersist{}
+	f := newTestFlusher(t, p, &now)
+	ctx := context.Background()
+	userID, wsID, sessionID, msgID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	scope := db.Scope{UserID: &userID, WorkspaceID: &wsID}
+
+	push := func(text string, completed bool) {
+		t.Helper()
+		delta := deltaFor(msgID, 0, completed)
+		delta.TextDelta = text
+		if _, err := f.Push(ctx, scope, wsID, sessionID, "idem-final", delta); err != nil {
+			t.Fatalf("push %q: %v", text, err)
+		}
+	}
+
+	push("Hel", false)
+	push("lo wor", false)
+	push("ld", false)
+	push("Hello world", true)
+
+	if got := lastPersistedContent(t, p, msgID, 0); got != "Hello world" {
+		t.Fatalf("final block persisted content = %q, want %q (no streamed prefix duplication)", got, "Hello world")
+	}
+
+	// A retried final delivery must not double the text either.
+	push("Hello world", true)
+	if got := lastPersistedContent(t, p, msgID, 0); got != "Hello world" {
+		t.Fatalf("retried final block persisted content = %q, want %q", got, "Hello world")
+	}
+
+	// The final flush evicts in-memory state for the message.
+	if _, ok := f.Assembler().GetBlock(msgID, 0); ok {
+		t.Fatal("expected final block to be evicted from the assembler")
+	}
+}
+
+func lastPersistedContent(t *testing.T, p *recordingPersist, messageID uuid.UUID, seq int32) string {
+	t.Helper()
+	_, batches := p.snapshot()
+	content := ""
+	for _, batch := range batches {
+		for _, rec := range batch {
+			if rec.Block.MessageID == messageID && rec.Block.SeqIndex == seq {
+				content = rec.Block.Content
+			}
+		}
+	}
+	return content
+}

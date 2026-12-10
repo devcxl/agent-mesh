@@ -349,23 +349,68 @@ func handleSessionCreate(ctx context.Context, hctx HandlerContext, argsJSON json
 	title, _ = protocol.DefaultRedactor.RedactText(title)
 
 	childID := newUUIDv7()
+
+	// A child inherits the parent's executing device unless one was requested.
+	// When that device is online and has execute access we start the child
+	// immediately instead of leaving a task-less session stuck in the queue
+	// (ClaimQueuedTaskTx only dispatches task-bound sessions).
+	targetDeviceID := deviceID
+	if targetDeviceID == nil {
+		targetDeviceID = parent.DeviceID
+	}
+	childStatus := "queued"
+	var executionStartedAt, executionDeadlineAt *time.Time
+	if targetDeviceID != nil {
+		var accessMode, devStatus string
+		err := hctx.Tx.QueryRow(ctx, `
+			SELECT dw.access_mode, d.status
+			FROM devices d
+			JOIN device_workspaces dw ON dw.device_id = d.id AND dw.workspace_id = $2
+			WHERE d.id = $1`,
+			*targetDeviceID, hctx.WorkspaceID,
+		).Scan(&accessMode, &devStatus)
+		switch {
+		case err == nil:
+			if accessMode != "execute" {
+				return HandlerResult{}, connect.NewError(connect.CodePermissionDenied, errors.New("device does not have execute access to this workspace"))
+			}
+			if devStatus == "online" || devStatus == "busy" {
+				childStatus = "active"
+				now := time.Now().UTC()
+				if hctx.Now != nil {
+					now = hctx.Now().UTC()
+				}
+				deadline := now.Add(5 * time.Minute)
+				executionStartedAt = &now
+				executionDeadlineAt = &deadline
+			}
+			deviceID = targetDeviceID
+		case errors.Is(err, pgx.ErrNoRows):
+			if args.DeviceID != "" {
+				return HandlerResult{}, connect.NewError(connect.CodePermissionDenied, errors.New("device not accessible in this workspace"))
+			}
+		default:
+			return HandlerResult{}, err
+		}
+	}
+
 	row := hctx.Tx.QueryRow(ctx, `
 		INSERT INTO sessions (
 			id, workspace_id, worktree_id, agent_id, device_id, parent_session_id,
 			title, model_override_id, max_budget_usd, status, created_by_user_id,
-			session_depth, call_chain
+			session_depth, call_chain, execution_started_at, execution_deadline_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
-			$7, $8, $9, 'queued', $10,
-			$11, $12
+			$7, $8, $9, $10, $11,
+			$12, $13, $14, $15
 		)
 		RETURNING
 			id, workspace_id, worktree_id, agent_id, device_id, parent_session_id,
 			task_id, title, max_budget_usd, spent_usd, reserved_budget_usd,
 			status, session_depth, call_chain, created_at, updated_at`,
 		childID, hctx.WorkspaceID, worktreeID, agentID, deviceID, parent.ID,
-		title, modelOverrideID, requestedBudget.ToPGNumeric(), hctx.Scope.UserID,
-		nextDepth, nextChain,
+		title, modelOverrideID, requestedBudget.ToPGNumeric(), childStatus, hctx.Scope.UserID,
+		nextDepth, nextChain, executionStartedAt, executionDeadlineAt,
 	)
 	sv, err := scanSessionView(row)
 	if err != nil {
@@ -452,19 +497,9 @@ func handleSessionCancel(ctx context.Context, hctx HandlerContext, argsJSON json
 		}
 	}
 
-	if transitioned && target.ParentSessionID != nil {
-		maxAmt, err1 := protocol.FromPGNumeric(target.MaxBudgetUSD)
-		spentAmt, err2 := protocol.FromPGNumeric(target.SpentUSD)
-		if err1 == nil && err2 == nil {
-			unspent := maxAmt - spentAmt
-			if unspent > 0 {
-				if _, err := hctx.Tx.Exec(ctx,
-					`SELECT * FROM session_budget_release($1::uuid, $2::numeric, 0::numeric)`,
-					*target.ParentSessionID, unspent.ToPGNumeric(),
-				); err != nil {
-					return HandlerResult{}, err
-				}
-			}
+	if transitioned && target.ParentSessionID != nil && hctx.Board != nil {
+		if _, err := hctx.Board.ReleaseChildSessionBudgetTx(ctx, hctx.Tx, hctx.WorkspaceID, target.ID); err != nil {
+			return HandlerResult{}, err
 		}
 	}
 
