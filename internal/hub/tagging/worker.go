@@ -124,11 +124,55 @@ func (w *Worker) Reap(ctx context.Context) error {
 	return w.store.ReapClaims(ctx, w.reapLimit)
 }
 
-// Run drains the queue every Interval until ctx is cancelled. It reaps on
-// startup so a Hub restart never strands an expired lease.
+// DefaultReconcileWindow bounds the startup backfill for task updates whose
+// post-commit enqueue hook was dropped (saturation or crash after commit).
+const DefaultReconcileWindow = 7 * 24 * time.Hour
+
+// Reconcile re-enqueues recently updated tasks that have no run at or after the
+// update. EnqueueRun remains the authority: it applies the policy trigger
+// allow-list and the permanent input-hash key, so re-running this on every
+// startup cannot duplicate a classification.
+func (w *Worker) Reconcile(ctx context.Context, since time.Time, limit int) (int, error) {
+	tasks, err := w.store.ReconcileCandidates(ctx, since, limit)
+	if err != nil {
+		return 0, err
+	}
+	enqueued := 0
+	for _, taskID := range tasks {
+		if ctx.Err() != nil {
+			return enqueued, ctx.Err()
+		}
+		// Prefer the update trigger; installations whose policy only lists
+		// task.created still recover a lost create hook.
+		runID, err := w.store.EnqueueRun(ctx, taskID, string(TriggerTaskUpdated), DefaultMaxAttempts)
+		if err == nil && runID == uuid.Nil {
+			runID, err = w.store.EnqueueRun(ctx, taskID, string(TriggerTaskCreated), DefaultMaxAttempts)
+		}
+		if err != nil {
+			w.logger.WarnContext(ctx, "tagging reconcile enqueue failed",
+				"task_id", taskID.String(), "error", err)
+			continue
+		}
+		if runID != uuid.Nil {
+			enqueued++
+		}
+	}
+	if len(tasks) > 0 {
+		w.logger.InfoContext(ctx, "tagging reconcile backfilled runs",
+			"candidates", len(tasks), "enqueued", enqueued)
+	}
+	return enqueued, nil
+}
+
+// Run drains the queue every Interval until ctx is cancelled. It reaps and
+// backfills missing enqueues on startup so a Hub restart never strands an
+// expired lease or drops a committed task update.
 func (w *Worker) Run(ctx context.Context) error {
 	if err := w.Reap(ctx); err != nil {
 		w.logger.WarnContext(ctx, "tagging startup reap failed", "error", err)
+	}
+	if _, err := w.Reconcile(ctx, time.Now().Add(-DefaultReconcileWindow), 200); err != nil && ctx.Err() == nil {
+		w.logger.WarnContext(ctx, "tagging startup reconcile failed", "error", err)
 	}
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()

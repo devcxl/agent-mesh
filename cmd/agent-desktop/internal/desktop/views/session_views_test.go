@@ -103,6 +103,9 @@ func TestCheckpointRestoreDoubleConfirmation(t *testing.T) {
 	if !tt.HasText("不可撤销") || !tt.HasText("fencing token：7") {
 		t.Fatalf("warning missing: %v", tt.Texts())
 	}
+	if !tt.HasText("本地工作区文件不会被修改") {
+		t.Fatalf("conversation-only restore scope missing: %v", tt.Texts())
+	}
 	if err := tt.Click("继续"); err != nil {
 		t.Fatalf("click continue: %v", err)
 	}

@@ -179,7 +179,6 @@ func (q *Queries) MemoryEmbeddingModelByCode(ctx context.Context, arg MemoryEmbe
 }
 
 const memoryEnqueueExtractionRun = `-- name: MemoryEnqueueExtractionRun :one
-
 INSERT INTO memory_extraction_runs (
     workspace_id,
     session_id,
@@ -210,9 +209,6 @@ type MemoryEnqueueExtractionRunParams struct {
 	MaxAttempts   int16       `json:"max_attempts"`
 }
 
-// ============================================================================
-// Extraction queue: enqueue / claim / heartbeat / fail / complete / reap
-// ============================================================================
 func (q *Queries) MemoryEnqueueExtractionRun(ctx context.Context, arg MemoryEnqueueExtractionRunParams) (MemoryExtractionRun, error) {
 	row := q.db.QueryRow(ctx, memoryEnqueueExtractionRun,
 		arg.WorkspaceID,
@@ -1062,4 +1058,60 @@ func (q *Queries) MemorySupersede(ctx context.Context, arg MemorySupersedeParams
 		&i.TrustLevel,
 	)
 	return i, err
+}
+
+const memoryTerminalSessionsMissingExtraction = `-- name: MemoryTerminalSessionsMissingExtraction :many
+
+SELECT s.id
+FROM sessions s
+WHERE s.status IN ('completed', 'failed', 'aborted')
+  AND s.updated_at >= $1::timestamptz
+  AND EXISTS (
+      SELECT 1 FROM messages m
+      WHERE m.session_id = s.id AND m.status = 'completed'
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM memory_extraction_runs r
+      WHERE r.session_id = s.id
+        AND r.up_to_message_id IS NOT DISTINCT FROM (
+            SELECT m.id FROM messages m
+            WHERE m.session_id = s.id AND m.status = 'completed'
+            ORDER BY m.created_at DESC, m.id DESC
+            LIMIT 1
+        )
+  )
+ORDER BY s.updated_at DESC, s.id
+LIMIT $2::integer
+`
+
+type MemoryTerminalSessionsMissingExtractionParams struct {
+	UpdatedSince pgtype.Timestamptz `json:"updated_since"`
+	LimitCount   int32              `json:"limit_count"`
+}
+
+// ============================================================================
+// Extraction queue: enqueue / claim / heartbeat / fail / complete / reap
+// ============================================================================
+// Startup reconciliation for the post-session enqueue hook. It returns terminal
+// sessions whose latest completed message has no extraction run at all, which
+// is exactly the window where the Hub crashed (or the in-memory hook was
+// saturated) between the finish transaction and the enqueue.
+func (q *Queries) MemoryTerminalSessionsMissingExtraction(ctx context.Context, arg MemoryTerminalSessionsMissingExtractionParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, memoryTerminalSessionsMissingExtraction, arg.UpdatedSince, arg.LimitCount)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

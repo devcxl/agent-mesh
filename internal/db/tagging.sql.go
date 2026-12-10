@@ -347,8 +347,6 @@ func (q *Queries) TaggingDismissedTagIDs(ctx context.Context, arg TaggingDismiss
 }
 
 const taggingEnqueueRun = `-- name: TaggingEnqueueRun :one
-
-
 SELECT enqueue_tag_classification_run(
     $1::uuid,
     $2::text,
@@ -362,32 +360,6 @@ type TaggingEnqueueRunParams struct {
 	MaxAttempts  int32       `json:"max_attempts"`
 }
 
-// ============================================================================
-// Tag auto-classification queue & policy runtime (Issue #20 / T5.1)
-//
-// This file is the only new query surface for the tagging worker. It leans on
-// the 00007/00008 SQL functions for the queue state machine:
-//
-//	enqueue_tag_classification_run (immutable v1 input_hash)
-//	claim_tag_classification_runs (SKIP LOCKED + lease)
-//	heartbeat_tag_classification_run (lease renewal, also marks dispatch)
-//	complete_tag_classification_run (CAS + dismissals + classification_applied)
-//	fail_tag_classification_run (retry / terminal failure)
-//	reap_tag_classification_claims (expired lease recovery)
-//
-// All of them run inside db.WithSystemTx because the tagging worker has no actor
-// and tag_classification_runs / tag_classification_policies are FORCE RLS.
-//
-// Rate limiting and the circuit breaker are persisted on
-// tag_classification_policies (requests_per_minute / consecutive_failures /
-// circuit_open_until) and, for the sliding window, on
-// tag_classification_runs.last_heartbeat_at (one row = one dispatched request).
-// Nothing lives only in process memory, so a Hub restart or a second worker
-// observes the same budget.
-// ============================================================================
-// ============================================================================
-// Durable queue
-// ============================================================================
 func (q *Queries) TaggingEnqueueRun(ctx context.Context, arg TaggingEnqueueRunParams) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, taggingEnqueueRun, arg.TaskID, arg.TriggerEvent, arg.MaxAttempts)
 	var run_id pgtype.UUID
@@ -973,6 +945,77 @@ SELECT reap_tag_classification_claims($1::integer)
 func (q *Queries) TaggingReapClaims(ctx context.Context, limitCount int32) error {
 	_, err := q.db.Exec(ctx, taggingReapClaims, limitCount)
 	return err
+}
+
+const taggingReconcileCandidates = `-- name: TaggingReconcileCandidates :many
+
+
+SELECT t.id
+FROM tasks t
+WHERE t.archived_at IS NULL
+  AND t.updated_at >= $1::timestamptz
+  AND NOT EXISTS (
+      SELECT 1 FROM tag_classification_runs r
+      WHERE r.task_id = t.id
+        AND r.created_at >= t.updated_at
+  )
+ORDER BY t.updated_at DESC, t.id
+LIMIT $2::integer
+`
+
+type TaggingReconcileCandidatesParams struct {
+	UpdatedSince pgtype.Timestamptz `json:"updated_since"`
+	LimitCount   int32              `json:"limit_count"`
+}
+
+// ============================================================================
+// Tag auto-classification queue & policy runtime (Issue #20 / T5.1)
+//
+// This file is the only new query surface for the tagging worker. It leans on
+// the 00007/00008 SQL functions for the queue state machine:
+//
+//	enqueue_tag_classification_run (immutable v1 input_hash)
+//	claim_tag_classification_runs (SKIP LOCKED + lease)
+//	heartbeat_tag_classification_run (lease renewal, also marks dispatch)
+//	complete_tag_classification_run (CAS + dismissals + classification_applied)
+//	fail_tag_classification_run (retry / terminal failure)
+//	reap_tag_classification_claims (expired lease recovery)
+//
+// All of them run inside db.WithSystemTx because the tagging worker has no actor
+// and tag_classification_runs / tag_classification_policies are FORCE RLS.
+//
+// Rate limiting and the circuit breaker are persisted on
+// tag_classification_policies (requests_per_minute / consecutive_failures /
+// circuit_open_until) and, for the sliding window, on
+// tag_classification_runs.last_heartbeat_at (one row = one dispatched request).
+// Nothing lives only in process memory, so a Hub restart or a second worker
+// observes the same budget.
+// ============================================================================
+// ============================================================================
+// Durable queue
+// ============================================================================
+// Startup reconciliation for the post-commit tagging hook. A candidate is an
+// active task updated recently that has no classification run created at or
+// after that update; the durable enqueue function still applies the policy,
+// trigger allow-list and input-hash idempotency before creating a row.
+func (q *Queries) TaggingReconcileCandidates(ctx context.Context, arg TaggingReconcileCandidatesParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, taggingReconcileCandidates, arg.UpdatedSince, arg.LimitCount)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taggingRecordPolicyFailure = `-- name: TaggingRecordPolicyFailure :one

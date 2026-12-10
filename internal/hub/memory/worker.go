@@ -233,11 +233,53 @@ func (w *Worker) Reap(ctx context.Context) (int, error) {
 	return w.store.ReapExtractionClaims(ctx, DefaultReapLimit)
 }
 
+// DefaultReconcileWindow bounds the startup backfill window. It covers the
+// enqueue-loss window after a Hub crash without rescanning the whole history.
+const DefaultReconcileWindow = 7 * 24 * time.Hour
+
+// Reconcile enqueues extraction for terminal sessions whose latest completed
+// message has no run. The post-session hook is intentionally non-blocking, so a
+// saturated hook or a crash between the finish transaction and the enqueue
+// would otherwise leave memory permanently missing. Enqueue is idempotent.
+func (w *Worker) Reconcile(ctx context.Context, since time.Time, limit int) (int, error) {
+	sessions, err := w.store.TerminalSessionsMissingExtraction(ctx, since, limit)
+	if err != nil {
+		return 0, err
+	}
+	enqueued := 0
+	for _, sessionID := range sessions {
+		if ctx.Err() != nil {
+			return enqueued, ctx.Err()
+		}
+		_, added, err := w.Enqueue(ctx, sessionID)
+		if err != nil {
+			if errors.Is(err, ErrNoSessionMessages) || errors.Is(err, ErrSessionNotFound) {
+				continue
+			}
+			w.logger.WarnContext(ctx, "memory reconcile enqueue failed",
+				"session_id", sessionID.String(), "error", err)
+			continue
+		}
+		if added {
+			enqueued++
+		}
+	}
+	if len(sessions) > 0 {
+		w.logger.InfoContext(ctx, "memory reconcile backfilled extraction runs",
+			"candidates", len(sessions), "enqueued", enqueued)
+	}
+	return enqueued, nil
+}
+
 // Run drains the queue every Interval until ctx is canceled. It reconciles
-// expired leases on startup so a Hub restart never strands running runs.
+// expired leases and missing enqueues on startup so a Hub restart never strands
+// running runs or silently drops terminal sessions.
 func (w *Worker) Run(ctx context.Context) error {
 	if _, err := w.Reap(ctx); err != nil {
 		w.logger.WarnContext(ctx, "memory extraction startup reap failed", "error", err)
+	}
+	if _, err := w.Reconcile(ctx, time.Now().Add(-DefaultReconcileWindow), 200); err != nil && ctx.Err() == nil {
+		w.logger.WarnContext(ctx, "memory extraction startup reconcile failed", "error", err)
 	}
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()

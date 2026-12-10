@@ -20,6 +20,7 @@ import (
 
 	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/enrollment/v1/enrollmentv1connect"
+	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 )
 
 // version is set at build time with -ldflags "-X main.version=<version>";
@@ -77,6 +78,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = runMemberCmd(ctx, rest, stdout, stderr)
 	case "node":
 		err = runNodeCmd(ctx, rest, stdout, stderr)
+	case "worktree":
+		err = runWorktreeCmd(ctx, rest, stdout, stderr)
 	case "version", "--version":
 		fmt.Fprintln(stdout, version)
 		return 0
@@ -114,6 +117,7 @@ Commands:
   workspace   Manage workspaces (create, list)
   member      Manage workspace members (upsert, remove)
   node        Manage WireGuard mesh nodes & device workspace access (token, join, revoke, grant, ungrant)
+  worktree    Register/list device-local worktrees for agent-node execution
   version     Print the build version
 
 Environment variables:
@@ -259,6 +263,15 @@ func (i *clientAuthInterceptor) WrapStreamingHandler(next connect.StreamingHandl
 func newAuthClient(hubURL, token, workspaceID string, timeout time.Duration) authv1connect.AuthServiceClient {
 	httpClient := &http.Client{Timeout: timeout}
 	return authv1connect.NewAuthServiceClient(
+		httpClient,
+		hubURL,
+		connect.WithInterceptors(&clientAuthInterceptor{token: token, workspaceID: workspaceID}),
+	)
+}
+
+func newHubControlClient(hubURL, token, workspaceID string, timeout time.Duration) hubv1connect.HubControlServiceClient {
+	httpClient := &http.Client{Timeout: timeout}
+	return hubv1connect.NewHubControlServiceClient(
 		httpClient,
 		hubURL,
 		connect.WithInterceptors(&clientAuthInterceptor{token: token, workspaceID: workspaceID}),

@@ -69,7 +69,9 @@ internal/node/
 2. `git update-ref refs/agent-checkpoints/<checkpoint_id> <tree_sha>` 锚定对象，记录 `git_branch_name`、`git_head_detached`、`git_stage_tree_sha` 及 `session_summary_snapshot` / `compacted_up_to_message_id_snapshot`；定期 `git pack-refs` 并按 `ref_status` 异步清理；
 3. 按需上传 `checkpoint_diff`（`git diff --binary`）或 `git_bundle` 附件兜底。
 
-**安全回滚（非破坏性）**：先自动创建 `is_safety_snapshot = true` 的安全快照 → 中止 merge/rebase → 恢复 `git_branch_name`/`HEAD` → `git read-tree --reset -u <tree_sha>` → 仅清理相对目标树**新增的非 ignored 未跟踪文件** → Hub 切换 `sessions.head_message_id`（不物理删除 `messages`），早于压缩水位线时同步恢复 `session_summary_snapshot`。
+**安全回滚（非破坏性）的设计目标**：先自动创建 `is_safety_snapshot = true` 的安全快照 → 中止 merge/rebase → 恢复 `git_branch_name`/`HEAD` → `git read-tree --reset -u <tree_sha>` → 仅清理相对目标树**新增的非 ignored 未跟踪文件** → Hub 切换 `sessions.head_message_id`（不物理删除 `messages`），早于压缩水位线时同步恢复 `session_summary_snapshot`。
+
+> **实现状态**：`gitops.RestoreSnapshot` 已具备上述行为，但生产调用入口尚未接通；Desktop 当前只能恢复 Hub 对话分支。工作树恢复由 [#84](https://github.com/devcxl/agent-mesh/issues/84) 跟踪。
 
 **跨机双向 Git 同步**：
 

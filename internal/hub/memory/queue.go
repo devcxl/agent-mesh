@@ -76,6 +76,7 @@ type WorkerStore interface {
 	SessionSnapshot(ctx context.Context, sessionID uuid.UUID) (SessionSnapshot, error)
 	LatestSessionMessage(ctx context.Context, sessionID uuid.UUID) (*MessageRef, error)
 	CountSessionMessages(ctx context.Context, sessionID uuid.UUID) (int64, error)
+	TerminalSessionsMissingExtraction(ctx context.Context, since time.Time, limit int) ([]uuid.UUID, error)
 	EnqueueExtractionRun(ctx context.Context, params EnqueueParams) (*db.MemoryExtractionRun, error)
 	ClaimExtractionRuns(ctx context.Context, params ClaimParams) ([]db.MemoryExtractionRun, error)
 	HeartbeatExtractionRun(ctx context.Context, params HeartbeatParams) (bool, error)

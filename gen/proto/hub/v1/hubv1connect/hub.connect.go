@@ -74,6 +74,12 @@ const (
 	// HubControlServiceSubscribeSessionStreamProcedure is the fully-qualified name of the
 	// HubControlService's SubscribeSessionStream RPC.
 	HubControlServiceSubscribeSessionStreamProcedure = "/hub.v1.HubControlService/SubscribeSessionStream"
+	// HubControlServiceRegisterWorktreeProcedure is the fully-qualified name of the HubControlService's
+	// RegisterWorktree RPC.
+	HubControlServiceRegisterWorktreeProcedure = "/hub.v1.HubControlService/RegisterWorktree"
+	// HubControlServiceListWorktreesProcedure is the fully-qualified name of the HubControlService's
+	// ListWorktrees RPC.
+	HubControlServiceListWorktreesProcedure = "/hub.v1.HubControlService/ListWorktrees"
 	// VaultServiceCreateSecretProcedure is the fully-qualified name of the VaultService's CreateSecret
 	// RPC.
 	VaultServiceCreateSecretProcedure = "/hub.v1.VaultService/CreateSecret"
@@ -139,6 +145,11 @@ type HubControlServiceClient interface {
 	PushMessageBlocks(context.Context, *connect.Request[v1.PushMessageBlocksRequest]) (*connect.Response[v1.PushMessageBlocksResponse], error)
 	ListMessages(context.Context, *connect.Request[v1.ListMessagesRequest]) (*connect.Response[v1.ListMessagesResponse], error)
 	SubscribeSessionStream(context.Context, *connect.Request[v1.SubscribeSessionStreamRequest]) (*connect.ServerStreamForClient[v1.SubscribeSessionStreamResponse], error)
+	// Worktree registration lets a device publish the local checkout that an
+	// agent-node process will execute against. It is the missing first-run step
+	// between "join the mesh" and "start a session".
+	RegisterWorktree(context.Context, *connect.Request[v1.RegisterWorktreeRequest]) (*connect.Response[v1.RegisterWorktreeResponse], error)
+	ListWorktrees(context.Context, *connect.Request[v1.ListWorktreesRequest]) (*connect.Response[v1.ListWorktreesResponse], error)
 }
 
 // NewHubControlServiceClient constructs a client for the hub.v1.HubControlService service. By
@@ -218,6 +229,18 @@ func NewHubControlServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(hubControlServiceMethods.ByName("SubscribeSessionStream")),
 			connect.WithClientOptions(opts...),
 		),
+		registerWorktree: connect.NewClient[v1.RegisterWorktreeRequest, v1.RegisterWorktreeResponse](
+			httpClient,
+			baseURL+HubControlServiceRegisterWorktreeProcedure,
+			connect.WithSchema(hubControlServiceMethods.ByName("RegisterWorktree")),
+			connect.WithClientOptions(opts...),
+		),
+		listWorktrees: connect.NewClient[v1.ListWorktreesRequest, v1.ListWorktreesResponse](
+			httpClient,
+			baseURL+HubControlServiceListWorktreesProcedure,
+			connect.WithSchema(hubControlServiceMethods.ByName("ListWorktrees")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -234,6 +257,8 @@ type hubControlServiceClient struct {
 	pushMessageBlocks      *connect.Client[v1.PushMessageBlocksRequest, v1.PushMessageBlocksResponse]
 	listMessages           *connect.Client[v1.ListMessagesRequest, v1.ListMessagesResponse]
 	subscribeSessionStream *connect.Client[v1.SubscribeSessionStreamRequest, v1.SubscribeSessionStreamResponse]
+	registerWorktree       *connect.Client[v1.RegisterWorktreeRequest, v1.RegisterWorktreeResponse]
+	listWorktrees          *connect.Client[v1.ListWorktreesRequest, v1.ListWorktreesResponse]
 }
 
 // AcquireWorktreeLease calls hub.v1.HubControlService.AcquireWorktreeLease.
@@ -291,6 +316,16 @@ func (c *hubControlServiceClient) SubscribeSessionStream(ctx context.Context, re
 	return c.subscribeSessionStream.CallServerStream(ctx, req)
 }
 
+// RegisterWorktree calls hub.v1.HubControlService.RegisterWorktree.
+func (c *hubControlServiceClient) RegisterWorktree(ctx context.Context, req *connect.Request[v1.RegisterWorktreeRequest]) (*connect.Response[v1.RegisterWorktreeResponse], error) {
+	return c.registerWorktree.CallUnary(ctx, req)
+}
+
+// ListWorktrees calls hub.v1.HubControlService.ListWorktrees.
+func (c *hubControlServiceClient) ListWorktrees(ctx context.Context, req *connect.Request[v1.ListWorktreesRequest]) (*connect.Response[v1.ListWorktreesResponse], error) {
+	return c.listWorktrees.CallUnary(ctx, req)
+}
+
 // HubControlServiceHandler is an implementation of the hub.v1.HubControlService service.
 type HubControlServiceHandler interface {
 	AcquireWorktreeLease(context.Context, *connect.Request[v1.AcquireWorktreeLeaseRequest]) (*connect.Response[v1.AcquireWorktreeLeaseResponse], error)
@@ -304,6 +339,11 @@ type HubControlServiceHandler interface {
 	PushMessageBlocks(context.Context, *connect.Request[v1.PushMessageBlocksRequest]) (*connect.Response[v1.PushMessageBlocksResponse], error)
 	ListMessages(context.Context, *connect.Request[v1.ListMessagesRequest]) (*connect.Response[v1.ListMessagesResponse], error)
 	SubscribeSessionStream(context.Context, *connect.Request[v1.SubscribeSessionStreamRequest], *connect.ServerStream[v1.SubscribeSessionStreamResponse]) error
+	// Worktree registration lets a device publish the local checkout that an
+	// agent-node process will execute against. It is the missing first-run step
+	// between "join the mesh" and "start a session".
+	RegisterWorktree(context.Context, *connect.Request[v1.RegisterWorktreeRequest]) (*connect.Response[v1.RegisterWorktreeResponse], error)
+	ListWorktrees(context.Context, *connect.Request[v1.ListWorktreesRequest]) (*connect.Response[v1.ListWorktreesResponse], error)
 }
 
 // NewHubControlServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -379,6 +419,18 @@ func NewHubControlServiceHandler(svc HubControlServiceHandler, opts ...connect.H
 		connect.WithSchema(hubControlServiceMethods.ByName("SubscribeSessionStream")),
 		connect.WithHandlerOptions(opts...),
 	)
+	hubControlServiceRegisterWorktreeHandler := connect.NewUnaryHandler(
+		HubControlServiceRegisterWorktreeProcedure,
+		svc.RegisterWorktree,
+		connect.WithSchema(hubControlServiceMethods.ByName("RegisterWorktree")),
+		connect.WithHandlerOptions(opts...),
+	)
+	hubControlServiceListWorktreesHandler := connect.NewUnaryHandler(
+		HubControlServiceListWorktreesProcedure,
+		svc.ListWorktrees,
+		connect.WithSchema(hubControlServiceMethods.ByName("ListWorktrees")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/hub.v1.HubControlService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case HubControlServiceAcquireWorktreeLeaseProcedure:
@@ -403,6 +455,10 @@ func NewHubControlServiceHandler(svc HubControlServiceHandler, opts ...connect.H
 			hubControlServiceListMessagesHandler.ServeHTTP(w, r)
 		case HubControlServiceSubscribeSessionStreamProcedure:
 			hubControlServiceSubscribeSessionStreamHandler.ServeHTTP(w, r)
+		case HubControlServiceRegisterWorktreeProcedure:
+			hubControlServiceRegisterWorktreeHandler.ServeHTTP(w, r)
+		case HubControlServiceListWorktreesProcedure:
+			hubControlServiceListWorktreesHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -454,6 +510,14 @@ func (UnimplementedHubControlServiceHandler) ListMessages(context.Context, *conn
 
 func (UnimplementedHubControlServiceHandler) SubscribeSessionStream(context.Context, *connect.Request[v1.SubscribeSessionStreamRequest], *connect.ServerStream[v1.SubscribeSessionStreamResponse]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.SubscribeSessionStream is not implemented"))
+}
+
+func (UnimplementedHubControlServiceHandler) RegisterWorktree(context.Context, *connect.Request[v1.RegisterWorktreeRequest]) (*connect.Response[v1.RegisterWorktreeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.RegisterWorktree is not implemented"))
+}
+
+func (UnimplementedHubControlServiceHandler) ListWorktrees(context.Context, *connect.Request[v1.ListWorktreesRequest]) (*connect.Response[v1.ListWorktreesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.ListWorktrees is not implemented"))
 }
 
 // VaultServiceClient is a client for the hub.v1.VaultService service.

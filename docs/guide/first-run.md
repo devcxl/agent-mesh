@@ -120,9 +120,23 @@ go run ./cmd/agent-cli workspace list
 
 单机体验到这里就可以停了。要继续跑真正的编码会话，还需要一个**节点**（`agent-node`）和一张**工作树**：
 
+- 先为本机检出目录注册工作树（使用 `node join` 得到的设备 token）：
+
+  ```bash
+  export AGENT_MESH_TOKEN="$(jq -r .sessionToken join.json)"
+  agent-cli worktree register \
+    --name example \
+    --path /srv/agent-worktrees/example \
+    --branch feat/example \
+    --base-branch main \
+    --base-sha "$(git -C /srv/agent-worktrees/example rev-parse HEAD)"
+  ```
+
+  命令会输出 `Worktree ID`，可用 `agent-cli worktree list` 复查。
 - 节点的启动参数至少需要 `--workspace-id`、`--session-id`、`--worktree-id`、`--worktree-dir`；
-- 这些 UUID 通常由桌面端或控制面创建会话时生成，不能随便填占位值；
-- 当前版本**一个节点进程只执行一个会话**，执行完就退出。
+  `worktree-id` 来自上一步，`session-id` 来自 `StartTaskSession` 的返回值；
+- 当前版本**一个节点进程只执行一个会话**，执行完就退出；
+- 自动把新会话交给同机节点仍未实现，目前需要按上面的参数手动启动或用 Desktop 监督，跟踪 [#85](https://github.com/devcxl/agent-mesh/issues/85)。
 
 完整的节点入网、WireGuard 配置和多会话限制，见[自托管部署指南](../ops/self-hosting.md)的“Node 入网”一节。
 

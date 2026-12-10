@@ -71,6 +71,10 @@ type fakeSink struct {
 	batches  [][]OutboundBlock
 	fail     bool
 	failNext int
+	// failFinalNext rejects the next N pushes that carry a final block. It lets
+	// tests fail the authoritative final delivery (and its immediate ring
+	// replay) while leaving incremental deltas unaffected.
+	failFinalNext int
 	// missingToolCall makes BlockIDForToolCall report "not persisted" for one
 	// tool_call_id so approval-abort paths can be exercised.
 	missingToolCall string
@@ -79,14 +83,40 @@ type fakeSink struct {
 func (f *fakeSink) Push(_ context.Context, blocks []OutboundBlock) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.fail || f.failNext > 0 {
+	final := false
+	for _, b := range blocks {
+		if b.Final {
+			final = true
+			break
+		}
+	}
+	if f.fail || f.failNext > 0 || (final && f.failFinalNext > 0) {
 		if f.failNext > 0 {
 			f.failNext--
+		}
+		if final && f.failFinalNext > 0 {
+			f.failFinalNext--
 		}
 		return errors.New("sink unavailable")
 	}
 	f.batches = append(f.batches, append([]OutboundBlock(nil), blocks...))
 	return nil
+}
+
+// finalBatches counts successful batches that carried a final block.
+func (f *fakeSink) finalBatches() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, batch := range f.batches {
+		for _, b := range batch {
+			if b.Final {
+				n++
+				break
+			}
+		}
+	}
+	return n
 }
 
 func (f *fakeSink) all() []OutboundBlock {
@@ -527,6 +557,60 @@ func TestRunTurn_PushFailureFailsTurn(t *testing.T) {
 	}
 	if eng.State() != StateFailed {
 		t.Fatalf("state = %s, want failed", eng.State())
+	}
+}
+
+// TestRunTurn_FinalPushFailureBlocksCompletionAndReplaysOnce is the regression
+// for P1 reply-delivery: a persistent failure on the authoritative final block
+// (initial push + the immediate ring replay) must leave the turn in StateFailed
+// so cmd/agent-node reports failed instead of silently finishing the session as
+// completed. Once the Hub recovers, ReplayUnacked must persist the final block
+// exactly once.
+func TestRunTurn_FinalPushFailureBlocksCompletionAndReplaysOnce(t *testing.T) {
+	msgID := uuid.MustParse("12121212-1212-4212-8212-121212121212")
+	assistantID := uuid.MustParse("13131313-1313-4313-8313-131313131313")
+	hist := &fakeHistory{snap: &SessionSnapshot{
+		HeadMessageID: msgID,
+		Messages:      []HistoryMessage{userHistory(msgID, uuid.Nil, "hello")},
+	}}
+	llm := &fakeLLM{scripts: [][]StreamEvent{{
+		textEvent(assistantID, 0, "final answer"),
+		completedEvent(assistantID),
+	}}}
+	// Fail the final batch and its immediate replay; incremental deltas succeed.
+	sink := &fakeSink{failFinalNext: 2}
+	eng, err := NewEngine(baseConfig(t, hist, llm, sink, &fakeLease{}, &fakePolicy{}, &fakeTools{}))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if _, err := eng.RunTurn(context.Background(), TurnInput{Message: TextMessage(RoleUser, "next")}); err == nil {
+		t.Fatal("RunTurn reported success although the final block was never persisted")
+	}
+	if eng.State() != StateFailed {
+		t.Fatalf("state = %s, want failed (a completed state would let Main finish as completed)", eng.State())
+	}
+	if got := sink.finalBatches(); got != 0 {
+		t.Fatalf("durable final batches = %d before recovery, want 0", got)
+	}
+	if len(eng.Ring().Unacked()) == 0 {
+		t.Fatal("final block was dropped instead of retained for replay")
+	}
+
+	// Hub recovers: the ring replay must deliver the final block once and ack it.
+	if err := eng.ReplayUnacked(context.Background()); err != nil {
+		t.Fatalf("ReplayUnacked: %v", err)
+	}
+	if got := sink.finalBatches(); got != 1 {
+		t.Fatalf("durable final batches = %d after recovery, want exactly 1", got)
+	}
+	if got := eng.Ring().Len(); got != 0 {
+		t.Fatalf("ring still holds %d unacked blocks after successful replay", got)
+	}
+	if err := eng.ReplayUnacked(context.Background()); err != nil {
+		t.Fatalf("second ReplayUnacked: %v", err)
+	}
+	if got := sink.finalBatches(); got != 1 {
+		t.Fatalf("second replay duplicated the final block: batches = %d, want 1", got)
 	}
 }
 

@@ -46,6 +46,8 @@ type fakeStore struct {
 	persisted  []PersistParams
 	persistErr error
 	now        func() time.Time
+
+	missingSessions []uuid.UUID
 }
 
 func newFakeStore() *fakeStore {
@@ -132,6 +134,12 @@ func (f *fakeStore) CountSessionMessages(_ context.Context, sessionID uuid.UUID)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.counts[sessionID], nil
+}
+
+func (f *fakeStore) TerminalSessionsMissingExtraction(_ context.Context, _ time.Time, _ int) ([]uuid.UUID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]uuid.UUID(nil), f.missingSessions...), nil
 }
 
 func (f *fakeStore) EnqueueExtractionRun(_ context.Context, params EnqueueParams) (*db.MemoryExtractionRun, error) {
@@ -496,4 +504,41 @@ func TestWorkerRedactsBeforeExtractionAndPersistence(t *testing.T) {
 		t.Fatalf("expected agent_inferred trust, got %s", persisted.TrustLevel)
 	}
 	_ = run
+}
+
+// TestWorkerReconcileBackfillsMissingSessions covers the startup backfill for
+// the post-session enqueue loss window: terminal sessions reported missing get
+// a run, and a second reconcile does not duplicate an already-queued run.
+func TestWorkerReconcileBackfillsMissingSessions(t *testing.T) {
+	store := newFakeStore()
+	s1, s2 := uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{s1, s2} {
+		ws := uuid.New()
+		store.sessions[id] = SessionSnapshot{ID: id, WorkspaceID: ws, AgentID: uuid.New(), Status: "completed"}
+		latest := uuid.New()
+		store.latest[id] = &MessageRef{ID: latest}
+		store.counts[id] = 2
+	}
+	store.missingSessions = []uuid.UUID{s1, s2}
+
+	worker, err := NewWorker(WorkerConfig{Store: store, WorkerID: "reconcile-worker", Lease: time.Minute})
+	if err != nil {
+		t.Fatalf("NewWorker: %v", err)
+	}
+	n, err := worker.Reconcile(context.Background(), time.Now().Add(-time.Hour), 10)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("Reconcile enqueued %d, want 2", n)
+	}
+	store.mu.Lock()
+	runs := len(store.order)
+	store.mu.Unlock()
+	if runs != 2 {
+		t.Fatalf("runs = %d, want 2", runs)
+	}
+	if n, err := worker.Reconcile(context.Background(), time.Now().Add(-time.Hour), 10); err != nil || n != 0 {
+		t.Fatalf("second Reconcile = %d, %v; want 0, nil", n, err)
+	}
 }

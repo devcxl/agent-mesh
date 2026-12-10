@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/devcxl/agent-mesh/internal/db"
@@ -29,6 +30,32 @@ type pgStore struct {
 // NewStore builds a PostgreSQL-backed tagging Store.
 func NewStore(pool *pgxpool.Pool) Store {
 	return &pgStore{pool: pool}
+}
+
+// ReconcileCandidates lists recently updated active tasks that have no
+// classification run created at or after the update. The caller still goes
+// through EnqueueRun, which re-checks the policy trigger allow-list and input
+// hash before inserting.
+func (s *pgStore) ReconcileCandidates(ctx context.Context, since time.Time, limit int) ([]uuid.UUID, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var out []uuid.UUID
+	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		rows, qErr := db.New(tx).TaggingReconcileCandidates(ctx, db.TaggingReconcileCandidatesParams{
+			UpdatedSince: pgtype.Timestamptz{Time: since, Valid: true},
+			LimitCount:   int32(limit),
+		})
+		if qErr != nil {
+			return qErr
+		}
+		out = make([]uuid.UUID, 0, len(rows))
+		for _, id := range rows {
+			out = append(out, pgToUUID(id))
+		}
+		return nil
+	})
+	return out, err
 }
 
 func (s *pgStore) EnqueueRun(ctx context.Context, taskID uuid.UUID, trigger string, maxAttempts int) (uuid.UUID, error) {

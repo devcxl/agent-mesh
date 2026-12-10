@@ -11,13 +11,13 @@
 
 **生活类比**：指标（metric）像体温计和血压计，隔几秒读一次，告诉你“现在正不正常”；Trace 像行车记录仪，把一次请求经过的每个路口按顺序拍下来；日志像值班笔记，记录“几点几分发生了什么”。三者用同一个 `trace_id` 串起来，才能从“体温高了”一路查到“是哪段路堵了”。OTel（OpenTelemetry）就是统一的仪表盘接口标准，OTLP 是把数据送到后端的“快递协议”。
 
-> 代码入口：`internal/obs/`（OTel provider + slog 关联 + 标准指标；slog 是 Go 标准库的结构化日志包）。`agent-hub` / `agent-node` 都已调用 `obs.NewFromEnv` 产生指标；**Hub 的入站 ConnectRPC `traceparent` 已接线**（`gateway.NewTracingInterceptor`）。缺少的是**出站/跨进程全链路 Trace 传播**（跟踪 [#48](https://github.com/devcxl/agent-mesh/issues/48)）。配置导出端点后进程会自动上报指标与入站 span。
+> 代码入口：`internal/obs/`（OTel provider + slog 关联 + 标准指标；slog 是 Go 标准库的结构化日志包）。`agent-hub` / `agent-node` 都已调用 `obs.NewFromEnv` 产生指标；**Hub 的入站 ConnectRPC `traceparent` 已接线**（`gateway.NewTracingInterceptor`）。缺少的是**出站/跨进程全链路 Trace 传播**（跟踪 [#88](https://github.com/devcxl/agent-mesh/issues/88)）。配置导出端点后进程会自动上报指标与入站 span。
 > 采集配置：[`deploy/observability/otel-collector.yaml`](../../deploy/observability/otel-collector.yaml)。
 > 告警：[`deploy/observability/prometheus-rules.yaml`](../../deploy/observability/prometheus-rules.yaml)。
 > 看板：[`deploy/observability/grafana-dashboard.json`](../../deploy/observability/grafana-dashboard.json)。
 
 目标：用 `log/slog` + OpenTelemetry 串起「用户提问 → 主 Agent → 内网 RPC → 子 Agent →
-工具调用」全链路，并让四类关键信号（租约到期、队列积压、分类成本、审批延迟）可告警。当前指标与入站 Trace 已可用，出站全链路仍见 [#48](https://github.com/devcxl/agent-mesh/issues/48)。
+工具调用」全链路，并让四类关键信号（租约到期、队列积压、分类成本、审批延迟）可告警。当前指标与入站 Trace 已可用，出站全链路仍见 [#88](https://github.com/devcxl/agent-mesh/issues/88)。
 
 ## 1. 初始化
 
@@ -125,21 +125,32 @@ provider 启动时会给上表的队列/租约/待审批序列写入 0 值（`pr
 队列积压（按 queue/state 堆叠）、分类成本 USD/h、审批延迟 p50/p95、死信深度、
 审批决策计数。数据源通过模板变量 `DS_PROMETHEUS` 选择。
 
-## 3. Trace 传播（入站已接线，出站全链路待 #48）
+## 3. Trace 传播（入站已接线，出站全链路待 #88）
 
 以下为 `internal/obs` 提供的能力与传播约定。**入站** ConnectRPC 已经解析/注入
-`traceparent` 并创建 server span；**出站到其他进程**（Hub → Node、A2A、LLM 上游）
-的自动注入仍是缺口，在 [#48](https://github.com/devcxl/agent-mesh/issues/48) 完成前，
+`traceparent` 并创建 server span；**出站到其他进程**（Node → Hub、Hub → Node、A2A、LLM 上游）
+的自动注入仍是缺口，在 [#88](https://github.com/devcxl/agent-mesh/issues/88) 完成前，
 不存在完整可验证的端到端 Trace。
+
+当前接线状态：
+
+| 进程与方向 | 状态 | 说明 |
+|---|---|---|
+| Hub 入站 ConnectRPC | 已接线 | `gateway.NewTracingInterceptor` 创建 `hub.rpc.*` server span 并提取 `traceparent` |
+| Node 入站本地 HTTP（`/v1/status` 等） | 未接线 | 本地服务只做 bearer 校验，不创建 span |
+| Node → Hub ConnectRPC（unary/stream） | 未接线 | 生产客户端只装配设备认证拦截器，不注入 `traceparent` |
+| Hub → Node / A2A / LLM 上游 | 未接线 | 没有统一出站拦截器 |
+| 日志 `trace_id` 关联 | 已具备 | `obs.NewHandler` 在存在 span 时附加 `trace_id`/`span_id`；无出站 span 时跨进程无法对齐 |
 
 - **入口**：ConnectRPC 请求由 `gateway.NewTracingInterceptor` 手工创建 server span
   （span = 调用链中的一段，像行车记录仪里的一段视频；`hub.rpc.<Method>`），并解析 `traceparent` 重建远端上下文；HTTP/SSE 可继续用
   `obs.SpanContextFromID(traceID, spanID)` 从 W3C 头重建。
 - **关键 span**：`hub.rpc.*`（所有 Connect 入口）、`hub.llm.stream_chat`、
   `hub.reaper.reconcile`、`hub.tagging.classify`（带 run/task/policy 低基数属性）。
-- **跨设备**：公网 443 与内网 `10.66.0.1:7443` 的 RPC 都注入/提取 W3C
-  `traceparent`（W3C 标准的调用链上下文头）；SSE（Server-Sent Events，服务器推送事件流）在事件里透传 trace 上下文，`last_event_id` 仅用于断点续传，
-  不承担 trace 关联。
+- **跨设备**：Hub 的入站 ConnectRPC 在公网 443 与内网 `10.66.0.1:7443` 都会提取 W3C
+  `traceparent`；但 Node 出站客户端尚未注入该头，因此跨进程父子关系目前不成立（见上表与
+  [#88](https://github.com/devcxl/agent-mesh/issues/88)）。SSE（Server-Sent Events，服务器推送事件流）的 trace 上下文透传同样依赖该出站接线；
+  `last_event_id` 仅用于断点续传，不承担 trace 关联。
 - **命名约定**：span 使用低基数、动词化名称（如 `hub.session.claim`、
   `hub.llm.stream_chat`、`node.tool.exec`）；模型/工具/工作空间等维度放 span
   attribute，**不要**拼进 span name（避免基数爆炸）。
@@ -187,7 +198,7 @@ logger.InfoContext(ctx, "lease acquired", slog.String("worktree_id", id))
 
 - **以为部署了 `internal/obs` 就有数据**：SDK/指标/入站 Trace 已接线，但必须先配置
   `OTEL_EXPORTER_OTLP_ENDPOINT`（或单信号端点）并让进程调用 `obs.NewFromEnv`；没有端点时
-  provider 仍在，但只记录到 no-op。出站全链路 Trace 仍待 [#48](https://github.com/devcxl/agent-mesh/issues/48)。
+  provider 仍在，但只记录到 no-op。出站全链路 Trace 仍待 [#88](https://github.com/devcxl/agent-mesh/issues/88)。
 - **把模型/工具/工作空间拼进 span name**：会导致时间线基数爆炸；这些维度应放 span attribute。
 - **忽略 `warnings`**：非法 exporter URL/header 只告警并降级为 no-op，不处理就会“以为在上报，其实没数据”。
 - **在日志里记消息正文、密钥或审批参数**：只记录 id、计数、耗时和错误码。
@@ -200,7 +211,7 @@ logger.InfoContext(ctx, "lease acquired", slog.String("worktree_id", id))
 - **队列深度**：`session_dispatch/queued` 与 `tag_classification/running` 由各自 worker
   在每轮领取时上报；`memory_extraction` 与真正的 `dead_letter` 计数尚未接线，规则/看板
   先预置 0 序列避免误报。周期性的数据库队列深度采集是后续任务。
-- **出站 Trace**：见 §3，只有入站 span，跨进程全链路待 #48。
+- **出站 Trace**：见 §3，只有入站 span，跨进程全链路待 [#88](https://github.com/devcxl/agent-mesh/issues/88)。
 - **Collector 自环**：`otel-collector.yaml` 不再默认把 backend 指回 `127.0.0.1:4317`；
   未设置 `OTEL_BACKEND_ENDPOINT` 时 collector 会启动失败，而不是静默自环。
 

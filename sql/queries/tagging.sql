@@ -26,6 +26,23 @@
 -- Durable queue
 -- ============================================================================
 
+-- name: TaggingReconcileCandidates :many
+-- Startup reconciliation for the post-commit tagging hook. A candidate is an
+-- active task updated recently that has no classification run created at or
+-- after that update; the durable enqueue function still applies the policy,
+-- trigger allow-list and input-hash idempotency before creating a row.
+SELECT t.id
+FROM tasks t
+WHERE t.archived_at IS NULL
+  AND t.updated_at >= sqlc.arg(updated_since)::timestamptz
+  AND NOT EXISTS (
+      SELECT 1 FROM tag_classification_runs r
+      WHERE r.task_id = t.id
+        AND r.created_at >= t.updated_at
+  )
+ORDER BY t.updated_at DESC, t.id
+LIMIT sqlc.arg(limit_count)::integer;
+
 -- name: TaggingEnqueueRun :one
 SELECT enqueue_tag_classification_run(
     sqlc.arg(task_id)::uuid,
