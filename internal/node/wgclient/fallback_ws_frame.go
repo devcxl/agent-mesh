@@ -23,6 +23,7 @@ type tunnelClientConn struct {
 	writeMu   sync.Mutex
 	mu        sync.Mutex
 	waiting   map[string]chan *TunnelFrame
+	streams   map[string]*clientTunnelStream
 	closed    bool
 	err       error
 	done      chan struct{}
@@ -35,6 +36,7 @@ func newTunnelClientConn(conn net.Conn, br *bufio.Reader, cfg TunnelTransportCon
 		br:      br,
 		cfg:     cfg,
 		waiting: make(map[string]chan *TunnelFrame),
+		streams: make(map[string]*clientTunnelStream),
 		done:    make(chan struct{}),
 	}
 	go c.readLoop()
@@ -71,8 +73,16 @@ func (c *tunnelClientConn) fail(err error) {
 	}
 	c.closed = true
 	c.err = err
+	streams := make([]*clientTunnelStream, 0, len(c.streams))
+	for _, st := range c.streams {
+		streams = append(streams, st)
+	}
+	c.streams = make(map[string]*clientTunnelStream)
 	close(c.done)
 	c.mu.Unlock()
+	for _, st := range streams {
+		st.close()
+	}
 	_ = c.conn.Close()
 }
 
@@ -165,8 +175,13 @@ func (c *tunnelClientConn) readLoop() {
 				return
 			}
 			c.mu.Lock()
+			st := c.streams[frame.ID]
 			ch := c.waiting[frame.ID]
 			c.mu.Unlock()
+			if st != nil {
+				st.push(&frame)
+				continue
+			}
 			if ch != nil {
 				select {
 				case ch <- &frame:

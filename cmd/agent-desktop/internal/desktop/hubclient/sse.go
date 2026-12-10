@@ -186,6 +186,22 @@ type sseMessage struct {
 	payload json.RawMessage
 }
 
+// errPermanentStream marks a stream rejection that reconnecting cannot fix
+// (for example a permission or not-found response).
+var errPermanentStream = errors.New("hubclient: permanent stream error")
+
+type permanentStreamError struct {
+	path   string
+	status int
+	body   string
+}
+
+func (e *permanentStreamError) Error() string {
+	return fmt.Sprintf("hubclient: stream %s: %d: %s", e.path, e.status, e.body)
+}
+
+func (e *permanentStreamError) Unwrap() error { return errPermanentStream }
+
 type envelope struct {
 	ID        string          `json:"id"`
 	Topic     string          `json:"topic"`
@@ -211,10 +227,20 @@ func (c *Client) stream(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := c.streamOnce(ctx, path, lastEventID, &lastEventID, handle)
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		err := c.streamOnce(ctx, path, lastEventID, &lastEventID, handle, func() {
+			// A successful response means the transport recovered: start the
+			// backoff budget over instead of staying at the cap forever.
+			failures = 0
+			backoff = cfg.ReconnectInitial
+		})
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if errors.Is(err, errPermanentStream) {
 			return err
 		}
+		// A timeout on a per-request context (or a server-closed body) is not
+		// fatal while the parent context is still alive: reconnect instead.
 		if err == nil {
 			err = io.EOF
 		}
@@ -242,6 +268,7 @@ func (c *Client) streamOnce(
 	path, lastEventID string,
 	cursor *string,
 	handle func(sseMessage) error,
+	onOpen func(),
 ) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
@@ -255,7 +282,7 @@ func (c *Client) streamOnce(
 	if lastEventID != "" {
 		req.Header.Set("Last-Event-ID", lastEventID)
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.sseHTTP.Do(req)
 	if err != nil {
 		return err
 	}
@@ -269,7 +296,15 @@ func (c *Client) streamOnce(
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("hubclient: stream %s: %s: %s", path, resp.Status, strings.TrimSpace(string(body)))
+		err := fmt.Errorf("hubclient: stream %s: %s: %s", path, resp.Status, strings.TrimSpace(string(body)))
+		switch resp.StatusCode {
+		case http.StatusForbidden, http.StatusNotFound:
+			return &permanentStreamError{path: path, status: resp.StatusCode, body: strings.TrimSpace(string(body))}
+		}
+		return err
+	}
+	if onOpen != nil {
+		onOpen()
 	}
 
 	reader := bufio.NewReaderSize(resp.Body, 64*1024)

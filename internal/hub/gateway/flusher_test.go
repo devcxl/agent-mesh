@@ -245,6 +245,70 @@ func TestFlusherFlushAndEvictMessage(t *testing.T) {
 	}
 }
 
+func TestFlusherFlushAndEvictSession(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	p := &recordingPersist{}
+	f := newTestFlusher(t, p, &now)
+	ctx := context.Background()
+	userID, wsID := uuid.New(), uuid.New()
+	sessionA, sessionB := uuid.New(), uuid.New()
+	msgA, msgB := uuid.New(), uuid.New()
+	scope := db.Scope{UserID: &userID, WorkspaceID: &wsID}
+
+	if _, err := f.Push(ctx, scope, wsID, sessionA, "", deltaFor(msgA, 0, false)); err != nil {
+		t.Fatalf("push A: %v", err)
+	}
+	if _, err := f.Push(ctx, scope, wsID, sessionB, "", deltaFor(msgB, 0, false)); err != nil {
+		t.Fatalf("push B: %v", err)
+	}
+	if n, err := f.FlushAndEvictSession(ctx, sessionA); err != nil || n != 1 {
+		t.Fatalf("flush and evict session = %d, %v; want 1, nil", n, err)
+	}
+	if _, ok := f.Assembler().GetBlock(msgA, 0); ok {
+		t.Fatal("session A block still tracked after eviction")
+	}
+	if _, ok := f.Assembler().GetBlock(msgB, 0); !ok {
+		t.Fatal("session B block must remain tracked")
+	}
+}
+
+func TestFlusherEvictsIdleMessages(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	p := &recordingPersist{}
+	f, err := NewFlusher(FlusherConfig{
+		PersistFn:     p.persist,
+		TickInterval:  time.Hour,
+		FlushInterval: 500 * time.Millisecond,
+		IdleTTL:       time.Minute,
+		Clock:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("new flusher: %v", err)
+	}
+	ctx := context.Background()
+	userID, wsID, sessionID := uuid.New(), uuid.New(), uuid.New()
+	msgID := uuid.New()
+	scope := db.Scope{UserID: &userID, WorkspaceID: &wsID}
+	if _, err := f.Push(ctx, scope, wsID, sessionID, "", deltaFor(msgID, 0, false)); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+
+	// Not idle yet.
+	if n, err := f.evictIdle(ctx, now.Add(30*time.Second)); err != nil || n != 0 {
+		t.Fatalf("early evict = %d, %v; want 0, nil", n, err)
+	}
+	if _, ok := f.Assembler().GetBlock(msgID, 0); !ok {
+		t.Fatal("block evicted before idle TTL")
+	}
+
+	if n, err := f.evictIdle(ctx, now.Add(2*time.Minute)); err != nil || n != 1 {
+		t.Fatalf("idle evict = %d, %v; want 1, nil", n, err)
+	}
+	if _, ok := f.Assembler().GetBlock(msgID, 0); ok {
+		t.Fatal("idle block still tracked after eviction")
+	}
+}
+
 func TestFlusherStartPeriodicFlushAndShutdown(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	p := &recordingPersist{ch: make(chan struct{}, 1)}

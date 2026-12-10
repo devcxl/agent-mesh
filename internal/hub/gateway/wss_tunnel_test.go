@@ -13,9 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/types/known/emptypb"
 
+	hubv1connect "github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/node/wgclient"
@@ -230,7 +234,7 @@ func TestTunnelHandlerReadOnlyDeniesWritesButAllowsReads(t *testing.T) {
 	}
 }
 
-func TestTunnelHandlerRejectsDisallowedPathAndStreaming(t *testing.T) {
+func TestTunnelHandlerRejectsDisallowedPath(t *testing.T) {
 	workspaceID := uuid.New()
 	identity, _ := newDeviceIdentity(TunnelAccessExecute, workspaceID)
 	var calls int32
@@ -240,16 +244,6 @@ func TestTunnelHandlerRejectsDisallowedPathAndStreaming(t *testing.T) {
 	_, err := client.Post(server.URL+"/v1/admin/reboot", "application/json", strings.NewReader("{}"))
 	if err == nil || !strings.Contains(err.Error(), "not available") {
 		t.Fatalf("expected disallowed path rejection, got %v", err)
-	}
-
-	req, err := http.NewRequest(http.MethodPost, server.URL+"/hub.v1.HubControlService/StreamChat", strings.NewReader("{}"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/connect+proto")
-	_, err = client.Do(req)
-	if err == nil || !strings.Contains(err.Error(), "streaming") {
-		t.Fatalf("expected streaming rejection, got %v", err)
 	}
 	if calls != 0 {
 		t.Fatalf("rejected requests must not reach the backend, got %d calls", calls)
@@ -458,4 +452,182 @@ func isStatus(err error, status int) bool {
 		return false
 	}
 	return authErr.Status == status
+}
+
+func newTunnelServerWithBackend(t *testing.T, backend http.Handler, identity TunnelIdentity) *httptest.Server {
+	t.Helper()
+	handler, err := NewTunnelHandler(TunnelConfig{
+		Backend:       backend,
+		Authenticator: &fakeTunnelAuthenticator{identity: identity},
+		PingInterval:  time.Second,
+		IdleTimeout:   5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewTunnelHandler: %v", err)
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestTunnelHandlerServerStreaming(t *testing.T) {
+	workspaceID := uuid.New()
+	identity, deviceID := newDeviceIdentity(TunnelAccessExecute, workspaceID)
+	var calls int32
+	backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		scope, ok := auth.ScopeFromContext(r.Context())
+		if !ok || scope.DeviceID == nil || *scope.DeviceID != deviceID {
+			http.Error(w, "missing device scope", http.StatusUnauthorized)
+			return
+		}
+		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/connect+") {
+			http.Error(w, "bad content type", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/connect+proto")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("one"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		_, _ = w.Write([]byte("two"))
+	})
+	server := newTunnelServerWithBackend(t, backend, identity)
+	client := newTunnelTestClient(t, server, "device-jwt", workspaceID.String())
+
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/hub.v1.HubControlService/SubscribeSessionStream", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/connect+proto")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("streaming request: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	if string(body) != "onetwo" {
+		t.Fatalf("stream body = %q, want %q", body, "onetwo")
+	}
+	if calls != 1 {
+		t.Fatalf("backend calls = %d, want 1", calls)
+	}
+}
+
+func TestTunnelHandlerBidirectionalStreaming(t *testing.T) {
+	workspaceID := uuid.New()
+	identity, _ := newDeviceIdentity(TunnelAccessExecute, workspaceID)
+	backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/connect+proto")
+		w.WriteHeader(http.StatusOK)
+		first := make([]byte, 5)
+		if _, err := io.ReadFull(r.Body, first); err != nil {
+			return
+		}
+		_, _ = w.Write(first) // echo as soon as the first chunk arrives
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		rest, _ := io.ReadAll(r.Body)
+		_, _ = w.Write(append([]byte("done:"), rest...))
+	})
+	server := newTunnelServerWithBackend(t, backend, identity)
+	client := newTunnelTestClient(t, server, "device-jwt", workspaceID.String())
+
+	pr, pw := io.Pipe()
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/hub.v1.HubControlService/StreamChat", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/connect+proto")
+	req.ContentLength = -1
+	resp, err := client.Do(req)
+	if err != nil {
+		pw.Close()
+		t.Fatalf("open bidi stream: %v", err)
+	}
+	defer resp.Body.Close()
+	if _, err := pw.Write([]byte("hello")); err != nil {
+		t.Fatalf("write first chunk: %v", err)
+	}
+	echoed := make([]byte, 5)
+	if _, err := io.ReadFull(resp.Body, echoed); err != nil {
+		t.Fatalf("read echoed chunk: %v", err)
+	}
+	if string(echoed) != "hello" {
+		t.Fatalf("echoed = %q", echoed)
+	}
+	if _, err := pw.Write([]byte("world")); err != nil {
+		t.Fatalf("write second chunk: %v", err)
+	}
+	_ = pw.Close()
+	rest, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read tail: %v", err)
+	}
+	if string(rest) != "done:world" {
+		t.Fatalf("tail = %q, want %q", rest, "done:world")
+	}
+}
+
+func TestTunnelReadOnlyAllowsConnectReadProcedures(t *testing.T) {
+	for _, procedure := range []string{
+		hubv1connect.HubControlServiceSubscribeSessionStreamProcedure,
+		hubv1connect.HubControlServiceListMessagesProcedure,
+	} {
+		if err := EvaluateTunnelAccess(TunnelAccessReadOnly, http.MethodPost, procedure); err != nil {
+			t.Fatalf("%s should be allowed for read_only devices: %v", procedure, err)
+		}
+	}
+	if err := EvaluateTunnelAccess(TunnelAccessReadOnly, http.MethodPost, hubv1connect.HubControlServicePushMessageBlocksProcedure); err == nil {
+		t.Fatal("PushMessageBlocks must stay forbidden for read_only devices")
+	}
+}
+
+func TestTunnelPrincipalBypassesConnectReauth(t *testing.T) {
+	workspaceID := uuid.New()
+	identity, deviceID := newDeviceIdentity(TunnelAccessExecute, workspaceID)
+	jwtManager, err := auth.NewJWTManager([]byte("wss-tunnel-principal-test-signing-key-0123"))
+	if err != nil {
+		t.Fatalf("NewJWTManager: %v", err)
+	}
+	// The pool is intentionally empty: reaching DB auth would panic, proving the
+	// interceptor trusts the tunnel-injected principal instead of re-authenticating.
+	interceptor, err := auth.NewConnectInterceptor(new(pgxpool.Pool), jwtManager)
+	if err != nil {
+		t.Fatalf("NewConnectInterceptor: %v", err)
+	}
+	unary := connect.NewUnaryHandler("/hub.v1.HubControlService/Probe", func(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[emptypb.Empty], error) {
+		principal, ok := auth.PrincipalFromContext(ctx)
+		if !ok || principal.DeviceID == nil || *principal.DeviceID != deviceID {
+			return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("missing tunnel principal"))
+		}
+		if got := req.Header().Get("Authorization"); got != "" {
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("internal Authorization leaked: %q", got))
+		}
+		return connect.NewResponse(&emptypb.Empty{}), nil
+	}, connect.WithInterceptors(interceptor))
+
+	server := newTunnelServerWithBackend(t, unary, identity)
+	client := newTunnelTestClient(t, server, "device-jwt", workspaceID.String())
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/hub.v1.HubControlService/Probe", strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/proto")
+	req.Header.Set("Authorization", "Bearer should-be-stripped")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("tunneled Connect call: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d body=%s", resp.StatusCode, body)
+	}
 }

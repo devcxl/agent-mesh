@@ -68,6 +68,7 @@ type wsServerConn struct {
 	br         *bufio.Reader
 	maxPayload int64
 	writeMu    sync.Mutex
+	closeOnce  sync.Once
 }
 
 // upgradeWebSocket validates the handshake, hijacks the connection, and returns a frame codec.
@@ -235,17 +236,37 @@ func (c *wsServerConn) readFrame() (byte, []byte, bool, error) {
 
 // WriteMessage writes an unmasked, unfragmented server frame.
 func (c *wsServerConn) WriteMessage(opcode byte, payload []byte) error {
+	return c.writeFrame(opcode, payload, time.Time{})
+}
+
+// WriteMessageDeadline writes a frame with the deadline applied under the write lock, so a
+// concurrent ping/pong cannot race the deadline against an in-flight data write.
+func (c *wsServerConn) WriteMessageDeadline(opcode byte, payload []byte, deadline time.Time) error {
+	return c.writeFrame(opcode, payload, deadline)
+}
+
+func (c *wsServerConn) writeFrame(opcode byte, payload []byte, deadline time.Time) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	if !deadline.IsZero() {
+		if err := c.conn.SetWriteDeadline(deadline); err != nil {
+			return err
+		}
+	}
 	return writeServerFrame(c.conn, opcode, payload)
 }
 
 // WriteControl writes a control frame (ping/pong/close); payload must be <= 125 bytes.
 func (c *wsServerConn) WriteControl(opcode byte, payload []byte) error {
+	return c.WriteControlDeadline(opcode, payload, time.Time{})
+}
+
+// WriteControlDeadline writes a control frame with a deadline under the write lock.
+func (c *wsServerConn) WriteControlDeadline(opcode byte, payload []byte, deadline time.Time) error {
 	if len(payload) > 125 {
 		payload = payload[:125]
 	}
-	return c.WriteMessage(opcode, payload)
+	return c.writeFrame(opcode, payload, deadline)
 }
 
 // Close performs the closing handshake and closes the underlying connection.
@@ -256,8 +277,12 @@ func (c *wsServerConn) Close(code uint16, reason string) error {
 	payload := make([]byte, 2+len(reason))
 	binary.BigEndian.PutUint16(payload, code)
 	copy(payload[2:], reason)
-	_ = c.WriteControl(wsOpClose, payload)
-	return c.conn.Close()
+	var err error
+	c.closeOnce.Do(func() {
+		_ = c.WriteControl(wsOpClose, payload)
+		err = c.conn.Close()
+	})
+	return err
 }
 
 // SetReadDeadline applies a read deadline (used for heartbeat enforcement).

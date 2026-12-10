@@ -109,6 +109,10 @@ func (c TunnelConfig) withDefaults() TunnelConfig {
 
 type tunnelHandler struct {
 	cfg TunnelConfig
+
+	mu       sync.Mutex
+	sessions map[*tunnelSession]struct{}
+	closed   bool
 }
 
 // NewTunnelHandler validates cfg and returns the WSS tunnel http.Handler.
@@ -119,7 +123,39 @@ func NewTunnelHandler(cfg TunnelConfig) (http.Handler, error) {
 	if cfg.Authenticator == nil {
 		return nil, errors.New("gateway: tunnel Authenticator is required")
 	}
-	return &tunnelHandler{cfg: cfg.withDefaults()}, nil
+	return &tunnelHandler{cfg: cfg.withDefaults(), sessions: make(map[*tunnelSession]struct{})}, nil
+}
+
+// Close terminates every active tunnel session so a server shutdown also cancels
+// in-flight streaming RPCs instead of leaking hijacked connections.
+func (h *tunnelHandler) Close() error {
+	h.mu.Lock()
+	h.closed = true
+	sessions := make([]*tunnelSession, 0, len(h.sessions))
+	for sess := range h.sessions {
+		sessions = append(sessions, sess)
+	}
+	h.mu.Unlock()
+	for _, sess := range sessions {
+		sess.close()
+	}
+	return nil
+}
+
+func (h *tunnelHandler) register(sess *tunnelSession) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.sessions[sess] = struct{}{}
+	return true
+}
+
+func (h *tunnelHandler) unregister(sess *tunnelSession) {
+	h.mu.Lock()
+	delete(h.sessions, sess)
+	h.mu.Unlock()
 }
 
 // ServeHTTP implements the WebSocket upgrade, Device JWT authentication and frame loop.
@@ -181,7 +217,15 @@ const TunnelSubprotocolName = "agent-mesh.tunnel.v1"
 
 func (h *tunnelHandler) serve(r *http.Request, ws *wsServerConn, identity TunnelIdentity) {
 	sessionCtx, cancel := context.WithCancel(context.Background())
+	sess := newTunnelSession(h, identity, r, ws, sessionCtx, cancel)
+	if !h.register(sess) {
+		cancel()
+		_ = ws.Close(wsCloseGoingAway, "hub shutting down")
+		return
+	}
+	defer h.unregister(sess)
 	defer cancel()
+	defer func() { _ = ws.conn.Close() }()
 
 	pingDone := make(chan struct{})
 	go func() {
@@ -191,9 +235,10 @@ func (h *tunnelHandler) serve(r *http.Request, ws *wsServerConn, identity Tunnel
 			select {
 			case <-pingDone:
 				return
+			case <-sessionCtx.Done():
+				return
 			case <-ticker.C:
-				_ = ws.SetWriteDeadline(h.cfg.Now().Add(h.cfg.WriteTimeout))
-				if err := ws.WriteControl(wsOpPing, []byte("hb")); err != nil {
+				if err := ws.WriteControlDeadline(wsOpPing, []byte("hb"), h.cfg.Now().Add(h.cfg.WriteTimeout)); err != nil {
 					return
 				}
 			}
@@ -216,15 +261,25 @@ func (h *tunnelHandler) serve(r *http.Request, ws *wsServerConn, identity Tunnel
 		}
 		switch opcode {
 		case wsOpPing:
-			_ = ws.SetWriteDeadline(h.cfg.Now().Add(h.cfg.WriteTimeout))
-			_ = ws.WriteControl(wsOpPong, payload)
+			_ = ws.WriteControlDeadline(wsOpPong, payload, h.cfg.Now().Add(h.cfg.WriteTimeout))
 		case wsOpPong:
 			continue
 		case wsOpClose:
-			_ = ws.WriteControl(wsOpClose, payload)
+			_ = ws.WriteControlDeadline(wsOpClose, payload, h.cfg.Now().Add(h.cfg.WriteTimeout))
 			return
 		case wsOpBinary:
-			sem <- struct{}{}
+			if isStreamFrame(payload) {
+				// Data frames must never block the read loop: ordering and
+				// backpressure are handled per stream inside the session.
+				sess.handleStreamFrame(payload)
+				continue
+			}
+			select {
+			case sem <- struct{}{}:
+			default:
+				_ = sess.writeFrame(errorFrame(frameIDOf(payload), http.StatusTooManyRequests, "too many concurrent tunnel requests"))
+				continue
+			}
 			inflight.Add(1)
 			go func(payload []byte) {
 				defer inflight.Done()
@@ -238,17 +293,38 @@ func (h *tunnelHandler) serve(r *http.Request, ws *wsServerConn, identity Tunnel
 				if frame == nil {
 					return
 				}
-				data, marshalErr := json.Marshal(frame)
-				if marshalErr != nil {
-					return
-				}
-				_ = ws.SetWriteDeadline(h.cfg.Now().Add(h.cfg.WriteTimeout))
-				_ = ws.WriteMessage(wsOpBinary, data)
+				_ = sess.writeFrame(frame)
 			}(payload)
 		default:
 			_ = ws.Close(wsCloseProtocolError, "unsupported frame type")
 			return
 		}
+	}
+}
+
+// wsCloseGoingAway is RFC 6455 §7.4.1 "going away".
+const wsCloseGoingAway uint16 = 1001
+
+func frameIDOf(payload []byte) string {
+	var probe struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(payload, &probe)
+	return probe.ID
+}
+
+func isStreamFrame(payload []byte) bool {
+	var probe struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal(payload, &probe); err != nil {
+		return false
+	}
+	switch probe.Kind {
+	case tunnelKindStreamOpen, tunnelKindStreamData, tunnelKindStreamEnd, tunnelKindStreamReset:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -300,8 +376,13 @@ func (h *tunnelHandler) processFrame(
 		}
 	}
 	if isStreamingContentType(headers.Get("Content-Type")) {
-		return errorFrame(frame.ID, http.StatusNotImplemented, "streaming RPCs require the WireGuard plane"), false
+		return errorFrame(frame.ID, http.StatusBadRequest, "streaming RPCs must use stream_open frames"), false
 	}
+	// The tunnel has already authenticated the device. Strip the credentials the
+	// node used to open the tunnel so the ConnectInterceptor cannot re-authenticate
+	// by remote IP (which is the public peer address) or a user JWT.
+	headers.Del(auth.HeaderAuthorization)
+	headers.Del(auth.HeaderDeviceToken)
 
 	principal := auth.Principal{
 		DeviceID:         &identity.DeviceID,

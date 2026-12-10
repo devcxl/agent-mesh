@@ -150,6 +150,12 @@ func NewConnectInterceptor(pool *pgxpool.Pool, jwt *JWTManager, cfg ...Intercept
 // WrapUnary implements connect.Interceptor for unary RPCs.
 func (i *ConnectInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		// The WSS tunnel authenticates the device at the transport layer and
+		// forwards a trusted Principal. Never re-authenticate by public peer IP
+		// or an overwritable user JWT for such requests.
+		if _, ok := PrincipalFromContext(ctx); ok {
+			return next(ctx, req)
+		}
 		if _, ok := i.allowlist[req.Spec().Procedure]; ok {
 			return next(ctx, req)
 		}
@@ -176,6 +182,9 @@ func (i *ConnectInterceptor) WrapStreamingClient(next connect.StreamingClientFun
 // WrapStreamingHandler implements connect.Interceptor for server/bidi streaming RPCs.
 func (i *ConnectInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
 	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+		if _, ok := PrincipalFromContext(ctx); ok {
+			return next(ctx, conn)
+		}
 		if _, ok := i.allowlist[conn.Spec().Procedure]; ok {
 			return next(ctx, conn)
 		}

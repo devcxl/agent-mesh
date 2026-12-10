@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -66,15 +67,19 @@ func (f *fakeLLM) Stream(_ context.Context, req ChatRequest) (Stream, error) {
 }
 
 type fakeSink struct {
-	mu      sync.Mutex
-	batches [][]OutboundBlock
-	fail    bool
+	mu       sync.Mutex
+	batches  [][]OutboundBlock
+	fail     bool
+	failNext int
 }
 
 func (f *fakeSink) Push(_ context.Context, blocks []OutboundBlock) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.fail {
+	if f.fail || f.failNext > 0 {
+		if f.failNext > 0 {
+			f.failNext--
+		}
 		return errors.New("sink unavailable")
 	}
 	f.batches = append(f.batches, append([]OutboundBlock(nil), blocks...))
@@ -337,14 +342,20 @@ func TestRunTurn_CommitTurn(t *testing.T) {
 	textBlocks := 0
 	for _, b := range pushed {
 		if b.MessageID == assistantID && b.BlockType == protocol.BlockTypeText {
+			if !b.Final {
+				continue
+			}
 			textBlocks++
 			if b.Content != "hi there" {
 				t.Fatalf("assembled text = %q", b.Content)
 			}
+			if !b.Completed {
+				t.Fatalf("final block must be marked completed: %+v", b)
+			}
 		}
 	}
 	if textBlocks != 1 {
-		t.Fatalf("assembled text blocks = %d, want 1 (deltas must merge): %+v", textBlocks, pushed)
+		t.Fatalf("final assembled text blocks = %d, want 1 (deltas must merge): %+v", textBlocks, pushed)
 	}
 	if llm.calls != 1 {
 		t.Fatalf("llm calls = %d, want 1", llm.calls)
@@ -420,5 +431,107 @@ func TestRunTurn_RecoversInterruptedToolUse(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("synthetic interrupted tool_result was not pushed")
+	}
+}
+
+// stepClock advances deterministically on every read so throttled flushes are
+// observable without sleeping.
+type stepClock struct {
+	mu   sync.Mutex
+	now  time.Time
+	step time.Duration
+}
+
+func (c *stepClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(c.step)
+	return c.now
+}
+
+func TestRunTurn_StreamsIncrementalDeltas(t *testing.T) {
+	msgID := uuid.MustParse("dddddddd-dddd-4ddd-8ddd-dddddddddddd")
+	assistantID := uuid.MustParse("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
+	hist := &fakeHistory{snap: &SessionSnapshot{
+		HeadMessageID: msgID,
+		Messages:      []HistoryMessage{userHistory(msgID, uuid.Nil, "hello")},
+	}}
+	llm := &fakeLLM{scripts: [][]StreamEvent{{
+		textEvent(assistantID, 0, "hi "),
+		textEvent(assistantID, 0, "there"),
+		completedEvent(assistantID),
+	}}}
+	sink := &fakeSink{}
+	cfg := baseConfig(t, hist, llm, sink, &fakeLease{}, &fakePolicy{}, &fakeTools{})
+	cfg.Now = (&stepClock{now: time.Unix(100, 0), step: time.Second}).Now
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if _, err := eng.RunTurn(context.Background(), TurnInput{Message: TextMessage(RoleUser, "next")}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+
+	var sawPartial bool
+	var finalContent string
+	for _, b := range sink.all() {
+		if b.MessageID != assistantID || b.BlockType != protocol.BlockTypeText {
+			continue
+		}
+		if !b.Final {
+			sawPartial = true
+			continue
+		}
+		finalContent = b.Content
+	}
+	if !sawPartial {
+		t.Fatal("expected at least one non-final incremental delta push")
+	}
+	if finalContent != "hi there" {
+		t.Fatalf("final content = %q", finalContent)
+	}
+}
+
+func TestRunTurn_PushFailureFailsTurn(t *testing.T) {
+	msgID := uuid.MustParse("dddddddd-dddd-4ddd-8ddd-dddddddddddd")
+	assistantID := uuid.MustParse("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
+	hist := &fakeHistory{snap: &SessionSnapshot{
+		HeadMessageID: msgID,
+		Messages:      []HistoryMessage{userHistory(msgID, uuid.Nil, "hello")},
+	}}
+	llm := &fakeLLM{scripts: [][]StreamEvent{{
+		textEvent(assistantID, 0, "hi"),
+		completedEvent(assistantID),
+	}}}
+	sink := &fakeSink{fail: true}
+	eng, err := NewEngine(baseConfig(t, hist, llm, sink, &fakeLease{}, &fakePolicy{}, &fakeTools{}))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if _, err := eng.RunTurn(context.Background(), TurnInput{Message: TextMessage(RoleUser, "next")}); err == nil {
+		t.Fatal("expected RunTurn to fail when the Hub sink is unavailable")
+	}
+	if eng.State() != StateFailed {
+		t.Fatalf("state = %s, want failed", eng.State())
+	}
+}
+
+func TestPushRetriesThroughReplayUnacked(t *testing.T) {
+	hist := &fakeHistory{}
+	llm := &fakeLLM{}
+	sink := &fakeSink{failNext: 1}
+	eng, err := NewEngine(baseConfig(t, hist, llm, sink, &fakeLease{}, &fakePolicy{}, &fakeTools{}))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	block := BlocksToOutbound(uuid.New(), RoleAssistant, uuid.Nil, []Block{{Type: protocol.BlockTypeText, Content: "partial"}})
+	if err := eng.push(context.Background(), block); err != nil {
+		t.Fatalf("push should retry through the ring: %v", err)
+	}
+	if eng.Ring().Len() != 0 {
+		t.Fatalf("ring still holds %d unacked blocks", eng.Ring().Len())
+	}
+	if got := len(sink.all()); got != 1 {
+		t.Fatalf("successful replay pushed %d blocks, want 1", got)
 	}
 }

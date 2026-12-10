@@ -119,6 +119,9 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 
 	interceptor := &authInterceptor{token: cfg.Token, workspaceID: cfg.Workspace}
 	hubClient := hubv1connect.NewHubControlServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
+	// Long-lived streams share the transport but not the unary total timeout.
+	streamClient := newStreamingHTTPClient(httpClient)
+	streamHubClient := hubv1connect.NewHubControlServiceClient(streamClient, cfg.HubURL, connect.WithInterceptors(interceptor))
 	approvalClient := hubv1connect.NewApprovalServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
 	checkpointClient := hubv1connect.NewCheckpointServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
 
@@ -241,8 +244,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		ModelID:      cfg.ModelID,
 		SystemPrompt: cfg.SystemPrompt,
 		ToolDefs:     toolDefs,
-		History:      &historyAdapter{client: hubClient, sessionID: cfg.SessionID},
-		LLM:          &llmAdapter{client: hubClient, modelID: cfg.ModelID},
+		History:      &historyAdapter{client: streamHubClient, sessionID: cfg.SessionID},
+		LLM:          &llmAdapter{client: streamHubClient, modelID: cfg.ModelID},
 		Sink:         &blockSinkAdapter{client: hubClient, sessionID: cfg.SessionID, prefix: "node-" + cfg.SessionID + "-", fencingFn: guard.FencingToken},
 		Lease:        guard,
 		Policy:       &policyAdapter{engine: policyEngine, security: security},

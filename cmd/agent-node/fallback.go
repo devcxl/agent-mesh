@@ -101,6 +101,22 @@ func directHealthURL(cfg *Config) string {
 	return base + "/healthz"
 }
 
+// newStreamingHTTPClient derives an HTTP client for long-lived Connect streams
+// (StreamChat, SubscribeSessionStream). It shares the unary client's transport
+// but drops its total Timeout: net/http applies Client.Timeout to the entire
+// response body read, which would cut every long-running stream. Per-RPC
+// contexts still bound each call.
+func newStreamingHTTPClient(unary *http.Client) *http.Client {
+	if unary == nil {
+		return &http.Client{}
+	}
+	return &http.Client{
+		Transport:     unary.Transport,
+		CheckRedirect: unary.CheckRedirect,
+		Jar:           unary.Jar,
+	}
+}
+
 // newHandshakeProbe returns a WireGuard handshake probe when the node owns a
 // WireGuard interface, and nil otherwise. The local service must not report a
 // handshake it cannot observe: with no WireGuard plane, /v1/status leaves

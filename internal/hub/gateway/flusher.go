@@ -21,6 +21,11 @@ import (
 
 const defaultFlusherTickInterval = 100 * time.Millisecond
 
+// defaultFlusherIdleTTL bounds how long an inactive message stays in the
+// in-memory assembler. A streaming message that stops receiving deltas is
+// flushed and evicted after this window so a crashed node cannot leak memory.
+const defaultFlusherIdleTTL = 5 * time.Minute
+
 // BlockRecord pairs an assembled block with its RLS scope and session metadata for persistence.
 type BlockRecord struct {
 	Scope          db.Scope
@@ -38,9 +43,12 @@ type FlusherConfig struct {
 	Pool          *pgxpool.Pool
 	FlushInterval time.Duration
 	TickInterval  time.Duration
-	Clock         func() time.Time
-	PersistFn     BlockPersistFunc
-	Logger        *slog.Logger
+	// IdleTTL evicts messages that have not received a delta for this long after
+	// flushing them. Defaults to 5 minutes.
+	IdleTTL   time.Duration
+	Clock     func() time.Time
+	PersistFn BlockPersistFunc
+	Logger    *slog.Logger
 }
 
 type blockMeta struct {
@@ -48,6 +56,7 @@ type blockMeta struct {
 	workspaceID    uuid.UUID
 	sessionID      uuid.UUID
 	idempotencyKey string
+	lastSeen       time.Time
 }
 
 // Flusher wraps protocol.BlockAssembler to provide 500ms-1s throttled UPSERT into
@@ -57,6 +66,8 @@ type Flusher struct {
 	pool         *pgxpool.Pool
 	assembler    *protocol.BlockAssembler
 	tickInterval time.Duration
+	idleTTL      time.Duration
+	now          func() time.Time
 	persistFn    BlockPersistFunc
 	logger       *slog.Logger
 
@@ -92,11 +103,21 @@ func NewFlusher(cfg FlusherConfig) (*Flusher, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	idleTTL := cfg.IdleTTL
+	if idleTTL <= 0 {
+		idleTTL = defaultFlusherIdleTTL
+	}
+	now := cfg.Clock
+	if now == nil {
+		now = time.Now
+	}
 
 	f := &Flusher{
 		pool:         cfg.Pool,
 		assembler:    protocol.NewBlockAssembler(opts...),
 		tickInterval: tickInterval,
+		idleTTL:      idleTTL,
+		now:          now,
 		logger:       logger,
 		meta:         make(map[protocol.BlockKey]blockMeta),
 		stopCh:       make(chan struct{}),
@@ -137,6 +158,7 @@ func (f *Flusher) Push(
 		workspaceID:    workspaceID,
 		sessionID:      sessionID,
 		idempotencyKey: idempotencyKey,
+		lastSeen:       f.now(),
 	}
 	f.mu.Unlock()
 
@@ -191,6 +213,64 @@ func (f *Flusher) FlushAndEvictMessage(ctx context.Context, messageID uuid.UUID)
 	f.assembler.EvictMessage(messageID)
 	f.evictMetaByMessage(messageID)
 	return n, nil
+}
+
+// FlushAndEvictSession flushes every tracked message in sessionID and evicts
+// them from the assembler once persistence succeeds (session completion).
+func (f *Flusher) FlushAndEvictSession(ctx context.Context, sessionID uuid.UUID) (int, error) {
+	f.mu.Lock()
+	seen := make(map[uuid.UUID]struct{})
+	var msgIDs []uuid.UUID
+	for key, m := range f.meta {
+		if m.sessionID != sessionID {
+			continue
+		}
+		if _, ok := seen[key.MessageID]; !ok {
+			seen[key.MessageID] = struct{}{}
+			msgIDs = append(msgIDs, key.MessageID)
+		}
+	}
+	f.mu.Unlock()
+
+	total := 0
+	for _, mid := range msgIDs {
+		n, err := f.FlushAndEvictMessage(ctx, mid)
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+// evictIdle flushes and evicts messages that have not received a delta within
+// idleTTL. It is called from the background loop so abandoned streams (node
+// crash, hard disconnect) cannot pin memory forever.
+func (f *Flusher) evictIdle(ctx context.Context, now time.Time) (int, error) {
+	f.mu.Lock()
+	seen := make(map[uuid.UUID]struct{})
+	var idle []uuid.UUID
+	for key, m := range f.meta {
+		if m.lastSeen.IsZero() || now.Sub(m.lastSeen) < f.idleTTL {
+			continue
+		}
+		if _, ok := seen[key.MessageID]; ok {
+			continue
+		}
+		seen[key.MessageID] = struct{}{}
+		idle = append(idle, key.MessageID)
+	}
+	f.mu.Unlock()
+
+	total := 0
+	for _, mid := range idle {
+		n, err := f.FlushAndEvictMessage(ctx, mid)
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
 }
 
 // FlushSession forces an immediate flush of every dirty block belonging to sessionID
@@ -251,6 +331,9 @@ func (f *Flusher) Start(ctx context.Context) {
 		case <-ticker.C:
 			if _, err := f.FlushDirty(ctx); err != nil && ctx.Err() == nil {
 				f.logger.WarnContext(ctx, "gateway flusher periodic flush failed", slog.Any("error", err))
+			}
+			if _, err := f.evictIdle(ctx, f.now()); err != nil && ctx.Err() == nil {
+				f.logger.WarnContext(ctx, "gateway flusher idle eviction failed", slog.Any("error", err))
 			}
 		}
 	}
@@ -392,8 +475,8 @@ func upsertMessageBlockTx(ctx context.Context, tx pgx.Tx, rec BlockRecord) error
 			$6, $7::jsonb, $8, $9, $10, $11
 		)
 		ON CONFLICT (message_id, seq_index) DO UPDATE
-		SET content       = EXCLUDED.content,
-		    payload       = EXCLUDED.payload,
+		SET content       = CASE WHEN $12 THEN EXCLUDED.content ELSE message_blocks.content END,
+		    payload       = CASE WHEN $12 THEN EXCLUDED.payload ELSE message_blocks.payload END,
 		    tool_id       = COALESCE(EXCLUDED.tool_id, message_blocks.tool_id),
 		    tool_call_id  = COALESCE(EXCLUDED.tool_call_id, message_blocks.tool_call_id),
 		    attachment_id = COALESCE(EXCLUDED.attachment_id, message_blocks.attachment_id)`
@@ -412,6 +495,7 @@ func upsertMessageBlockTx(ctx context.Context, tx pgx.Tx, rec BlockRecord) error
 		toolCallID,
 		rec.Block.AttachmentID,
 		idemKey,
+		rec.Block.Completed,
 	)
 	return err
 }
