@@ -1,5 +1,16 @@
 # 灾难恢复与备份运行手册（Hub）
 
+> **一句话总结**：当 Hub 整机失联时，这份手册带你用备份 + 连续 WAL 日志 + 离线密钥，在 5 分钟内把控制面重新拉起来。
+>
+> **读完你会知道**：
+> 1. RTO/RPO 目标分别是什么、靠什么达成；
+> 2. 从空机恢复数据库、WireGuard 节点和 Hub 进程的完整步骤；
+> 3. 怎样用恢复演练证明“真出事时能恢复”，而不是只写在纸上。
+>
+> **适合谁**：值班运维、发布负责人、需要参与灾难演练的工程师。新手先读[核心概念](../guide/core-concepts.md)与[术语表](../guide/glossary.md)。
+
+**生活类比**：备份是保险，恢复演练是消防演习——只买保险不演练，真着火时找不到灭火器。WAL（Write-Ahead Log，预写日志）像记账流水：先记下“要改什么”，再改数据；即使账本正页撕坏了，也能按流水补回来。RTO 是“火灾后多久能重新营业”，RPO 是“最多允许丢多久的账”。
+
 > 适用范围：单机 Hub VPS（PostgreSQL 16 + pgvector）。数据库契约与恢复演练见
 > [`docs/database/migrations.md`](../database/migrations.md)；密钥托管见
 > [`backup-secrets.md`](backup-secrets.md)；观测见 [`observability.md`](observability.md)。
@@ -12,8 +23,8 @@
 | 指标 | 目标 | 达成手段 |
 |---|---|---|
 | RTO（恢复时间） | **< 5 分钟** | 预置热备机镜像 + 已校验的备份仓库 + 一键恢复脚本 `deploy/backup/restore-drill.sh` |
-| RPO（数据丢失窗口） | **≤ 60 秒 WAL** | `archive_mode=on` + `archive_timeout=60`（pgBackRest/WAL-G 连续归档） |
-| 备份保留 | full×2 / diff×7 | `deploy/backup/pgbackrest.conf` 的 `repo1-retention-*` |
+| RPO（数据丢失窗口） | **≤ 60 秒 WAL** | `archive_mode=on` + `archive_timeout=60`（pgBackRest/WAL-G 是两种 PostgreSQL 备份工具，负责全量/差异备份和 WAL 连续归档） |
+| 备份保留 | full×2 / diff×7（full = 全量备份，diff = 相对上次全量的差异备份） | `deploy/backup/pgbackrest.conf` 的 `repo1-retention-*` |
 | 演练频率 | 每周一次（自动）+ 发布前一次 | restore-drill 定时器（见 §6） |
 
 RTO 计时的起点是**恢复脚本开始**，终点是 `hub_startup_reconcile(200, 30)` 成功返回。
@@ -120,7 +131,7 @@ curl -fsS https://$HUB_HOST/healthz || true
 
 ## 4. 离线演练（restore-drill.sh）
 
-`deploy/backup/restore-drill.sh` 在**独立 scratch 目录 + 非 5432 端口**上恢复备份，
+`deploy/backup/restore-drill.sh` 在**独立 scratch 目录（临时演练目录，不是生产数据目录）+ 非 5432 端口**上恢复备份，
 不允许触碰生产数据目录，也不启动真实 Hub：
 
 ```bash
@@ -175,6 +186,25 @@ ExecStart=/opt/agent-mesh/deploy/backup/restore-drill.sh \
 
 - **不要**用 `goose down` 作为数据恢复手段；生产回退用完整备份 + 对账。
 - 恢复演练所产生的 scratch 数据在 `--keep-data` 之外会自动清理；不要把 scratch 目录
-  指向生产 `PGDATA`。
+  指向生产 `PGDATA`（PostgreSQL 的正式数据目录）。
 - 归档/清理 SQL（`sql/maintenance/archive_high_freq.sql`）会物理删除历史行；
   执行前确认保留窗口与备份覆盖范围，遵循该文件头部的保留参数说明。
+
+## 8. 常见错误
+
+- **恢复前手工 `wg set`**：会和 Hub 启动时的 `wgrelay.ReplayPeers` 冲突；让进程自己从 `devices` 表重放。
+- **把 Hub 私钥也指望数据库恢复**：它不在数据库里，必须来自离线托管。
+- **在生产的 `PGDATA` 或 5432 端口上演练**：`restore-drill.sh` 会拒绝这些路径，不要用 `--allow-production-repo` 绕过。
+- **只看数据库起来了就宣布恢复完成**：还要确认 Hub 对账成功、节点重连、审批/队列没有悬挂。
+- **DNS TTL 没提前压低**：RTO 的 5 分钟不含运营商缓存，节点可能继续连旧 IP。
+
+## 9. 怎么确认成功
+
+```bash
+psql -U postgres -d agent_mesh -tAc 'SELECT pg_is_in_recovery();'   # 必须为 f
+psql -U postgres -d agent_mesh -c 'SELECT * FROM hub_startup_reconcile(200, 30);'
+sudo wg show wg0 peers | wc -l
+curl -fsS https://$HUB_HOST/healthz
+```
+
+数据库已退出恢复模式、`hub_startup_reconcile` 成功返回、peer 数量接近未撤销设备数、健康探测通过，四项都满足才算恢复完成；最后再跑一次 `restore-drill.sh`，确认下次也能复现。

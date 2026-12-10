@@ -1,22 +1,33 @@
 # 执行生命周期契约（00006）
 
+> **一句话总结**：00006 规定一次任务执行从“拿到工作目录”到“结束并扣费”的全过程，重点是崩溃后能安全恢复、钱只扣一次。
+>
+> **读完你会知道**：
+> 1. Worktree 租约（借出/续期/过期重获）怎么防止两个会话同时改同一个目录；
+> 2. 会话终态、任务认领和消息结算的原子规则；
+> 3. Hub 重启后如何按数据库里的期限自动收敛残留执行。
+>
+> **适合谁**：实现 Agent 执行循环、排查“任务卡住/重复扣费/目录被锁”的工程师。新手先读[核心概念](../guide/core-concepts.md)与[术语表](../guide/glossary.md)。
+
+**生活类比**：Worktree 租约像图书馆借书——同一本书同一时间只能借给一个人，到期不还就收回；`fencing_token` 像取号机小票，过期后旧号码即使拿回来也办不了业务。崩溃恢复像商场停电后重新开门：不是凭记忆猜谁还在办事，而是看登记簿上的“到期时间”逐条清理。CAS（compare-and-swap）像改密码时先填旧密码：旧值对不上就拒绝，避免两个请求都以为自己成功。
+
 > 权威实现：`sql/migrations/00006_execution_lifecycle.sql`。本文说明该迁移建立的契约、调用方式与运维动作；与 DDL 冲突时以 DDL 为准。
 >
-> 覆盖范围：Worktree 租约 CAS、会话终态、看板任务崩溃恢复、逐消息幂等结算。执行队列/投递由 00007 负责；00006 不建队列表，也不新增业务表（核心表仍为 27 张）。
+> 覆盖范围：Worktree 租约 CAS、会话终态、看板任务崩溃恢复、逐消息幂等结算（幂等 = 同一个操作重复执行多次，结果与执行一次相同）。执行队列/投递由 00007 负责；00006 不建队列表，也不新增业务表（核心表仍为 27 张）。
 
 ## 1. 不变量
 
 | # | 不变量 | 落地 |
 |---|---|---|
 | 1 | 同一 Worktree 同一时刻至多一个有效租约 | `worktrees.lease_*` + 行锁函数 |
-| 2 | 任何新租约 epoch 都递增 `fencing_token`；有效续期不递增 | `worktree_lease_acquire` / `renew` |
+| 2 | 任何新租约 epoch（租约代次，每换一次持有者就加一）都递增 `fencing_token`；有效续期不递增 | `worktree_lease_acquire` / `renew` |
 | 3 | 有效租约只能续期；过期或易主只能重获并换 epoch | 同上 |
 | 4 | 只有 Worktree 宿主设备、且与该 Worktree 绑定的会话能持租约 | 同上 |
 | 5 | 会话终态不可复活；新 run 必须用新 session | 触发器 + `failed`/`aborted` 状态 |
 | 6 | 任务释放只在 `active_session_id` 仍等于回报会话时生效 | `session_execution_finish` |
 | 7 | 终态 + 匹配租约释放 + 匹配任务释放 + 任务事件原子完成 | `session_execution_finish` |
 | 8 | 每条消息只结算一次，金额固定 6 位小数；结算后 cost/session/settled_at 不可改 | `messages.settled_at` CAS + 触发器 |
-| 9 | 重启按持久化执行期限收敛，不依赖 Hub 内存 | `execution_lifecycle_converge` |
+| 9 | 重启按持久化执行期限收敛（把过期状态自动拨回正确状态），不依赖 Hub 内存 | `execution_lifecycle_converge` |
 
 数据库时钟 `clock_timestamp()` 是唯一裁判。数据库只裁决状态和 token，**不物理阻止节点磁盘写入**；节点必须自己在每次写前校验本地 token，续期失败立即自我熔断。
 
@@ -36,8 +47,8 @@
 ### 2.2 `worktrees` 与 `messages`
 
 - 有效租约由 holder、宿主设备、期限及 token 共同判定。正常释放清空 holder、设备与期限，不清零 token；物理删除的例外见 §7。
-- `messages.settled_at TIMESTAMPTZ`：非空即已结算。结算用 CAS，不再建账本表。
-- 金额跨边界统一 `NUMERIC(18,6)`：`messages.cost_usd`、`sessions.spent_usd/max_budget_usd`、`agents.default_budget_usd`、`agent_delegations.budget_limit_usd/spent_usd`。
+- `messages.settled_at TIMESTAMPTZ`：非空即已结算。结算用 CAS（compare-and-swap：先核对 token/旧状态再改），不再建账本表。
+- 金额跨边界统一 `NUMERIC(18,6)`（定点小数：总共 18 位、小数点后 6 位，避免浮点误差）：`messages.cost_usd`、`sessions.spent_usd/max_budget_usd`、`agents.default_budget_usd`、`agent_delegations.budget_limit_usd/spent_usd`。
 
 ### 2.3 迁移时的安全回填（升级前必须停写并排空）
 
@@ -87,7 +98,7 @@ SELECT * FROM session_execution_finish(:session, 'completed', :reason, :device, 
 
 ## 5. 崩溃恢复与重启收敛
 
-`execution_lifecycle_converge(p_limit DEFAULT 100, p_lease_grace_seconds DEFAULT 30)` 幂等、`SKIP LOCKED`，Hub 启动与周期巡检调用：
+`execution_lifecycle_converge(p_limit DEFAULT 100, p_lease_grace_seconds DEFAULT 30)` 幂等、`SKIP LOCKED`（多实例扫描时跳过别人已锁住的行），Hub 启动与周期巡检调用：
 
 | 阶段 | 条件 | 动作 |
 |---|---|---|
@@ -158,3 +169,25 @@ psql -X -v ON_ERROR_STOP=1 -f tests/db/check_execution.sql
 ```
 
 测试在完整迁移后的空库事务内造数并断言：CAS token、过期重获递增、holder/host 拒绝、终态/epoch 与匹配释放、重复回报不碰新 run、期限崩溃收敛、孤儿认领与悬挂租约清理、逐消息 6 位幂等结算、27 表约束；结束 `ROLLBACK`，可重复执行。
+
+## 11. 常见错误
+
+- **把“续期”写成“重新获取”**：有效租约内同 holder 必须调用 `renew`；`acquire` 会返回 `lease_held`，强行重获还会让 `fencing_token` 换代。
+- **节点只续租、不校验本地 token**：数据库只能裁决状态，不能阻止节点继续写盘；每次写文件/执行 Shell/提交 Git 前都要校验 token，失败立即熔断。
+- **重复回报当新费用**：旧 run 的迟到完成回报会被 `stale_fencing_token` 或结算 CAS 拒绝；不要绕过 `message_cost_settle` 手工累加 `spent_usd`。
+- **升级时不停写**：00006 的回填只处理能明确归属的旧租约，streaming 消息需要业务先收口。
+
+## 12. 怎么确认成功
+
+```sql
+-- 不应存在“已过期但还没收敛”的执行
+SELECT count(*) FROM sessions
+WHERE status IN ('active','waiting_approval','paused')
+  AND execution_deadline_at <= clock_timestamp();
+
+-- 不应长期存在未结算的终态消息
+SELECT count(*) FROM messages
+WHERE settled_at IS NULL AND status <> 'streaming';
+```
+
+两个计数都应为 0（或只剩正在正常执行的会话）；`execution_lifecycle_converge` 连续执行两次，第二次不应重复写事件。
