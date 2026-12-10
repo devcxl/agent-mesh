@@ -22,7 +22,7 @@ import (
 const (
 	defaultLeaseSeconds            int32 = 60
 	defaultExecutionTimeoutSeconds int32 = 300
-	defaultRenewInterval                 = 20 * time.Second
+	maxRenewInterval                     = 20 * time.Second
 	maxOwnerIDLen                        = 128
 )
 
@@ -31,6 +31,8 @@ var (
 	ErrLeaseHeld = errors.New("lease: worktree lease already held by this process")
 	// ErrLeaseNotHeld is returned when renewing or inspecting a lease that is not held.
 	ErrLeaseNotHeld = errors.New("lease: worktree lease is not held")
+	// ErrLeaseLost is returned when the Hub reports the lease epoch is no longer ours.
+	ErrLeaseLost = errors.New("lease: worktree lease lost")
 	// ErrStaleFencingToken is returned when the Hub or local state reports a non-monotonic epoch.
 	ErrStaleFencingToken = errors.New("lease: stale fencing token")
 	// ErrAcquireRejected is returned when the Hub declines the lease acquisition.
@@ -115,7 +117,12 @@ type Config struct {
 	RenewInterval           time.Duration
 	Now                     func() time.Time
 	OnError                 func(error)
-	Metrics                 Metrics
+	// OnLeaseLost is invoked once when the Hub definitively reports this process
+	// no longer holds the lease (renew returned Renewed=false, expired epoch, or
+	// a stale fencing token). Callers must use it to cancel the turn context so
+	// the node stops executing work it no longer owns.
+	OnLeaseLost func(error)
+	Metrics     Metrics
 }
 
 // Guard tracks a single worktree lease epoch for this process.
@@ -132,6 +139,7 @@ type Guard struct {
 	lastErr           error
 	heartbeatCancel   context.CancelFunc
 	heartbeatDone     chan struct{}
+	lostNotified      bool
 }
 
 // NewGuard validates cfg and constructs a Guard.
@@ -168,13 +176,27 @@ func NewGuard(cfg Config) (*Guard, error) {
 		return nil, errors.New("lease: execution_timeout_seconds must be between 30 and 86400")
 	}
 	if cfg.RenewInterval <= 0 {
-		cfg.RenewInterval = defaultRenewInterval
+		cfg.RenewInterval = renewIntervalFor(cfg.LeaseSeconds)
 	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
 	}
 	return &Guard{cfg: cfg, now: now}, nil
+}
+
+// renewIntervalFor keeps the default heartbeat comfortably inside the lease TTL:
+// min(20s, LeaseSeconds/3). A fixed 20s interval could equal or exceed a short
+// LeaseSeconds configured by the operator, letting the lease expire between beats.
+func renewIntervalFor(leaseSeconds int32) time.Duration {
+	interval := time.Duration(leaseSeconds) * time.Second / 3
+	if interval > maxRenewInterval {
+		interval = maxRenewInterval
+	}
+	if interval <= 0 {
+		interval = time.Second
+	}
+	return interval
 }
 
 // OwnerID returns the process-unique lease owner identifier.
@@ -238,6 +260,7 @@ func (g *Guard) Acquire(ctx context.Context) (int64, error) {
 		LeaseSeconds:           g.cfg.LeaseSeconds,
 		ExecutionTimeoutSecond: g.cfg.ExecutionTimeoutSeconds,
 		LeaseOwnerID:           g.cfg.OwnerID,
+		IdempotencyKey:         acquireIdempotencyKey(g.cfg.WorktreeID),
 	})
 	if err != nil {
 		return 0, fmt.Errorf("lease: acquire: %w", err)
@@ -263,9 +286,13 @@ func (g *Guard) Acquire(ctx context.Context) (int64, error) {
 	g.executionDeadline = res.ExecutionDeadlineAt
 	g.lastRenew = g.now()
 	g.lastErr = nil
+	g.lostNotified = false
 	token := g.fencingToken
 	g.mu.Unlock()
 	g.recordActive(ctx, 1)
+	// Reacquiring after an approval pause must restart the heartbeat; otherwise
+	// the lease silently expires during the next long tool execution.
+	g.StartHeartbeat(ctx)
 	return token, nil
 }
 
@@ -291,13 +318,13 @@ func (g *Guard) Renew(ctx context.Context) (int64, error) {
 		return token, fmt.Errorf("lease: renew: %w", err)
 	}
 	if !res.Renewed {
-		err = fmt.Errorf("%w: %s", ErrLeaseNotHeld, res.Reason)
-		g.recordError(err)
+		err = fmt.Errorf("%w: %s", ErrLeaseLost, res.Reason)
+		g.loseLease(ctx, err)
 		return token, err
 	}
 	if res.FencingToken != 0 && res.FencingToken != token {
 		err = fmt.Errorf("%w: expected=%d received=%d", ErrStaleFencingToken, token, res.FencingToken)
-		g.recordError(err)
+		g.loseLease(ctx, err)
 		return token, err
 	}
 
@@ -390,6 +417,11 @@ func (g *Guard) StartHeartbeat(ctx context.Context) {
 				if err != nil && g.cfg.OnError != nil {
 					g.cfg.OnError(err)
 				}
+				if !g.Held() {
+					// Renew reported a terminal loss; stop renewing a lease we no
+					// longer own.
+					return
+				}
 			}
 		}
 	}()
@@ -409,6 +441,38 @@ func (g *Guard) StopHeartbeat() {
 	if done != nil {
 		<-done
 	}
+}
+
+// loseLease records a definitive lease loss: the local held flag is cleared and
+// OnLeaseLost is invoked exactly once per epoch so the caller can cancel the turn
+// context. It never blocks on the callback while holding the guard lock.
+func (g *Guard) loseLease(ctx context.Context, cause error) {
+	g.mu.Lock()
+	if !g.held {
+		g.mu.Unlock()
+		return
+	}
+	g.held = false
+	g.leaseExpiresAt = time.Time{}
+	g.executionDeadline = time.Time{}
+	g.lastErr = cause
+	notify := !g.lostNotified
+	g.lostNotified = true
+	cb := g.cfg.OnLeaseLost
+	g.mu.Unlock()
+
+	g.recordActive(ctx, 0)
+	if notify && cb != nil {
+		cb(cause)
+	}
+}
+
+// acquireIdempotencyKey gives each Acquire call a unique, replay-safe key so the
+// Hub does not deduplicate a fresh epoch against an earlier acquisition.
+func acquireIdempotencyKey(worktreeID string) string {
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:])
+	return "acquire-" + worktreeID + "-" + hex.EncodeToString(nonce[:])
 }
 
 func (g *Guard) recordError(err error) {

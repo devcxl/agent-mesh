@@ -16,8 +16,9 @@ type platformLock interface {
 }
 
 // LocalLock is a process-level, cross-platform worktree lock backed by a PID file.
-// On Unix the PID file is additionally protected by an exclusive flock; on Windows
-// an exclusive-create PID file is used because the stdlib exposes no flock.
+// On Unix the PID file is protected by an exclusive flock; on Windows the PID file
+// is protected by a LockFileEx byte-range lock, which the kernel releases when the
+// process exits (no stale-TTL deadlock after a crash).
 type LocalLock struct {
 	path string
 	impl platformLock
@@ -45,8 +46,8 @@ func (l *LocalLock) Path() string {
 	return l.path
 }
 
-// Release drops the local lock. The PID file is retained on Unix (unlinking a
-// flocked file introduces an inode race); Windows removes the exclusive file.
+// Release drops the local lock. The PID file is retained (unlinking a locked
+// file introduces an inode race on both platforms).
 func (l *LocalLock) Release() error {
 	if l == nil || l.impl == nil {
 		return nil

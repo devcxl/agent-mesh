@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -145,6 +146,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 		if err := e.push(ctx, userBlocks); err != nil {
 			return nil, e.fail(fmt.Errorf("push user message: %w", err))
 		}
+		e.setHead(userMsgID)
 		branch = append(branch, HistoryMessage{
 			ID:       userMsgID,
 			ParentID: parentID,
@@ -154,7 +156,12 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 		})
 	}
 
-	messages := BuildChatMessages(branch, e.summary)
+	// Compact before the first LLM call as well: a long restored branch must not
+	// blow past the model context window on its first round.
+	if _, err := e.compactBranch(ctx, &branch); err != nil {
+		return nil, e.fail(err)
+	}
+
 	var (
 		usage      TokenUsage
 		rounds     int
@@ -165,6 +172,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 	for round := 0; round < e.cfg.MaxToolIterations; round++ {
 		rounds++
 		e.setState(StateCallLLM)
+		messages := BuildChatMessages(branch, e.Summary())
 		req := ChatRequest{
 			SessionID:         e.cfg.SessionID,
 			MessageID:         uuid.New(),
@@ -191,6 +199,9 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 		}
 		usage = t.Usage
 		allBlocks = append(allBlocks, t.Assembled...)
+		// The assistant message is now durable; advance the head before any
+		// approval checkpoint or follow-up message is parented on it.
+		e.setHead(t.MessageID)
 
 		if len(t.ToolUses) == 0 {
 			plan, commitErr := e.commit(ctx, branch, turnParent, t)
@@ -217,8 +228,6 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 			return nil, e.fail(err)
 		}
 
-		messages = append(messages, t.AsChatMessage())
-
 		e.setState(StateExecuteTools)
 		results, pending, err := e.executeAllowed(ctx, t.ToolUses, decisions)
 		if err != nil {
@@ -235,14 +244,16 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 			}
 			results = append(results, approvalResults...)
 		}
-		messages = append(messages, ToolResultsMessage(results))
 		toolMsgID := uuid.New()
 		if len(results) > 0 {
 			if err := e.push(ctx, BlocksToOutbound(toolMsgID, RoleTool, t.MessageID, results)); err != nil {
 				return nil, e.fail(fmt.Errorf("push tool results: %w", err))
 			}
+			e.setHead(toolMsgID)
 		}
-		branch = append(branch, t.AsHistoryMessage(), HistoryMessage{
+		assistantMsg := t.AsHistoryMessage()
+		assistantMsg.ParentID = turnParent
+		branch = append(branch, assistantMsg, HistoryMessage{
 			ID:       toolMsgID,
 			ParentID: t.MessageID,
 			Role:     RoleTool,
@@ -250,6 +261,12 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 			Blocks:   ConvertBlocks(results),
 		})
 		turnParent = toolMsgID
+
+		// Evaluate compaction before the next tool loop turn so a 16-round tool
+		// cascade is compacted while it is still in flight, not only at commit.
+		if _, err := e.compactBranch(ctx, &branch); err != nil {
+			return nil, e.fail(err)
+		}
 	}
 	return nil, e.fail(fmt.Errorf("runtime: exceeded %d tool iterations", e.cfg.MaxToolIterations))
 }
@@ -267,14 +284,14 @@ func (e *Engine) Recover(ctx context.Context) ([]HistoryMessage, error) {
 		return nil, err
 	}
 	synthetic := e.filterNewSynthetic(SynthesizeInterruptedResults(branch))
-	for _, msg := range synthetic {
-		blocks := BlocksToOutbound(msg.ID, msg.Role, msg.ParentID, msg.Blocks)
-		if err := e.push(ctx, blocks); err != nil {
-			return nil, fmt.Errorf("runtime: persist interrupted tool results: %w", err)
-		}
-		e.markInjected(msg)
+	if len(synthetic) == 0 {
+		return nil, nil
 	}
-	return synthetic, nil
+	_, chained, err := e.persistSynthetics(ctx, branch, synthetic)
+	if err != nil {
+		return nil, err
+	}
+	return chained, nil
 }
 
 // Finish always supplies expected_fencing_token when an epoch is held.
@@ -309,15 +326,49 @@ func (e *Engine) prepare(ctx context.Context) ([]HistoryMessage, error) {
 		return nil, err
 	}
 	synthetic := e.filterNewSynthetic(SynthesizeInterruptedResults(branch))
-	for _, msg := range synthetic {
-		blocks := BlocksToOutbound(msg.ID, msg.Role, msg.ParentID, msg.Blocks)
-		if err := e.push(ctx, blocks); err != nil {
-			return nil, fmt.Errorf("persist interrupted tool results: %w", err)
-		}
-		e.markInjected(msg)
-		branch = append(branch, msg)
+	if len(synthetic) == 0 {
+		return branch, nil
+	}
+	branch, _, err = e.persistSynthetics(ctx, branch, synthetic)
+	if err != nil {
+		return nil, err
 	}
 	return branch, nil
+}
+
+// persistSynthetics chains synthetic crash-recovery messages onto the current
+// head, pushes them, and advances the in-memory head to the last synthetic.
+// SynthesizeInterruptedResults parents each message to its assistant tool_use
+// message, which is wrong once newer messages exist: those synthetics must hang
+// off the real head or the next turn's user message branches away from them.
+func (e *Engine) persistSynthetics(ctx context.Context, branch, synthetic []HistoryMessage) ([]HistoryMessage, []HistoryMessage, error) {
+	parent := e.currentHead()
+	if parent == uuid.Nil && len(branch) > 0 {
+		parent = branch[len(branch)-1].ID
+	}
+	chained := make([]HistoryMessage, 0, len(synthetic))
+	for _, msg := range synthetic {
+		key := syntheticKey(msg)
+		msg.ParentID = parent
+		blocks := BlocksToOutbound(msg.ID, msg.Role, msg.ParentID, msg.Blocks)
+		if err := e.push(ctx, blocks); err != nil {
+			return branch, chained, fmt.Errorf("runtime: persist interrupted tool results: %w", err)
+		}
+		e.markInjectedKey(key)
+		branch = append(branch, msg)
+		chained = append(chained, msg)
+		parent = msg.ID
+	}
+	e.setHead(parent)
+	return branch, chained, nil
+}
+
+func syntheticKey(msg HistoryMessage) string {
+	key := msg.ParentID.String() + ":"
+	for _, b := range msg.Blocks {
+		key += b.ToolCallID + ","
+	}
+	return key
 }
 
 func (e *Engine) filterNewSynthetic(messages []HistoryMessage) []HistoryMessage {
@@ -328,11 +379,7 @@ func (e *Engine) filterNewSynthetic(messages []HistoryMessage) []HistoryMessage 
 	defer e.mu.Unlock()
 	out := make([]HistoryMessage, 0, len(messages))
 	for _, msg := range messages {
-		key := msg.ParentID.String() + ":"
-		for _, b := range msg.Blocks {
-			key += b.ToolCallID + ","
-		}
-		if _, seen := e.injected[key]; seen {
+		if _, seen := e.injected[syntheticKey(msg)]; seen {
 			continue
 		}
 		out = append(out, msg)
@@ -340,11 +387,7 @@ func (e *Engine) filterNewSynthetic(messages []HistoryMessage) []HistoryMessage 
 	return out
 }
 
-func (e *Engine) markInjected(msg HistoryMessage) {
-	key := msg.ParentID.String() + ":"
-	for _, b := range msg.Blocks {
-		key += b.ToolCallID + ","
-	}
+func (e *Engine) markInjectedKey(key string) {
 	e.mu.Lock()
 	e.injected[key] = struct{}{}
 	e.mu.Unlock()
@@ -369,43 +412,104 @@ func (e *Engine) currentHead() uuid.UUID {
 	return e.head
 }
 
+// setHead advances the in-memory branch head so subsequent messages (and the
+// approval safety checkpoint) chain onto the message that was actually pushed
+// last. Without this, crash-recovery synthetics and new turns branch off a
+// stale head and orphan the messages in between.
+func (e *Engine) setHead(id uuid.UUID) {
+	if id == uuid.Nil {
+		return
+	}
+	e.mu.Lock()
+	e.head = id
+	e.mu.Unlock()
+}
+
 func (e *Engine) commit(ctx context.Context, branch []HistoryMessage, parentID uuid.UUID, t *assistantTurn) (CompactionPlan, error) {
 	if err := e.ReplayUnacked(ctx); err != nil {
 		return CompactionPlan{}, err
 	}
 	assistant := t.AsHistoryMessage()
 	assistant.ParentID = parentID
-	e.mu.Lock()
-	e.head = t.MessageID
-	e.mu.Unlock()
+	e.setHead(t.MessageID)
 
 	full := append([]HistoryMessage(nil), branch...)
 	full = append(full, assistant)
-	plan, err := PlanCompaction(full, e.cfg.Compaction)
+	plan, err := e.compactBranch(ctx, &full)
+	if err != nil {
+		return CompactionPlan{}, err
+	}
+	e.setState(StateCommitTurn)
+	return plan, nil
+}
+
+// compactBranch plans, validates and applies a turn-boundary compaction to
+// branch. When the plan changes the boundary it replaces branch with the kept
+// suffix, updates the in-memory summary, and persists (summary,
+// compacted_up_to_message_id) through a checkpoint so it survives process exit.
+func (e *Engine) compactBranch(ctx context.Context, branch *[]HistoryMessage) (CompactionPlan, error) {
+	plan, err := PlanCompaction(*branch, e.cfg.Compaction)
 	if err != nil {
 		return CompactionPlan{}, fmt.Errorf("runtime: plan compaction: %w", err)
 	}
 	if err := ValidateCompactionPlan(plan); err != nil {
 		return CompactionPlan{}, err
 	}
-	if plan.Changed() {
-		summary := ""
-		if e.cfg.Summarizer != nil {
-			summary, err = e.cfg.Summarizer.Summarize(ctx, plan.Drop)
-			if err != nil {
-				return CompactionPlan{}, fmt.Errorf("runtime: summarize compacted history: %w", err)
-			}
-		}
-		if summary == "" {
-			summary = fmt.Sprintf("[compacted %d earlier messages]", len(plan.Drop))
-		}
-		e.mu.Lock()
-		e.summary = summary
-		e.compactedUpTo = plan.CompactedUpTo
-		e.mu.Unlock()
+	if !plan.Changed() {
+		return plan, nil
 	}
-	e.setState(StateCommitTurn)
+	summary := e.summarize(ctx, plan.Drop)
+	e.mu.Lock()
+	e.summary = summary
+	e.compactedUpTo = plan.CompactedUpTo
+	e.mu.Unlock()
+	*branch = plan.Keep
+	if err := e.persistCompaction(ctx, plan, summary); err != nil {
+		return plan, err
+	}
 	return plan, nil
+}
+
+// summarize prefers the configured summarizer and falls back to the
+// deterministic summarizer. A summarizer failure must not fail the turn:
+// compaction is an optimisation, and losing the turns would be worse.
+func (e *Engine) summarize(ctx context.Context, dropped []HistoryMessage) string {
+	if e.cfg.Summarizer != nil {
+		if s, err := e.cfg.Summarizer.Summarize(ctx, dropped); err == nil && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	if s, err := SummarizeDeterministic(ctx, dropped); err == nil {
+		return s
+	}
+	return ""
+}
+
+// persistCompaction stores the compaction watermark and summary in the Hub via
+// CreateCheckpoint snapshot fields (no new RPC). Without this, a node restart
+// loses the summary and the next turn replays the whole branch.
+func (e *Engine) persistCompaction(ctx context.Context, plan CompactionPlan, summary string) error {
+	if e.cfg.Checkpoints == nil {
+		return nil
+	}
+	tree := TreeState{}
+	if e.cfg.Trees != nil {
+		current, err := e.cfg.Trees.CurrentTree(ctx)
+		if err != nil {
+			return fmt.Errorf("runtime: snapshot tree for compaction checkpoint: %w", err)
+		}
+		tree = current
+	}
+	if _, err := e.cfg.Checkpoints.CreateCheckpoint(ctx, CheckpointRequest{
+		Label:                  "compaction",
+		Tree:                   tree,
+		SessionSummary:         summary,
+		CompactedUpToMessageID: plan.CompactedUpTo,
+		HeadMessageID:          e.currentHead(),
+	}); err != nil {
+		return fmt.Errorf("runtime: persist compaction checkpoint: %w", err)
+	}
+	return nil
 }
 
 func (e *Engine) push(ctx context.Context, blocks []OutboundBlock) error {

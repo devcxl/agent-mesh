@@ -1,8 +1,10 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -77,8 +79,18 @@ func PlanCompaction(branch []HistoryMessage, opts CompactionOptions) (Compaction
 		// No safe turn boundary exists; refuse to compact rather than break the branch.
 		return CompactionPlan{Keep: branch}, nil
 	}
-	if opts.MinTurns > 0 {
-		if countTurns(branch[boundary:]) < opts.MinTurns {
+	if opts.MinTurns > 0 && countTurns(branch[boundary:]) < opts.MinTurns {
+		// The forward boundary keeps too few turns. Walk backwards to an earlier
+		// user boundary (which keeps more history) instead of giving up: refusing
+		// to compact here would let the branch grow without bound.
+		boundary = -1
+		for i := cut - 1; i >= 1; i-- {
+			if branch[i].Role == RoleUser && countTurns(branch[i:]) >= opts.MinTurns {
+				boundary = i
+				break
+			}
+		}
+		if boundary < 0 {
 			return CompactionPlan{Keep: branch}, nil
 		}
 	}
@@ -170,4 +182,126 @@ func ValidateCompactionPlan(plan CompactionPlan) error {
 		return fmt.Errorf("runtime: compaction boundary starts with a tool message (%s)", plan.Keep[0].ID)
 	}
 	return nil
+}
+
+// SummarizerFunc adapts a plain function to the Summarizer interface.
+type SummarizerFunc func(ctx context.Context, dropped []HistoryMessage) (string, error)
+
+// Summarize implements Summarizer.
+func (f SummarizerFunc) Summarize(ctx context.Context, dropped []HistoryMessage) (string, error) {
+	return f(ctx, dropped)
+}
+
+// CompletionClient is the narrow single-shot text generation surface used by
+// LLMSummarizer. It is deliberately separate from LLMClient so summarisation
+// never opens a session chat stream or emits message blocks.
+type CompletionClient interface {
+	Complete(ctx context.Context, prompt string) (string, error)
+}
+
+// deterministicSummaryLimit bounds the generated fallback summary so a long
+// dropped prefix cannot inflate the next prompt without bound.
+const deterministicSummaryLimit = 4000
+
+// SummarizeDeterministic builds a bounded, deterministic summary from dropped
+// history. It is the always-available fallback when no LLM summarizer is wired
+// and never fabricates provider-specific content or signatures.
+func SummarizeDeterministic(_ context.Context, dropped []HistoryMessage) (string, error) {
+	if len(dropped) == 0 {
+		return "", nil
+	}
+	var b strings.Builder
+	b.WriteString("Summary of earlier conversation turns (deterministic compaction):\n")
+	for _, msg := range dropped {
+		line := summarizeMessage(msg)
+		if line == "" {
+			continue
+		}
+		if b.Len()+len(line)+len("- \n") > deterministicSummaryLimit {
+			b.WriteString("- ... (earlier messages truncated)\n")
+			break
+		}
+		b.WriteString("- ")
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return strings.TrimSpace(b.String()), nil
+}
+
+func summarizeMessage(msg HistoryMessage) string {
+	var parts []string
+	for _, b := range msg.Blocks {
+		switch b.Type {
+		case protocol.BlockTypeText:
+			if text := condense(b.Content, 240); text != "" {
+				parts = append(parts, text)
+			}
+		case protocol.BlockTypeThinking:
+			// Reasoning is intentionally omitted: it carries provider signatures
+			// that must not be replayed through a plain-text summary.
+			continue
+		case protocol.BlockTypeToolUse:
+			name := ToolNameForBlock(b)
+			if name == "" {
+				name = "tool"
+			}
+			parts = append(parts, fmt.Sprintf("called %s(%s)", name, condense(ArgumentsForBlock(b), 160)))
+		case protocol.BlockTypeToolResult:
+			if b.IsError {
+				parts = append(parts, "tool error: "+condense(b.Content, 160))
+			} else {
+				parts = append(parts, "tool result: "+condense(b.Content, 160))
+			}
+		case protocol.BlockTypeAttachment:
+			parts = append(parts, "attachment "+b.AttachmentID)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s: %s", msg.Role, strings.Join(parts, "; "))
+}
+
+func condense(s string, limit int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if limit > 0 && len(s) > limit {
+		return s[:limit] + "…"
+	}
+	return s
+}
+
+// LLMSummarizer is an optional summarizer backed by a single-shot completion
+// client. Any error or empty completion falls back to the deterministic summary
+// so compaction itself never fails the turn.
+type LLMSummarizer struct {
+	Client CompletionClient
+}
+
+// Summarize implements Summarizer.
+func (s LLMSummarizer) Summarize(ctx context.Context, dropped []HistoryMessage) (string, error) {
+	fallback, fallbackErr := SummarizeDeterministic(ctx, dropped)
+	if s.Client == nil {
+		return fallback, fallbackErr
+	}
+	if len(dropped) == 0 {
+		return "", nil
+	}
+	out, err := s.Client.Complete(ctx, buildSummaryPrompt(dropped))
+	if err != nil || strings.TrimSpace(out) == "" {
+		return fallback, fallbackErr
+	}
+	return strings.TrimSpace(out), nil
+}
+
+func buildSummaryPrompt(dropped []HistoryMessage) string {
+	var b strings.Builder
+	b.WriteString("Summarize the following earlier coding-session history in at most 200 words.\n")
+	b.WriteString("Keep concrete decisions, file paths, commands, and unresolved problems. Do not invent facts.\n\n")
+	for _, msg := range dropped {
+		if line := summarizeMessage(msg); line != "" {
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
 }

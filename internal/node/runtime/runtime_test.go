@@ -71,6 +71,9 @@ type fakeSink struct {
 	batches  [][]OutboundBlock
 	fail     bool
 	failNext int
+	// missingToolCall makes BlockIDForToolCall report "not persisted" for one
+	// tool_call_id so approval-abort paths can be exercised.
+	missingToolCall string
 }
 
 func (f *fakeSink) Push(_ context.Context, blocks []OutboundBlock) error {
@@ -99,7 +102,7 @@ func (f *fakeSink) all() []OutboundBlock {
 // BlockIDForToolCall mirrors the production Hub block sink: PushMessageBlocks
 // echoes persisted ids mapped by tool_call_id.
 func (f *fakeSink) BlockIDForToolCall(toolCallID string) (string, bool) {
-	if toolCallID == "" {
+	if toolCallID == "" || toolCallID == f.missingToolCall {
 		return "", false
 	}
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("tool-block:"+toolCallID)).String(), true
@@ -111,6 +114,7 @@ type fakeLease struct {
 	held         bool
 	acquireCalls int
 	releaseCalls int
+	onRelease    func()
 }
 
 func (f *fakeLease) Acquire(context.Context) (int64, error) {
@@ -127,9 +131,13 @@ func (f *fakeLease) Acquire(context.Context) (int64, error) {
 
 func (f *fakeLease) Release(context.Context) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.releaseCalls++
 	f.held = false
+	hook := f.onRelease
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	return nil
 }
 
@@ -208,14 +216,20 @@ type fakeApprovals struct {
 	res       []ApprovalResolution
 	createErr error
 	waitErr   error
+	onCreate  func()
 }
 
 func (f *fakeApprovals) CreateBatch(_ context.Context, req ApprovalBatchRequest) (ApprovalBatchResult, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.batches = append(f.batches, req)
 	if f.createErr != nil {
+		f.mu.Unlock()
 		return ApprovalBatchResult{}, f.createErr
+	}
+	hook := f.onCreate
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
 	}
 	if f.batch.BatchID == "" {
 		return ApprovalBatchResult{BatchID: "batch-1"}, nil
@@ -533,5 +547,407 @@ func TestPushRetriesThroughReplayUnacked(t *testing.T) {
 	}
 	if got := len(sink.all()); got != 1 {
 		t.Fatalf("successful replay pushed %d blocks, want 1", got)
+	}
+}
+
+// TestRunTurn_RecoveryChainsSyntheticToHead covers P1-20: the synthetic
+// interrupted tool_result must hang off the current head (not the older
+// assistant tool_use message) and advance e.head so the follow-up turn does not
+// branch around it.
+func TestRunTurn_RecoveryChainsSyntheticToHead(t *testing.T) {
+	userID := uuid.MustParse("1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a")
+	assistantID := uuid.MustParse("2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b")
+	newerHead := uuid.MustParse("3c3c3c3c-3c3c-4c3c-8c3c-3c3c3c3c3c3c")
+	finalID := uuid.MustParse("4d4d4d4d-4d4d-4d4d-8d4d-4d4d4d4d4d4d")
+	hist := &fakeHistory{snap: &SessionSnapshot{
+		HeadMessageID: newerHead,
+		Messages: []HistoryMessage{
+			userHistory(userID, uuid.Nil, "do it"),
+			assistantHistory(assistantID, userID, Block{
+				Type:          protocol.BlockTypeToolUse,
+				ToolCallID:    "call_dangling",
+				ToolName:      "bash",
+				ArgumentsJSON: `{"cmd":"sleep 100"}`,
+			}),
+			userHistory(newerHead, assistantID, "never mind, continue"),
+		},
+	}}
+	llm := &fakeLLM{scripts: [][]StreamEvent{{
+		textEvent(finalID, 0, "ok"),
+		completedEvent(finalID),
+	}}}
+	sink := &fakeSink{}
+	eng, err := NewEngine(baseConfig(t, hist, llm, sink, &fakeLease{}, &fakePolicy{}, &fakeTools{}))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if _, err := eng.RunTurn(context.Background(), TurnInput{}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+
+	var syntheticID uuid.UUID
+	for _, b := range sink.all() {
+		if b.BlockType != protocol.BlockTypeToolResult || b.ToolCallID != "call_dangling" {
+			continue
+		}
+		if b.ParentMessageID != newerHead {
+			t.Fatalf("synthetic parent = %s, want current head %s", b.ParentMessageID, newerHead)
+		}
+		syntheticID = b.MessageID
+	}
+	if syntheticID == uuid.Nil {
+		t.Fatal("synthetic interrupted tool_result was not pushed")
+	}
+	if len(llm.reqs) != 1 {
+		t.Fatalf("llm reqs = %d", len(llm.reqs))
+	}
+	if llm.reqs[0].ParentMessageID != syntheticID {
+		t.Fatalf("assistant parent = %s, want synthetic head %s", llm.reqs[0].ParentMessageID, syntheticID)
+	}
+	if eng.currentHead() != finalID {
+		t.Fatalf("head = %s, want final assistant %s", eng.currentHead(), finalID)
+	}
+}
+
+// TestRunTurn_ApprovalCreatesBatchBeforeReleasingLease covers the ordering half
+// of P1-19: the batch must be pinned before the lease drops, or another node can
+// acquire the worktree while the approval is still being created.
+func TestRunTurn_ApprovalCreatesBatchBeforeReleasingLease(t *testing.T) {
+	userID := uuid.MustParse("51515151-5151-4151-8151-515151515151")
+	toolMsgID := uuid.MustParse("62626262-6262-4262-8262-626262626262")
+	finalID := uuid.MustParse("73737373-7373-4373-8373-737373737373")
+	hist := &fakeHistory{snap: &SessionSnapshot{
+		HeadMessageID: userID,
+		Messages:      []HistoryMessage{userHistory(userID, uuid.Nil, "run it")},
+	}}
+	llm := &fakeLLM{scripts: [][]StreamEvent{
+		{toolEvent(toolMsgID, 0, "call_1", "bash", `{"cmd":"rm -rf build"}`), completedEvent(toolMsgID)},
+		{textEvent(finalID, 0, "done"), completedEvent(finalID)},
+	}}
+	sink := &fakeSink{}
+	lease := &fakeLease{token: 1, held: true}
+	policy := &fakePolicy{decisions: map[string]PolicyDecision{
+		"bash": {Kind: PolicyRequireApproval, Reason: "destructive", Rule: "bash.require"},
+	}}
+	tools := &fakeTools{}
+	var events []string
+	lease.onRelease = func() { events = append(events, "release") }
+	approvals := &fakeApprovals{
+		batch:    ApprovalBatchResult{BatchID: "batch-1", ApprovalIDs: map[string]string{"call_1": "appr-1"}},
+		res:      []ApprovalResolution{{ApprovalID: "appr-1", ToolCallID: "call_1", Approved: true}},
+		onCreate: func() { events = append(events, "create") },
+	}
+	cfg := baseConfig(t, hist, llm, sink, lease, policy, tools)
+	cfg.Trees = &fakeTrees{tree: TreeState{HeadSHA: "head-1", TreeSHA: "tree-1"}}
+	cfg.Checkpoints = &fakeCheckpoints{}
+	cfg.Approvals = approvals
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if _, err := eng.RunTurn(context.Background(), TurnInput{Message: TextMessage(RoleUser, "go")}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if len(events) != 2 || events[0] != "create" || events[1] != "release" {
+		t.Fatalf("approval ordering = %v, want [create release]", events)
+	}
+	if lease.acquireCalls != 1 {
+		t.Fatalf("lease acquire calls = %d, want 1 reacquire", lease.acquireCalls)
+	}
+	if len(tools.calls) != 1 || !tools.calls[0].Approved {
+		t.Fatalf("approved tool calls = %+v", tools.calls)
+	}
+}
+
+// TestRunTurn_ApprovalAbortFillsAllPendingResults covers the pairing half of
+// P1-19: when one pending tool has no persisted block id the whole batch aborts,
+// and every pending tool still receives an error tool_result.
+func TestRunTurn_ApprovalAbortFillsAllPendingResults(t *testing.T) {
+	userID := uuid.MustParse("81818181-8181-4181-8181-818181818181")
+	toolMsgID := uuid.MustParse("92929292-9292-4292-8292-929292929292")
+	finalID := uuid.MustParse("a3a3a3a3-a3a3-43a3-83a3-a3a3a3a3a3a3")
+	hist := &fakeHistory{snap: &SessionSnapshot{
+		HeadMessageID: userID,
+		Messages:      []HistoryMessage{userHistory(userID, uuid.Nil, "run it")},
+	}}
+	llm := &fakeLLM{scripts: [][]StreamEvent{
+		{
+			toolEvent(toolMsgID, 0, "call_ok", "bash", `{"cmd":"ls"}`),
+			toolEvent(toolMsgID, 1, "call_missing", "rm", `{"path":"build"}`),
+			completedEvent(toolMsgID),
+		},
+		{textEvent(finalID, 0, "done"), completedEvent(finalID)},
+	}}
+	sink := &fakeSink{missingToolCall: "call_missing"}
+	lease := &fakeLease{token: 1, held: true}
+	policy := &fakePolicy{decisions: map[string]PolicyDecision{
+		"bash": {Kind: PolicyRequireApproval, Rule: "bash.require"},
+		"rm":   {Kind: PolicyRequireApproval, Rule: "rm.require"},
+	}}
+	approvals := &fakeApprovals{}
+	cfg := baseConfig(t, hist, llm, sink, lease, policy, &fakeTools{})
+	cfg.Trees = &fakeTrees{tree: TreeState{TreeSHA: "tree-1"}}
+	cfg.Checkpoints = &fakeCheckpoints{}
+	cfg.Approvals = approvals
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if _, err := eng.RunTurn(context.Background(), TurnInput{Message: TextMessage(RoleUser, "go")}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if len(approvals.batches) != 0 {
+		t.Fatalf("approval batches = %d, want 0 on abort", len(approvals.batches))
+	}
+	if lease.releaseCalls != 0 {
+		t.Fatalf("lease releases = %d, want 0 before batch creation", lease.releaseCalls)
+	}
+	results := map[string]bool{}
+	for _, b := range sink.all() {
+		if b.BlockType == protocol.BlockTypeToolResult && b.Final {
+			results[b.ToolCallID] = true
+		}
+	}
+	for _, id := range []string{"call_ok", "call_missing"} {
+		if !results[id] {
+			t.Fatalf("missing tool_result for %s (got %v)", id, results)
+		}
+	}
+}
+
+// TestRunTurn_ApprovalRequiresApprovedFlag ensures a resolution that is neither
+// approved nor rejected never executes the tool.
+func TestRunTurn_ApprovalRequiresApprovedFlag(t *testing.T) {
+	userID := uuid.MustParse("b4b4b4b4-b4b4-44b4-84b4-b4b4b4b4b4b4")
+	toolMsgID := uuid.MustParse("c5c5c5c5-c5c5-45c5-85c5-c5c5c5c5c5c5")
+	finalID := uuid.MustParse("d6d6d6d6-d6d6-46d6-86d6-d6d6d6d6d6d6")
+	hist := &fakeHistory{snap: &SessionSnapshot{
+		HeadMessageID: userID,
+		Messages:      []HistoryMessage{userHistory(userID, uuid.Nil, "run it")},
+	}}
+	llm := &fakeLLM{scripts: [][]StreamEvent{
+		{toolEvent(toolMsgID, 0, "call_1", "bash", `{}`), completedEvent(toolMsgID)},
+		{textEvent(finalID, 0, "done"), completedEvent(finalID)},
+	}}
+	sink := &fakeSink{}
+	tools := &fakeTools{}
+	policy := &fakePolicy{decisions: map[string]PolicyDecision{
+		"bash": {Kind: PolicyRequireApproval, Rule: "bash.require"},
+	}}
+	approvals := &fakeApprovals{
+		batch: ApprovalBatchResult{BatchID: "batch-1", ApprovalIDs: map[string]string{"call_1": "appr-1"}},
+		res:   []ApprovalResolution{{ApprovalID: "appr-1", ToolCallID: "call_1"}}, // neither approved nor rejected
+	}
+	cfg := baseConfig(t, hist, llm, sink, &fakeLease{token: 1, held: true}, policy, tools)
+	cfg.Trees = &fakeTrees{tree: TreeState{TreeSHA: "tree-1"}}
+	cfg.Checkpoints = &fakeCheckpoints{}
+	cfg.Approvals = approvals
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if _, err := eng.RunTurn(context.Background(), TurnInput{Message: TextMessage(RoleUser, "go")}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if len(tools.calls) != 0 {
+		t.Fatalf("tool executed without an approved resolution: %+v", tools.calls)
+	}
+	var found bool
+	for _, b := range sink.all() {
+		if b.BlockType == protocol.BlockTypeToolResult && b.ToolCallID == "call_1" {
+			found = true
+			if !strings.Contains(b.Content, "not granted") {
+				t.Fatalf("tool_result = %q", b.Content)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("missing error tool_result for unapproved tool")
+	}
+}
+
+// TestRunTurn_InterleavedBlocksGetDistinctSeqIndexes covers P1-22: a
+// thinking→text→tool_use→text stream must not fold the second text segment into
+// the first.
+func TestRunTurn_InterleavedBlocksGetDistinctSeqIndexes(t *testing.T) {
+	userID := uuid.MustParse("e7e7e7e7-e7e7-47e7-87e7-e7e7e7e7e7e7")
+	assistantID := uuid.MustParse("f8f8f8f8-f8f8-48f8-88f8-f8f8f8f8f8f8")
+	finalID := uuid.MustParse("a9a9a9a9-a9a9-49a9-89a9-a9a9a9a9a9a9")
+	hist := &fakeHistory{snap: &SessionSnapshot{
+		HeadMessageID: userID,
+		Messages:      []HistoryMessage{userHistory(userID, uuid.Nil, "hi")},
+	}}
+	llm := &fakeLLM{scripts: [][]StreamEvent{
+		{
+			{Kind: EventThinkingDelta, MessageID: assistantID, SeqIndex: 0, Thinking: &protocol.ThinkingPayload{Thinking: "plan"}},
+			textEvent(assistantID, 1, "first"),
+			toolEvent(assistantID, 2, "call_x", "bash", `{"cmd":"ls"}`),
+			textEvent(assistantID, 3, "second"),
+			completedEvent(assistantID),
+		},
+		{textEvent(finalID, 0, "done"), completedEvent(finalID)},
+	}}
+	sink := &fakeSink{}
+	eng, err := NewEngine(baseConfig(t, hist, llm, sink, &fakeLease{}, &fakePolicy{}, &fakeTools{}))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if _, err := eng.RunTurn(context.Background(), TurnInput{Message: TextMessage(RoleUser, "go")}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	texts := map[int32]string{}
+	toolSeen := false
+	for _, b := range sink.all() {
+		if b.MessageID != assistantID || !b.Final {
+			continue
+		}
+		switch b.BlockType {
+		case protocol.BlockTypeText:
+			texts[b.SeqIndex] = b.Content
+		case protocol.BlockTypeToolUse:
+			if b.ToolCallID == "call_x" {
+				toolSeen = true
+			}
+		}
+	}
+	if !toolSeen {
+		t.Fatal("tool_use block was not persisted")
+	}
+	if len(texts) != 2 {
+		t.Fatalf("text blocks = %v, want two distinct segments", texts)
+	}
+	values := map[string]bool{}
+	for _, v := range texts {
+		values[v] = true
+	}
+	if !values["first"] || !values["second"] {
+		t.Fatalf("text segments = %v", texts)
+	}
+}
+
+// TestRunTurn_CompactionPersistsCheckpoint covers P1-21: the compaction summary
+// and watermark are written back through a checkpoint so they survive process
+// exit, and the summary is a real deterministic summary (not a placeholder).
+func TestRunTurn_CompactionPersistsCheckpoint(t *testing.T) {
+	u1 := uuid.MustParse("11110000-0000-4000-8000-000000000001")
+	a1 := uuid.MustParse("11110000-0000-4000-8000-000000000002")
+	u2 := uuid.MustParse("11110000-0000-4000-8000-000000000003")
+	a2 := uuid.MustParse("11110000-0000-4000-8000-000000000004")
+	a3 := uuid.MustParse("11110000-0000-4000-8000-000000000005")
+	hist := &fakeHistory{snap: &SessionSnapshot{
+		HeadMessageID: a2,
+		Messages: []HistoryMessage{
+			userHistory(u1, uuid.Nil, "first request"),
+			assistantHistory(a1, u1, Block{Type: protocol.BlockTypeText, Content: "first answer"}),
+			userHistory(u2, a1, "second request"),
+			assistantHistory(a2, u2, Block{Type: protocol.BlockTypeText, Content: "second answer"}),
+		},
+	}}
+	llm := &fakeLLM{scripts: [][]StreamEvent{{
+		textEvent(a3, 0, "third answer"),
+		completedEvent(a3),
+	}}}
+	sink := &fakeSink{}
+	checkpoints := &fakeCheckpoints{}
+	cfg := baseConfig(t, hist, llm, sink, &fakeLease{}, &fakePolicy{}, &fakeTools{})
+	cfg.Trees = &fakeTrees{tree: TreeState{HeadSHA: "head", TreeSHA: "tree"}}
+	cfg.Checkpoints = checkpoints
+	cfg.Compaction = CompactionOptions{MaxMessages: 5, KeepMessages: 2}
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	res, err := eng.RunTurn(context.Background(), TurnInput{Message: TextMessage(RoleUser, "third request")})
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if !res.Compaction.Changed() {
+		t.Fatalf("compaction plan did not change: %+v", res.Compaction)
+	}
+	if res.Compaction.CompactedUpTo != a2 {
+		t.Fatalf("compacted_up_to = %s, want %s", res.Compaction.CompactedUpTo, a2)
+	}
+	if len(checkpoints.requests) != 1 {
+		t.Fatalf("checkpoints = %d, want 1", len(checkpoints.requests))
+	}
+	cp := checkpoints.requests[0]
+	if cp.Label != "compaction" || cp.IsSafetySnapshot {
+		t.Fatalf("unexpected checkpoint metadata: %+v", cp)
+	}
+	if cp.CompactedUpToMessageID != a2 {
+		t.Fatalf("checkpoint compacted_up_to = %s", cp.CompactedUpToMessageID)
+	}
+	if cp.HeadMessageID != a3 {
+		t.Fatalf("checkpoint head = %s, want %s", cp.HeadMessageID, a3)
+	}
+	if !strings.Contains(cp.SessionSummary, "deterministic compaction") {
+		t.Fatalf("checkpoint summary is not the deterministic summary: %q", cp.SessionSummary)
+	}
+	if !strings.Contains(res.Summary, "deterministic compaction") {
+		t.Fatalf("turn summary = %q", res.Summary)
+	}
+	if eng.CompactedUpTo() != a2 {
+		t.Fatalf("engine compacted_up_to = %s", eng.CompactedUpTo())
+	}
+}
+
+// TestRunTurn_CompactsDuringToolLoop ensures compaction is evaluated between
+// tool loop rounds, not only at commit. The second LLM request must carry the
+// summary (and drop the compacted prefix) while the loop is still running.
+func TestRunTurn_CompactsDuringToolLoop(t *testing.T) {
+	u1 := uuid.MustParse("22220000-0000-4000-8000-000000000001")
+	a1 := uuid.MustParse("22220000-0000-4000-8000-000000000002")
+	u2 := uuid.MustParse("22220000-0000-4000-8000-000000000003")
+	a2 := uuid.MustParse("22220000-0000-4000-8000-000000000004")
+	a3 := uuid.MustParse("22220000-0000-4000-8000-000000000005")
+	a4 := uuid.MustParse("22220000-0000-4000-8000-000000000006")
+	hist := &fakeHistory{snap: &SessionSnapshot{
+		HeadMessageID: a2,
+		Messages: []HistoryMessage{
+			userHistory(u1, uuid.Nil, "old request"),
+			assistantHistory(a1, u1, Block{Type: protocol.BlockTypeText, Content: "old answer"}),
+			userHistory(u2, a1, "second request"),
+			assistantHistory(a2, u2, Block{Type: protocol.BlockTypeText, Content: "second answer"}),
+		},
+	}}
+	llm := &fakeLLM{scripts: [][]StreamEvent{
+		{toolEvent(a3, 0, "call_1", "bash", `{"cmd":"ls"}`), completedEvent(a3)},
+		{textEvent(a4, 0, "finish"), completedEvent(a4)},
+	}}
+	checkpoints := &fakeCheckpoints{}
+	cfg := baseConfig(t, hist, llm, &fakeSink{}, &fakeLease{}, &fakePolicy{}, &fakeTools{})
+	cfg.Trees = &fakeTrees{tree: TreeState{TreeSHA: "tree"}}
+	cfg.Checkpoints = checkpoints
+	cfg.Compaction = CompactionOptions{MaxMessages: 5, KeepMessages: 2}
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if _, err := eng.RunTurn(context.Background(), TurnInput{Message: TextMessage(RoleUser, "third request")}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if len(llm.reqs) != 2 {
+		t.Fatalf("llm reqs = %d, want 2", len(llm.reqs))
+	}
+	second := llm.reqs[1].Messages
+	if len(second) == 0 || second[0].Role != RoleSystem {
+		t.Fatalf("second round missing compaction summary: %+v", second)
+	}
+	for _, m := range second {
+		for _, b := range m.Blocks {
+			if b.Content == "old answer" {
+				t.Fatal("second round still carries compacted-away history")
+			}
+		}
+	}
+	if len(checkpoints.requests) != 1 {
+		t.Fatalf("checkpoints = %d, want 1 mid-loop compaction checkpoint", len(checkpoints.requests))
+	}
+	cp := checkpoints.requests[0]
+	if cp.CompactedUpToMessageID != a2 {
+		t.Fatalf("checkpoint compacted_up_to = %s, want %s", cp.CompactedUpToMessageID, a2)
+	}
+	if cp.HeadMessageID == uuid.Nil || cp.HeadMessageID == a2 {
+		t.Fatalf("checkpoint head = %s, want the in-flight tool message", cp.HeadMessageID)
 	}
 }

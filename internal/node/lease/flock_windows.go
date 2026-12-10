@@ -8,55 +8,52 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
+
+	"golang.org/x/sys/windows"
 )
 
-const staleLockAge = 24 * time.Hour
-
+// windowsLock uses LockFileEx for the local worktree lock. Unlike an exclusive
+// PID file, a byte-range lock is released by the kernel when the process exits,
+// so a crash no longer leaves the worktree locked for a 24h TTL.
 type windowsLock struct {
-	file *os.File
-	path string
+	file       *os.File
+	overlapped windows.Overlapped
+	path       string
 }
 
 func acquirePlatformLock(path string) (platformLock, error) {
-	for attempt := 0; attempt < 2; attempt++ {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
-		if err == nil {
-			_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
-			_ = f.Sync()
-			return &windowsLock{file: f, path: path}, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("lease: create lock file %s: %w", path, err)
-		}
-		owner := readWindowsOwnerPID(path)
-		if info, statErr := os.Stat(path); statErr == nil && time.Since(info.ModTime()) > staleLockAge {
-			_ = os.Remove(path)
-			continue
-		}
-		return nil, fmt.Errorf("%w (pid=%s, path=%s)", ErrLocalLockHeld, owner, path)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("lease: open lock file %s: %w", path, err)
 	}
-	return nil, fmt.Errorf("%w (path=%s)", ErrLocalLockHeld, path)
+	ol := new(windows.Overlapped)
+	if err := windows.LockFileEx(
+		windows.Handle(f.Fd()),
+		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
+		0, 1, 0, ol,
+	); err != nil {
+		_ = f.Close()
+		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			return nil, fmt.Errorf("%w (pid=%s, path=%s)", ErrLocalLockHeld, readWindowsOwnerPID(path), path)
+		}
+		return nil, fmt.Errorf("lease: LockFileEx %s: %w", path, err)
+	}
+	if err := f.Truncate(0); err == nil {
+		_, _ = f.Seek(0, 0)
+		_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
+		_ = f.Sync()
+	}
+	return &windowsLock{file: f, overlapped: *ol, path: path}, nil
 }
 
 func (l *windowsLock) release() error {
-	if l == nil {
+	if l == nil || l.file == nil {
 		return nil
 	}
-	var errs []error
-	if l.file != nil {
-		if err := l.file.Close(); err != nil {
-			errs = append(errs, err)
-		}
-		l.file = nil
-	}
-	if l.path != "" {
-		if err := os.Remove(l.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, err)
-		}
-		l.path = ""
-	}
-	return errors.Join(errs...)
+	unlockErr := windows.UnlockFileEx(windows.Handle(l.file.Fd()), 0, 1, 0, &l.overlapped)
+	closeErr := l.file.Close()
+	l.file = nil
+	return errors.Join(unlockErr, closeErr)
 }
 
 func readWindowsOwnerPID(path string) string {

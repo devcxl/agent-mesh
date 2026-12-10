@@ -188,6 +188,11 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 
+	// Lease loss cancels only the turn, not the process: the node still needs to
+	// finish the session with an aborted status over the control plane.
+	turnCtx, cancelTurn := context.WithCancel(ctx)
+	defer cancelTurn()
+
 	guard, err := lease.NewGuard(lease.Config{
 		Client:                  &leaseAdapter{client: hubClient},
 		WorktreeID:              cfg.WorktreeID,
@@ -198,20 +203,26 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		OnError: func(err error) {
 			logger.Warn("lease heartbeat failed", "err", err)
 		},
+		OnLeaseLost: func(err error) {
+			logger.Error("worktree lease lost; cancelling turn", "err", err)
+			cancelTurn()
+		},
 		Metrics: obsLeaseMetrics{instruments: provider.Instruments()},
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: init lease guard: %v\n", err)
 		return 1
 	}
+	// Acquire starts the heartbeat automatically; re-acquisition after an
+	// approval pause therefore resumes renewals.
 	if _, err := guard.Acquire(ctx); err != nil {
 		fmt.Fprintf(stderr, "error: acquire worktree lease: %v\n", err)
 		return 1
 	}
 	defer func() { _ = guard.Release(context.Background()) }()
-	guard.StartHeartbeat(ctx)
 	defer guard.StopHeartbeat()
-	startSessionHeartbeat(ctx, hubClient, cfg.SessionID, ownerID, logger)
+	stopSessionHeartbeat := startSessionHeartbeat(ctx, hubClient, cfg.SessionID, ownerID, logger)
+	defer stopSessionHeartbeat()
 
 	store := newStatusStore(StatusSnapshot{
 		NodeID:          cfg.NodeID,
@@ -235,7 +246,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	service := newLocalService(listener, localToken, store)
 	service.Start()
 	defer func() { _ = service.Close() }()
-	startWGHandshakeReporter(ctx, newHandshakeProbe(cfg), store, logger)
+	stopWGReporter := startWGHandshakeReporter(ctx, newHandshakeProbe(cfg), store, logger)
+	defer stopWGReporter()
 
 	engine, err := runtime.NewEngine(runtime.Config{
 		SessionID:    uuid.MustParse(cfg.SessionID),
@@ -254,6 +266,10 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		Checkpoints:  &checkpointAdapter{client: checkpointClient, workspaceID: cfg.Workspace, sessionID: cfg.SessionID, worktreeID: cfg.WorktreeID, fencingFn: guard.FencingToken},
 		Approvals:    newApprovalAdapter(approvalClient, cfg.Workspace, cfg.SessionID),
 		Control:      &controlAdapter{client: hubClient},
+		// Deterministic compaction summary by default. Swap in
+		// runtime.LLMSummarizer{Client: ...} when a single-shot completion
+		// client is available; it falls back to the deterministic summary.
+		Summarizer:   runtime.SummarizerFunc(runtime.SummarizeDeterministic),
 		Compaction:   runtime.CompactionOptions{MaxMessages: 80, KeepMessages: 40, MinTurns: 2},
 		RingCapacity: 512,
 	})
@@ -262,11 +278,11 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 
-	result, runErr := engine.RunTurn(ctx, runtime.TurnInput{})
+	result, runErr := engine.RunTurn(turnCtx, runtime.TurnInput{})
 	if runErr != nil {
 		store.SetState(string(runtime.StateFailed), runErr)
 		status := "failed"
-		if ctx.Err() != nil {
+		if turnCtx.Err() != nil {
 			status = "aborted"
 		}
 		finishCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -354,25 +370,32 @@ func reportDeviceEndpoints(ctx context.Context, client hubv1connect.HubControlSe
 	return err
 }
 
-func startSessionHeartbeat(ctx context.Context, client hubv1connect.HubControlServiceClient, sessionID, ownerID string, logger *slog.Logger) {
+func startSessionHeartbeat(ctx context.Context, client hubv1connect.HubControlServiceClient, sessionID, ownerID string, logger *slog.Logger) func() {
+	hbCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-hbCtx.Done():
 				return
 			case <-ticker.C:
-				hbCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				_, err := client.SessionHeartbeat(hbCtx, connect.NewRequest(&hubv1.SessionHeartbeatRequest{
+				callCtx, callCancel := context.WithTimeout(hbCtx, 10*time.Second)
+				_, err := client.SessionHeartbeat(callCtx, connect.NewRequest(&hubv1.SessionHeartbeatRequest{
 					SessionId:    sessionID,
 					LeaseOwnerId: ownerID,
 				}))
-				cancel()
+				callCancel()
 				if err != nil {
 					logger.Warn("session heartbeat failed", "err", err)
 				}
 			}
 		}
 	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }

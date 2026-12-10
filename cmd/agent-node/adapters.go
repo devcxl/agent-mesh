@@ -402,7 +402,11 @@ func (s *chatStream) Close() error {
 	var err error
 	s.once.Do(func() {
 		_ = s.stream.Send(&hubv1.StreamChatRequest{Cancel: true})
-		err = s.stream.CloseRequest()
+		sendErr := s.stream.CloseRequest()
+		// Closing only the request side leaks the HTTP/2 response stream until
+		// the server closes it. CloseResponse() releases the stream slots.
+		responseErr := s.stream.CloseResponse()
+		err = errors.Join(sendErr, responseErr)
 	})
 	return err
 }

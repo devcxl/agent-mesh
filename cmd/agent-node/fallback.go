@@ -135,14 +135,17 @@ const handshakeProbeInterval = 10 * time.Second
 // startWGHandshakeReporter samples probe in the background and records the most
 // recent handshake in store. Probe errors are debug-level noise: an unreachable
 // `wg` CLI keeps the last known handshake rather than reporting a fake one.
-func startWGHandshakeReporter(ctx context.Context, probe wgclient.HandshakeProbe, store *statusStore, logger *slog.Logger) {
+func startWGHandshakeReporter(ctx context.Context, probe wgclient.HandshakeProbe, store *statusStore, logger *slog.Logger) func() {
 	if probe == nil || store == nil {
-		return
+		return func() {}
 	}
+	reportCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		sample := func() {
-			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
+			probeCtx, probeCancel := context.WithTimeout(reportCtx, 5*time.Second)
+			defer probeCancel()
 			last, err := probe.LastHandshake(probeCtx)
 			if err != nil {
 				logger.Debug("wireguard handshake probe failed", "err", err)
@@ -155,11 +158,15 @@ func startWGHandshakeReporter(ctx context.Context, probe wgclient.HandshakeProbe
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-reportCtx.Done():
 				return
 			case <-ticker.C:
 				sample()
 			}
 		}
 	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
