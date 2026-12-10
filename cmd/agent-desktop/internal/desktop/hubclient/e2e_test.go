@@ -346,7 +346,7 @@ func TestHubClientAgainstInProcessHub(t *testing.T) {
 		t.Fatalf("pending approvals for batch = %d, want 2", len(ids))
 	}
 
-	resolved, err := client.ResolveApproval(ctx, ws, ids[0], "approved", "", "desktop-e2e-resolve-approved")
+	resolved, err := client.ResolveApproval(ctx, ws, ids[0], "approved", "", "", "desktop-e2e-resolve-approved")
 	if err != nil {
 		t.Fatalf("ResolveApproval(approved): %v", err)
 	}
@@ -354,7 +354,7 @@ func TestHubClientAgainstInProcessHub(t *testing.T) {
 		t.Fatal("ResolveApproval(approved) did not win CAS")
 	}
 	// The desktop always sends a key, so a retried decision must replay, not fail.
-	replayedResolve, err := client.ResolveApproval(ctx, ws, ids[0], "approved", "", "desktop-e2e-resolve-approved")
+	replayedResolve, err := client.ResolveApproval(ctx, ws, ids[0], "approved", "", "", "desktop-e2e-resolve-approved")
 	if err != nil {
 		t.Fatalf("ResolveApproval(approved) replay: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestHubClientAgainstInProcessHub(t *testing.T) {
 		!replayedResolve.Approval.DecidedAt.Equal(resolved.Approval.DecidedAt) {
 		t.Fatalf("resolved replay diverged: first=%+v replay=%+v", resolved, replayedResolve)
 	}
-	modified, err := client.ResolveApproval(ctx, ws, ids[1], "modified", `{"command":"echo modified"}`, "desktop-e2e-resolve-modified")
+	modified, err := client.ResolveApproval(ctx, ws, ids[1], "modified", `{"command":"echo modified"}`, "", "desktop-e2e-resolve-modified")
 	if err != nil {
 		t.Fatalf("ResolveApproval(modified): %v", err)
 	}

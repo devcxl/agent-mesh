@@ -11,8 +11,26 @@ func (s *Shell) View(c *ui.Context) {
 	st := s.state()
 	t := c.Theme()
 	if st.Phase != app.PhaseReady {
+		if s.loginPassword != "" {
+			s.loginPassword = "" // never keep the password after leaving the form
+		}
+		if s.workspaceInit {
+			s.resetWorkspaceScoped()
+			s.workspaceInit = false
+			s.lastWorkspace = ""
+		}
 		s.loginView(c, st)
 		return
+	}
+	if s.hubURL == "" {
+		s.hubURL = st.HubURL
+	}
+	if !s.workspaceInit {
+		s.workspaceInit = true
+		s.lastWorkspace = st.CurrentWorkspace
+	} else if st.CurrentWorkspace != s.lastWorkspace {
+		s.resetWorkspaceScoped()
+		s.lastWorkspace = st.CurrentWorkspace
 	}
 	ui.Row(c).Fill().Background(t.Background).Children(func() {
 		s.sidebar(c, st)

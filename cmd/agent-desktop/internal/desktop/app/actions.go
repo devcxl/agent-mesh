@@ -19,14 +19,21 @@ func (a *App) LoginAsync(email, password string) {
 	}()
 }
 
-// Logout revokes the session and clears local state.
+// Logout revokes the session, clears local state and wipes the offline cache
+// so the next account on this machine cannot read the previous user's data.
 func (a *App) Logout(ctx context.Context) error {
 	a.cancelStreams()
 	var err error
 	if a.auth != nil {
 		err = a.auth.Logout(ctx)
 	}
+	// Flip the phase first so queued cache writes bail out, then wipe SQLite.
 	a.clearSession("")
+	if a.cache != nil {
+		if cerr := a.cache.Clear(ctx); cerr != nil {
+			a.logger.Warn("clear desktop cache failed", "err", cerr)
+		}
+	}
 	a.logger.Info("desktop logged out")
 	return err
 }
@@ -93,27 +100,46 @@ func (a *App) SelectWorkspace(ctx context.Context, workspaceID string) error {
 		return errors.New("app: empty workspace id")
 	}
 	a.cancelBoardStream()
+	// The old session stream belongs to the previous workspace and would keep
+	// writing into the new one's panel.
+	a.cancelSessionStream()
 	a.mu.Lock()
+	// Increment the epoch and install the new workspace in one critical
+	// section so two overlapping switches cannot leave the state pointing at
+	// the older workspace while a newer refresh runs.
+	a.workspaceEpoch++
+	epoch := a.workspaceEpoch
 	if a.inbox != nil {
 		*a.inbox = approvals.State{}
 	}
 	if a.session != nil {
 		a.session.Reset("", "")
 	}
+	a.state.CurrentWorkspace = workspaceID
+	a.state.Board = BoardState{Source: SourceNone, Kanban: kanban.New()}
+	a.state.Approvals = ApprovalsState{Source: SourceNone}
+	a.state.Tags = TagsState{Source: SourceNone}
+	a.state.TaskGraph = TaskGraphState{}
+	a.state.Session = SessionState{Source: SourceNone, FollowEnd: true}
+	a.state.Tab = TabBoard
+	a.state.UpdatedAt = a.now()
 	a.mu.Unlock()
-	a.update(func(s *State) {
-		s.CurrentWorkspace = workspaceID
-		s.Board = BoardState{Source: SourceNone, Kanban: kanban.New()}
-		s.Approvals = ApprovalsState{Source: SourceNone}
-		s.Tags = TagsState{Source: SourceNone}
-		s.TaskGraph = TaskGraphState{}
-		s.Session = SessionState{Source: SourceNone, FollowEnd: true}
-		s.Tab = TabBoard
-	})
-	a.loadCached(ctx, workspaceID)
-	err := a.refreshWorkspace(ctx, workspaceID)
-	a.startBoardStream(workspaceID)
+	a.publish()
+	a.loadCached(ctx, workspaceID, epoch)
+	err := a.refreshWorkspace(ctx, workspaceID, epoch)
+	if a.workspaceIsCurrent(workspaceID, epoch) {
+		a.startBoardStream(workspaceID)
+	}
 	return err
+}
+
+// workspaceIsCurrent reports whether ws (captured under epoch) is still the
+// active workspace. Stale async responses use it to avoid clobbering newer UI
+// state after a quick workspace switch.
+func (a *App) workspaceIsCurrent(workspaceID string, epoch uint64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.workspaceEpoch == epoch && a.state.CurrentWorkspace == workspaceID
 }
 
 // SelectWorkspaceAsync is the UI entry point for the workspace switcher.
@@ -155,8 +181,11 @@ func (a *App) RefreshAsync() {
 	go func() {
 		ctx, cancel := a.actionContext(30 * time.Second)
 		defer cancel()
-		if id := a.currentWorkspace(); id != "" {
-			_ = a.refreshWorkspace(ctx, id)
+		a.mu.Lock()
+		id, epoch := a.state.CurrentWorkspace, a.workspaceEpoch
+		a.mu.Unlock()
+		if id != "" {
+			_ = a.refreshWorkspace(ctx, id, epoch)
 		}
 	}()
 }
@@ -197,6 +226,7 @@ func (a *App) applyDeepLink(ctx context.Context, link DeepLink) error {
 	}
 	if link.TaskID != "" && link.SessionID == "" {
 		a.update(func(s *State) { s.Tab = TabBoard })
+		a.SelectTask(link.TaskID)
 	}
 	return nil
 }
@@ -220,9 +250,15 @@ func (a *App) restoreCachedWorkspaces(ctx context.Context) {
 		s.CurrentWorkspace = ids[0]
 		s.Tab = TabBoard
 	})
-	a.loadCached(ctx, ids[0])
-	a.loadCachedApprovals(ctx, ids[0])
-	a.startBoardStream(ids[0])
+	a.mu.Lock()
+	a.workspaceEpoch++
+	epoch := a.workspaceEpoch
+	a.mu.Unlock()
+	a.loadCached(ctx, ids[0], epoch)
+	a.loadCachedApprovals(ctx, ids[0], epoch)
+	if a.workspaceIsCurrent(ids[0], epoch) {
+		a.startBoardStream(ids[0])
+	}
 }
 
 func (a *App) drainPendingLinks(ctx context.Context) {

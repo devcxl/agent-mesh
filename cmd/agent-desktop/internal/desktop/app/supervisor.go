@@ -197,7 +197,7 @@ func (a *App) maybeStartNode(ctx context.Context) {
 	a.logger.Info("starting agent-node", "path", launch.Path, "attempt", attempt, "max_attempts", launch.MaxAttempts)
 	child, err := runner.Start(ctx, launch.Path, append([]string(nil), launch.Args...), append([]string(nil), launch.Env...))
 	if err != nil {
-		a.scheduleRestart(attempt, fmt.Errorf("start agent-node: %w", err))
+		a.scheduleRestart(attempt, fmt.Errorf("start agent-node: %w", err), "")
 		return
 	}
 
@@ -207,6 +207,8 @@ func (a *App) maybeStartNode(ctx context.Context) {
 	a.nodeRun.startedAt = a.now()
 	a.nodeRun.phase = supervisorStarting
 	a.nodeRun.lastError = ""
+	exitWait := make(chan struct{})
+	a.nodeExitWait = exitWait
 	a.mu.Unlock()
 	a.logger.Info("agent-node started", "pid", pid, "attempt", attempt)
 
@@ -219,11 +221,14 @@ func (a *App) maybeStartNode(ctx context.Context) {
 	next.Attempts = attempt
 	a.applyNode(next)
 
-	go a.waitNode(ctx, child, pid)
+	go a.waitNode(ctx, child, pid, exitWait)
 }
 
-func (a *App) waitNode(ctx context.Context, proc NodeProcess, pid int) {
+func (a *App) waitNode(ctx context.Context, proc NodeProcess, pid int, exitWait chan struct{}) {
 	err := proc.Wait()
+	if exitWait != nil {
+		close(exitWait)
+	}
 	select {
 	case a.nodeExitCh <- nodeExit{pid: pid, err: err}:
 	case <-ctx.Done():
@@ -237,18 +242,24 @@ type nodeExit struct {
 
 func (a *App) handleNodeExit(exit nodeExit) {
 	a.mu.Lock()
+	proc := a.nodeRun.proc
 	a.nodeRun.proc = nil
+	a.nodeExitWait = nil
 	launch := a.nodeLaunch
 	authFailed := a.nodeRun.authFailed
 	attempt := a.nodeRun.attempts
 	a.mu.Unlock()
+	tail := nodeStderrTail(proc)
 
 	if exit.err == nil {
+		msg := "agent-node exited cleanly; autostart will not restart it"
+		if tail != "" {
+			msg += "; last output: " + tail
+		}
 		a.mu.Lock()
 		a.nodeRun.gaveUp = true
 		a.nodeRun.phase = supervisorExited
-		a.nodeRun.lastError = "agent-node exited cleanly; autostart will not restart it"
-		msg := a.nodeRun.lastError
+		a.nodeRun.lastError = msg
 		a.mu.Unlock()
 		a.logger.Info("agent-node exited cleanly", "pid", exit.pid)
 		a.applySupervisorNode(supervisorExited, msg)
@@ -257,7 +268,11 @@ func (a *App) handleNodeExit(exit nodeExit) {
 	a.logger.Warn("agent-node exited", "pid", exit.pid, "err", exit.err)
 
 	if !launch.Enabled {
-		a.applySupervisorNode(supervisorExited, "")
+		msg := ""
+		if tail != "" {
+			msg = "agent-node output: " + tail
+		}
+		a.applySupervisorNode(supervisorExited, msg)
 		return
 	}
 	if authFailed {
@@ -268,14 +283,26 @@ func (a *App) handleNodeExit(exit nodeExit) {
 		a.applySupervisorNode(supervisorAuthFailed, "")
 		return
 	}
-	a.scheduleRestart(attempt, exit.err)
+	a.scheduleRestart(attempt, exit.err, tail)
+}
+
+func nodeStderrTail(proc NodeProcess) string {
+	if proc == nil {
+		return ""
+	}
+	if reporter, ok := proc.(NodeProcessTail); ok {
+		return reporter.StderrTail()
+	}
+	return ""
 }
 
 // scheduleRestart records a failed start/crash and either schedules a backoff
-// retry or, at MaxAttempts, gives up until the app is restarted.
-func (a *App) scheduleRestart(attempt int, cause error) {
+// retry or, at MaxAttempts, gives up until the app is restarted. tail is the
+// child's captured output, appended so LastError explains the crash.
+func (a *App) scheduleRestart(attempt int, cause error, tail string) {
 	a.mu.Lock()
 	a.nodeRun.proc = nil
+	a.nodeExitWait = nil
 	if attempt >= a.nodeLaunch.MaxAttempts {
 		a.nodeRun.gaveUp = true
 		a.nodeRun.phase = supervisorGaveUp
@@ -285,6 +312,9 @@ func (a *App) scheduleRestart(attempt int, cause error) {
 		a.nodeRun.phase = supervisorBackoff
 		a.nodeRun.nextRetry = a.now().Add(delay)
 		a.nodeRun.lastError = fmt.Sprintf("agent-node exited (%v); retry %d/%d in %s", cause, attempt, a.nodeLaunch.MaxAttempts, delay)
+	}
+	if tail != "" {
+		a.nodeRun.lastError += "; last output: " + tail
 	}
 	phase := a.nodeRun.phase
 	msg := a.nodeRun.lastError

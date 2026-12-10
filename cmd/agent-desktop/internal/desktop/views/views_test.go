@@ -13,6 +13,7 @@ import (
 
 type fakeActions struct {
 	selected      string
+	tab           app.Tab
 	closed        bool
 	runTask       string
 	archiveTask   string
@@ -92,11 +93,12 @@ type reviewReject struct {
 	Note   string
 }
 
-func (f *fakeActions) Login(string, string)   {}
-func (f *fakeActions) Logout()                {}
-func (f *fakeActions) SelectWorkspace(string) {}
-func (f *fakeActions) SelectTab(app.Tab)      {}
-func (f *fakeActions) Refresh()               {}
+func (f *fakeActions) ConfigureHub(string) string { return "" }
+func (f *fakeActions) Login(string, string)       {}
+func (f *fakeActions) Logout()                    {}
+func (f *fakeActions) SelectWorkspace(string)     {}
+func (f *fakeActions) SelectTab(tab app.Tab)      { f.tab = tab }
+func (f *fakeActions) Refresh()                   {}
 
 func (f *fakeActions) RefreshBoard()                { f.refreshed++ }
 func (f *fakeActions) SelectTask(id string)         { f.selected = id }
@@ -488,5 +490,65 @@ func TestBoardDragMovesCardBeforeTarget(t *testing.T) {
 
 	if actions.moveTask != "t3" || actions.moveTarget != "c1" || actions.moveBefore != "t1" {
 		t.Fatalf("drag = task=%q target=%q before=%q", actions.moveTask, actions.moveTarget, actions.moveBefore)
+	}
+}
+
+func TestApprovalTaskJumpSwitchesToBoard(t *testing.T) {
+	st := readyState()
+	st.Tab = app.TabApprovals
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	if err := tt.Click("· 任务 Fix login"); err != nil {
+		t.Fatalf("click task jump: %v", err)
+	}
+	if actions.selected != "t1" {
+		t.Fatalf("selected task = %q", actions.selected)
+	}
+	if actions.tab != app.TabBoard {
+		t.Fatalf("tab = %q, want board", actions.tab)
+	}
+}
+
+func TestStartOverrideDialogHasTitleAndBody(t *testing.T) {
+	st := readyState()
+	st.Board.Dialog = &app.BoardDialog{
+		Kind: app.DialogStartOverride, TaskID: "t1", TaskTitle: "Fix login",
+		OverrideToken: "tok", OverrideNote: "known risk",
+	}
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	for _, want := range []string{"存在未完成依赖", "Fix login", "known risk", "忽略依赖并启动"} {
+		if !tt.HasText(want) {
+			t.Errorf("override dialog missing %q: %v", want, tt.Texts())
+		}
+	}
+}
+
+func TestTruncateIsUTF8Safe(t *testing.T) {
+	got := truncate("你好世界", 2)
+	if got != "你好…" {
+		t.Fatalf("truncate = %q", got)
+	}
+	if truncate("abc", 10) != "abc" {
+		t.Fatal("short strings must pass through")
+	}
+}
+
+func TestHubSetupViewRendersWithoutExiting(t *testing.T) {
+	st := app.State{Phase: app.PhaseSetup}
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1200, 800)
+	tt.Frame()
+	for _, want := range []string{"配置 Hub 地址", "Hub URL", "保存并继续"} {
+		if !tt.HasText(want) {
+			t.Errorf("setup view missing %q: %v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("保存并继续"); err != nil {
+		t.Fatalf("click save: %v", err)
 	}
 }

@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -127,6 +130,7 @@ func runNodeJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		devType     string
 		wgPubKey    string
 		protoVer    string
+		tokenOut    string
 	)
 	fs.StringVar(&enrollToken, "enroll-token", "", "One-time enrollment token")
 	fs.StringVar(&fingerprint, "fingerprint", defaultClientFingerprint(), "Device fingerprint")
@@ -134,6 +138,7 @@ func runNodeJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	fs.StringVar(&devType, "type", "server_node", "Device type: desktop, server_node, mobile, web, wearable")
 	fs.StringVar(&wgPubKey, "wg-public-key", "", "WireGuard public key (base64)")
 	fs.StringVar(&protoVer, "protocol-version", "v1", "Protocol version")
+	fs.StringVar(&tokenOut, "token-out", "", "Write device/session credentials to this file with mode 0600 instead of printing them")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -147,7 +152,7 @@ func runNodeJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return err
 	}
 
-	hubURL, _, _, _, _, err := resolveClientParams(g)
+	hubURL, _, _, cfg, cfgPath, err := resolveClientParams(g)
 	if err != nil {
 		return err
 	}
@@ -168,13 +173,91 @@ func runNodeJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return err
 	}
 
+	creds := joinCredentials{
+		DeviceID:     resp.Msg.GetDeviceId(),
+		AssignedIP:   resp.Msg.GetAssignedIp(),
+		MeshCIDR:     resp.Msg.GetMeshCidr(),
+		HubEndpoint:  resp.Msg.GetHubEndpoint(),
+		ACLRole:      resp.Msg.GetAclRole().String(),
+		SessionToken: resp.Msg.GetSessionToken(),
+		HubPublicKey: resp.Msg.GetHubPublicKey(),
+	}
+
+	// The enrollment token is single-use: remember the Hub-assigned device id
+	// so refresh/join follow-ups and diagnostics can identify this install.
+	cfg.DeviceID = creds.DeviceID
+	cfg.HubURL = hubURL
+	if err := saveConfig(cfgPath, cfg); err != nil {
+		return fmt.Errorf("persist device id: %w", err)
+	}
+
+	if strings.TrimSpace(tokenOut) != "" {
+		if err := writeJoinCredentials(tokenOut, creds); err != nil {
+			return err
+		}
+		if g.JSON {
+			return printValueJSON(stdout, map[string]any{
+				"device_id":        creds.DeviceID,
+				"credentials_path": tokenOut,
+			})
+		}
+		fmt.Fprintf(stdout, "Device ID:    %s\n", creds.DeviceID)
+		fmt.Fprintf(stdout, "Assigned IP:  %s (%s)\n", creds.AssignedIP, creds.MeshCIDR)
+		fmt.Fprintf(stdout, "Hub Endpoint: %s\n", creds.HubEndpoint)
+		fmt.Fprintf(stdout, "ACL Role:     %s\n", creds.ACLRole)
+		fmt.Fprintf(stdout, "Credentials:  %s (0600)\n", tokenOut)
+		return nil
+	}
 	if g.JSON {
 		return printProtoJSON(stdout, resp.Msg)
 	}
-	fmt.Fprintf(stdout, "Device ID:    %s\n", resp.Msg.GetDeviceId())
-	fmt.Fprintf(stdout, "Assigned IP:  %s (%s)\n", resp.Msg.GetAssignedIp(), resp.Msg.GetMeshCidr())
-	fmt.Fprintf(stdout, "Hub Endpoint: %s\n", resp.Msg.GetHubEndpoint())
-	fmt.Fprintf(stdout, "ACL Role:     %s\n", resp.Msg.GetAclRole())
+	fmt.Fprintf(stdout, "Device ID:    %s\n", creds.DeviceID)
+	fmt.Fprintf(stdout, "Assigned IP:  %s (%s)\n", creds.AssignedIP, creds.MeshCIDR)
+	fmt.Fprintf(stdout, "Hub Endpoint: %s\n", creds.HubEndpoint)
+	fmt.Fprintf(stdout, "ACL Role:     %s\n", creds.ACLRole)
+	fmt.Fprintf(stdout, "Session Token: %s\n", creds.SessionToken)
+	fmt.Fprintf(stdout, "Hub Public Key: %s\n", creds.HubPublicKey)
+	fmt.Fprintln(stdout, "注意：会话令牌只下发一次；建议下次使用 --token-out <file>，避免留在终端历史中。")
+	return nil
+}
+
+type joinCredentials struct {
+	DeviceID     string `json:"device_id"`
+	AssignedIP   string `json:"assigned_ip"`
+	MeshCIDR     string `json:"mesh_cidr"`
+	HubEndpoint  string `json:"hub_endpoint"`
+	ACLRole      string `json:"acl_role"`
+	SessionToken string `json:"session_token"`
+	HubPublicKey string `json:"hub_public_key"`
+}
+
+// writeJoinCredentials writes the single-use join credentials to path with
+// mode 0600 (the file is created or truncated atomically).
+func writeJoinCredentials(path string, creds joinCredentials) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("--token-out path is required")
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create token-out dir: %w", err)
+		}
+	}
+	data, err := json.MarshalIndent(creds, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+		return fmt.Errorf("write token-out: %w", err)
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
 	return nil
 }
 

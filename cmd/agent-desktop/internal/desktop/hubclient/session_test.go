@@ -197,7 +197,7 @@ func TestResolveApproval(t *testing.T) {
 	if err := c.SaveTokens(ctx, Tokens{AccessToken: "a"}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := c.ResolveApproval(ctx, "ws-1", "a1", "modified_approved", `{"path":"b"}`, "idem-1")
+	res, err := c.ResolveApproval(ctx, "ws-1", "a1", "modified_approved", `{"path":"b"}`, "tested locally", "idem-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,10 @@ func TestResolveApproval(t *testing.T) {
 	if req.GetModifiedArgumentsJson() != `{"path":"b"}` || req.GetIdempotencyKey() != "idem-1" {
 		t.Fatalf("request = %+v", req)
 	}
-	if _, err := c.ResolveApproval(ctx, "ws-1", "a1", "maybe", "", ""); !errors.Is(err, ErrInvalidDecision) {
+	if req.GetDecisionNote() != "tested locally" {
+		t.Fatalf("decision note = %q, want forwarded", req.GetDecisionNote())
+	}
+	if _, err := c.ResolveApproval(ctx, "ws-1", "a1", "maybe", "", "", ""); !errors.Is(err, ErrInvalidDecision) {
 		t.Fatalf("invalid decision err = %v", err)
 	}
 }

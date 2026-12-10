@@ -205,3 +205,24 @@ func quote(s string) string {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+func TestToolUsePayloadExposesNameAndArguments(t *testing.T) {
+	st := Store{}
+	st.ApplySnapshot(hubclient.SessionSnapshot{
+		SessionID: "s1",
+		Messages: []hubclient.SessionMessage{{
+			ID: "m1", Role: "MESSAGE_ROLE_ASSISTANT",
+			Blocks: []hubclient.SessionBlock{{
+				ID: "b1", SeqIndex: 0, BlockType: "tool_use",
+				PayloadJSON: `{"tool_name":"bash","arguments":{"command":"go test"}}`,
+			}},
+		}},
+	}, "")
+	snap := st.Snapshot()
+	if len(snap.Blocks) != 1 {
+		t.Fatalf("blocks = %+v", snap.Blocks)
+	}
+	if snap.Blocks[0].ToolName != "bash" || snap.Blocks[0].ToolArguments != `{"command":"go test"}` {
+		t.Fatalf("tool meta = %+v", snap.Blocks[0])
+	}
+}

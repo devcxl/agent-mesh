@@ -3,7 +3,8 @@
 // Bearer header (there is no cookie session endpoint). Never log token values.
 
 const KEY_ACCESS = "agentmesh.web.access_token";
-const KEY_REFRESH = "agentmesh.web.refresh_token";
+export const AUTH_REFRESH_KEY = "agentmesh.web.refresh_token";
+const KEY_REFRESH = AUTH_REFRESH_KEY;
 const KEY_EXPIRES = "agentmesh.web.expires_at";
 const KEY_USER = "agentmesh.web.user";
 const KEY_DEVICE = "agentmesh.web.device_fingerprint";

@@ -14,14 +14,17 @@ import (
 
 // refreshWorkspace reloads the board and approvals from the Hub. Failures mark
 // the app offline and leave the cached snapshot in place.
-func (a *App) refreshWorkspace(ctx context.Context, workspaceID string) error {
+func (a *App) refreshWorkspace(ctx context.Context, workspaceID string, epoch uint64) error {
 	var firstErr error
 	if a.board != nil {
 		snap, err := a.board.FetchBoard(ctx, workspaceID)
+		if !a.workspaceIsCurrent(workspaceID, epoch) {
+			return nil
+		}
 		if err != nil {
 			firstErr = err
 			a.setOffline(err)
-			a.loadCached(ctx, workspaceID)
+			a.loadCached(ctx, workspaceID, epoch)
 		} else {
 			a.clearOffline()
 			a.applyBoardSnapshot(snap, false)
@@ -30,12 +33,15 @@ func (a *App) refreshWorkspace(ctx context.Context, workspaceID string) error {
 	}
 	if a.approvals != nil {
 		items, err := a.approvals.ListPendingApprovals(ctx, workspaceID)
+		if !a.workspaceIsCurrent(workspaceID, epoch) {
+			return firstErr
+		}
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 				a.setOffline(err)
 			}
-			a.loadCachedApprovals(ctx, workspaceID)
+			a.loadCachedApprovals(ctx, workspaceID, epoch)
 		} else {
 			a.applyApprovals(items, SourceLive)
 			a.persistApprovals(workspaceID, items)
@@ -44,34 +50,43 @@ func (a *App) refreshWorkspace(ctx context.Context, workspaceID string) error {
 	return firstErr
 }
 
-func (a *App) loadCached(ctx context.Context, workspaceID string) {
+func (a *App) loadCached(ctx context.Context, workspaceID string, epoch uint64) {
 	if a.cache == nil || workspaceID == "" {
 		return
 	}
 	snap, err := a.cache.LoadBoard(ctx, workspaceID)
-	if err != nil {
+	if err != nil || !a.workspaceIsCurrent(workspaceID, epoch) {
 		return
 	}
 	a.applyBoardSnapshot(snap, true)
 }
 
-func (a *App) loadCachedApprovals(ctx context.Context, workspaceID string) {
+func (a *App) loadCachedApprovals(ctx context.Context, workspaceID string, epoch uint64) {
 	if a.cache == nil {
 		return
 	}
 	items, err := a.cache.LoadApprovals(ctx, workspaceID)
-	if err != nil {
+	if err != nil || !a.workspaceIsCurrent(workspaceID, epoch) {
 		return
 	}
 	a.applyApprovals(items, SourceCache)
 }
 
-func (a *App) applyBoardSnapshot(snap hubclient.BoardSnapshot, cached bool) {
+// applyBoardSnapshot installs a snapshot and returns the state actually stored
+// (a sparse SSE snapshot is merged into the last rich one, so the returned
+// snapshot is also what the offline cache should persist).
+func (a *App) applyBoardSnapshot(snap hubclient.BoardSnapshot, cached bool) hubclient.BoardSnapshot {
 	source := SourceLive
 	if cached {
 		source = SourceCache
 	}
+	var stored hubclient.BoardSnapshot
 	a.update(func(s *State) {
+		if snap.Sparse {
+			// A sparse SSE snapshot must not wipe the rich WIP/tag/review state
+			// loaded over ConnectRPC; fold it into the last full snapshot.
+			snap = hubclient.MergeBoardSnapshot(s.Board.Snapshot, snap)
+		}
 		s.Board.Snapshot = snap
 		s.Board.Source = source
 		s.Board.LoadedAt = a.now()
@@ -80,7 +95,9 @@ func (a *App) applyBoardSnapshot(snap hubclient.BoardSnapshot, cached bool) {
 		if s.Board.Kanban.Selected == "" {
 			s.Board.Events = TaskEventsState{}
 		}
+		stored = snap
 	})
+	return stored
 }
 
 // applyBoardEvent feeds one SSE delta to the kanban model (authoritative for
@@ -192,10 +209,23 @@ func (a *App) persistBoard(snap hubclient.BoardSnapshot) {
 	go func() {
 		ctx, cancel := a.actionContext(5 * time.Second)
 		defer cancel()
+		// A logout may clear the cache while this write is queued; never write
+		// the previous user's board back afterwards.
+		if !a.cacheWritesAllowed() {
+			return
+		}
 		if err := a.cache.SaveBoard(ctx, snap); err != nil {
 			a.logger.Warn("cache board snapshot failed", "err", err)
 		}
 	}()
+}
+
+// cacheWritesAllowed reports that the app is still signed in. Logout clears
+// the cache; a queued persist must not recreate it.
+func (a *App) cacheWritesAllowed() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.state.Phase != PhaseLoggedOut
 }
 
 func (a *App) persistApprovals(workspaceID string, items []hubclient.Approval) {
@@ -211,6 +241,9 @@ func (a *App) persistApprovals(workspaceID string, items []hubclient.Approval) {
 	go func() {
 		ctx, cancel := a.actionContext(5 * time.Second)
 		defer cancel()
+		if !a.cacheWritesAllowed() {
+			return
+		}
 		if err := a.cache.SaveApprovals(ctx, workspaceID, items); err != nil {
 			a.logger.Warn("cache approvals failed", "err", err)
 		}
@@ -236,8 +269,8 @@ func (a *App) startBoardStream(workspaceID string) {
 
 	handlers := hubclient.BoardHandlers{
 		OnSnapshot: func(snap hubclient.BoardSnapshot) {
-			a.applyBoardSnapshot(snap, false)
-			a.persistBoard(snap)
+			merged := a.applyBoardSnapshot(snap, false)
+			a.persistBoard(merged)
 			// A snapshot resumes after a replay gap; the selected task's graph
 			// may have changed while disconnected, so refresh it once.
 			a.mu.Lock()
@@ -318,7 +351,10 @@ func (a *App) RefreshApprovalsAsync() {
 					s.Approvals.Err = hubclient.DescribeError(err)
 				}
 			})
-			a.loadCachedApprovals(ctx, workspaceID)
+			a.mu.Lock()
+			epoch := a.workspaceEpoch
+			a.mu.Unlock()
+			a.loadCachedApprovals(ctx, workspaceID, epoch)
 			return
 		}
 		a.applyApprovals(items, SourceLive)

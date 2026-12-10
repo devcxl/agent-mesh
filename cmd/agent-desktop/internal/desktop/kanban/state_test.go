@@ -273,3 +273,83 @@ func ids(cards []*Card) []string {
 	}
 	return out
 }
+
+func TestSparseSnapshotPreservesWIPLimitAndRichFields(t *testing.T) {
+	s := FromSnapshot(hubclient.BoardSnapshot{
+		BoardID:   "b1",
+		BoardName: "Delivery",
+		Columns:   []hubclient.BoardColumn{{ID: "c1", Name: "Ready", WIPLimit: 2}},
+		Tasks: []hubclient.BoardTask{{
+			ID: "t1", ColumnID: "c1", Title: "Fix", Position: "1000.0000000000",
+			Description: "details", Tags: []hubclient.TaskTag{{ID: "tag-1", Name: "bug"}},
+			ParentTaskID: "p1", PreferredDeviceID: "dev-1",
+		}},
+	})
+	// The gateway SSE snapshot carries only id/name/category and
+	// id/column/title/priority/active_session_id.
+	s.ApplySnapshot(hubclient.BoardSnapshot{
+		Sparse:  true,
+		Columns: []hubclient.BoardColumn{{ID: "c1", Name: "Ready"}},
+		Tasks:   []hubclient.BoardTask{{ID: "t1", ColumnID: "c1", Title: "Fix v2"}},
+	})
+	if got := s.Column("c1").WIPLimit; got != 2 {
+		t.Fatalf("WIP limit = %d, want 2 preserved from the rich snapshot", got)
+	}
+	card := s.Card("t1")
+	if card == nil {
+		t.Fatal("card missing")
+	}
+	if card.Title != "Fix v2" {
+		t.Fatalf("title = %q, want snapshot value", card.Title)
+	}
+	if card.Position != "1000.0000000000" || card.Description != "details" || card.ParentTaskID != "p1" {
+		t.Fatalf("rich fields lost: %+v", card)
+	}
+	if len(card.Tags) != 1 || card.Tags[0].ID != "tag-1" {
+		t.Fatalf("tags lost: %+v", card.Tags)
+	}
+}
+
+func TestSparseSnapshotDoesNotResurrectClearedSessionOrReviewNote(t *testing.T) {
+	s := FromSnapshot(hubclient.BoardSnapshot{
+		Columns: []hubclient.BoardColumn{{ID: "c1", Name: "Ready"}},
+		Tasks: []hubclient.BoardTask{{
+			ID: "t1", ColumnID: "c1", Title: "Fix",
+			ActiveSessionID: "s-old", ReviewNote: "needs tests",
+		}},
+	})
+	s.ApplySnapshot(hubclient.BoardSnapshot{
+		Sparse:  true,
+		Columns: []hubclient.BoardColumn{{ID: "c1", Name: "Ready"}},
+		Tasks:   []hubclient.BoardTask{{ID: "t1", ColumnID: "c1", Title: "Fix"}},
+	})
+	card := s.Card("t1")
+	if card.ActiveSessionID != "" {
+		t.Fatalf("active session resurrected: %q", card.ActiveSessionID)
+	}
+	if card.ReviewNote != "" {
+		t.Fatalf("review note resurrected: %q", card.ReviewNote)
+	}
+}
+
+func TestRichSnapshotIsAuthoritative(t *testing.T) {
+	s := FromSnapshot(hubclient.BoardSnapshot{
+		Columns: []hubclient.BoardColumn{{ID: "c1", Name: "Ready", WIPLimit: 2}},
+		Tasks: []hubclient.BoardTask{{
+			ID: "t1", ColumnID: "c1", Title: "Fix", ActiveSessionID: "s-old", ReviewNote: "note",
+		}},
+	})
+	// A ConnectRPC FetchBoard snapshot has Sparse=false and may legitimately
+	// reset WIP to unlimited and clear the session/review.
+	s.ApplySnapshot(hubclient.BoardSnapshot{
+		Columns: []hubclient.BoardColumn{{ID: "c1", Name: "Ready"}},
+		Tasks:   []hubclient.BoardTask{{ID: "t1", ColumnID: "c1", Title: "Fix"}},
+	})
+	if got := s.Column("c1").WIPLimit; got != 0 {
+		t.Fatalf("WIP limit = %d, want authoritative 0", got)
+	}
+	card := s.Card("t1")
+	if card.ActiveSessionID != "" || card.ReviewNote != "" {
+		t.Fatalf("authoritative clear lost: %+v", card)
+	}
+}

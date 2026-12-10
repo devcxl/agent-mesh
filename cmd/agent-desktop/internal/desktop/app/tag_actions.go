@@ -254,8 +254,8 @@ func (a *App) ArchiveTag(tagID string, archive bool) {
 		}
 		a.update(func(s *State) {
 			s.Tags.Vocabulary = upsertTag(s.Tags.Vocabulary, tag)
-			if !tag.Archived && !s.Tags.IncludeArchived {
-				// Restored but still hidden by the current filter: drop it.
+			if tag.Archived && !s.Tags.IncludeArchived {
+				// Archived tags are hidden unless the filter includes them.
 				s.Tags.Vocabulary = removeTag(s.Tags.Vocabulary, tag.ID)
 			}
 			if archive {

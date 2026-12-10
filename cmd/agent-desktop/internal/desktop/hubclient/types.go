@@ -32,6 +32,95 @@ type BoardSnapshot struct {
 	Columns     []BoardColumn `json:"columns"`
 	Tasks       []BoardTask   `json:"tasks"`
 	Tags        []TaskTag     `json:"tags,omitempty"`
+	// Sparse marks the gateway's compact SSE snapshot, which carries only the
+	// column id/name/category and task id/column/title/priority/session id. A
+	// sparse snapshot is merged into the last rich snapshot (FetchBoard/cache)
+	// instead of replacing it, so WIP limits, tags, descriptions and review
+	// notes are not wiped on the first board event.
+	Sparse bool `json:"-"`
+}
+
+// MergeBoardSnapshot folds a sparse gateway snapshot into prev. Fields the
+// sparse stream omits (column WIP limits, task tags/description/position/…)
+// keep their rich value. ActiveSessionID and ReviewNote are never backfilled:
+// an authoritative snapshot may clear them (a finished session, a resubmitted
+// review) and a stale value must not be resurrected.
+func MergeBoardSnapshot(prev, next BoardSnapshot) BoardSnapshot {
+	if !next.Sparse {
+		return next
+	}
+	out := next
+	out.Sparse = false
+	if out.WorkspaceID == "" {
+		out.WorkspaceID = prev.WorkspaceID
+	}
+	if out.BoardID == "" {
+		out.BoardID = prev.BoardID
+	}
+	if out.BoardName == "" {
+		out.BoardName = prev.BoardName
+	}
+	if len(out.Tags) == 0 {
+		out.Tags = append([]TaskTag(nil), prev.Tags...)
+	}
+	prevCols := make(map[string]BoardColumn, len(prev.Columns))
+	for _, col := range prev.Columns {
+		prevCols[col.ID] = col
+	}
+	for i := range out.Columns {
+		old, ok := prevCols[out.Columns[i].ID]
+		if !ok {
+			continue
+		}
+		if out.Columns[i].WIPLimit == 0 {
+			out.Columns[i].WIPLimit = old.WIPLimit
+		}
+		if out.Columns[i].WIPCount == 0 {
+			out.Columns[i].WIPCount = old.WIPCount
+		}
+	}
+	prevTasks := make(map[string]BoardTask, len(prev.Tasks))
+	for _, task := range prev.Tasks {
+		prevTasks[task.ID] = task
+	}
+	for i := range out.Tasks {
+		old, ok := prevTasks[out.Tasks[i].ID]
+		if !ok {
+			continue
+		}
+		mergeSparseTask(&out.Tasks[i], old)
+	}
+	return out
+}
+
+// mergeSparseTask keeps the rich fields a sparse snapshot omits. Column, title,
+// priority and ActiveSessionID come from the snapshot (authoritative);
+// ActiveSessionID is explicitly not restored when the snapshot clears it.
+func mergeSparseTask(task *BoardTask, old BoardTask) {
+	if task.Position == "" {
+		task.Position = old.Position
+	}
+	if task.Description == "" {
+		task.Description = old.Description
+	}
+	if task.AssigneeAgentID == "" {
+		task.AssigneeAgentID = old.AssigneeAgentID
+	}
+	if task.WorktreeID == "" {
+		task.WorktreeID = old.WorktreeID
+	}
+	if task.ParentTaskID == "" {
+		task.ParentTaskID = old.ParentTaskID
+	}
+	if task.PreferredDeviceID == "" {
+		task.PreferredDeviceID = old.PreferredDeviceID
+	}
+	if len(task.Tags) == 0 && len(old.Tags) > 0 {
+		task.Tags = append([]TaskTag(nil), old.Tags...)
+	}
+	if task.UpdatedAt.IsZero() {
+		task.UpdatedAt = old.UpdatedAt
+	}
 }
 
 // BoardColumn is one kanban column in the snapshot. WIPLimit of 0 means the

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/approvals"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 )
 
@@ -15,18 +16,18 @@ type fakeApprovalActions struct {
 	mu    sync.Mutex
 	calls int
 	args  struct {
-		workspace, approval, decision, modified, key string
+		workspace, approval, decision, modified, note, key string
 	}
 	result hubclient.ResolveApprovalResult
 	err    error
 }
 
-func (f *fakeApprovalActions) ResolveApproval(_ context.Context, workspaceID, approvalID, decision, modifiedArgumentsJSON, idempotencyKey string) (hubclient.ResolveApprovalResult, error) {
+func (f *fakeApprovalActions) ResolveApproval(_ context.Context, workspaceID, approvalID, decision, modifiedArgumentsJSON, decisionNote, idempotencyKey string) (hubclient.ResolveApprovalResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 	f.args.workspace, f.args.approval, f.args.decision = workspaceID, approvalID, decision
-	f.args.modified, f.args.key = modifiedArgumentsJSON, idempotencyKey
+	f.args.modified, f.args.note, f.args.key = modifiedArgumentsJSON, decisionNote, idempotencyKey
 	if f.err != nil {
 		return hubclient.ResolveApprovalResult{}, f.err
 	}
@@ -37,6 +38,12 @@ func (f *fakeApprovalActions) snapshot() (int, string, string, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls, f.args.approval, f.args.decision, f.args.key
+}
+
+func (f *fakeApprovalActions) decisionNote() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.args.note
 }
 
 func (f *fakeApprovalActions) setErr(err error) {
@@ -162,6 +169,20 @@ func TestResolveRejectedNeedsReason(t *testing.T) {
 		calls, _, decision, _ := actions.snapshot()
 		return calls == 1 && decision == "rejected"
 	})
+	if got := actions.decisionNote(); got != "unsafe command" {
+		t.Fatalf("decision note = %q, want rejection reason forwarded", got)
+	}
+}
+
+func TestResolveApprovalNoteIsPartOfIdempotencyKey(t *testing.T) {
+	first := approvals.IdempotencyKey("a1", approvals.Rejected, "", "unsafe")
+	second := approvals.IdempotencyKey("a1", approvals.Rejected, "", "safe")
+	if first == second {
+		t.Fatal("different notes must derive different idempotency keys")
+	}
+	if first != approvals.IdempotencyKey("a1", approvals.Rejected, "", "unsafe") {
+		t.Fatal("same note must be stable")
+	}
 }
 
 func TestDeepLinkApprovalSelectsItem(t *testing.T) {

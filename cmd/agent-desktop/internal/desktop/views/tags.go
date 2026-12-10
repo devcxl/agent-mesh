@@ -32,7 +32,7 @@ func (s *Shell) tagsView(c *ui.Context, st app.State) {
 			ui.Text(c, tags.Err).FontSize(10).TextColor(t.Danger).Wrap()
 		}
 		if tags.Notice != "" {
-			ui.Text(c, tags.Notice).FontSize(11).TextColor(t.Success).Wrap()
+			ui.Text(c, tags.Notice).FontSize(11).TextColor(noticeColor(tags.Notice, t)).Wrap()
 		}
 		ui.Row(c).Grow(1).FillWidth().Gap(12).Children(func() {
 			s.suggestionInbox(c, tags, readOnly)

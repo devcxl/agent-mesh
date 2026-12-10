@@ -137,3 +137,34 @@ func TestSchemaTooNew(t *testing.T) {
 		t.Fatalf("error = %v, want ErrSchemaTooNew", err)
 	}
 }
+
+func TestClearRemovesAllCachedData(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenDefault(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	if err := store.SaveBoard(ctx, hubclient.BoardSnapshot{WorkspaceID: "ws-1", BoardID: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveApprovals(ctx, "ws-1", []hubclient.Approval{{ID: "a1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveSessionCursor(ctx, "s1", "2:x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := store.ListWorkspaceIDs(ctx); err != nil || len(ids) != 0 {
+		t.Fatalf("boards = %v err %v", ids, err)
+	}
+	if items, err := store.LoadApprovals(ctx, "ws-1"); err != nil || len(items) != 0 {
+		t.Fatalf("approvals = %+v err %v", items, err)
+	}
+	if cursor, err := store.LoadSessionCursor(ctx, "s1"); err == nil || cursor != "" {
+		t.Fatalf("cursor = %q err %v", cursor, err)
+	}
+}

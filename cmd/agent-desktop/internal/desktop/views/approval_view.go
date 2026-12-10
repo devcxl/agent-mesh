@@ -68,7 +68,7 @@ func (s *Shell) approvalsView(c *ui.Context, st app.State) {
 		})
 		if inbox.Notice != "" {
 			ui.Box(c).FillWidth().Padding(6, 10).Radius(6).Background(t.Surface).Children(func() {
-				ui.Text(c, inbox.Notice).FontSize(11).TextColor(t.Success).Wrap()
+				ui.Text(c, inbox.Notice).FontSize(11).TextColor(noticeColor(inbox.Notice, t)).Wrap()
 			})
 		}
 		if inbox.Err != "" {
@@ -146,6 +146,7 @@ func (s *Shell) approvalCard(c *ui.Context, st app.State, inbox app.ApprovalsSta
 					taskID := task.ID
 					ui.Text(c, "· 任务 "+task.Title).FontSize(10).TextColor(t.Accent).OnClick(func() {
 						if s.Actions != nil {
+							s.Actions.SelectTab(app.TabBoard)
 							s.Actions.SelectTask(taskID)
 						}
 					})

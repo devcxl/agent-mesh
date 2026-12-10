@@ -11,6 +11,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
+	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
 type diffEntry struct {
@@ -448,13 +449,21 @@ func (s *Shell) toolUseBlock(c *ui.Context, st app.State, block sessions.Block) 
 	ui.Box(c).FillWidth().Padding(6, 8).Radius(6).Background(t.Surface).Border(1, t.Border).Children(func() {
 		ui.Column(c).Gap(4).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "工具调用").FontSize(11).Bold()
+				label := "工具调用"
+				if block.ToolName != "" {
+					label += " · " + block.ToolName
+				}
+				ui.Text(c, label).FontSize(11).Bold()
 				if block.ToolCallID != "" {
 					ui.Text(c, shortID(block.ToolCallID)).FontSize(9).TextColor(t.TextMuted)
 				}
 				ui.Box(c).Grow(1)
 				s.blockStatus(c, block)
 			})
+			if strings.TrimSpace(block.ToolArguments) != "" {
+				redacted, _ := protocol.RedactJSON([]byte(block.ToolArguments))
+				ui.Text(c, truncate(string(redacted), 600)).FontSize(10).TextColor(t.TextMuted).Wrap()
+			}
 			if strings.TrimSpace(block.Content) != "" {
 				ui.Text(c, truncate(block.Content, 1200)).FontSize(10).Wrap()
 			}
@@ -573,9 +582,15 @@ func cursorLabel(cursor string) string {
 	return cursor
 }
 
+// truncate limits by runes, not bytes, so cutting a Chinese/emoji string never
+// leaves an invalid UTF-8 tail.
 func truncate(s string, n int) string {
-	if len(s) <= n {
+	if n <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return string(runes[:n]) + "…"
 }

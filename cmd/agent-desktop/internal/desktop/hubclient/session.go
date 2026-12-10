@@ -313,8 +313,10 @@ type ResolveApprovalResult struct {
 }
 
 // ResolveApproval approves, modifies-and-approves, or rejects one pending
-// approval. idempotencyKey makes the call safe to retry after a timeout.
-func (c *Client) ResolveApproval(ctx context.Context, workspaceID, approvalID, decision, modifiedArgumentsJSON, idempotencyKey string) (ResolveApprovalResult, error) {
+// approval. decisionNote is the human explanation, mandatory for a rejection
+// on the UI side and recorded by the Hub. idempotencyKey makes the call safe
+// to retry after a timeout.
+func (c *Client) ResolveApproval(ctx context.Context, workspaceID, approvalID, decision, modifiedArgumentsJSON, decisionNote, idempotencyKey string) (ResolveApprovalResult, error) {
 	if strings.TrimSpace(workspaceID) == "" || strings.TrimSpace(approvalID) == "" {
 		return ResolveApprovalResult{}, errors.New("hubclient: workspace and approval ids are required")
 	}
@@ -327,6 +329,7 @@ func (c *Client) ResolveApproval(ctx context.Context, workspaceID, approvalID, d
 		ApprovalId:            approvalID,
 		Decision:              mapped,
 		ModifiedArgumentsJson: strings.TrimSpace(modifiedArgumentsJSON),
+		DecisionNote:          strings.TrimSpace(decisionNote),
 		IdempotencyKey:        idempotencyKey,
 	}
 	if err := c.ensureFresh(ctx, false); err != nil {

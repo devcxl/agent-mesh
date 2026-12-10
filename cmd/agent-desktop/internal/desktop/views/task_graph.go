@@ -53,7 +53,7 @@ func (s *Shell) detailGraph(c *ui.Context, st app.State, board app.BoardState, c
 		ui.Text(c, graph.Err).FontSize(10).TextColor(t.Danger).Wrap()
 	}
 	if graph.Notice != "" {
-		ui.Text(c, graph.Notice).FontSize(10).TextColor(t.Success).Wrap()
+		ui.Text(c, graph.Notice).FontSize(10).TextColor(noticeColor(graph.Notice, t)).Wrap()
 	}
 	if graph.Graph.TaskID == "" && !graph.Loading {
 		ui.Text(c, "依赖信息不可用。").FontSize(10).TextColor(t.TextMuted)

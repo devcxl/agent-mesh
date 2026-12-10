@@ -103,6 +103,29 @@ func (s *Store) Close() error {
 // ReadOnly reports whether the store refuses writes.
 func (s *Store) ReadOnly() bool { return s.readOnly }
 
+// Clear deletes every cached board, approval, task and session cursor. Logout
+// calls it so a different account on the same machine never sees the previous
+// user's workspace data.
+func (s *Store) Clear(ctx context.Context) error {
+	if err := s.writable(); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("cache: begin clear: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, table := range []string{"boards", "tasks", "approvals", "session_cursors"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
+			return fmt.Errorf("cache: clear %s: %w", table, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("cache: commit clear: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) init(ctx context.Context) error {
 	var version int
 	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {

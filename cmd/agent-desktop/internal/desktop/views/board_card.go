@@ -85,6 +85,18 @@ func tagChip(c *ui.Context, tag hubclient.TaskTag) {
 		Background(bg).TextColor(fg)
 }
 
+// noticeColor distinguishes an error banner from a success banner. Tag,
+// approval and graph notices share one string field on the wire; rendering a
+// failed write in green was misleading.
+func noticeColor(text string, t *ui.Theme) ui.Color {
+	for _, marker := range []string{"失败", "无效", "只读", "无法", "错误", "不可用", "已回滚", "拒绝该操作"} {
+		if strings.Contains(text, marker) {
+			return t.Danger
+		}
+	}
+	return t.Success
+}
+
 func priorityColor(p string, t *ui.Theme) ui.Color {
 	switch p {
 	case "P0":

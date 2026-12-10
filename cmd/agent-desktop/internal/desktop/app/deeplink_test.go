@@ -1,8 +1,11 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"testing"
+
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 )
 
 func TestParseDeepLink(t *testing.T) {
@@ -51,5 +54,28 @@ func TestDeepLinkTab(t *testing.T) {
 	}
 	if got := (DeepLink{ApprovalID: "a1", SessionID: "s1"}).Tab(); got != TabApprovals {
 		t.Fatalf("approval tab = %q", got)
+	}
+}
+
+func TestDeepLinkTaskSelectsCard(t *testing.T) {
+	a := newApprovalApp(&fakeApprovalActions{}, nil)
+	if err := a.Login(context.Background(), "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a board so SelectTask can find the card.
+	a.applyBoardSnapshot(hubclient.BoardSnapshot{
+		WorkspaceID: "ws-1",
+		Columns:     []hubclient.BoardColumn{{ID: "c1", Name: "Ready"}},
+		Tasks:       []hubclient.BoardTask{{ID: "t1", ColumnID: "c1", Title: "Fix"}},
+	}, false)
+	if err := a.HandleDeepLink(context.Background(), "agentmesh://workspace/ws-1/task/t1"); err != nil {
+		t.Fatal(err)
+	}
+	st := a.State()
+	if st.Tab != TabBoard {
+		t.Fatalf("tab = %q, want board", st.Tab)
+	}
+	if st.Board.Kanban.Selected != "t1" {
+		t.Fatalf("selected = %q, want t1", st.Board.Kanban.Selected)
 	}
 }

@@ -1,7 +1,8 @@
 // Read-only Kanban board and task activity inspector.
 
-import { describeError, rpc } from "./api.js";
+import { describeError, getAccessToken, rpc } from "./api.js";
 import { clear, el, formatTime, humanizeEnum, shortID } from "./dom.js";
+import { BoardStream } from "./sse.js";
 
 const GET_BOARD_PATH = "/task.v1.TaskBoardService/GetBoard";
 const LIST_TASKS_PATH = "/task.v1.TaskBoardService/ListTasks";
@@ -11,6 +12,7 @@ export class BoardView {
   constructor(options = {}) {
     this.showToast = options.showToast || (() => {});
     this.onOpenSession = options.onOpenSession || (() => {});
+    this.onUnauthorized = options.onUnauthorized || (async () => false);
     this.refs = {
       meta: document.getElementById("board-meta"),
       columns: document.getElementById("board-columns"),
@@ -25,9 +27,13 @@ export class BoardView {
     this.eventsLoading = false;
     this.eventsError = null;
     this.loadSeq = 0;
+    this.stream = null;
+    this.streamWorkspace = "";
+    this.refreshTimer = null;
   }
 
   reset() {
+    this.stopStream();
     this.workspaceId = "";
     this.board = null;
     this.columns = [];
@@ -40,10 +46,47 @@ export class BoardView {
     if (this.refs.detail) clear(this.refs.detail);
   }
 
+  startStream() {
+    if (!this.workspaceId) return;
+    if (this.stream && this.streamWorkspace === this.workspaceId) return;
+    this.stopStream();
+    this.streamWorkspace = this.workspaceId;
+    this.stream = new BoardStream({
+      workspaceId: this.workspaceId,
+      getToken: getAccessToken,
+      onUnauthorized: this.onUnauthorized,
+      onEvent: () => this.scheduleRefresh(),
+      onError: (err) => this.showToast(describeError(err), "warn"),
+    });
+    this.stream.start();
+  }
+
+  stopStream() {
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+    if (this.stream) {
+      this.stream.stop();
+      this.stream = null;
+    }
+    this.streamWorkspace = "";
+  }
+
+  scheduleRefresh() {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null;
+      if (this.workspaceId) this.load(this.workspaceId, { fromStream: true });
+    }, 250);
+  }
+
   async load(workspaceId, options = {}) {
+    const switched = (workspaceId || "") !== this.workspaceId;
     this.workspaceId = workspaceId || "";
     const seq = ++this.loadSeq;
     if (!this.workspaceId) {
+      this.stopStream();
       this.board = null;
       this.columns = [];
       this.tasks = [];
@@ -51,7 +94,7 @@ export class BoardView {
       return;
     }
 
-    this.renderLoading();
+    if (!options.fromStream || switched) this.renderLoading();
     try {
       const [boardResponse, tasks] = await Promise.all([
         rpc(GET_BOARD_PATH, { workspaceId: this.workspaceId }, { workspaceId: this.workspaceId }),
@@ -64,10 +107,13 @@ export class BoardView {
       this.render();
       const target = options.pendingTaskId || "";
       if (target) this.selectTask(target, { reveal: true });
+      this.startStream();
     } catch (err) {
       if (seq !== this.loadSeq) return;
-      this.renderError(err);
-      this.showToast(describeError(err), "error");
+      if (!options.fromStream) {
+        this.renderError(err);
+        this.showToast(describeError(err), "error");
+      }
     }
   }
 

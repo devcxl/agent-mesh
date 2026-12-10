@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,6 +19,19 @@ type NodeProcess interface {
 	// Stop asks the process to shut down; implementations may kill it when a
 	// graceful signal is unsupported.
 	Stop() error
+}
+
+// NodeProcessTail is implemented by processes that capture their stderr tail.
+// The supervisor surfaces it in NodeState.LastError so a crash is diagnosable
+// from the UI without attaching a debugger.
+type NodeProcessTail interface {
+	StderrTail() string
+}
+
+// NodeProcessKiller is implemented by processes that can be force-killed when
+// a graceful Stop does not finish in time.
+type NodeProcessKiller interface {
+	Kill() error
 }
 
 // NodeRunner starts agent-node. Production uses NewExecNodeRunner; tests inject
@@ -89,14 +104,26 @@ func NewExecNodeRunner() NodeRunner { return execNodeRunner{} }
 func (execNodeRunner) Start(_ context.Context, path string, args, env []string) (NodeProcess, error) {
 	cmd := exec.Command(path, args...)
 	cmd.Env = append(os.Environ(), env...)
+	tail := newTailBuffer(8 << 10)
+	cmd.Stderr = tail
+	cmd.Stdout = tail
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	return &execProcess{cmd: cmd}, nil
+	return &execProcess{cmd: cmd, tail: tail}, nil
 }
 
 type execProcess struct {
-	cmd *exec.Cmd
+	cmd  *exec.Cmd
+	tail *tailBuffer
+}
+
+// StderrTail returns the last captured child output.
+func (p *execProcess) StderrTail() string {
+	if p == nil || p.tail == nil {
+		return ""
+	}
+	return p.tail.String()
 }
 
 func (p *execProcess) Pid() int {
@@ -127,4 +154,43 @@ func (p *execProcess) Stop() error {
 		return p.cmd.Process.Kill()
 	}
 	return nil
+}
+
+// Kill force-terminates the child (used after a graceful Stop times out).
+func (p *execProcess) Kill() error {
+	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+		return nil
+	}
+	return p.cmd.Process.Kill()
+}
+
+// tailBuffer keeps the last limit bytes written by the child. It is safe for
+// concurrent writes (stdout/stderr are written from separate goroutines).
+type tailBuffer struct {
+	mu    sync.Mutex
+	limit int
+	buf   []byte
+}
+
+func newTailBuffer(limit int) *tailBuffer {
+	if limit <= 0 {
+		limit = 4096
+	}
+	return &tailBuffer{limit: limit}
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = append(b.buf, p...)
+	if len(b.buf) > b.limit {
+		b.buf = append([]byte(nil), b.buf[len(b.buf)-b.limit:]...)
+	}
+	return len(p), nil
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.TrimSpace(string(b.buf))
 }
