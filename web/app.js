@@ -293,14 +293,15 @@ async function enterApp() {
 
   if (!refs.loginView.hidden) return; // auth was lost while loading workspaces
 
-  refreshPushState();
-
   const link = parseDeepLink(window.location.href);
   if (link.hasTarget) {
     await applyLink(link, { rewrite: true });
     return;
   }
   await switchView(state.view || "inbox", { autoWorkspace: true });
+  // Refresh after auto-workspace selection so the subscribed state matches the
+  // workspace the user is actually looking at.
+  refreshPushState();
 }
 
 async function loadWorkspaces() {
@@ -457,6 +458,7 @@ async function applyLink(link, options = {}) {
   }
 
   if (options.rewrite && link.fromAgentMesh) rewriteDeepLink(link);
+  refreshPushState();
 }
 
 function handleAuthLost(manual = false) {
