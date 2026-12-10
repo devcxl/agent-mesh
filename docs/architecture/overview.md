@@ -1,26 +1,45 @@
 # 系统架构总览
 
+> **一句话总结**：agent-mesh 像一家“总店 + 分店”的 AI 编程工作台——公网上的总店统一记账和派活，每台电脑上的分店负责真正写代码。
+>
+> **读完你会知道**：
+> 1. 系统里有哪些角色，各自负责什么；
+> 2. 三条流量平面（内网控制、公网接入、大文件）分别怎么走；
+> 3. 为什么要把执行关进断网沙箱、把状态集中到 Hub。
+>
+> **适合谁**：第一次接触本项目的开发者，以及想先看懂整体设计的运维、产品同学。陌生术语可查[术语表](../guide/glossary.md)，整体概念见[核心概念](../guide/core-concepts.md)。
+
+## 0. 先打个比方
+
+把 agent-mesh 想成一家连锁餐厅：
+
+- **Hub 是总店前台兼调度中心**：所有分店先来登记，订单、账本、门禁和监控都放在总店；
+- **node 是分店里的员工工位**：真正切菜、炒菜、打包（跑模型、改代码、执行命令）都在这里；
+- **worktree 是员工自己的独立工作台**：同一份菜谱可以被多人同时改，但每个人在各自台面上改，不会互相踩手；
+- **lease 是“借用工作台的期限”**：到期不续，别人就能接管，防止有人占着台面不动；
+- **checkpoint 是游戏存档**：动手前先存一档，搞砸了可以回到干净状态。
+
 ## 1. 定位与目标
 
 agent-mesh 是一套**多端协同 AI Coding Agent 工作台**：
 
-- 同一工作空间（项目）可在多台设备、多个交互端之间协同，**同时支持个人零配置与小团队 RBAC 隔离**（`users` / `workspace_members` / `device_workspaces`）；
-- 每个工作空间一个**任务看板**（Backlog → Ready → Active → Review → Done），支持子任务与依赖 DAG，卡片可一键拉起 Agent 会话；
+- 同一工作空间（项目）可在多台设备、多个交互端之间协同，**同时支持个人零配置与小团队 RBAC（Role-Based Access Control，基于角色的访问控制）隔离**（`users` / `workspace_members` / `device_workspaces`）；
+- 每个工作空间一个**任务看板**（Backlog → Ready → Active → Review → Done），支持子任务与依赖 DAG（Directed Acyclic Graph，有向无环图，表示“谁必须先做完”），卡片可一键拉起 Agent 会话；
 - 编码会话强绑定 Git Worktree，支持非破坏性分支回滚（`head_message_id`）与「对话 + 代码」联合时光机；
 - 支持跨设备多 AI 委派（`git bundle` 含未 push commit + 双向回传合并）；
-- 高危工具调用可挂起，通过自托管通知通道（Web Push / Webhook / ntfy / Bark / IM）推送审批并做 TOCTOU 树校验；
-- 长期记忆按工作空间隔离，支持向量 + 全文混合检索；
+- 高危工具调用可挂起，通过自托管通知通道（Web Push / Webhook / ntfy / Bark / IM）推送审批并做 TOCTOU（Time-of-Check to Time-of-Use，检查之后、真正执行之前状态可能已被改掉的风险）树校验；
+- 长期记忆按工作空间隔离，支持向量 + 全文混合检索（向量检索负责“意思相近”，全文检索负责“字面命中”）；
 - 工作空间拥有标签词表，每个任务支持多标签；标签可由 TypeSafe System One / OpenCode Console / Gemini 自动分类。
 
 ## 2. 架构原则
 
 1. **Hub-first 单写中心**：中心控制面是唯一写入口；V1 不支持离线多主写入，节点侧仅做只读缓存与断网容错。
-2. **网络极简**：放弃自研 P2P 打洞 / STUN / DERP，改用 WireGuard 星型中继（Hub-and-Spoke），所有节点只与 Hub 建立一条隧道。
-3. **执行不裸奔**：本地命令默认在**完全断网（Zero Egress）**的 OS 沙箱内执行（禁止直连 Hub 与模型 API，包管理走宿主受控代理）；云端 LLM 统一由 Hub 代理调用，密钥永不离 Hub；审批下沉到 Shell AST 与 `os.Root` 路径级规则。
+2. **网络极简**：放弃自研 P2P 打洞 / STUN / DERP，改用 WireGuard（一种加密 VPN 隧道协议）星型中继（Hub-and-Spoke，所有节点只连中心 Hub），所有节点只与 Hub 建立一条隧道。
+3. **执行不裸奔**：本地命令默认在**完全断网（Zero Egress）**的 OS 沙箱内执行（禁止直连 Hub 与模型 API，包管理走宿主受控代理）；云端 LLM 统一由 Hub 代理调用，密钥永不离 Hub；审批下沉到 Shell AST（把命令解析成语法树再判断，而不是靠字符串匹配）与 `os.Root` 路径级规则。
 4. **大文件旁路**：附件、超长工具日志、Checkpoint Diff / Git Bundle 由 Hub 签发预签名 URL，端侧直传/直拉对象存储（按工作空间隔离路径 + `storage_objects` 引用计数），不占用 Hub 中继带宽。
-5. **状态可重建与全链路自愈**：Hub 进程完全无状态，全部状态在 PostgreSQL；`worktrees` / `sessions` / `agent_delegations` / 分类与记忆队列统一采用**租约 + 心跳 + Fencing Token + `hub_startup_reconcile` 启动对账**自愈。
+5. **状态可重建与全链路自愈**：Hub 进程完全无状态，全部状态在 PostgreSQL；`worktrees` / `sessions` / `agent_delegations` / 分类与记忆队列统一采用**租约 + 心跳 + Fencing Token（栅栏令牌，用来识别“过期的持有者”，防止旧进程继续写入） + `hub_startup_reconcile` 启动对账**自愈。
 6. **任务驱动**：看板卡片是会话入口，任务、依赖、Worktree、会话、Checkpoint 形成闭环；桌面端以看板为主界面。
-7. **工具化控制面与数据强隔离**：默认向 Agent 提供控制面内置工具（带 `idempotency_key`）；数据库通过**声明式复合外键 + 不变量触发器 + Fail-Closed PostgreSQL RLS** 三层防串数据。
+7. **工具化控制面与数据强隔离**：默认向 Agent 提供控制面内置工具（带 `idempotency_key`，幂等键，重复调用只生效一次）；数据库通过**声明式复合外键 + 不变量触发器 + Fail-Closed PostgreSQL RLS（Row-Level Security，行级安全：每行数据按租户/工作空间过滤，漏配就默认拒绝）**三层防串数据。
 
 ## 3. 拓扑
 
@@ -67,11 +86,15 @@ flowchart TB
 
 | 平面 | 路径 | 承载内容 | 安全边界 |
 |---|---|---|---|
-| 内网控制与 A2A | 节点 ↔ Hub `10.66.0.1:7443`，节点 ↔ 节点经 Hub 转发 | 心跳/租约续期、云端 LLM 代理流、任务下发、流式 BlockDelta、跨机委派 gRPC、本地 Ollama | WireGuard 加密隧道 + 来源 `wg_ip` 强绑定 + Delegation Ticket (JWT) + nftables（INPUT & FORWARD 默认拒绝） |
-| 外部接入 | 公网 `443/TCP` | 一次性入网注册、移动端/Web/桌面端短效 Access JWT + Refresh Rotation 网关、SSE（`Last-Event-ID`）、审批回执 | 强制 TLS（ACME）+ 限流；通知走 Web Push / Webhook / ntfy / Bark / IM（脱敏摘要） |
+| 内网控制与 A2A | 节点 ↔ Hub `10.66.0.1:7443`，节点 ↔ 节点经 Hub 转发 | 心跳/租约续期、云端 LLM 代理流、任务下发、流式 BlockDelta、跨机委派 gRPC、本地 Ollama | WireGuard 加密隧道 + 来源 `wg_ip` 强绑定 + Delegation Ticket（JWT，JSON Web Token，一种带签名的短效凭证）+ nftables（Linux 防火墙，INPUT & FORWARD 默认拒绝） |
+| 外部接入 | 公网 `443/TCP` | 一次性入网注册、移动端/Web/桌面端短效 Access JWT + Refresh Rotation（刷新令牌轮换）网关、SSE（Server-Sent Events，服务器单向推送事件流，带 `Last-Event-ID` 续传）、审批回执 | 强制 TLS（ACME）+ 限流；通知走 Web Push / Webhook / ntfy / Bark / IM（脱敏摘要） |
 | 大体积数据 | 端侧 ↔ 对象存储（预签名 URL） | 用户附件、工具大输出、Checkpoint Diff、`git bundle`、双向 Git Patch | 短时效 URL、按 `workspaces/<id>/blobs/<sha256>` 隔离、上传确认状态机与引用计数 GC |
 
-移动端**不强绑 WireGuard**：审批与查看对话走公网 HTTPS + 自托管推送通道（Web Push / Webhook / ntfy / Bark / IM），规避 iOS/Android 后台冻结 UDP 隧道与原生推送证书限制；桌面端与本地 `agent-node` 通过 **Unix Domain Socket（`0600`）/ Windows Named Pipe** 上的**普通 HTTP** 协作：未认证的 `GET /healthz` 与 Bearer Token 认证的 `GET /v1/status` 两个端点，用于健康检查与状态快照。当前没有租约、预览或目录选择等本地端点；也没有桌面端代管/自动拉起 node 进程的能力（跟踪 [#50](https://github.com/devcxl/agent-mesh/issues/50)），同机进程与浏览器 CSRF 越权由 UDS 权限与随机 Token 阻断。
+移动端**不强绑 WireGuard**：审批与查看对话走公网 HTTPS + 自托管推送通道（Web Push / Webhook / ntfy / Bark / IM），规避 iOS/Android 后台冻结 UDP 隧道与原生推送证书限制。
+
+桌面端与本地 `agent-node` 通过 **Unix Domain Socket（UDS，本机进程间通信的套接字，文件权限 `0600`）/ Windows Named Pipe** 上的**普通 HTTP** 协作：未认证的 `GET /healthz` 与 Bearer Token 认证的 `GET /v1/status` 两个端点，用于健康检查与状态快照。
+
+当前没有租约、预览或目录选择等本地端点；也没有桌面端代管/自动拉起 node 进程的能力（跟踪 [#50](https://github.com/devcxl/agent-mesh/issues/50)）。同机进程越权与浏览器 CSRF（Cross-Site Request Forgery，跨站请求伪造）由 UDS 权限与随机 Token 阻断。
 
 ## 5. 角色与职责
 

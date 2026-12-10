@@ -1,10 +1,27 @@
 # 内置工具目录与执行模型
 
+> **一句话总结**：内置工具是 AI 的“标准工具箱”，让它能直接建任务、开会话、查记忆，而不是只会敲命令。
+>
+> **读完你会知道**：
+> 1. 已实现的 21 个工具分别在哪执行、风险多高；
+> 2. 工具调用怎么校验权限、怎么做幂等；
+> 3. 哪些工具还只是规划，为什么现在调用会失败。
+>
+> **适合谁**：要给 Agent 配权限、排查工具调用失败的同学。先看[核心概念](../guide/core-concepts.md)，查词用[术语表](../guide/glossary.md)。
+
+## 0. 先打个比方
+
+这就像给新员工发一套门禁卡和办公软件账号：
+
+- 有的卡只能看（`safe`），有的能改东西（`moderate`），有的能执行危险操作（`high`）；
+- 危险操作还要主管批（审批）；
+- 工具箱里已经有的 21 件工具会实际工作；规划中的工具只是画在图纸上，现在调用会失败。
+
 ## 1. 定位
 
 默认向 Agent 提供一组**控制面内置工具**，让 Agent 能原生操作任务、Agent、会话与长期记忆，而不是只能执行本地 Shell。标签、Worktree 与 Checkpoint 工具仍在规划中（见 [§3.4](#34-规划中尚未实现)）。
 
-工具统一登记在 `tools` 表（`tool_type = 'builtin'`），通过 `builtin_key` 唯一标识；实际处理器由代码注册表实现，随二进制版本发布。
+工具统一登记在 `tools` 表（`tool_type = 'builtin'`），通过 `builtin_key`（工具的稳定唯一名字）唯一标识；实际处理器由代码注册表实现，随二进制版本发布。
 
 ## 2. 执行目标
 
@@ -14,7 +31,9 @@
 |---|---|---|
 | `hub` | 中心控制面域服务（唯一写入口） | `task_create`、`task_start_session`、`agent_create`、`memory_search` |
 | `node` | 本地执行节点（沙箱内） | `read_file`、`bash`、`glob` |
-| `endpoint` | 内网/外部服务端点（MCP、HTTP API） | `mcp__github__create_pr` 等 |
+| `endpoint` | 内网/外部服务端点（MCP（Model Context Protocol，模型调用工具的标准协议）、HTTP API） | `mcp__github__create_pr` 等 |
+
+**为什么这样设计**：把“改元数据”（`hub`）和“动本机文件”（`node`）分开，Hub 才能只管授权与记账，node 只管在沙箱里执行；出问题时边界清楚，也避免节点绕过 Hub 直接改状态。
 
 ## 3. 已实现工具目录（21 个 `builtin_key`）
 
@@ -122,18 +141,18 @@ sequenceDiagram
 
 原则：
 
-- **零信任参数**：Hub 不信任 `workspace_id` 等参数，一律以会话上下文推导并通过 RLS 强制隔离；
-- **幂等与 Fencing**：`/tool.v1.BuiltinToolService/ExecuteBuiltin` 必须携带 `idempotency_key`（落 `hub_idempotency_keys`，默认 `builtin:<session_id>:<message_block_id>`）与 `fencing_token`；
+- **零信任参数**：Hub 不信任 `workspace_id` 等参数，一律以会话上下文推导，并通过 RLS（Row-Level Security，行级安全）强制隔离；
+- **幂等与 Fencing**：`/tool.v1.BuiltinToolService/ExecuteBuiltin` 必须携带 `idempotency_key`（幂等键，落 `hub_idempotency_keys`，默认 `builtin:<session_id>:<message_block_id>`）与 `fencing_token`（栅栏令牌，防止过期会话继续写入）；
 - **版本漂移防护**：节点启动上报 `devices.supported_builtin_keys`，Hub 向模型下发 `execution_target = 'node'` 工具时取交集；
 - **双重策略**：节点侧做 Shell AST / `os.Root` / 零出站沙箱，Hub 侧做授权与审批（防止伪造会话）；
-- **审批复用** `tool_approvals`：高危工具挂起会话，并冻结 `expected_git_tree_sha` 防 TOCTOU；
+- **审批复用** `tool_approvals`：高危工具挂起会话，并冻结 `expected_git_tree_sha` 防 TOCTOU（检查之后、执行之前代码被改掉）；
 - **审计**：每次调用产生 `message_blocks`（`tool_use` / `tool_result`）；任务与标签操作额外写 `task_events`。
 
 ## 6. 工具注册与种子
 
 - 目录定义在 `internal/hub/builtin/catalog.go`，包含 `builtin_key`、`input_schema`、`execution_config`、默认 `risk_level`；
 - 处理器在各自的 `RegisterHandlers` 中注册：任务/Agent/会话见 `internal/hub/builtin/{task,agent,session}_handlers.go`，记忆见 `internal/hub/memory/builtin.go`；
-- Hub 启动时以 `builtin_key` 幂等 upsert 到 `tools`（全局工具，`workspace_id = NULL`）；
+- Hub 启动时以 `builtin_key` 幂等 upsert（存在就更新、不存在就插入）到 `tools`（全局工具，`workspace_id = NULL`）；
 - `agent_tools` 保存每个 Agent 的授权与 `policy_rules`；审批策略可按工作空间覆盖；
 - 工具版本随二进制发布，不需要数据库迁移。
 
