@@ -72,7 +72,9 @@ sequenceDiagram
     N->>Hub: 写 tool_result 块（带 fencing_token），继续推理
 ```
 
-非破坏性回滚：先自动创建 `is_safety_snapshot = true` 的安全快照 → 恢复 `git_branch_name`/`HEAD` + `git read-tree --reset -u <tree_sha>` + 仅清理新增的非 ignored 未跟踪文件 → Hub 切换 `sessions.head_message_id`（不物理删除 `messages`，保留账单与 redo）；早于压缩水位线时同步恢复 `session_summary_snapshot`。
+非破坏性回滚的设计目标：先自动创建 `is_safety_snapshot = true` 的安全快照 → 恢复 `git_branch_name`/`HEAD` + `git read-tree --reset -u <tree_sha>` + 仅清理新增的非 ignored 未跟踪文件 → Hub 切换 `sessions.head_message_id`（不物理删除 `messages`，保留账单与 redo）；早于压缩水位线时同步恢复 `session_summary_snapshot`。
+
+> **当前实现状态**：生产路径只完成了 Hub 对话分支切换（`RestoreCheckpoint`）；`Node` 的 `gitops.RestoreSnapshot` 已实现但尚未从 Desktop 接线，因此恢复检查点**不会修改本地工作区文件**。工作树侧闭环由 [#84](https://github.com/devcxl/agent-mesh/issues/84) 跟踪。
 
 关键点：
 

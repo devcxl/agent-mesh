@@ -341,7 +341,7 @@ func (a *App) restoreCheckpoint(dialog RestoreDialog) {
 			if res.SummaryRestored {
 				s.Session.Summary = res.RestoredSummary
 			}
-			s.Banner = "已恢复到检查点 " + dialog.CheckpointID
+			s.Banner = "已恢复对话分支到检查点 " + dialog.CheckpointID + "（本地工作区未变更）"
 		})
 		// A restore rewrites the branch head; drop the old transcript and
 		// resubscribe with no cursor so the Hub sends a fresh snapshot.

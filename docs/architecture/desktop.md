@@ -139,7 +139,7 @@ cmd/agent-desktop/internal/desktop/
 
 - 按 `seq_index` 顺序渲染文本 / thinking / tool_use / tool_result / attachment 块；
 - 工具块展示审批状态（pending / approved / modified_approved / rejected），可直接跳转审批；
-- 支持从 Checkpoint 一键回滚代码并截断消息分支（需二次确认）。
+- 支持从 Checkpoint 回滚对话分支（需二次确认）；本地工作区文件暂不修改，工作树恢复见 [#84](https://github.com/devcxl/agent-mesh/issues/84)。
 
 ## 6. 数据流与离线策略
 

@@ -189,11 +189,11 @@ func (s *Shell) restoreDialog(c *ui.Context, st app.State, session app.SessionSt
 	}
 	t := c.Theme()
 	title := "恢复检查点？"
-	body := fmt.Sprintf("将把会话与工作区重置到检查点 %s 的状态。未提交的改动会被覆盖，此操作不可撤销。", checkpointDisplayName(dialog))
+	body := fmt.Sprintf("将把会话的对话分支重置到检查点 %s。本地工作区文件不会被修改；工作树恢复尚未接线（见后续任务）。此操作不可撤销。", checkpointDisplayName(dialog))
 	button := "继续"
 	if dialog.Step >= app.RestoreStepConfirm {
 		title = "最终确认：不可撤销"
-		body = fmt.Sprintf("确认把会话 %s 恢复到检查点 %s？工作区文件与对话分支都会被重写。", shortID(session.SessionID), checkpointDisplayName(dialog))
+		body = fmt.Sprintf("确认把会话 %s 的对话分支恢复到检查点 %s？本地工作区文件保持不变。", shortID(session.SessionID), checkpointDisplayName(dialog))
 		button = "确认恢复"
 	}
 	if meta := checkpointMetaLine(dialog.Selected); meta != "" {
