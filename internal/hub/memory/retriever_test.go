@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"testing"
 
 	"github.com/google/uuid"
@@ -46,5 +47,54 @@ func TestFuseRRFMath(t *testing.T) {
 	limited := FuseRRF(vector, text, k, 2)
 	if len(limited) != 2 {
 		t.Fatalf("limit not applied: %d", len(limited))
+	}
+}
+
+type captureCandidateSource struct {
+	vectorQuery VectorQuery
+	textQuery   TextQuery
+}
+
+func (c *captureCandidateSource) VectorCandidates(_ context.Context, q VectorQuery) ([]VectorCandidate, error) {
+	c.vectorQuery = q
+	return []VectorCandidate{{MemoryID: uuid.New(), MemoryType: MemoryTypeFact, Importance: 5}}, nil
+}
+
+func (c *captureCandidateSource) TextCandidates(_ context.Context, q TextQuery) ([]TextCandidate, error) {
+	c.textQuery = q
+	return []TextCandidate{{MemoryID: uuid.New(), MemoryType: MemoryTypeFact, Importance: 5}}, nil
+}
+
+func TestRetrieverPushesFiltersIntoQueries(t *testing.T) {
+	source := &captureCandidateSource{}
+	req := SearchRequest{
+		WorkspaceID:        uuid.New(),
+		QueryText:          "deploy",
+		QueryEmbedding:     make([]float32, EmbeddingDimensions),
+		EmbeddingModelID:   uuid.New(),
+		EmbeddingModelCode: "embed-v1",
+		MemoryTypes:        []string{MemoryTypePreference},
+		MinImportance:      8,
+		ExcludeGlobal:      true,
+	}
+	r := NewRetriever(0)
+	result, err := r.Search(context.Background(), source, req)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if result == nil {
+		t.Fatal("nil result")
+	}
+	for name, got := range map[string]struct {
+		types   []string
+		min     int16
+		exclude bool
+	}{
+		"vector": {source.vectorQuery.MemoryTypes, source.vectorQuery.MinImportance, source.vectorQuery.ExcludeGlobal},
+		"text":   {source.textQuery.MemoryTypes, source.textQuery.MinImportance, source.textQuery.ExcludeGlobal},
+	} {
+		if len(got.types) != 1 || got.types[0] != MemoryTypePreference || got.min != 8 || !got.exclude {
+			t.Fatalf("%s query filters not propagated: %+v", name, got)
+		}
 	}
 }

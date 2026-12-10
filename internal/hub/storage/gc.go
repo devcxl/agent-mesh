@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -31,11 +32,13 @@ type GCConfig struct {
 	BatchSize       int
 	Interval        time.Duration
 	Now             func() time.Time
+	Logger          *slog.Logger
 }
 
 // SweepResult summarizes one garbage collection sweep pass.
 type SweepResult struct {
 	ExpiredAttachments int
+	OrphanedBlobs      int
 	DeletedObjects     int
 }
 
@@ -49,6 +52,7 @@ type GarbageCollector struct {
 	batchSize       int
 	interval        time.Duration
 	now             func() time.Time
+	logger          *slog.Logger
 }
 
 // NewGarbageCollector constructs a GarbageCollector.
@@ -74,6 +78,10 @@ func NewGarbageCollector(cfg GCConfig) (*GarbageCollector, error) {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 
 	return &GarbageCollector{
 		pool:            cfg.Pool,
@@ -84,14 +92,14 @@ func NewGarbageCollector(cfg GCConfig) (*GarbageCollector, error) {
 		batchSize:       batchSize,
 		interval:        interval,
 		now:             nowFn,
+		logger:          logger,
 	}, nil
 }
 
-// Run executes SweepOnce periodically until ctx is cancelled.
+// Run executes SweepOnce periodically until ctx is cancelled. Sweep failures are
+// logged and retried on the next tick instead of terminating the loop.
 func (gc *GarbageCollector) Run(ctx context.Context) error {
-	if _, err := gc.SweepOnce(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		return err
-	}
+	gc.sweepLogged(ctx)
 	ticker := time.NewTicker(gc.interval)
 	defer ticker.Stop()
 
@@ -100,14 +108,25 @@ func (gc *GarbageCollector) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			if _, err := gc.SweepOnce(ctx); err != nil {
-				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-					return err
-				}
-				return err
-			}
+			gc.sweepLogged(ctx)
 		}
 	}
+}
+
+func (gc *GarbageCollector) sweepLogged(ctx context.Context) {
+	res, err := gc.SweepOnce(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		gc.logger.WarnContext(ctx, "storage GC sweep failed", "error", err)
+		return
+	}
+	// Log every pass so operators can distinguish "idle" from "stalled".
+	gc.logger.InfoContext(ctx, "storage GC sweep",
+		"expired_attachments", res.ExpiredAttachments,
+		"orphaned_blobs", res.OrphanedBlobs,
+		"deleted_objects", res.DeletedObjects)
 }
 
 // SweepOnce expires stale pending uploads and deletes eligible pending_delete blobs while holding row locks.
@@ -115,9 +134,11 @@ func (gc *GarbageCollector) SweepOnce(ctx context.Context) (SweepResult, error) 
 	var res SweepResult
 	now := gc.now().UTC()
 
-	// 1. Mark expired pending attachments as failed.
+	// 1. Mark expired pending attachments as failed and collect the physical
+	//    objects they may have uploaded before ConfirmUpload.
+	var expired []expiredUpload
 	if err := db.WithSystemTx(ctx, gc.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
+		rows, err := tx.Query(ctx, `
 			UPDATE attachments a
 			SET upload_status = 'failed'
 			WHERE a.id IN (
@@ -129,16 +150,43 @@ func (gc *GarbageCollector) SweepOnce(ctx context.Context) (SweepResult, error) 
 				ORDER BY x.expires_at, x.id
 				FOR UPDATE SKIP LOCKED
 				LIMIT $2
-			)`,
+			)
+			RETURNING a.id, a.workspace_id, a.storage_backend, a.sha256, a.storage_uri`,
 			now, gc.batchSize,
 		)
 		if err != nil {
 			return fmt.Errorf("storage/gc: expire pending attachments: %w", err)
 		}
-		res.ExpiredAttachments = int(tag.RowsAffected())
+		defer rows.Close()
+		for rows.Next() {
+			var item expiredUpload
+			if err := rows.Scan(&item.ID, &item.WorkspaceID, &item.StorageBackend, &item.SHA256, &item.StorageURI); err != nil {
+				return err
+			}
+			expired = append(expired, item)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		res.ExpiredAttachments = len(expired)
 		return nil
 	}); err != nil {
 		return res, err
+	}
+
+	// 1b. Best-effort removal of physical blobs uploaded for now-failed rows.
+	// A blob shared with any other attachment or a tracked storage_object row is
+	// never deleted here; normal refcount GC owns that lifecycle.
+	for _, item := range expired {
+		deleted, err := gc.deleteOrphanedUpload(ctx, item)
+		if err != nil {
+			gc.logger.WarnContext(ctx, "storage GC orphan cleanup failed",
+				"attachment_id", item.ID.String(), "error", err)
+			continue
+		}
+		if deleted {
+			res.OrphanedBlobs++
+		}
 	}
 
 	// 2. Collect candidate storage_objects past grace period.
@@ -203,6 +251,81 @@ func (gc *GarbageCollector) SweepOnce(ctx context.Context) (SweepResult, error) 
 	}
 
 	return res, nil
+}
+
+type expiredUpload struct {
+	ID             uuid.UUID
+	WorkspaceID    uuid.UUID
+	StorageBackend string
+	SHA256         string
+	StorageURI     string
+}
+
+func (gc *GarbageCollector) deleteOrphanedUpload(ctx context.Context, item expiredUpload) (bool, error) {
+	if item.StorageURI == "" {
+		return false, nil
+	}
+	backend := gc.resolveBackend(item.StorageBackend)
+	if backend == nil {
+		return false, fmt.Errorf("storage/gc: no backend configured for %q", item.StorageBackend)
+	}
+
+	deleted := false
+	err := db.WithSystemTx(ctx, gc.pool, func(ctx context.Context, tx pgx.Tx) error {
+		// Hold the attachment row so a racing ConfirmUpload observes 'failed'
+		// after we release the lock instead of resurrecting the upload.
+		var status string
+		if err := tx.QueryRow(ctx, `SELECT upload_status FROM attachments WHERE id = $1 FOR UPDATE`, item.ID).Scan(&status); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if status != "failed" {
+			return nil
+		}
+
+		// Any other attachment (verified or still pending) sharing this URI owns
+		// the same content-addressed blob; only delete when this failed row is
+		// its sole reference.
+		var otherRefs int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*) FROM attachments
+			WHERE workspace_id = $1 AND storage_backend = $2 AND storage_uri = $3
+			  AND id <> $4`,
+			item.WorkspaceID, item.StorageBackend, item.StorageURI, item.ID,
+		).Scan(&otherRefs); err != nil {
+			return err
+		}
+		if otherRefs > 0 {
+			return nil
+		}
+
+		var objectID uuid.UUID
+		err := tx.QueryRow(ctx, `
+			SELECT id FROM storage_objects
+			WHERE workspace_id = $1 AND storage_backend = $2 AND sha256 = $3
+			FOR UPDATE`,
+			item.WorkspaceID, item.StorageBackend, item.SHA256,
+		).Scan(&objectID)
+		if err == nil {
+			// Tracked object (active or pending_delete): refcount GC owns it.
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+
+		if err := backend.DeleteObject(ctx, item.StorageURI); err != nil {
+			if errors.Is(err, ErrObjectNotFound) {
+				return nil
+			}
+			return err
+		}
+		deleted = true
+		return nil
+	})
+	return deleted, err
 }
 
 func (gc *GarbageCollector) deleteCandidate(ctx context.Context, id uuid.UUID, cutoff time.Time) (bool, error) {

@@ -14,7 +14,7 @@ import (
 // row and Vault secret at startup, and any configuration/secret failure fails
 // open to deterministic extraction with a warning (never a boot failure).
 func buildMemoryExtractor(
-	ctx context.Context,
+	_ context.Context,
 	cfg Config,
 	catalogSvc *catalog.Service,
 	vaultSvc *vault.Service,
@@ -29,7 +29,7 @@ func buildMemoryExtractor(
 		return deterministic
 	}
 
-	extractor, binding, err := memory.NewLLMExtractor(ctx, memory.LLMExtractorConfig{
+	extractor := memory.NewLazyLLMExtractor(memory.LLMExtractorConfig{
 		Catalog: catalogSvc,
 		Secrets: vaultSvc,
 		Selector: memory.ModelSelector{
@@ -40,14 +40,41 @@ func buildMemoryExtractor(
 		Logger:   logger,
 		Fallback: deterministic,
 	})
-	if err != nil {
-		logger.Warn("memory LLM extractor unavailable; using deterministic extractor", "error", err)
-		return deterministic
-	}
-	logger.Info("memory LLM extractor enabled",
-		"model_id", binding.ModelID.String(),
-		"model_code", binding.ModelCode,
-		"provider", binding.ProviderName,
-		"provider_type", binding.ProviderType)
+	logger.Info("memory LLM extractor enabled (lazy binding resolution)",
+		"model_id", cfg.MemoryModelID,
+		"model_code", cfg.MemoryModelCode,
+		"provider", cfg.MemoryProvider)
 	return extractor
+}
+
+// buildMemoryEmbedder wires the optional embedding pipeline. When no embedding
+// model is configured the worker persists memories without vectors. Resolution
+// is lazy so an empty catalog never blocks startup.
+func buildMemoryEmbedder(
+	cfg Config,
+	catalogSvc *catalog.Service,
+	vaultSvc *vault.Service,
+	logger *slog.Logger,
+) memory.Embedder {
+	if cfg.MemoryEmbeddingModelID == "" && cfg.MemoryEmbeddingModelCode == "" {
+		return nil
+	}
+	if catalogSvc == nil || vaultSvc == nil {
+		logger.Warn("memory embedding pipeline disabled; catalog or vault service is not configured")
+		return nil
+	}
+	logger.Info("memory embedding pipeline enabled (lazy binding resolution)",
+		"model_id", cfg.MemoryEmbeddingModelID,
+		"model_code", cfg.MemoryEmbeddingModelCode,
+		"provider", cfg.MemoryEmbeddingProvider)
+	return memory.NewLazyEmbedder(memory.LazyEmbedderConfig{
+		Catalog: catalogSvc,
+		Secrets: vaultSvc,
+		Selector: memory.ModelSelector{
+			ModelID:   cfg.MemoryEmbeddingModelID,
+			ModelCode: cfg.MemoryEmbeddingModelCode,
+			Provider:  cfg.MemoryEmbeddingProvider,
+		},
+		Logger: logger,
+	})
 }

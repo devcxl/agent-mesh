@@ -197,6 +197,11 @@ func (s *Service) LoginOIDC(
 	if identity == nil || strings.TrimSpace(identity.Subject) == "" {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("OIDC verifier returned empty subject"))
 	}
+	// Fail closed: never provision or link accounts from an unverified email.
+	// StaticOIDCVerifier exists for tests and must also assert the claim.
+	if !identity.EmailVerified {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("OIDC email is not verified"))
+	}
 
 	provider := strings.ToLower(strings.TrimSpace(identity.Provider))
 	if provider == "" {
@@ -456,6 +461,23 @@ func (s *Service) Logout(
 			).Scan(&rtID, &rtFamilyID)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
+					if req.Msg.GetRevokeAllFamily() {
+						if _, err := tx.Exec(ctx, `
+							UPDATE users SET token_version = token_version + 1 WHERE id = $1`,
+							*p.UserID,
+						); err != nil {
+							return err
+						}
+						if _, err := tx.Exec(ctx, `
+							UPDATE auth_refresh_tokens
+							SET revoked_at = COALESCE(revoked_at, $2)
+							WHERE user_id = $1 AND revoked_at IS NULL`,
+							*p.UserID, now,
+						); err != nil {
+							return err
+						}
+						revoked = true
+					}
 					return nil
 				}
 				return err
@@ -471,6 +493,14 @@ func (s *Service) Logout(
 					return err
 				}
 				revoked = tag.RowsAffected() > 0
+				// Family-wide logout must also invalidate already-issued access
+				// tokens; a refresh-token-only revoke leaves them valid until exp.
+				if _, err := tx.Exec(ctx, `
+					UPDATE users SET token_version = token_version + 1 WHERE id = $1`,
+					*p.UserID,
+				); err != nil {
+					return err
+				}
 				return nil
 			}
 			tag, err := tx.Exec(ctx, `
@@ -645,8 +675,15 @@ func (s *Service) CreateWorkspace(
 	}
 
 	var wsProto *authv1.Workspace
+	var rpcErr error
 	txErr := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		wsID := uuid.New()
+		if gitSecretID != nil {
+			if err := validateWorkspaceGitSecretTx(ctx, tx, *p.UserID, wsID, *gitSecretID); err != nil {
+				rpcErr = err
+				return nil
+			}
+		}
 		wsProto, err = insertWorkspaceWithBoardTx(ctx, tx, createWorkspaceParams{
 			ID:                    wsID,
 			Name:                  name,
@@ -666,10 +703,53 @@ func (s *Service) CreateWorkspace(
 	if txErr != nil {
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("create workspace failed: %w", txErr))
 	}
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
 
 	return connect.NewResponse(&authv1.CreateWorkspaceResponse{
 		Workspace: wsProto,
 	}), nil
+}
+
+// validateWorkspaceGitSecretTx enforces secret ownership at workspace creation.
+// A non-admin may never bind a global (workspace_id IS NULL) secret, and no
+// caller may bind another workspace's secret. The target workspace has no
+// secrets of its own yet, so any workspace-scoped binding is rejected.
+func validateWorkspaceGitSecretTx(ctx context.Context, tx pgx.Tx, callerID, targetWorkspaceID, secretID uuid.UUID) error {
+	var secretWorkspaceID *uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT workspace_id FROM secrets WHERE id = $1`, secretID).Scan(&secretWorkspaceID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return connect.NewError(connect.CodeInvalidArgument, errors.New("git_secret_id does not exist"))
+		}
+		return err
+	}
+	if secretWorkspaceID != nil {
+		if *secretWorkspaceID != targetWorkspaceID {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("git_secret_id belongs to another workspace"))
+		}
+		return connect.NewError(connect.CodePermissionDenied, errors.New("git_secret_id must be a global secret created by an administrator"))
+	}
+	admin, err := isSystemAdminTx(ctx, tx, callerID)
+	if err != nil {
+		return err
+	}
+	if !admin {
+		return connect.NewError(connect.CodePermissionDenied, errors.New("binding a global secret requires a system administrator"))
+	}
+	return nil
+}
+
+func isSystemAdminTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID) (bool, error) {
+	var role, status string
+	if err := tx.QueryRow(ctx, `SELECT system_role, status FROM users WHERE id = $1`, userID).Scan(&role, &status); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, connect.NewError(connect.CodePermissionDenied, errors.New("user not found"))
+		}
+		return false, err
+	}
+	return status == "active" && (role == "owner" || role == "admin"), nil
 }
 
 // ListWorkspaces lists workspaces readable by the authenticated actor under PostgreSQL RLS.
@@ -778,6 +858,16 @@ func (s *Service) ManageWorkspaceMember(
 	var rpcErr error
 
 	txErr := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		// Serialize all membership changes per workspace so two concurrent
+		// removals cannot both observe two owners and strand the workspace.
+		var lockedWorkspace uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT id FROM workspaces WHERE id = $1 FOR UPDATE`, wsID).Scan(&lockedWorkspace); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				rpcErr = connect.NewError(connect.CodeNotFound, errors.New("workspace not found"))
+				return nil
+			}
+			return err
+		}
 		var callerRole string
 		err := tx.QueryRow(ctx,
 			`SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`,

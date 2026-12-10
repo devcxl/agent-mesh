@@ -810,18 +810,24 @@ FROM memories
 WHERE superseded_by_id IS NULL
   AND (workspace_id = $2::uuid OR workspace_id IS NULL)
   AND (expires_at IS NULL OR expires_at > clock_timestamp())
+  AND ($3::text[] IS NULL OR memory_type = ANY($3::text[]))
+  AND ($4::smallint <= 0 OR importance >= $4::smallint)
+  AND (NOT $5::boolean OR workspace_id IS NOT NULL)
   AND (
       content % $1::text
       OR content ILIKE '%' || $1::text || '%'
   )
 ORDER BY text_score DESC, importance DESC, created_at DESC
-LIMIT $3::integer
+LIMIT $6::integer
 `
 
 type MemorySearchTextCandidatesParams struct {
-	QueryText   string      `json:"query_text"`
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-	LimitCount  int32       `json:"limit_count"`
+	QueryText     string      `json:"query_text"`
+	WorkspaceID   pgtype.UUID `json:"workspace_id"`
+	MemoryTypes   []string    `json:"memory_types"`
+	MinImportance int16       `json:"min_importance"`
+	ExcludeGlobal bool        `json:"exclude_global"`
+	LimitCount    int32       `json:"limit_count"`
 }
 
 type MemorySearchTextCandidatesRow struct {
@@ -838,7 +844,14 @@ type MemorySearchTextCandidatesRow struct {
 }
 
 func (q *Queries) MemorySearchTextCandidates(ctx context.Context, arg MemorySearchTextCandidatesParams) ([]MemorySearchTextCandidatesRow, error) {
-	rows, err := q.db.Query(ctx, memorySearchTextCandidates, arg.QueryText, arg.WorkspaceID, arg.LimitCount)
+	rows, err := q.db.Query(ctx, memorySearchTextCandidates,
+		arg.QueryText,
+		arg.WorkspaceID,
+		arg.MemoryTypes,
+		arg.MinImportance,
+		arg.ExcludeGlobal,
+		arg.LimitCount,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -888,8 +901,11 @@ WHERE superseded_by_id IS NULL
   AND embedding_model_code = $3::text
   AND (workspace_id = $4::uuid OR workspace_id IS NULL)
   AND (expires_at IS NULL OR expires_at > clock_timestamp())
+  AND ($5::text[] IS NULL OR memory_type = ANY($5::text[]))
+  AND ($6::smallint <= 0 OR importance >= $6::smallint)
+  AND (NOT $7::boolean OR workspace_id IS NOT NULL)
 ORDER BY embedding <=> $1::vector
-LIMIT $5::integer
+LIMIT $8::integer
 `
 
 type MemorySearchVectorCandidatesParams struct {
@@ -897,6 +913,9 @@ type MemorySearchVectorCandidatesParams struct {
 	EmbeddingModelID   pgtype.UUID        `json:"embedding_model_id"`
 	EmbeddingModelCode string             `json:"embedding_model_code"`
 	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
+	MemoryTypes        []string           `json:"memory_types"`
+	MinImportance      int16              `json:"min_importance"`
+	ExcludeGlobal      bool               `json:"exclude_global"`
 	LimitCount         int32              `json:"limit_count"`
 }
 
@@ -922,6 +941,9 @@ func (q *Queries) MemorySearchVectorCandidates(ctx context.Context, arg MemorySe
 		arg.EmbeddingModelID,
 		arg.EmbeddingModelCode,
 		arg.WorkspaceID,
+		arg.MemoryTypes,
+		arg.MinImportance,
+		arg.ExcludeGlobal,
 		arg.LimitCount,
 	)
 	if err != nil {

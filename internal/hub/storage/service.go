@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -57,6 +58,13 @@ type Backend interface {
 	PresignGet(ctx context.Context, key string, filename string, ttl time.Duration) (PresignedRequest, error)
 	HeadObject(ctx context.Context, key string) (ObjectMeta, error)
 	DeleteObject(ctx context.Context, key string) error
+}
+
+// ObjectHasher is an optional backend capability used when HeadObject cannot
+// report a provider-side SHA-256 checksum. The fallback streams the object once
+// and computes the digest locally rather than silently skipping verification.
+type ObjectHasher interface {
+	HashObject(ctx context.Context, key string) (ObjectMeta, error)
 }
 
 // NamedBackend is an optional interface implemented by backends that report their DB storage_backend identifier.
@@ -109,6 +117,9 @@ type Service struct {
 	maxUploadBytes int64
 	scopeResolver  ScopeResolver
 	now            func() time.Time
+
+	confirmMu      sync.Mutex
+	confirmFlights map[string]*confirmFlight
 }
 
 var _ hubv1connect.StorageServiceHandler = (*Service)(nil)
@@ -177,6 +188,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		maxUploadBytes: maxBytes,
 		scopeResolver:  resolver,
 		now:            nowFn,
+		confirmFlights: make(map[string]*confirmFlight),
 	}, nil
 }
 
@@ -386,11 +398,59 @@ func (s *Service) CreateUploadURL(
 	return connect.NewResponse(resp), nil
 }
 
+// confirmFlight deduplicates concurrent ConfirmUpload calls that carry the same
+// idempotency key within one Hub process, so only the leader performs the
+// potentially expensive provider HEAD/hash while followers reuse its outcome.
+type confirmFlight struct {
+	done chan struct{}
+	resp *hubv1.ConfirmUploadResponse
+	err  error
+}
+
+func (s *Service) beginConfirmFlight(key string) (*confirmFlight, bool) {
+	s.confirmMu.Lock()
+	defer s.confirmMu.Unlock()
+	if flight, ok := s.confirmFlights[key]; ok {
+		return flight, false
+	}
+	flight := &confirmFlight{done: make(chan struct{})}
+	s.confirmFlights[key] = flight
+	return flight, true
+}
+
+func (s *Service) endConfirmFlight(key string, flight *confirmFlight, resp *hubv1.ConfirmUploadResponse, err error) {
+	flight.resp = resp
+	flight.err = err
+	close(flight.done)
+	s.confirmMu.Lock()
+	delete(s.confirmFlights, key)
+	s.confirmMu.Unlock()
+}
+
+func (f *confirmFlight) wait(ctx context.Context) (*connect.Response[hubv1.ConfirmUploadResponse], error) {
+	select {
+	case <-ctx.Done():
+		return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
+	case <-f.done:
+		if f.err != nil {
+			return nil, f.err
+		}
+		return connect.NewResponse(f.resp), nil
+	}
+}
+
 // ConfirmUpload verifies the uploaded object via Backend.HeadObject, upserts storage_objects, and marks the attachment verified.
+//
+// The potentially slow provider HEAD (and any checksum fallback) runs outside
+// the database transaction: a 512 MiB local SHA-256 or a 30 s S3 HEAD must never
+// hold a Postgres row lock. A short read-only preflight validates the attachment,
+// the object is verified without locks, then a second transaction re-locks the
+// attachment and storage_objects row (keeping GC serialized via FOR UPDATE)
+// before committing the verified state.
 func (s *Service) ConfirmUpload(
 	ctx context.Context,
 	req *connect.Request[hubv1.ConfirmUploadRequest],
-) (*connect.Response[hubv1.ConfirmUploadResponse], error) {
+) (respOut *connect.Response[hubv1.ConfirmUploadResponse], errOut error) {
 	if req == nil || req.Msg == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request is required"))
 	}
@@ -408,8 +468,73 @@ func (s *Service) ConfirmUpload(
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
 	}
 
+	flightKey := ""
+	if req.Msg.IdempotencyKey != "" {
+		flightKey = wsID.String() + "|" + attID.String() + "|" + req.Msg.IdempotencyKey
+		flight, leader := s.beginConfirmFlight(flightKey)
+		if !leader {
+			return flight.wait(ctx)
+		}
+		defer func() {
+			var msg *hubv1.ConfirmUploadResponse
+			if respOut != nil {
+				msg = respOut.Msg
+			}
+			s.endConfirmFlight(flightKey, flight, msg, errOut)
+		}()
+	}
+
+	// Phase 1: read-only preflight. Validate state and capture the object key.
+	var preflight attachmentRow
+	err = db.WithScopeReadOnlyTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		row, err := scanAttachmentRow(tx.QueryRow(ctx, `
+			SELECT id, workspace_id, session_id, kind, filename, mime_type, size_bytes, sha256,
+			       storage_backend, storage_uri, storage_object_id, upload_status, metadata,
+			       verified_at, expires_at, created_at
+			FROM attachments
+			WHERE id = $1 AND workspace_id = $2`,
+			attID, wsID,
+		))
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return connect.NewError(connect.CodeNotFound, errors.New("attachment not found"))
+			}
+			return err
+		}
+		preflight = row
+		return nil
+	})
+	if err != nil {
+		return nil, mapStorageError(err)
+	}
+
+	// Phase 2: provider I/O without any database lock held.
+	var meta *ObjectMeta
+	switch preflight.uploadStatus {
+	case "pending":
+		if preflight.expiresAt != nil && s.now().UTC().After(*preflight.expiresAt) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("attachment upload url expired"))
+		}
+		if preflight.storageBackend != s.backendType {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("attachment storage_backend %q does not match service backend %q", preflight.storageBackend, s.backendType))
+		}
+		verifiedMeta, err := s.verifyUploadedObject(ctx, preflight)
+		if err != nil {
+			return nil, err
+		}
+		meta = &verifiedMeta
+	case "verified":
+		// Idempotent replay handled by the final transaction.
+	case "failed":
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("attachment upload already failed"))
+	default:
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("attachment upload is not pending"))
+	}
+
 	reqHash := hashStrings("ConfirmUpload", wsID.String(), attID.String())
 
+	// Phase 3: short write transaction that re-locks the attachment and any
+	// existing storage_objects row before committing the verified state.
 	var resp *hubv1.ConfirmUploadResponse
 	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		if req.Msg.IdempotencyKey != "" {
@@ -468,33 +593,38 @@ func (s *Service) ConfirmUpload(
 		if att.storageBackend != s.backendType {
 			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("attachment storage_backend %q does not match service backend %q", att.storageBackend, s.backendType))
 		}
-
-		// Lock any existing (workspace_id, storage_backend, sha256) row before checking/mutating backend
-		// so GC (which uses FOR UPDATE SKIP LOCKED) cannot concurrently delete this object.
-		var lockedObjID uuid.UUID
-		err = tx.QueryRow(ctx, `
-			SELECT id
-			FROM storage_objects
-			WHERE workspace_id = $1 AND storage_backend = $2 AND sha256 = $3
-			FOR UPDATE`,
-			wsID, att.storageBackend, att.sha256,
-		).Scan(&lockedObjID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-
-		meta, err := s.backend.HeadObject(ctx, att.storageURI)
-		if err != nil {
-			if errors.Is(err, ErrObjectNotFound) {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("uploaded object not found in storage"))
-			}
-			return fmt.Errorf("head object: %w", err)
+		if meta == nil {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("attachment state changed during confirmation"))
 		}
 		if meta.SizeBytes != att.sizeBytes {
 			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("uploaded object size mismatch: got %d want %d", meta.SizeBytes, att.sizeBytes))
 		}
-		if meta.SHA256Hex != "" && !strings.EqualFold(meta.SHA256Hex, att.sha256) {
+		if !strings.EqualFold(meta.SHA256Hex, att.sha256) {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("uploaded object sha256 mismatch"))
+		}
+
+		// Lock any existing (workspace_id, storage_backend, sha256) row before mutating
+		// so GC (which uses FOR UPDATE SKIP LOCKED) cannot concurrently delete this object.
+		var lockedObjID uuid.UUID
+		var lockedStatus string
+		err = tx.QueryRow(ctx, `
+			SELECT id, gc_status
+			FROM storage_objects
+			WHERE workspace_id = $1 AND storage_backend = $2 AND sha256 = $3
+			FOR UPDATE`,
+			wsID, att.storageBackend, att.sha256,
+		).Scan(&lockedObjID, &lockedStatus)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil && lockedStatus == "deleted" {
+			// Resurrection after GC: the attachment was re-uploaded to the same
+			// content-addressed key. Re-check the provider while holding the row
+			// lock so a deleted object cannot be resurrected with dangling bytes.
+			existing, headErr := s.backend.HeadObject(ctx, att.storageURI)
+			if headErr != nil || existing.SizeBytes != att.sizeBytes {
+				return connect.NewError(connect.CodeFailedPrecondition, errors.New("uploaded object was garbage-collected; retry upload"))
+			}
 		}
 
 		var storageObjID uuid.UUID
@@ -550,6 +680,42 @@ func (s *Service) ConfirmUpload(
 		return nil, mapStorageError(err)
 	}
 	return connect.NewResponse(resp), nil
+}
+
+// verifyUploadedObject checks size and SHA-256 without holding a transaction.
+// When a backend cannot report a provider-side checksum it must implement
+// ObjectHasher (or confirmation fails closed rather than skipping integrity).
+func (s *Service) verifyUploadedObject(ctx context.Context, att attachmentRow) (ObjectMeta, error) {
+	meta, err := s.backend.HeadObject(ctx, att.storageURI)
+	if err != nil {
+		if errors.Is(err, ErrObjectNotFound) {
+			return ObjectMeta{}, connect.NewError(connect.CodeFailedPrecondition, errors.New("uploaded object not found in storage"))
+		}
+		return ObjectMeta{}, fmt.Errorf("head object: %w", err)
+	}
+	if meta.SizeBytes != att.sizeBytes {
+		return ObjectMeta{}, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("uploaded object size mismatch: got %d want %d", meta.SizeBytes, att.sizeBytes))
+	}
+	if strings.TrimSpace(meta.SHA256Hex) == "" {
+		hasher, ok := s.backend.(ObjectHasher)
+		if !ok {
+			return ObjectMeta{}, connect.NewError(connect.CodeFailedPrecondition, errors.New("storage backend did not report a sha256 checksum"))
+		}
+		meta, err = hasher.HashObject(ctx, att.storageURI)
+		if err != nil {
+			if errors.Is(err, ErrObjectNotFound) {
+				return ObjectMeta{}, connect.NewError(connect.CodeFailedPrecondition, errors.New("uploaded object not found in storage"))
+			}
+			return ObjectMeta{}, fmt.Errorf("hash object: %w", err)
+		}
+	}
+	if meta.SizeBytes != att.sizeBytes {
+		return ObjectMeta{}, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("uploaded object size mismatch: got %d want %d", meta.SizeBytes, att.sizeBytes))
+	}
+	if !strings.EqualFold(meta.SHA256Hex, att.sha256) {
+		return ObjectMeta{}, connect.NewError(connect.CodeFailedPrecondition, errors.New("uploaded object sha256 mismatch"))
+	}
+	return meta, nil
 }
 
 // CreateDownloadURL verifies attachment readiness in the caller's workspace and returns a presigned GET URL.

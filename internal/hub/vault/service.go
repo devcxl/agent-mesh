@@ -239,6 +239,36 @@ func (s *Service) EncryptAndStore(ctx context.Context, scope db.Scope, input Cre
 	return result, nil
 }
 
+// EncryptAndStoreAdmin stores a global secret after verifying that scope belongs
+// to an active system owner/admin. The role check and insert share one system
+// transaction so a demotion cannot race the write.
+func (s *Service) EncryptAndStoreAdmin(ctx context.Context, scope db.Scope, input CreateSecretInput) (*SecretMetadata, error) {
+	if input.WorkspaceID != nil {
+		return nil, fmt.Errorf("%w: admin secret store is global-only", ErrInvalidSecret)
+	}
+	prepared, payload, err := s.prepareSecretForInsert(input)
+	if err != nil {
+		return nil, err
+	}
+
+	var result *SecretMetadata
+	err = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
+			return err
+		}
+		meta, err := s.insertSecretTx(ctx, tx, prepared, payload)
+		if err != nil {
+			return err
+		}
+		result = meta
+		return nil
+	})
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	return result, nil
+}
+
 // EncryptAndStoreSystem encrypts and stores a secret (global or workspace-scoped) inside db.WithSystemTx.
 // Strictly for internal Hub bootstrap/system callers; never exposed directly to non-system RPCs.
 func (s *Service) EncryptAndStoreSystem(ctx context.Context, input CreateSecretInput) (*SecretMetadata, error) {
@@ -433,6 +463,89 @@ func (s *Service) ListSecretsMetadataByScope(ctx context.Context, scope db.Scope
 	return out, nil
 }
 
+// DeleteGlobalSecretAsAdmin deletes a workspace_id IS NULL secret after verifying
+// that scope belongs to an active system owner/admin.
+func (s *Service) DeleteGlobalSecretAsAdmin(ctx context.Context, scope db.Scope, secretID uuid.UUID) (bool, error) {
+	if secretID == uuid.Nil {
+		return false, fmt.Errorf("%w: secret id must not be nil", ErrInvalidSecret)
+	}
+	var deleted bool
+	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM secrets WHERE id = $1 AND workspace_id IS NULL`, secretID)
+		if err != nil {
+			return err
+		}
+		deleted = tag.RowsAffected() > 0
+		return nil
+	})
+	if err != nil {
+		return false, mapPGError(err)
+	}
+	return deleted, nil
+}
+
+// ListGlobalSecretsMetadataAsAdmin lists workspace_id IS NULL secret metadata
+// after verifying that scope belongs to an active system owner/admin.
+func (s *Service) ListGlobalSecretsMetadataAsAdmin(ctx context.Context, scope db.Scope) ([]SecretMetadata, error) {
+	var out []SecretMetadata
+	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+			SELECT id, workspace_id, name, secret_type, key_version, aad_version, expires_at, created_at, updated_at
+			FROM secrets
+			WHERE workspace_id IS NULL
+			ORDER BY name ASC, created_at ASC, id ASC`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var m SecretMetadata
+			if err := rows.Scan(
+				&m.ID,
+				&m.WorkspaceID,
+				&m.Name,
+				&m.SecretType,
+				&m.KeyVersion,
+				&m.AADVersion,
+				&m.ExpiresAt,
+				&m.CreatedAt,
+				&m.UpdatedAt,
+			); err != nil {
+				return err
+			}
+			out = append(out, m)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	return out, nil
+}
+
+func requireSystemAdminTx(ctx context.Context, tx pgx.Tx, scope db.Scope) error {
+	if scope.UserID == nil || *scope.UserID == uuid.Nil {
+		return fmt.Errorf("%w: user identity required for global secret management", ErrPermissionDenied)
+	}
+	var role, status string
+	if err := tx.QueryRow(ctx, `SELECT system_role, status FROM users WHERE id = $1`, *scope.UserID).Scan(&role, &status); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: user not found", ErrPermissionDenied)
+		}
+		return err
+	}
+	if status != "active" || (role != "owner" && role != "admin") {
+		return fmt.Errorf("%w: owner or admin system_role required", ErrPermissionDenied)
+	}
+	return nil
+}
+
 // CreateSecret implements hubv1connect.VaultServiceHandler.
 func (s *Service) CreateSecret(ctx context.Context, req *connect.Request[hubv1.CreateSecretRequest]) (*connect.Response[hubv1.CreateSecretResponse], error) {
 	scope, ok := s.scopeExtractor(ctx)
@@ -441,9 +554,35 @@ func (s *Service) CreateSecret(ctx context.Context, req *connect.Request[hubv1.C
 	}
 
 	msg := req.Msg
-	if msg.GetWorkspaceId() == "" {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("global secrets cannot be created via user RPC"))
+	secretType, err := protoSecretTypeToDB(msg.GetSecretType())
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
+
+	var expiresAt *time.Time
+	if msg.GetExpiresAt() != nil {
+		t := msg.GetExpiresAt().AsTime().UTC()
+		expiresAt = &t
+	}
+
+	if msg.GetWorkspaceId() == "" {
+		meta, err := s.EncryptAndStoreAdmin(ctx, scope, CreateSecretInput{
+			WorkspaceID:     nil,
+			Name:            msg.GetName(),
+			SecretType:      secretType,
+			Plaintext:       []byte(msg.GetPlaintextValue()),
+			ExpiresAt:       expiresAt,
+			CreatedByUserID: scope.UserID,
+			IdempotencyKey:  msg.GetIdempotencyKey(),
+		})
+		if err != nil {
+			return nil, toConnectError(err)
+		}
+		return connect.NewResponse(&hubv1.CreateSecretResponse{
+			Secret: secretMetadataToProto(meta),
+		}), nil
+	}
+
 	wsID, err := uuid.Parse(msg.GetWorkspaceId())
 	if err != nil || wsID == uuid.Nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workspace_id"))
@@ -456,17 +595,6 @@ func (s *Service) CreateSecret(ctx context.Context, req *connect.Request[hubv1.C
 		}
 	} else {
 		effectiveScope.WorkspaceID = &wsID
-	}
-
-	secretType, err := protoSecretTypeToDB(msg.GetSecretType())
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err)
-	}
-
-	var expiresAt *time.Time
-	if msg.GetExpiresAt() != nil {
-		t := msg.GetExpiresAt().AsTime().UTC()
-		expiresAt = &t
 	}
 
 	input := CreateSecretInput{
@@ -514,11 +642,12 @@ func (s *Service) DeleteSecret(ctx context.Context, req *connect.Request[hubv1.D
 		}
 		effectiveScope.WorkspaceID = &wsID
 		filterWS = &wsID
-	} else if effectiveScope.WorkspaceID != nil {
-		wsID := *effectiveScope.WorkspaceID
-		filterWS = &wsID
 	} else {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("workspace_id is required"))
+		deleted, err := s.DeleteGlobalSecretAsAdmin(ctx, scope, secretID)
+		if err != nil {
+			return nil, toConnectError(err)
+		}
+		return connect.NewResponse(&hubv1.DeleteSecretResponse{Deleted: deleted}), nil
 	}
 
 	deleted, err := s.DeleteSecretByID(ctx, effectiveScope, secretID, filterWS, msg.GetIdempotencyKey())
@@ -549,12 +678,17 @@ func (s *Service) ListSecretsMetadata(ctx context.Context, req *connect.Request[
 		}
 		effectiveScope.WorkspaceID = &wsID
 		filterWS = &wsID
-	} else if effectiveScope.WorkspaceID != nil {
-		wsID := *effectiveScope.WorkspaceID
-		filterWS = &wsID
 	}
 
-	items, err := s.ListSecretsMetadataByScope(ctx, effectiveScope, filterWS)
+	var (
+		items []SecretMetadata
+		err   error
+	)
+	if filterWS == nil {
+		items, err = s.ListGlobalSecretsMetadataAsAdmin(ctx, scope)
+	} else {
+		items, err = s.ListSecretsMetadataByScope(ctx, effectiveScope, filterWS)
+	}
 	if err != nil {
 		return nil, toConnectError(err)
 	}
