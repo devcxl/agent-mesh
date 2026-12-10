@@ -1,6 +1,17 @@
 # 生产可观测性：指标、Trace 与日志
 
-> 代码入口：`internal/obs/`（OTel provider + slog 关联 + 标准指标）。当前该包只是**库**，尚未接入 `agent-hub` / `agent-node` 运行时（接线跟踪 [#48](https://github.com/devcxl/agent-mesh/issues/48)）；下文的 provider、指标与日志骨架可直接复用，但生产进程目前不会自动产生这些信号。
+> **一句话总结**：这份文档说明 Agent Mesh 准备用 OpenTelemetry 把指标、调用链和日志串起来，让人能在出问题时快速定位“哪一步慢/哪一步错”。
+>
+> **读完你会知道**：
+> 1. OTel provider 怎么初始化，环境变量怎么配；
+> 2. 有哪些标准指标、告警规则和看板；
+> 3. Trace 与日志怎样用 `trace_id` 关联，以及当前哪些还没接线。
+>
+> **适合谁**：接监控、查线上告警、做性能排查的工程师。新手先读[核心概念](../guide/core-concepts.md)与[术语表](../guide/glossary.md)。
+
+**生活类比**：指标（metric）像体温计和血压计，隔几秒读一次，告诉你“现在正不正常”；Trace 像行车记录仪，把一次请求经过的每个路口按顺序拍下来；日志像值班笔记，记录“几点几分发生了什么”。三者用同一个 `trace_id` 串起来，才能从“体温高了”一路查到“是哪段路堵了”。OTel（OpenTelemetry）就是统一的仪表盘接口标准，OTLP 是把数据送到后端的“快递协议”。
+
+> 代码入口：`internal/obs/`（OTel provider + slog 关联 + 标准指标；slog 是 Go 标准库的结构化日志包）。当前该包只是**库**，尚未接入 `agent-hub` / `agent-node` 运行时（接线跟踪 [#48](https://github.com/devcxl/agent-mesh/issues/48)）；下文的 provider、指标与日志骨架可直接复用，但生产进程目前不会自动产生这些信号。
 > 采集配置：[`deploy/observability/otel-collector.yaml`](../../deploy/observability/otel-collector.yaml)。
 > 告警：[`deploy/observability/prometheus-rules.yaml`](../../deploy/observability/prometheus-rules.yaml)。
 > 看板：[`deploy/observability/grafana-dashboard.json`](../../deploy/observability/grafana-dashboard.json)。
@@ -11,7 +22,7 @@
 ## 1. 初始化
 
 `internal/obs` 提供 provider、instrumentation 与一个零第三方依赖的 OTLP/HTTP JSON
-exporter（traces + metrics），保证 `GOOS=windows` 可编译。`cmd/agent-hub` 与
+exporter（traces + metrics；OTLP = OpenTelemetry Protocol，遥测数据导出协议），保证 `GOOS=windows` 可编译。`cmd/agent-hub` 与
 `cmd/agent-node` 启动时调用 `obs.NewFromEnv`：
 
 ```go
@@ -35,7 +46,7 @@ defer func() {
 
 | 变量 | 作用 |
 |---|---|
-| `OTEL_SDK_DISABLED=true` | 完全关闭 exporter；instrument 变为安全 no-op |
+| `OTEL_SDK_DISABLED=true` | 完全关闭 exporter；instrument 变为安全 no-op（空操作，调用不报错也不发送） |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP 基地址，自动拼 `/v1/traces`、`/v1/metrics` |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `..._METRICS_ENDPOINT` | 覆盖单信号完整 URL |
 | `OTEL_EXPORTER_OTLP_HEADERS` | 逗号分隔 `k=v` 导出头（如鉴权） |
@@ -50,7 +61,7 @@ defer func() {
 ## 2. 标准指标（`internal/obs/instruments.go`）
 
 OTel instrument 名用点分；经 Prometheus exporter 映射为下划线（counter 加 `_total`，
-histogram 加 `_seconds_*`）：
+histogram 加 `_seconds_*`）。三种常见指标类型：counter = 只增不减的累计数（如“到期次数”）；gauge = 可升可降的瞬时值（如“当前积压”）；histogram = 分桶统计分布（如“延迟 P95”）：
 
 | OTel instrument | Prometheus 名称 | 类型 | 标签 | 含义 |
 |---|---|---|---|---|
@@ -115,12 +126,12 @@ inst.RecordApprovalPending(ctx, 7)
 以下为 `internal/obs` 提供的能力与目标传播约定；在 [#48](https://github.com/devcxl/agent-mesh/issues/48) 完成前，服务进程不会自动注入/提取 `traceparent`，也不存在可验证的端到端 Trace。
 
 - **入口**：ConnectRPC 请求由 `gateway.NewTracingInterceptor` 手工创建 server span
-  （`hub.rpc.<Method>`），并解析 `traceparent` 重建远端上下文；HTTP/SSE 可继续用
+  （span = 调用链中的一段，像行车记录仪里的一段视频；`hub.rpc.<Method>`），并解析 `traceparent` 重建远端上下文；HTTP/SSE 可继续用
   `obs.SpanContextFromID(traceID, spanID)` 从 W3C 头重建。
 - **关键 span**：`hub.rpc.*`（所有 Connect 入口）、`hub.llm.stream_chat`、
   `hub.reaper.reconcile`、`hub.tagging.classify`（带 run/task/policy 低基数属性）。
 - **跨设备**：公网 443 与内网 `10.66.0.1:7443` 的 RPC 都注入/提取 W3C
-  `traceparent`；SSE 流在事件里透传 trace 上下文，`last_event_id` 仅用于断点续传，
+  `traceparent`（W3C 标准的调用链上下文头）；SSE（Server-Sent Events，服务器推送事件流）在事件里透传 trace 上下文，`last_event_id` 仅用于断点续传，
   不承担 trace 关联。
 - **命名约定**：span 使用低基数、动词化名称（如 `hub.session.claim`、
   `hub.llm.stream_chat`、`node.tool.exec`）；模型/工具/工作空间等维度放 span
@@ -164,3 +175,17 @@ logger.InfoContext(ctx, "lease acquired", slog.String("worktree_id", id))
 - `exporters` 均为占位符：用 `EnvironmentFile` 注入 `OTEL_BACKEND_ENDPOINT` 等，
   不把后端凭据写进 YAML。
 - 告警与 drill 联动：见 [`dr-runbook.md`](dr-runbook.md) §6。
+
+## 6. 常见错误
+
+- **以为部署了 `internal/obs` 就有数据**：它目前只是库，运行时还没接线（见 [#48](https://github.com/devcxl/agent-mesh/issues/48)）；看不到 trace/metrics 先确认进程是否调用了 `obs.NewFromEnv`。
+- **把模型/工具/工作空间拼进 span name**：会导致时间线基数爆炸；这些维度应放 span attribute。
+- **忽略 `warnings`**：非法 exporter URL/header 只告警并降级为 no-op，不处理就会“以为在上报，其实没数据”。
+- **在日志里记消息正文、密钥或审批参数**：只记录 id、计数、耗时和错误码。
+- **指标名三处不一致**：新增信号要同步更新 `internal/obs/instruments.go`、Prometheus 规则和 Grafana 看板。
+
+## 7. 怎么确认成功
+
+- 进程启动时调用了 `obs.NewFromEnv`，且日志没有 exporter 配置 warning；
+- 接线后，Prometheus 能查到 `agent_mesh_*` 指标，Grafana 看板有曲线；
+- 接线后，一次请求的日志里带 `trace_id` / `span_id`，且能在 trace 后端按同一 ID 找到对应 span。

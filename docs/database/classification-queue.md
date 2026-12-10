@@ -1,5 +1,16 @@
 # 分类队列：幂等、领取与故障恢复
 
+> **一句话总结**：00007 把“给任务自动打标签”做成一条可靠的流水线：同一个输入不会重复排队，多个 worker 不会抢同一单，worker 崩溃后还能安全重试。
+>
+> **读完你会知道**：
+> 1. 入队为什么按 `(task_id, input_hash)` 永久去重；
+> 2. worker 怎样原子领取、续租、回收过期任务；
+> 3. 任务内容/策略/词表在运行中变化时，为什么结果会被丢弃。
+>
+> **适合谁**：写分类 worker、排查队列积压/重复打标/死信的工程师。新手先读[核心概念](../guide/core-concepts.md)与[术语表](../guide/glossary.md)。
+
+**生活类比**：这像餐厅取号。取号机按“这一桌 + 这一版菜单”只发一张号（幂等）；多个取餐窗口用 `SKIP LOCKED` 各叫各的号，不会同时抢同一单；小票上的 `claim_token` 就是“当前这一单归你”的凭证，过期或换人后旧小票作废（stale）。顾客中途改了菜单，厨房发现输入变了，就把旧菜倒掉重做，而不是照着旧菜单硬上。
+
 > 迁移：[00007_classification_queue.sql](../../sql/migrations/00007_classification_queue.sql)；长批次心跳与拒绝反馈由 [00008](../../sql/migrations/00008_auth_rls_delegation_hardening.sql) 增补
 > 前置：00003（标签/分类表）、00005（`workspace_id` 与同域复合外键）
 > 测试：[tests/db/check_queue.sql](../../tests/db/check_queue.sql)
@@ -12,7 +23,7 @@
 目标：
 
 - **永久幂等**：同一 `(task_id, input_hash)` 的 v1 run 永不重复创建，状态不是逻辑键；
-- **原子领取**：`SKIP LOCKED` 单语句领取，多 worker 不重复；无永久 `running`；
+- **原子领取**：`SKIP LOCKED`（跳过已被其他 worker 锁住的行）单语句领取，多 worker 不重复；无永久 `running`；
 - **有界恢复**：租约过期后有限次重领，达到 `max_attempts` 终态失败；
 - **一致结算**：仅当前 token + 未过期租约可写，结果/链接/事件同事务；
 - **stale 安全**：任务/策略/词表在运行中变化时丢弃结果，不按旧 `auto_apply` 写标签；
@@ -22,7 +33,7 @@
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `input_snapshot` | `JSONB NOT NULL DEFAULT '{}'` | 冻结的 `tag-classification-input.v1` 快照 |
+| `input_snapshot` | `JSONB NOT NULL DEFAULT '{}'`（JSONB = 二进制 JSON，可存结构不固定的快照） | 冻结的 `tag-classification-input.v1` 快照 |
 | `input_hash_version` | `SMALLINT NULL DEFAULT 1` | `1` = 00007 契约；`NULL` 仅允许旧终态；`queued/running` 必须有非空版本 |
 | `attempt_count` | `INTEGER NOT NULL DEFAULT 0` | 已领取次数 |
 | `max_attempts` | `SMALLINT NOT NULL DEFAULT 3` | 1–20，硬上限 |
@@ -80,7 +91,7 @@
 }
 ```
 
-`input_hash = lower(hex(sha256(convert_to(input_snapshot::text, 'UTF8'))))`，64 字符小写十六进制。使用 PostgreSQL 内置 `sha256`，不安装 `pgcrypto`。
+`input_hash` 是把整份输入做 SHA-256 得到的“指纹”：输入哪怕只改一个字，指纹也会变。计算式为 `lower(hex(sha256(convert_to(input_snapshot::text, 'UTF8'))))`，64 字符小写十六进制。使用 PostgreSQL 内置 `sha256`，不安装 `pgcrypto`。
 
 - **策略**：只存 digest 与完成所需标量；`prompt_template`、`output_schema`、`metadata` 不复制到快照，也不由队列层原样发给外部供应商。
 - **任务**：title/description 是分类输入，会存快照；`archived` 参与 hash，运行中归档会 stale。
@@ -114,7 +125,7 @@ enqueue_tag_classification_run(
 - 单条 `INSERT ... ON CONFLICT (task_id, input_hash) WHERE input_hash_version = 1
   DO UPDATE SET input_hash_version = EXCLUDED.input_hash_version RETURNING id`；
 - `DO UPDATE` 只为返回已有 id，不重置 status/attempt/claim；
-- 不需要 advisory lock，不需要先查 active/succeeded；
+- 不需要 advisory lock（数据库咨询锁：应用自己约定的互斥标记），也不需要先查 active/succeeded；
 - 已有 v1 行无论 `queued/running/succeeded/failed/skipped` 都返回同一 id；
   同一输入失败后重复事件不能新建 run。
 
@@ -173,7 +184,7 @@ complete_tag_classification_run(
 3. **标签来源**：每个 applied id 必须在 `suggestions` 中有相同 `tag_id` 的实际 suggestion，
    且其 confidence 在阈值内；标签必须存在、未归档、同 workspace。
    **调用方不能自带/覆盖 confidence**，链接使用 suggestion 的 confidence。
-4. **CAS**：`status='running'`、token 匹配、租约未过期，并在 WHERE 中再次校验 hash；
+4. **CAS**（compare-and-swap：先核对状态与 token 再更新）：`status='running'`、token 匹配、租约未过期，并在 WHERE 中再次校验 hash；
    失败返回 `out_completed=false`，不写结果。
 5. **链接**：从 `suggestions` 中选出 applied ids，`INSERT task_tag_links(source='classifier')
    ON CONFLICT (task_id, tag_id) DO NOTHING`；`applied_tag_ids` 只包含本次新插入的链接。
@@ -272,3 +283,27 @@ stateDiagram-v2
 - 旧历史升级需在应用 00007 前造数；`check_queue.sql` 本身只覆盖 00007 之后。
 - **00007 基线**不做 heartbeat/renew；00008 已提供 `heartbeat_tag_classification_run`，超长模型调用可显式续租，否则必须在 `lease_seconds` 内完成，否则会被回收后 stale/重领。
 - 永久 v1 键意味着：同一 hash 已 `failed` 或 `skipped(stale_input)` 后不会自动重跑；恢复原任务内容/策略后也不会产生新 hash，需要修改任一输入或由运维显式处理历史行。
+
+## 9. 常见错误
+
+- **以为 `SKIP LOCKED` 等于幂等**：它只防止两个 worker 同时抢一行；重复入队仍要靠 `(task_id, input_hash)` 唯一键。
+- **用状态当逻辑键**：不要因为旧 run 已 `failed` 就新建一条同输入 run；v1 唯一键不允许，也没必要。
+- **调用方自带 confidence**：结算只认 `suggestions` 里匹配的建议，手工传高置信度或传未被建议的标签会被拒绝。
+- **把 `claim` 当 `renew`**：长模型调用应在租约内完成，或使用 00008 的 `heartbeat_tag_classification_run` 续租；否则会被回收后重领。
+- **升级时新旧 worker 混跑**：旧 worker 没有 claim token，必须停掉旧 worker 再启用新版。
+
+## 10. 怎么确认成功
+
+```sql
+-- 不应有超时未回收的 running
+SELECT count(*) FROM tag_classification_runs
+WHERE status = 'running' AND claim_expires_at < clock_timestamp();
+
+-- 同一 (task_id, input_hash) 的 v1 行应唯一
+SELECT task_id, input_hash, count(*)
+FROM tag_classification_runs
+WHERE input_hash_version = 1
+GROUP BY 1, 2 HAVING count(*) > 1;
+```
+
+两个查询都应返回 0 行；再抽查一条成功的 run，`task_tag_links`、`applied_tag_ids` 与 `task_events.payload.applied_tag_ids` 应完全一致。

@@ -1,5 +1,16 @@
 # 离线密钥托管：Hub WireGuard 私钥与 Vault KEK
 
+> **一句话总结**：数据库备份只能恢复“上了锁的箱子”，这份文档讲的是怎样把“开箱子的钥匙”单独离线保管，丢了也能按流程找回来。
+>
+> **读完你会知道**：
+> 1. 哪两把钥匙必须脱离数据库单独托管；
+> 2. 首次托管、恢复取用、轮换分别怎么做；
+> 3. 哪些东西绝对不能和数据库备份放在一起。
+>
+> **适合谁**：负责 Hub 上线、密钥交接和灾难恢复的运维/安全同学。新手先读[核心概念](../guide/core-concepts.md)与[术语表](../guide/glossary.md)。
+
+**生活类比**：备份像买保险，密钥托管像把保险柜钥匙交给两个不同的人保管——保险柜（数据库备份）里只有加密后的凭证，钥匙（KEK/WG 私钥）不在柜子里。如果钥匙和柜子放在同一个仓库，小偷偷走柜子就等于拿到一切；所以“物理分离”不是形式主义，而是最后一道防线。信封加密（envelope encryption）则是“把钥匙再锁进另一个小盒子”，日常只打开小盒子取数据钥匙。
+
 > 本文只讲**与数据库备份物理分离**的密钥托管。数据库备份（含密文 secrets 行）见
 > [`pgbackrest.conf`](../../deploy/backup/pgbackrest.conf) 与
 > [`wal-g.env.example`](../../deploy/backup/wal-g.env.example)。
@@ -12,8 +23,8 @@
 
 | 密钥 | 位置（运行态） | 丢失后果 | 是否在数据库中 |
 |---|---|---|---|
-| Hub WireGuard 私钥 | `/etc/wireguard/wg0.key`（0600 root） | 所有节点无法完成 WG 握手，mesh 不可用 | **否**（只有公钥分发给节点） |
-| Vault KEK | `AGENT_MESH_VAULT_KEK`（32 字节 AES-256，hex/base64） | 无法解密 `secrets` 表内所有密文 | **否**（只存密文与 key_version） |
+| Hub WireGuard 私钥 | `/etc/wireguard/wg0.key`（0600 = 仅文件所有者可读写，root 所有） | 所有节点无法完成 WG 握手，mesh 不可用 | **否**（只有公钥分发给节点） |
+| Vault KEK（Key Encryption Key，用来加密/解密数据密钥的主密钥） | `AGENT_MESH_VAULT_KEK`（32 字节 AES-256，hex/base64） | 无法解密 `secrets` 表内所有密文 | **否**（只存密文与 key_version） |
 | （可选）KEK 旧版本 | `AGENT_MESH_VAULT_KEK_PREVIOUS` | 轮换窗口内旧密文无法解密 | 否 |
 
 实现参考：`internal/hub/vault/crypto.go`（`EnvVaultKEK` / `EnvVaultKEKPrevious`，
@@ -21,9 +32,9 @@
 
 ## 2. 托管介质与分离要求
 
-1. **物理分离**：密钥托管介质不得与数据库备份仓库（S3 bucket / pgBackRest 盘）同账户、
+1. **物理分离**：密钥托管介质不得与数据库备份仓库（S3 bucket / pgBackRest 盘；pgBackRest 是 PostgreSQL 备份工具）同账户、
    同地域、同管理员路径。理想情况是离线硬件（YubiKey / 加密 U 盘）或独立密码库。
-2. **信封加密**：用 age / GPG（或 Vault 自身的 seal 机制）对密钥文件加密，
+2. **信封加密**：用 age / GPG（两种常用的文件加密工具；或 Vault 自身的 seal 机制）对密钥文件加密，
    收件人只保留离线私钥；明文 KEK 只允许在 Hub 进程内存中出现。
 3. **双人控制**：至少两份副本、两个保管人；任一份丢失仍可恢复，任一人无法单独还原。
 4. **审计**：每次取用记录时间、人员、用途；定期轮换并复核。
@@ -95,7 +106,7 @@ sha256sum wg0.key.age vault-kek.age > checksums.sha256
 
 ## 6. 明确分离的边界
 
-- **数据库备份**（pgBackRest / WAL-G）包含 `secrets.ciphertext` 与 `key_version`，
+- **数据库备份**（pgBackRest / WAL-G 两种 PostgreSQL 备份工具）包含 `secrets.ciphertext` 与 `key_version`，
   但**不包含** KEK 明文；把 KEK 放进备份仓库等于抵消信封加密。
 - **对象存储附件**（S3/R2/MinIO）是独立数据面；恢复数据库后按需同步对象，
   不与密钥托管混放。
@@ -104,10 +115,20 @@ sha256sum wg0.key.age vault-kek.age > checksums.sha256
 - 任何 `*.env` 模板（[`wal-g.env.example`](../../deploy/backup/wal-g.env.example)）只含
   占位符，真实值一律来自密码库 / 离线介质，禁止提交仓库。
 
-## 7. 演练检查单
+## 7. 常见错误
+
+- **把 KEK 放进备份仓库或版本库**：这等于把钥匙和保险柜放在一起，信封加密形同虚设。
+- **只备份 SQL dump**：密文能恢复，但没有 KEK 解不开；附件本体也不在 dump 里。
+- **明文经过 shell 历史或临时盘**：导出私钥/KEK 时用管道直接加密，结束后 `shred -u`，不要留下明文文件。
+- **轮换后立刻销毁旧 KEK**：必须确认没有旧 `key_version` 的密文残留，否则旧数据永远解不开。
+- **把 `hub.env` 提交进仓库**：模板只放占位符，真实值只写进 root-only 的运行时文件。
+
+## 8. 演练检查单
 
 - [ ] 离线介质可读、`checksums.sha256` 校验通过；
 - [ ] 在 scratch 恢复的库上能用取出的 KEK 解密一条既有 secret（不透出明文）；
 - [ ] `wg0.key` 能让 `wg show wg0` 正常握手；
 - [ ] 双人保管人均确认可独立完成恢复；
 - [ ] 演练记录与取用审计已归档。
+
+**怎么确认成功**：以上全部勾选才算通过；任一项失败都视为密钥托管未就绪，不能把“数据库能启动”当成恢复成功。

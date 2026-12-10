@@ -1,19 +1,30 @@
 # 数据库设计（PostgreSQL 16+ / pgvector）
 
+> **一句话总结**：这张“总地图”说明 Agent Mesh 把用户、设备、项目、任务、对话和记忆分别放进哪些表，以及这些表之间怎样互相约束。
+>
+> **读完你会知道**：
+> 1. 37 张核心表分成哪九层，各层负责什么；
+> 2. 工作空间、任务看板、会话、审批、记忆之间怎么连起来；
+> 3. 哪些字段和索引是为了防串数据、防重复扣费、方便恢复而设计的。
+>
+> **适合谁**：第一次接手数据库的后端工程师、需要查表定位问题的运维、写迁移前想确认影响面的开发者。新手先读[核心概念](../guide/core-concepts.md)与[术语表](../guide/glossary.md)。
+
+**生活类比**：把数据库想成一本 Excel 工作簿——每张表是一张工作表，一行是一条记录。`workspace_id` 像每行都写的“部门编号”；主键（primary key）是行的“身份证号”；外键（foreign key，FK）是“这个编号必须在另一张表里真实存在”。RLS（Row Level Security，行级安全）像给每个人只发自己抽屉的钥匙：大家连的是同一个库，但只能看到属于自己的行。迁移（migration）像游戏版本更新包，按编号一包包打上去；回滚（rollback）像读档，但正式环境更可靠的做法是回到完整备份，而不是倒着拆更新包。
+
 > 唯一事实来源：[按版本顺序应用的 goose 迁移](../../sql/migrations/)（`00001`~`00010`）。本文描述最新版本，不是逐条重放的建库脚本。带数据升级见[数据库升级说明](migrations.md)。
 
-四个核心写入与隔离契约：[同域复合外键（00005）](scope-integrity.md)、[执行生命周期与结算（00006）](execution-lifecycle.md)、[分类队列（00007）](classification-queue.md)、[身份 RBAC / RLS / 租约对账（00008 · ADR-0012~0015）](../adr/0014-composite-fk-and-rls-isolation.md)。
+四个核心写入与隔离契约：[同域复合外键（00005）](scope-integrity.md)（复合外键 = 两列一起指向另一张表，保证两个编号属于同一个空间）、[执行生命周期与结算（00006）](execution-lifecycle.md)、[分类队列（00007）](classification-queue.md)、[身份 RBAC / RLS / 租约对账（00008 · ADR-0012~0015）](../adr/0014-composite-fk-and-rls-isolation.md)。
 
 ## 1. 总览
 
-共 **37 张核心表**（含 `00008` 新增 10 张；31 张租户/用户表启用 `ENABLE + FORCE ROW LEVEL SECURITY`），按职责划分为九层，实施分期见 [roadmap.md](../architecture/roadmap.md)：
+共 **37 张核心表**（含 `00008` 新增 10 张；31 张租户/用户表启用 `ENABLE + FORCE ROW LEVEL SECURITY`，即 RLS：数据库按当前用户/空间自动过滤行，应用忘了写 `WHERE` 也不会串数据），按职责划分为九层，实施分期见 [roadmap.md](../architecture/roadmap.md)：
 
 | 层 | 表 | 阶段 | 作用 |
 |---|---|---|---|
 | 身份与权限 | `users`、`workspace_members`、`auth_refresh_tokens`、`device_workspaces` | P1 | 个人/小团队统一账号、工作空间 RBAC、JWT Refresh 轮换吊销、设备-空间授权 |
 | 网络与安全 | `secrets`、`devices`、`enrollment_tokens`、`device_endpoints`、`notification_channels` | P1 | 凭证加密（AES-256-GCM + AAD）、星型 WireGuard 节点、一次性入网、内网服务注册、自托管通知通道 |
 | 模型目录 | `model_providers`、`models` | P1 | 云端/本地推理供应商（含 TypeSafe/OpenCode）与模型能力、计价 |
-| 项目与能力 | `workspaces`、`worktrees`、`tools`、`agents`、`agent_tools`、`hub_idempotency_keys` | P1 | 项目边界与预算、Git 工作树（租约锁）、工具注册、智能体角色授权、控制面幂等键 |
+| 项目与能力 | `workspaces`、`worktrees`、`tools`、`agents`、`agent_tools`、`hub_idempotency_keys` | P1 | 项目边界与预算、Git 工作树（租约锁）、工具注册、智能体角色授权、控制面幂等键（同一个请求重复提交也只生效一次） |
 | 任务看板 | `task_boards`、`task_columns`、`tasks`、`task_events`、`task_dependencies` | P1（依赖 P2） | 每空间一看板、列与 WIP、任务卡片、活动审计、任务依赖 DAG |
 | 标签与分类 | `task_tags`、`task_tag_links`、`task_tag_dismissals`、`tag_classification_policies`、`tag_classification_runs` | P2 | 标签词表、多标签关联、人工拒绝反馈、自动分类策略与 v1 幂等执行队列 |
 | 对话与产物 | `sessions`、`messages`、`message_blocks`、`storage_objects`、`attachments`、`tool_approvals` | P1 | 会话树（租约+分支头）、消息分支、原子块、按空间去重对象引用计数、附件上传状态机、人工审批 |
@@ -76,7 +87,7 @@ erDiagram
 | 星型 WireGuard 字段合并进 `devices`，不再单独建 `wg_networks` / `wg_peers` | `devices.wg_ip` / `wg_public_key` / `acl_role` / `wg_last_handshake_at` |
 | 租约锁替代静态互斥索引，防节点崩溃死锁 | `worktrees.lease_session_id` / `lease_expires_at` / `fencing_token` |
 | 对话-代码联合快照，树对象用自定义 ref 锚定 | `checkpoints.git_ref_name` |
-| 审批独立状态机，脱离消息 JSONB | `tool_approvals`（`message_block_id` 唯一） |
+| 审批独立状态机，脱离消息 JSONB（JSONB = PostgreSQL 的二进制 JSON 字段，适合存结构不固定的数据） | `tool_approvals`（`message_block_id` 唯一） |
 | 上下文压缩精确水位线 | `sessions.compacted_up_to_message_id` |
 | 费用熔断双字段 | `sessions.max_budget_usd` / `spent_usd`；`agent_delegations.budget_limit_usd` |
 | 委派防死循环 | `agent_delegations.delegation_depth` / `call_chain`（UUID[]） |
@@ -181,7 +192,7 @@ erDiagram
 **`task_columns`** — 看板列
 
 - `category`：`backlog` / `ready` / `active` / `review` / `done`；
-- `position NUMERIC(20,10)` 支持拖拽中点插入；`wip_limit` 为空表示不限；
+- `position NUMERIC(20,10)`（定点小数：总共 20 位、小数点后 10 位）支持拖拽中点插入；`wip_limit` 为空表示不限；
 - `is_default` 由部分唯一索引保证每板仅一个默认列。
 
 **`tasks`** — 任务卡片
@@ -318,8 +329,30 @@ erDiagram
 | `idx_checkpoints_session_created` | 时光机列表 |
 | `idx_delegations_target_active` | 目标设备活跃委派 |
 | `idx_memories_active_scope (workspace_id, memory_type) WHERE superseded_by_id IS NULL` | 有效记忆过滤 |
-| `idx_memories_embedding_hnsw`（HNSW，`vector_cosine_ops`，部分索引） | 语义检索 |
-| `idx_memories_content_trgm`（GIN `gin_trgm_ops`，部分索引） | 关键词/模糊检索 |
+| `idx_memories_embedding_hnsw`（HNSW，一种近似最近邻向量索引；`vector_cosine_ops`，部分索引） | 语义检索 |
+| `idx_memories_content_trgm`（GIN `gin_trgm_ops`，即 `pg_trgm` 三元组模糊匹配索引，部分索引） | 关键词/模糊检索 |
+
+### 5.1 常见错误
+
+- 把外键当授权：外键只保证“两个 ID 都存在且同域”，不保证“调用者有权访问”。Hub 仍要校验工作空间成员与设备 scope。
+- 绕过契约直接改字段：手写 `UPDATE tasks.active_session_id`、`UPDATE sessions.spent_usd` 或直接删租约字段，会跳过 CAS、幂等结算和事件审计。
+- 用业务角色跑迁移：迁移需要建扩展、改 Schema；业务连接池应使用 `NOBYPASSRLS` 的 `agent_mesh_app`，两者不要混用。
+
+### 5.2 怎么确认成功
+
+```sql
+-- 迁移到最新版本后：业务表数量应为 37（排除 goose 自己的版本表）
+SELECT count(*) FROM information_schema.tables
+WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+  AND table_name <> 'goose_db_version';
+
+-- 抽查核心契约表是否存在
+SELECT to_regclass('public.tag_classification_runs'),
+       to_regclass('public.tool_approvals'),
+       to_regclass('public.agent_delegations');
+```
+
+`goose status` 应显示版本 10；`tests/db/check_*.sql` 全部通过即表示约束、触发器与函数按本文生效。
 
 ## 6. 关键运行时 SQL
 
@@ -362,7 +395,7 @@ WHERE d.wg_ip IS NOT NULL
 
 ### 6.5 分类队列
 
-`SKIP LOCKED` 只避免两个 worker 同时抢一行，不能代替入队幂等、超时回收和完成时的领取校验。当前契约见 [00007](../../sql/migrations/00007_classification_queue.sql) 和[执行管线](../architecture/tag-classification.md#5-执行管线)。
+`SKIP LOCKED`（多 worker 抢队列时，跳过已被别人锁住的行，避免排队等待）只避免两个 worker 同时抢一行，不能代替入队幂等、超时回收和完成时的领取校验。当前契约见 [00007](../../sql/migrations/00007_classification_queue.sql) 和[执行管线](../architecture/tag-classification.md#5-执行管线)。
 
 ## 7. 删除与归档语义
 
@@ -424,14 +457,14 @@ WHERE d.wg_ip IS NOT NULL
 
 ## 10. `00008` 增量加固摘要（27 → 37 表，RLS + 全量复合外键 + 统一对账）
 
-对应迁移：[00008_auth_rls_delegation_hardening.sql](../../sql/migrations/00008_auth_rls_delegation_hardening.sql)；CI 契约测试：[tests/db/check_auth_rls.sql](../../tests/db/check_auth_rls.sql)（在完整保留 `00004`~`00007` 全部约束、函数与 `NUMERIC(18,6)` 精度基础上增量扩展）。
+对应迁移：[00008_auth_rls_delegation_hardening.sql](../../sql/migrations/00008_auth_rls_delegation_hardening.sql)；CI 契约测试：[tests/db/check_auth_rls.sql](../../tests/db/check_auth_rls.sql)（在完整保留 `00004`~`00007` 全部约束、函数与 `NUMERIC(18,6)` 精度基础上增量扩展；`NUMERIC(18,6)` = 定点小数，总共 18 位、小数点后 6 位，金额不会像浮点数那样“丢一分钱”）。
 
 - **新增 10 表**：`users`、`workspace_members`、`auth_refresh_tokens`、`device_workspaces`、`storage_objects`（触发器维护 `ref_count`/`pending_delete`）、`notification_channels`、`hub_idempotency_keys`、`task_dependencies`、`task_tag_dismissals`、`memory_extraction_runs`。
 - **三层防串数据**（[ADR-0014](../adr/0014-composite-fk-and-rls-isolation.md)）：
   - 补齐 `task_columns`/`task_events`/`messages`/`message_blocks`/`tool_approvals`/`checkpoints` 派生 `workspace_id` + 自动填充触发器，以及 `00005` 之外的全部残余复合外键（含 `attachments`/`checkpoints`/`agent_delegations`/`memories`）；
   - 将阻断 `DELETE FROM workspaces` 的 `RESTRICT`（`tasks.column_id`、`fk_tasks_board_column`、`sessions.agent_id`、`agent_delegations.*_agent_id`）改为 `ON DELETE NO ACTION`；
   - `z_trg_*_immutable_ws` 禁止修改 `workspace_id`；`z_trg_*_scope_refs` 校验指向可全局表（`agents`/`tools`/`secrets`）的同域或全局引用，并禁止全局表引用私有空间 `secrets`；防 `task_tags`/`tasks`/`memories`/`task_dependencies` 成环；
-  - **Fail-Closed RLS（31 张表 `ENABLE + FORCE ROW LEVEL SECURITY`）**：业务连接池使用 `NOBYPASSRLS` 角色（`agent_mesh_app`），每事务开头通过 `set_config(..., true)`（`SET LOCAL`）注入 `app.current_user_id` / `app.current_device_id` / `app.current_workspace_id`（内部后台任务走 `app.rls_mode = 'system'`）；遗漏注入返回 0 行并拒绝写入；`viewer` 与 `read_only` 设备禁写；全局 `tools`/`agents`/`memories` 行只读；`secrets` 仅 `system` 或工作空间 `owner`/`admin` 可见。
+  - **Fail-Closed RLS（31 张表 `ENABLE + FORCE ROW LEVEL SECURITY`）**：业务连接池使用 `NOBYPASSRLS` 角色（`agent_mesh_app`），每事务开头通过 `set_config(..., true)`（`SET LOCAL`，把 GUC 当作“当前请求上下文”临时变量；GUC = PostgreSQL 运行时配置参数）注入 `app.current_user_id` / `app.current_device_id` / `app.current_workspace_id`（内部后台任务走 `app.rls_mode = 'system'`）；遗漏注入返回 0 行并拒绝写入；`viewer` 与 `read_only` 设备禁写；全局 `tools`/`agents`/`memories` 行只读；`secrets` 仅 `system` 或工作空间 `owner`/`admin` 可见。
 - **全执行体租约、心跳与启动对账**（[ADR-0013](../adr/0013-unified-lease-heartbeat-and-reconciliation.md)）：
   - 新增 `session_budget_reserve` / `session_budget_release`、`delegation_lease_heartbeat` / `delegation_lifecycle_converge`、`claim_memory_extraction_runs` / `reap_memory_extraction_claims`（支持 `dead_letter`）、`heartbeat_tag_classification_run` 与统一入口 `hub_startup_reconcile(p_limit, p_lease_grace_seconds)`；
   - `tag_classification_policies.auto_apply` 默认值改为 `false`，运行态配额/熔断列已从 `tag_classification_input_snapshot` 的 `policy.hash` 剥离；`complete_tag_classification_run` 自动跳过 `task_tag_dismissals`；
