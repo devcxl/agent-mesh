@@ -25,10 +25,14 @@ func TestHubClientAgainstInProcessHub(t *testing.T) {
 	ws := hub.Bootstrap.WorkspaceID.String()
 
 	store := &MemoryTokenStore{}
+	// Use a non-UUID fingerprint, matching the desktop's local install id, to
+	// cover the legacy-compatible login path against the real Hub.
+	fingerprint := "desktop-e2e-" + uuid.NewString()
 	client, err := New(Config{
 		BaseURL:    hub.PublicURL,
 		HTTPClient: &http.Client{Timeout: 10 * time.Second},
 		Store:      store,
+		DeviceID:   fingerprint,
 	})
 	if err != nil {
 		t.Fatalf("hubclient.New: %v", err)
@@ -55,6 +59,15 @@ func TestHubClientAgainstInProcessHub(t *testing.T) {
 	}
 	if tokens.AccessToken == "" || tokens.RefreshToken == "" {
 		t.Fatal("LoginLocal returned incomplete tokens")
+	}
+	if _, err := uuid.Parse(tokens.DeviceID); err != nil {
+		t.Fatalf("LoginLocal did not persist the Hub device UUID %q: %v", tokens.DeviceID, err)
+	}
+	if client.DeviceID() != tokens.DeviceID {
+		t.Fatalf("DeviceID() = %q, want %q", client.DeviceID(), tokens.DeviceID)
+	}
+	if client.Fingerprint() != fingerprint {
+		t.Fatalf("Fingerprint() = %q, want %q", client.Fingerprint(), fingerprint)
 	}
 	if !client.Authenticated() {
 		t.Fatal("client reports unauthenticated after login")

@@ -210,7 +210,7 @@ Flags override environment variables.
 | Flag | Env | Default |
 |---|---|---|
 | `--hub-url` | `AGENT_MESH_HUB_URL` | required |
-| `--device-id` | `AGENT_MESH_DEVICE_ID` | generated once in `<data-dir>/device-id` |
+| `--device-id` | `AGENT_MESH_DEVICE_ID` | generated once in `<data-dir>/device-id` (a stable `desktop-<hex>` fingerprint, not a UUID) |
 | `--node-socket` | `AGENT_MESH_NODE_SOCKET` | agent-node's platform default (`$XDG_RUNTIME_DIR/agent-node.sock`, `~/Library/Caches/agent-node/agent-node.sock`, `\\.\pipe\agent-mesh-node`) |
 | `--node-token-file` | `AGENT_MESH_NODE_TOKEN_FILE` | `<user cache dir>/agent-node/local-service.token` |
 | `--data-dir` | `AGENT_MESH_DESKTOP_DATA` | `<user config dir>/agent-mesh` |
@@ -235,6 +235,20 @@ Service, a locked keyring, or a future MyGo without the API — the adapter in
 `<data-dir>/secrets.json` written atomically with mode **0600**. The fallback
 protects against other local users, not against a compromised process running as
 the same user; it is documented here so the trade-off is explicit.
+
+### Device identity and login
+
+`--device-id` is a **local install fingerprint** (`desktop-<hex>`), not a Hub
+device UUID. On login the desktop sends it as `device_fingerprint` with an empty
+`device_id`; the Hub resolves or creates the device by fingerprint and returns
+the assigned UUID via `GetMe`. That UUID is stored with the tokens and sent on
+`RefreshToken`, so the token family stays bound to one device.
+
+Older desktop builds (v0.0.1-beta and earlier) sent the same fingerprint in
+`device_id`. Hub v0.0.1-beta.2 accepts that non-UUID value as a fingerprint
+alias for login and skips the UUID mismatch check on refresh (the refresh token
+itself already identifies the device), so those clients keep working without an
+upgrade. A well-formed but mismatched UUID still revokes the token family.
 
 ## Architecture
 

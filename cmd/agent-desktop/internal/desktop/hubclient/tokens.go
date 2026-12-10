@@ -10,12 +10,17 @@ import (
 )
 
 // Tokens are the credentials returned by LoginLocal/RefreshToken.
+//
+// DeviceID is the Hub device UUID assigned to this install (GetMe's
+// current_device_id). It is empty for tokens issued by a Hub that predates the
+// field or when GetMe failed after login; refresh then omits device_id.
 type Tokens struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
 	ExpiresAt    time.Time `json:"expires_at"`
 	UserID       string    `json:"user_id,omitempty"`
 	UserName     string    `json:"user_name,omitempty"`
+	DeviceID     string    `json:"device_id,omitempty"`
 }
 
 // Valid reports whether the access token is usable at now with the given skew.

@@ -347,8 +347,14 @@ func (s *Service) RefreshToken(
 		}
 
 		if reqDeviceStr := strings.TrimSpace(req.Msg.GetDeviceId()); reqDeviceStr != "" {
-			reqDevID, err := uuid.Parse(reqDeviceStr)
-			if err != nil || reqDevID != rtDeviceID {
+			reqDevID, parseErr := uuid.Parse(reqDeviceStr)
+			// Backward compatibility: v0.0.1-beta desktop send its local install
+			// id (e.g. "desktop-<hex>") here. It is not a UUID and can never
+			// match, but the refresh token itself already binds the real device
+			// and device ownership was checked at login. Skip the mismatch check
+			// for this legacy form rather than revoking the token family. A
+			// well-formed UUID that differs is still treated as a stolen token.
+			if parseErr == nil && reqDevID != rtDeviceID {
 				if _, err := tx.Exec(ctx, `
 					UPDATE auth_refresh_tokens
 					SET revoked_at = COALESCE(revoked_at, $2)
@@ -1122,29 +1128,35 @@ func (s *Service) resolveOrCreateClientDeviceTx(
 
 	if rawDID := strings.TrimSpace(deviceIDStr); rawDID != "" {
 		did, err := uuid.Parse(rawDID)
-		if err != nil || did == uuid.Nil {
-			return deviceRow{}, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid device_id"))
-		}
-		dev, err := getDeviceByIDForUpdateTx(ctx, tx, did)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return deviceRow{}, connect.NewError(connect.CodeNotFound, errors.New("device not found"))
+		if err == nil && did != uuid.Nil {
+			dev, err := getDeviceByIDForUpdateTx(ctx, tx, did)
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return deviceRow{}, connect.NewError(connect.CodeNotFound, errors.New("device not found"))
+				}
+				return deviceRow{}, err
 			}
-			return deviceRow{}, err
+			if dev.OwnerUserID == nil || *dev.OwnerUserID != userID {
+				return deviceRow{}, connect.NewError(connect.CodePermissionDenied, errors.New("device is not owned by authenticated user"))
+			}
+			if fp != "" && dev.DeviceFingerprint != fp {
+				return deviceRow{}, connect.NewError(connect.CodePermissionDenied, errors.New("device fingerprint mismatch"))
+			}
+			if dev.Status == "revoked" {
+				return deviceRow{}, connect.NewError(connect.CodePermissionDenied, errors.New("device is revoked"))
+			}
+			if _, err := tx.Exec(ctx, `UPDATE devices SET last_seen_at = now() WHERE id = $1`, dev.ID); err != nil {
+				return deviceRow{}, fmt.Errorf("touch client device: %w", err)
+			}
+			return dev, nil
 		}
-		if dev.OwnerUserID == nil || *dev.OwnerUserID != userID {
-			return deviceRow{}, connect.NewError(connect.CodePermissionDenied, errors.New("device is not owned by authenticated user"))
+		// Backward compatibility: v0.0.1-beta desktop sent its local install id
+		// (e.g. "desktop-<hex>"), which is not a UUID, in device_id. Treat it as
+		// a fingerprint alias instead of rejecting the login. The explicit
+		// device_fingerprint field wins when both are present.
+		if fp == "" {
+			fp = rawDID
 		}
-		if fp != "" && dev.DeviceFingerprint != fp {
-			return deviceRow{}, connect.NewError(connect.CodePermissionDenied, errors.New("device fingerprint mismatch"))
-		}
-		if dev.Status == "revoked" {
-			return deviceRow{}, connect.NewError(connect.CodePermissionDenied, errors.New("device is revoked"))
-		}
-		if _, err := tx.Exec(ctx, `UPDATE devices SET last_seen_at = now() WHERE id = $1`, dev.ID); err != nil {
-			return deviceRow{}, fmt.Errorf("touch client device: %w", err)
-		}
-		return dev, nil
 	}
 
 	devName := "Web / CLI Client"

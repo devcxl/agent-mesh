@@ -64,7 +64,9 @@ type Config struct {
 	HTTPClient *http.Client
 	// Store persists tokens across launches.
 	Store TokenStore
-	// DeviceID identifies this desktop installation to the Hub.
+	// DeviceID is this desktop install's stable local fingerprint, e.g.
+	// "desktop-<hex>". It is not a UUID: the Hub maps it to a device row by
+	// fingerprint. The Hub-assigned device UUID is kept in Tokens.DeviceID.
 	DeviceID string
 	// Now is a clock seam for tests.
 	Now func() time.Time
@@ -76,12 +78,12 @@ type Config struct {
 
 // Client is the authenticated Hub client.
 type Client struct {
-	baseURL string
-	device  string
-	now     func() time.Time
-	skew    time.Duration
-	store   TokenStore
-	http    *http.Client
+	baseURL     string
+	fingerprint string
+	now         func() time.Time
+	skew        time.Duration
+	store       TokenStore
+	http        *http.Client
 
 	auth       authv1connect.AuthServiceClient
 	task       taskv1connect.TaskBoardServiceClient
@@ -129,7 +131,7 @@ func New(cfg Config) (*Client, error) {
 	base := strings.TrimRight(raw, "/")
 	c := &Client{
 		baseURL:         base,
-		device:          cfg.DeviceID,
+		fingerprint:     cfg.DeviceID,
 		now:             now,
 		skew:            skew,
 		store:           store,
@@ -149,8 +151,18 @@ func New(cfg Config) (*Client, error) {
 // BaseURL is the configured Hub origin.
 func (c *Client) BaseURL() string { return c.baseURL }
 
-// DeviceID is the configured device identifier.
-func (c *Client) DeviceID() string { return c.device }
+// DeviceID is the Hub-assigned device UUID for this install, or "" when the
+// Hub has not told us yet (see Fingerprint for the stable local install id).
+func (c *Client) DeviceID() string {
+	t, ok := c.Tokens()
+	if !ok {
+		return ""
+	}
+	return t.DeviceID
+}
+
+// Fingerprint is the stable local install id sent to the Hub on login.
+func (c *Client) Fingerprint() string { return c.fingerprint }
 
 // AuthService exposes the generated auth client for future lanes.
 func (c *Client) AuthService() authv1connect.AuthServiceClient { return c.auth }
@@ -307,7 +319,7 @@ func (c *Client) refresh(ctx context.Context, stale string) (Tokens, error) {
 	}
 	req := connect.NewRequest(&authv1.RefreshTokenRequest{
 		RefreshToken: tokens.RefreshToken,
-		DeviceId:     c.device,
+		DeviceId:     tokens.DeviceID,
 	})
 	resp, err := c.auth.RefreshToken(ctx, req)
 	if err != nil {
@@ -318,6 +330,7 @@ func (c *Client) refresh(ctx context.Context, stale string) (Tokens, error) {
 		RefreshToken: resp.Msg.GetRefreshToken(),
 		UserID:       tokens.UserID,
 		UserName:     tokens.UserName,
+		DeviceID:     tokens.DeviceID,
 	}
 	if resp.Msg.GetUser() != nil {
 		next.UserID = resp.Msg.GetUser().GetId()

@@ -860,6 +860,104 @@ func TestBootstrapAndAuthServiceIntegration(t *testing.T) {
 		}
 	})
 
+	// 7b-2. Backward compatibility for v0.0.1-beta desktop, which sent its
+	// non-UUID local install id as device_id and used it for refresh too.
+	t.Run("legacy non-UUID device_id login and refresh", func(t *testing.T) {
+		legacyID := "desktop-legacy-" + uuid.NewString()
+		loginLegacy, err := client.LoginLocal(ctx, connect.NewRequest(&authv1.LoginLocalRequest{
+			Email:             ownerEmail,
+			Password:          "super-secret-password-123",
+			DeviceId:          legacyID,
+			DeviceFingerprint: legacyID,
+		}))
+		if err != nil {
+			t.Fatalf("legacy LoginLocal: %v", err)
+		}
+		if loginLegacy.Msg.GetAccessToken() == "" || loginLegacy.Msg.GetRefreshToken() == "" {
+			t.Fatal("legacy LoginLocal returned empty tokens")
+		}
+
+		var legacyDevID uuid.UUID
+		var legacyDevCount int
+		if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM devices WHERE device_fingerprint = $1`, legacyID).Scan(&legacyDevCount); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `SELECT id FROM devices WHERE device_fingerprint = $1`, legacyID).Scan(&legacyDevID)
+		}); err != nil {
+			t.Fatalf("lookup legacy device: %v", err)
+		}
+		createdDevices = append(createdDevices, legacyDevID)
+
+		// A second login with the same legacy id resolves the same device.
+		if _, err := client.LoginLocal(ctx, connect.NewRequest(&authv1.LoginLocalRequest{
+			Email:             ownerEmail,
+			Password:          "super-secret-password-123",
+			DeviceId:          legacyID,
+			DeviceFingerprint: legacyID,
+		})); err != nil {
+			t.Fatalf("second legacy LoginLocal: %v", err)
+		}
+		var legacyDevCountAfter int
+		if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT count(*) FROM devices WHERE device_fingerprint = $1`, legacyID).Scan(&legacyDevCountAfter)
+		}); err != nil {
+			t.Fatalf("count legacy devices: %v", err)
+		}
+		if legacyDevCount != 1 || legacyDevCountAfter != 1 {
+			t.Fatalf("legacy login created %d/%d devices, want 1", legacyDevCount, legacyDevCountAfter)
+		}
+
+		// v0.0.1-beta refresh sends the same non-UUID id; it must succeed.
+		rotLegacy, err := client.RefreshToken(ctx, connect.NewRequest(&authv1.RefreshTokenRequest{
+			RefreshToken: loginLegacy.Msg.GetRefreshToken(),
+			DeviceId:     legacyID,
+		}))
+		if err != nil {
+			t.Fatalf("legacy RefreshToken: %v", err)
+		}
+		rotLegacyUUID, err := client.RefreshToken(ctx, connect.NewRequest(&authv1.RefreshTokenRequest{
+			RefreshToken: rotLegacy.Msg.GetRefreshToken(),
+			DeviceId:     legacyDevID.String(),
+		}))
+		if err != nil {
+			t.Fatalf("RefreshToken with Hub device UUID: %v", err)
+		}
+
+		// A well-formed but wrong UUID is still treated as a stolen token and
+		// revokes the whole family.
+		if _, err := client.RefreshToken(ctx, connect.NewRequest(&authv1.RefreshTokenRequest{
+			RefreshToken: rotLegacyUUID.Msg.GetRefreshToken(),
+			DeviceId:     uuid.NewString(),
+		})); connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatalf("UUID device mismatch got %v, want CodeUnauthenticated", err)
+		}
+		if _, err := client.RefreshToken(ctx, connect.NewRequest(&authv1.RefreshTokenRequest{
+			RefreshToken: rotLegacyUUID.Msg.GetRefreshToken(),
+			DeviceId:     legacyDevID.String(),
+		})); connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatalf("refresh after family revocation got %v, want CodeUnauthenticated", err)
+		}
+
+		// device_id without an explicit fingerprint is also accepted as the
+		// fingerprint alias.
+		aliasOnlyID := "desktop-alias-" + uuid.NewString()
+		if _, err := client.LoginLocal(ctx, connect.NewRequest(&authv1.LoginLocalRequest{
+			Email:    ownerEmail,
+			Password: "super-secret-password-123",
+			DeviceId: aliasOnlyID,
+		})); err != nil {
+			t.Fatalf("LoginLocal with device_id-only alias: %v", err)
+		}
+		var aliasDevID uuid.UUID
+		if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT id FROM devices WHERE device_fingerprint = $1`, aliasOnlyID).Scan(&aliasDevID)
+		}); err != nil {
+			t.Fatalf("lookup alias-only device: %v", err)
+		}
+		createdDevices = append(createdDevices, aliasDevID)
+	})
+
 	// 7c. Regression: Viewer human user on an execute-granted device cannot write via RLS because ScopeFromContext omits DeviceID.
 	t.Run("viewer user on execute device cannot escalate write privilege", func(t *testing.T) {
 		addCarolViewer := connect.NewRequest(&authv1.ManageWorkspaceMemberRequest{

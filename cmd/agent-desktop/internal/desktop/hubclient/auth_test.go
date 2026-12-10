@@ -23,12 +23,19 @@ type fakeAuth struct {
 	refreshErr   error
 	loginErr     error
 	loginCalls   int
+
+	loginDeviceID    string
+	loginFingerprint string
+	meDeviceID       string
+	refreshDeviceIDs []string
 }
 
 func (f *fakeAuth) LoginLocal(_ context.Context, req *connect.Request[authv1.LoginLocalRequest]) (*connect.Response[authv1.LoginLocalResponse], error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.loginCalls++
+	f.loginDeviceID = req.Msg.GetDeviceId()
+	f.loginFingerprint = req.Msg.GetDeviceFingerprint()
 	if f.loginErr != nil {
 		return nil, f.loginErr
 	}
@@ -49,6 +56,7 @@ func (f *fakeAuth) RefreshToken(_ context.Context, req *connect.Request[authv1.R
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refreshCount++
+	f.refreshDeviceIDs = append(f.refreshDeviceIDs, req.Msg.GetDeviceId())
 	if f.refreshErr != nil {
 		return nil, f.refreshErr
 	}
@@ -69,7 +77,12 @@ func (f *fakeAuth) Logout(context.Context, *connect.Request[authv1.LogoutRequest
 }
 
 func (f *fakeAuth) GetMe(context.Context, *connect.Request[authv1.GetMeRequest]) (*connect.Response[authv1.GetMeResponse], error) {
-	return connect.NewResponse(&authv1.GetMeResponse{User: &authv1.User{Id: "u1"}}), nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return connect.NewResponse(&authv1.GetMeResponse{
+		User:            &authv1.User{Id: "u1"},
+		CurrentDeviceId: f.meDeviceID,
+	}), nil
 }
 
 func (f *fakeAuth) CreateWorkspace(context.Context, *connect.Request[authv1.CreateWorkspaceRequest]) (*connect.Response[authv1.CreateWorkspaceResponse], error) {
@@ -195,5 +208,91 @@ func TestLoginFailureLeavesLoggedOut(t *testing.T) {
 	}
 	if c.Authenticated() {
 		t.Fatal("client should not be authenticated")
+	}
+}
+
+func TestLoginSendsFingerprintAndStoresHubDeviceID(t *testing.T) {
+	const (
+		fingerprint = "desktop-abc123"
+		hubDeviceID = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+	)
+	svc := &fakeAuth{meDeviceID: hubDeviceID}
+	srv := newAuthServer(t, svc)
+	store := &MemoryTokenStore{}
+	c, err := New(Config{BaseURL: srv.URL, Store: store, DeviceID: fingerprint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	tokens, err := c.LoginLocal(ctx, "ada@example.com", "secret")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if svc.loginDeviceID != "" {
+		t.Fatalf("login device_id = %q, want empty (Hub assigns the UUID)", svc.loginDeviceID)
+	}
+	if svc.loginFingerprint != fingerprint {
+		t.Fatalf("login fingerprint = %q, want %q", svc.loginFingerprint, fingerprint)
+	}
+	if tokens.DeviceID != hubDeviceID {
+		t.Fatalf("tokens.DeviceID = %q, want %q", tokens.DeviceID, hubDeviceID)
+	}
+	if got := c.DeviceID(); got != hubDeviceID {
+		t.Fatalf("DeviceID() = %q, want %q", got, hubDeviceID)
+	}
+	if got := c.Fingerprint(); got != fingerprint {
+		t.Fatalf("Fingerprint() = %q, want %q", got, fingerprint)
+	}
+	if stored, err := store.Load(ctx); err != nil || stored.DeviceID != hubDeviceID {
+		t.Fatalf("stored tokens lack Hub device id: %+v %v", stored, err)
+	}
+
+	// The refresh must send the Hub-assigned UUID, not the local fingerprint.
+	c.tokenMu.Lock()
+	c.tokens.ExpiresAt = time.Now().Add(-time.Minute)
+	c.tokenMu.Unlock()
+	if _, err := c.ListWorkspaces(ctx); err != nil {
+		t.Fatalf("list workspaces after refresh: %v", err)
+	}
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if len(svc.refreshDeviceIDs) != 1 || svc.refreshDeviceIDs[0] != hubDeviceID {
+		t.Fatalf("refresh device ids = %v, want [%s]", svc.refreshDeviceIDs, hubDeviceID)
+	}
+	if got, _ := c.Tokens(); got.DeviceID != hubDeviceID {
+		t.Fatalf("refresh dropped the Hub device id: %+v", got)
+	}
+}
+
+// TestRefreshOmitsUnknownDeviceIDForLegacyTokens covers tokens stored before
+// DeviceID was persisted: refresh must send an empty device_id instead of the
+// local fingerprint, so old Hubs and the legacy non-UUID path keep working.
+func TestRefreshOmitsUnknownDeviceIDForLegacyTokens(t *testing.T) {
+	svc := &fakeAuth{}
+	srv := newAuthServer(t, svc)
+	store := &MemoryTokenStore{}
+	ctx := context.Background()
+	if err := store.Save(ctx, Tokens{
+		AccessToken:  "access-expired",
+		RefreshToken: "refresh-1",
+		ExpiresAt:    time.Now().Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(Config{BaseURL: srv.URL, Store: store, DeviceID: "desktop-abc123"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.RefreshNow(ctx); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if len(svc.refreshDeviceIDs) != 1 || svc.refreshDeviceIDs[0] != "" {
+		t.Fatalf("refresh device ids = %v, want [\"\"]", svc.refreshDeviceIDs)
 	}
 }

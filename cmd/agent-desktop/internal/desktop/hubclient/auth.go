@@ -13,12 +13,18 @@ import (
 
 // LoginLocal authenticates with e-mail and password, persists the tokens and
 // returns the signed-in user.
+//
+// The Hub device_id field expects a device UUID, which only the Hub can assign.
+// The desktop therefore sends its stable local install id as
+// device_fingerprint and leaves device_id empty; the Hub resolves or creates
+// the device by fingerprint. After login, GetMe reports the assigned UUID,
+// which is stored with the tokens so later refreshes can pass it.
 func (c *Client) LoginLocal(ctx context.Context, email, password string) (Tokens, error) {
 	req := connect.NewRequest(&authv1.LoginLocalRequest{
 		Email:             email,
 		Password:          password,
-		DeviceId:          c.device,
-		DeviceFingerprint: c.device,
+		DeviceId:          "",
+		DeviceFingerprint: c.fingerprint,
 	})
 	resp, err := c.auth.LoginLocal(ctx, req)
 	if err != nil {
@@ -40,6 +46,16 @@ func (c *Client) LoginLocal(ctx context.Context, email, password string) (Tokens
 	}
 	if err := c.SaveTokens(ctx, t); err != nil {
 		return Tokens{}, err
+	}
+	// Best effort: learn the Hub-assigned device UUID. A failure must not fail
+	// the login; refresh still works without device_id on Hubs that allow it.
+	if me, merr := c.Me(ctx); merr == nil {
+		if devID := me.GetCurrentDeviceId(); devID != "" && devID != t.DeviceID {
+			t.DeviceID = devID
+			if err := c.SaveTokens(ctx, t); err != nil {
+				return Tokens{}, err
+			}
+		}
 	}
 	return t, nil
 }
