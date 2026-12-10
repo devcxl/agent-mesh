@@ -151,6 +151,86 @@ func TestOllamaStructuredOutput(t *testing.T) {
 	}
 }
 
+func TestAnthropicForcedToolCall(t *testing.T) {
+	server := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/messages" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		if r.Header.Get("x-api-key") != "anthropic-key" {
+			t.Errorf("missing x-api-key header")
+		}
+		if r.Header.Get("anthropic-version") == "" {
+			t.Errorf("missing anthropic-version header")
+		}
+		var body struct {
+			Model      string `json:"model"`
+			System     string `json:"system"`
+			ToolChoice struct {
+				Type string `json:"type"`
+				Name string `json:"name"`
+			} `json:"tool_choice"`
+			Tools []struct {
+				Name        string         `json:"name"`
+				InputSchema map[string]any `json:"input_schema"`
+			} `json:"tools"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if body.ToolChoice.Type != "tool" || body.ToolChoice.Name != anthropicToolName {
+			t.Fatalf("expected forced tool choice, got %+v", body.ToolChoice)
+		}
+		if len(body.Tools) != 1 || body.Tools[0].InputSchema["type"] != "object" {
+			t.Fatalf("expected an object input_schema, got %+v", body.Tools)
+		}
+		if !strings.Contains(body.System, "backend") {
+			t.Fatalf("system prompt missing vocabulary")
+		}
+		writeJSON(t, w, http.StatusOK, map[string]any{
+			"content": []any{map[string]any{
+				"type": "tool_use",
+				"name": anthropicToolName,
+				"input": map[string]any{
+					"suggestions": []any{map[string]any{
+						"tag_name": "security", "confidence": 0.87, "reason": "oauth",
+					}},
+				},
+			}},
+			"usage": map[string]any{"input_tokens": 70, "output_tokens": 12},
+		})
+	})
+	adapter := NewAnthropic(Config{ModelCode: "claude-sonnet-4-5", BaseURL: server.URL, APIKey: "anthropic-key"})
+	result, err := adapter.Classify(context.Background(), baseRequest())
+	if err != nil {
+		t.Fatalf("Classify: %v", err)
+	}
+	if len(result.Suggestions) != 1 || result.Suggestions[0].TagName != "security" {
+		t.Fatalf("unexpected suggestions %+v", result.Suggestions)
+	}
+	if result.TokenUsage.InputTokens != 70 || result.TokenUsage.OutputTokens != 12 {
+		t.Fatalf("unexpected usage %+v", result.TokenUsage)
+	}
+}
+
+func TestAnthropicTextFallback(t *testing.T) {
+	server := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, http.StatusOK, map[string]any{
+			"content": []any{map[string]any{
+				"type": "text",
+				"text": `{"suggestions":[{"tag_name":"backend","confidence":0.9,"reason":"api"}]}`,
+			}},
+		})
+	})
+	adapter := NewAnthropic(Config{ModelCode: "claude", BaseURL: server.URL})
+	result, err := adapter.Classify(context.Background(), baseRequest())
+	if err != nil {
+		t.Fatalf("Classify: %v", err)
+	}
+	if len(result.Suggestions) != 1 || result.Suggestions[0].TagName != "backend" {
+		t.Fatalf("unexpected suggestions %+v", result.Suggestions)
+	}
+}
+
 func TestOllamaInlineErrorIsNotRetryable(t *testing.T) {
 	server := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, http.StatusOK, map[string]any{"error": "model not found"})

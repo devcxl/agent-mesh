@@ -114,10 +114,16 @@ func (f *apiFixture) scope() db.Scope {
 
 func newAPITestHarness(t *testing.T) (*API, *pgxpool.Pool, *pgxpool.Pool, *apiFixture) {
 	t.Helper()
+	return newAPITestHarnessWithPublisher(t, nil)
+}
+
+func newAPITestHarnessWithPublisher(t *testing.T, publisher EventPublisher) (*API, *pgxpool.Pool, *pgxpool.Pool, *apiFixture) {
+	t.Helper()
 	sysPool, appPool := db.OpenTestPools(t)
 	f := seedAPIFixture(t, sysPool)
 	api, err := NewAPI(APIConfig{
-		Pool: appPool,
+		Pool:      appPool,
+		Publisher: publisher,
 		ScopeExtractor: func(context.Context) (db.Scope, bool) {
 			return f.scope(), true
 		},
@@ -267,6 +273,48 @@ func TestAPIListAcceptDismissIntegration(t *testing.T) {
 		if s.GetTagId() == f.tagBackend.String() || s.GetProposedName() == "infra" {
 			t.Fatalf("resolved suggestion still listed: %+v", s)
 		}
+	}
+}
+
+// TestAPIKeyedMutationsPublishSSE guards against the `idemKey == ""` regression:
+// an idempotent-keyed accept/dismiss that does real work must still broadcast,
+// while a replayed key must stay silent.
+func TestAPIKeyedMutationsPublishSSE(t *testing.T) {
+	publisher := &capturePublisher{}
+	api, _, _, f := newAPITestHarnessWithPublisher(t, publisher)
+	ctx := context.Background()
+
+	acceptReq := &taggingv1.AcceptTagSuggestionRequest{
+		WorkspaceId:     f.workspaceID.String(),
+		TaskId:          f.taskID.String(),
+		ClassifierRunId: f.runID.String(),
+		TagId:           f.tagBackend.String(),
+		IdempotencyKey:  "keyed-accept-1",
+	}
+	if _, err := api.AcceptTagSuggestion(ctx, connect.NewRequest(acceptReq)); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	if got := len(publisher.snapshot()); got != 1 {
+		t.Fatalf("keyed accept must publish one event, got %d", got)
+	}
+	if _, err := api.AcceptTagSuggestion(ctx, connect.NewRequest(acceptReq)); err != nil {
+		t.Fatalf("accept replay: %v", err)
+	}
+	if got := len(publisher.snapshot()); got != 1 {
+		t.Fatalf("replayed accept must not re-publish, got %d events", got)
+	}
+
+	if _, err := api.DismissTagSuggestion(ctx, connect.NewRequest(&taggingv1.DismissTagSuggestionRequest{
+		WorkspaceId:     f.workspaceID.String(),
+		TaskId:          f.taskID.String(),
+		TagId:           f.tagFrontend.String(),
+		ClassifierRunId: f.runID.String(),
+		IdempotencyKey:  "keyed-dismiss-1",
+	})); err != nil {
+		t.Fatalf("dismiss: %v", err)
+	}
+	if got := len(publisher.snapshot()); got != 2 {
+		t.Fatalf("keyed dismiss must publish one event, got %d total", got)
 	}
 }
 

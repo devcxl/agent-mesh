@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/devcxl/agent-mesh/internal/llm/classify"
+	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
 // fakeStore is an in-memory Store for unit tests. It records transition calls so
@@ -56,20 +57,22 @@ type fakeStore struct {
 
 	reconcileCandidates []uuid.UUID
 	reconcileErr        error
+	reapCalls           int
 
 	claimRuns    []RunView
 	claimErr     error
 	heartbeatOK  bool
 	heartbeatErr error
 
-	policy     *Policy
-	policyErr  error
-	models     []ModelConfig
-	modelsErr  error
-	vocab      []classify.Tag
-	vocabErr   error
-	dismissed  map[uuid.UUID]struct{}
-	dismissErr error
+	policy         *Policy
+	policyErr      error
+	models         []ModelConfig
+	modelsErr      error
+	vocab          []classify.Tag
+	vocabErr       error
+	dismissed      map[uuid.UUID]struct{}
+	dismissedNames map[string]struct{}
+	dismissErr     error
 
 	admission    Admission
 	admissionErr error
@@ -107,7 +110,12 @@ func (f *fakeStore) ReconcileCandidates(context.Context, time.Time, int) ([]uuid
 	return append([]uuid.UUID(nil), f.reconcileCandidates...), f.reconcileErr
 }
 
-func (f *fakeStore) ReapClaims(context.Context, int) error { return nil }
+func (f *fakeStore) ReapClaims(context.Context, int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reapCalls++
+	return nil
+}
 
 func (f *fakeStore) ClaimRuns(context.Context, string, int, int) ([]RunView, error) {
 	return f.claimRuns, f.claimErr
@@ -160,6 +168,19 @@ func (f *fakeStore) DismissedTagIDs(context.Context, uuid.UUID, uuid.UUID) (map[
 	return f.dismissed, f.dismissErr
 }
 
+func (f *fakeStore) DismissedTagNames(context.Context, uuid.UUID, uuid.UUID) (map[string]struct{}, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dismissedNames == nil {
+		return map[string]struct{}{}, nil
+	}
+	out := make(map[string]struct{}, len(f.dismissedNames))
+	for name := range f.dismissedNames {
+		out[name] = struct{}{}
+	}
+	return out, nil
+}
+
 func (f *fakeStore) AdmitDispatch(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, int) (Admission, error) {
 	return f.admission, f.admissionErr
 }
@@ -180,6 +201,25 @@ func (f *fakeStore) RecordPolicySuccess(context.Context, uuid.UUID) error {
 
 func (f *fakeStore) ResolveDeviceEndpoint(context.Context, uuid.UUID) (string, *uuid.UUID, error) {
 	return "", nil, nil
+}
+
+// capturePublisher records the SSE events a service/API would broadcast.
+type capturePublisher struct {
+	mu     sync.Mutex
+	events []protocol.SSEEvent
+}
+
+func (p *capturePublisher) Publish(_ context.Context, event protocol.SSEEvent) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.events = append(p.events, event)
+	return nil
+}
+
+func (p *capturePublisher) snapshot() []protocol.SSEEvent {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]protocol.SSEEvent(nil), p.events...)
 }
 
 // fakeAdapter is a scripted classify.Adapter.

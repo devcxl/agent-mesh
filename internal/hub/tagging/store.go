@@ -340,6 +340,39 @@ func (s *pgStore) DismissedTagIDs(ctx context.Context, workspaceID, taskID uuid.
 	return dismissed, err
 }
 
+// DismissedTagNames loads proposed-name dismissals (migration 00010) directly;
+// sqlc has no query for this yet and both columns are system-scoped.
+func (s *pgStore) DismissedTagNames(ctx context.Context, workspaceID, taskID uuid.UUID) (map[string]struct{}, error) {
+	names := make(map[string]struct{})
+	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		rows, qErr := tx.Query(ctx, `
+SELECT proposed_name
+FROM task_tag_dismissals
+WHERE workspace_id = $1
+  AND task_id = $2
+  AND tag_id IS NULL
+  AND proposed_name <> ''`, uuidToPG(workspaceID), uuidToPG(taskID))
+		if qErr != nil {
+			return qErr
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				return err
+			}
+			if normalized := strings.ToLower(strings.TrimSpace(name)); normalized != "" {
+				names[normalized] = struct{}{}
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return names, nil
+}
+
 func (s *pgStore) AdmitDispatch(ctx context.Context, policyID, runID, claimToken uuid.UUID, leaseSeconds int) (Admission, error) {
 	var admission Admission
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

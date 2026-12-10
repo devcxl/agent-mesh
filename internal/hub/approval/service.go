@@ -3011,6 +3011,27 @@ func validateChannelConfig(ct authv1.NotificationChannelType, obj map[string]any
 		if u, _ := obj["endpoint"].(string); strings.TrimSpace(u) == "" {
 			return errors.New("web_push config requires non-empty endpoint")
 		}
+		if raw, ok := obj["keys"]; ok && raw != nil {
+			keys, isObj := raw.(map[string]any)
+			if !isObj {
+				return errors.New("web_push config.keys must be an object")
+			}
+			p256dh, _ := keys["p256dh"].(string)
+			auth, _ := keys["auth"].(string)
+			p256dh = strings.TrimSpace(p256dh)
+			auth = strings.TrimSpace(auth)
+			if p256dh == "" || auth == "" {
+				return errors.New("web_push config.keys requires p256dh and auth")
+			}
+			pub, err := decodeBase64Flexible(p256dh)
+			if err != nil || len(pub) != 65 || pub[0] != 0x04 {
+				return errors.New("web_push keys.p256dh must be a base64 uncompressed P-256 point")
+			}
+			secret, err := decodeBase64Flexible(auth)
+			if err != nil || len(secret) != 16 {
+				return errors.New("web_push keys.auth must be base64 encoding of 16 bytes")
+			}
+		}
 	}
 	return nil
 }

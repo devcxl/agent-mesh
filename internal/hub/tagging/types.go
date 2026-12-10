@@ -255,6 +255,10 @@ type Store interface {
 	Models(ctx context.Context, modelIDs []uuid.UUID) ([]ModelConfig, error)
 	Vocabulary(ctx context.Context, workspaceID uuid.UUID) ([]classify.Tag, error)
 	DismissedTagIDs(ctx context.Context, workspaceID, taskID uuid.UUID) (map[uuid.UUID]struct{}, error)
+	// DismissedTagNames returns the normalized proposed_name targets from
+	// task_tag_dismissals (migration 00010). The worker must suppress drafts the
+	// user already rejected even though they have no tag_id yet.
+	DismissedTagNames(ctx context.Context, workspaceID, taskID uuid.UUID) (map[string]struct{}, error)
 	AdmitDispatch(ctx context.Context, policyID, runID, claimToken uuid.UUID, leaseSeconds int) (Admission, error)
 	RecordPolicyFailure(ctx context.Context, policyID uuid.UUID, threshold int, openFor time.Duration) (PolicyFailureState, error)
 	RecordPolicySuccess(ctx context.Context, policyID uuid.UUID) error

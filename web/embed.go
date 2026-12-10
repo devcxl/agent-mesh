@@ -5,13 +5,16 @@
 package web
 
 import (
+	"bytes"
 	"embed"
+	"encoding/json"
 	"io"
 	"io/fs"
 	"mime"
 	"net/http"
 	"path"
 	"strings"
+	"time"
 )
 
 // Assets is the embedded PWA bundle.
@@ -29,6 +32,85 @@ func init() {
 	_ = mime.AddExtensionType(".svg", "image/svg+xml")
 	_ = mime.AddExtensionType(".js", "text/javascript; charset=utf-8")
 }
+
+// WithVAPIDPublicKey overlays a runtime config.json on base so the PWA can read
+// the Hub-managed Web Push public key. An empty key returns base unchanged,
+// keeping the static config.json fallback for deployments without Web Push.
+func WithVAPIDPublicKey(base fs.FS, publicKey string) fs.FS {
+	key := strings.TrimSpace(publicKey)
+	if key == "" || base == nil {
+		return base
+	}
+	cfg := map[string]any{}
+	if raw, err := fs.ReadFile(base, "config.json"); err == nil {
+		_ = json.Unmarshal(raw, &cfg)
+	}
+	cfg["vapidPublicKey"] = key
+	delete(cfg, "vapid_public_key")
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return base
+	}
+	return configOverlayFS{base: base, data: append(data, '\n')}
+}
+
+type configOverlayFS struct {
+	base fs.FS
+	data []byte
+}
+
+func (f configOverlayFS) Open(name string) (fs.File, error) {
+	clean := strings.TrimPrefix(path.Clean("/"+name), "/")
+	if clean == "config.json" {
+		return &configFile{
+			name: "config.json",
+			data: f.data,
+			mod:  time.Now(),
+		}, nil
+	}
+	return f.base.Open(name)
+}
+
+type configFile struct {
+	name string
+	data []byte
+	read *bytes.Reader
+	mod  time.Time
+}
+
+func (f *configFile) reader() *bytes.Reader {
+	if f.read == nil {
+		f.read = bytes.NewReader(f.data)
+	}
+	return f.read
+}
+
+func (f *configFile) Read(p []byte) (int, error) { return f.reader().Read(p) }
+
+func (f *configFile) ReadAt(p []byte, off int64) (int, error) { return f.reader().ReadAt(p, off) }
+
+func (f *configFile) Seek(offset int64, whence int) (int64, error) {
+	return f.reader().Seek(offset, whence)
+}
+
+func (f *configFile) Close() error { return nil }
+
+func (f *configFile) Stat() (fs.FileInfo, error) {
+	return configFileInfo{name: f.name, size: int64(len(f.data)), mod: f.mod}, nil
+}
+
+type configFileInfo struct {
+	name string
+	size int64
+	mod  time.Time
+}
+
+func (i configFileInfo) Name() string       { return i.name }
+func (i configFileInfo) Size() int64        { return i.size }
+func (i configFileInfo) Mode() fs.FileMode  { return 0o644 }
+func (i configFileInfo) ModTime() time.Time { return i.mod }
+func (i configFileInfo) IsDir() bool        { return false }
+func (i configFileInfo) Sys() any           { return nil }
 
 // Handler serves the embedded app shell with a single-page-app fallback.
 //

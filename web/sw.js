@@ -142,18 +142,64 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(
     (async () => {
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      for (const client of windows) {
-        if (new URL(client.url).origin !== self.location.origin) continue;
-        await client.focus();
-        if (typeof client.navigate === "function") {
-          await client.navigate(target).catch(() => {});
+      const sameOrigin = windows.filter(
+        (client) => new URL(client.url).origin === self.location.origin,
+      );
+      for (const client of sameOrigin) {
+        // Prefer the tab already showing the target; only navigate when the
+        // deep link actually points somewhere else.
+        const current = new URL(client.url, self.registration.scope).href;
+        if (current === target) {
+          await client.focus();
+          return;
         }
-        return;
+      }
+      const focused = sameOrigin[0];
+      if (focused) {
+        await focused.focus();
+        if (typeof focused.navigate === "function") {
+          const navigated = await focused.navigate(target).catch(() => null);
+          if (navigated) return;
+        }
       }
       await self.clients.openWindow(target);
     })(),
   );
 });
+
+// Browsers may rotate the push subscription. Re-subscribe with the same VAPID
+// key and let open tabs re-register the new endpoint with the Hub.
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const config = await fetch("/config.json", { cache: "no-store" }).then((r) => r.json());
+        const key = (config.vapidPublicKey || config.vapid_public_key || "").trim();
+        if (!key) return;
+        const subscription = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToKey(key),
+        });
+        const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+        for (const client of clients) {
+          client.postMessage({ type: "PUSH_SUBSCRIPTION_CHANGED", subscription: subscription.toJSON() });
+        }
+      } catch {
+        // The next app visit re-registers through the normal enable flow.
+      }
+    })(),
+  );
+});
+
+function urlBase64ToKey(base64) {
+  const padded = (base64 + "=".repeat((4 - (base64.length % 4)) % 4))
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+  const raw = self.atob(padded);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
 
 function toSameOrigin(raw) {
   const home = new URL("./", self.registration.scope).href;

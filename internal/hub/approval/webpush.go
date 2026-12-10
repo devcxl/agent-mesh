@@ -50,21 +50,85 @@ type vapidSecretJSON struct {
 	PublicKey  string `json:"vapid_public_key,omitempty"`
 }
 
+// VAPIDKeyPair is a Hub-managed P-256 VAPID signing key. The private key never
+// leaves the Hub; clients only receive Public.
+type VAPIDKeyPair struct {
+	Private *ecdsa.PrivateKey
+	Public  string // base64url (unpadded) uncompressed P-256 point
+}
+
+// PublicKey returns the base64url public key served to browsers.
+func (k *VAPIDKeyPair) PublicKey() string {
+	if k == nil {
+		return ""
+	}
+	return k.Public
+}
+
+// ParseVAPIDKeyPair validates a configured private key (base64/hex/PEM or the
+// JSON {"vapid_private_key":...} form) and an optional public key. The public
+// key is re-derived and must match when one is supplied.
+func ParseVAPIDKeyPair(publicKey, privateKey string) (*VAPIDKeyPair, error) {
+	if strings.TrimSpace(privateKey) == "" {
+		return nil, errors.New("vapid private key is required")
+	}
+	priv, _, err := parseVAPIDKeys([]byte(privateKey), "")
+	if err != nil {
+		return nil, err
+	}
+	derived := encodeUncompressedP256(&priv.PublicKey)
+	if provided := strings.TrimSpace(publicKey); provided != "" {
+		decoded, err := decodeBase64Flexible(provided)
+		if err != nil {
+			return nil, fmt.Errorf("decode vapid public key: %w", err)
+		}
+		if len(decoded) != 65 || decoded[0] != 0x04 {
+			return nil, errors.New("vapid public key must be an uncompressed P-256 point")
+		}
+		if !bytes.Equal(decoded, derived) {
+			return nil, errors.New("vapid public key does not match the private key")
+		}
+	}
+	return &VAPIDKeyPair{
+		Private: priv,
+		Public:  base64.RawURLEncoding.EncodeToString(derived),
+	}, nil
+}
+
+// GenerateVAPIDKeyPair creates an ephemeral P-256 pair for explicit dev mode.
+func GenerateVAPIDKeyPair() (*VAPIDKeyPair, error) {
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	priv, _, err := buildVAPIDKey(key.Bytes(), "", "")
+	if err != nil {
+		return nil, err
+	}
+	return &VAPIDKeyPair{
+		Private: priv,
+		Public:  base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()),
+	}, nil
+}
+
 // WebPushSender delivers Web Push notifications using VAPID JWT (RFC 8292) and aes128gcm payload encryption (RFC 8291).
 type WebPushSender struct {
 	HTTPClient *http.Client
 	Now        func() time.Time
+	// HubVAPID is used when a channel has no per-channel VAPID secret, so
+	// clients never need to supply the private key.
+	HubVAPID *VAPIDKeyPair
 }
 
 // NewWebPushSender creates a WebPushSender.
-func NewWebPushSender(client *http.Client, now func() time.Time) *WebPushSender {
+func NewWebPushSender(client *http.Client, now func() time.Time, hubVAPID *VAPIDKeyPair) *WebPushSender {
 	if client == nil {
 		client = NewSafeHTTPClient(defaultHTTPTimeout)
 	}
 	if now == nil {
 		now = time.Now
 	}
-	return &WebPushSender{HTTPClient: client, Now: now}
+	return &WebPushSender{HTTPClient: client, Now: now, HubVAPID: hubVAPID}
 }
 
 // Send encrypts the sanitized NotificationPayload (when subscription keys are present) and POSTs with VAPID authorization.
@@ -80,7 +144,7 @@ func (s *WebPushSender) Send(ctx context.Context, ch ChannelRecord, secret []byt
 		return fmt.Errorf("webpush: %w", err)
 	}
 
-	privKey, pubKeyB64, err := parseVAPIDKeys(secret, cfg.VAPIDPublicKey)
+	privKey, pubKeyB64, err := s.resolveVAPIDKeys(secret, cfg.VAPIDPublicKey)
 	if err != nil {
 		return fmt.Errorf("webpush: %w", err)
 	}
@@ -153,6 +217,19 @@ func (s *WebPushSender) Send(ctx context.Context, ch ChannelRecord, secret []byt
 		return fmt.Errorf("webpush: http %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 	return nil
+}
+
+// resolveVAPIDKeys prefers a per-channel secret, then the Hub-managed key.
+func (s *WebPushSender) resolveVAPIDKeys(secret []byte, cfgPubKey string) (*ecdsa.PrivateKey, string, error) {
+	if len(secret) > 0 {
+		return parseVAPIDKeys(secret, cfgPubKey)
+	}
+	if s.HubVAPID == nil || s.HubVAPID.Private == nil {
+		return nil, "", errors.New("web push has no VAPID key: configure the Hub key or a channel secret")
+	}
+	// The browser subscribed with the Hub public key, so ignore any stale
+	// channel-level key that would not match this private key.
+	return s.HubVAPID.Private, s.HubVAPID.Public, nil
 }
 
 // BuildVAPIDJWT constructs and signs an ES256 VAPID JWT per RFC 8292.

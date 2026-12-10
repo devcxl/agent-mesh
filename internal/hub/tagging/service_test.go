@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/encoding/protojson"
 
+	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
 	"github.com/devcxl/agent-mesh/internal/hub/catalog"
 	"github.com/devcxl/agent-mesh/internal/llm/classify"
 )
@@ -106,6 +108,28 @@ func TestClassifyRunRecordsRunsAndCost(t *testing.T) {
 	const wantCost = 0.000018 // 10*$1/M + 4*$2/M
 	if diff := costs[0] - wantCost; diff < -1e-12 || diff > 1e-12 {
 		t.Fatalf("cost = %v, want %v", costs[0], wantCost)
+	}
+}
+
+func TestWorkerRunReapsPeriodically(t *testing.T) {
+	store := allowedStore(t)
+	worker, err := NewWorker(WorkerConfig{
+		Service:      newTestService(t, store, adapterFactory(&fakeAdapter{kind: classify.KindOllama})),
+		Interval:     10 * time.Millisecond,
+		ReapInterval: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewWorker: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	_ = worker.Run(ctx)
+
+	store.mu.Lock()
+	reaps := store.reapCalls
+	store.mu.Unlock()
+	if reaps < 2 {
+		t.Fatalf("Run must reap periodically, got %d reap calls", reaps)
 	}
 }
 
@@ -357,6 +381,119 @@ func TestClassifyRunLeaseLostWritesNothing(t *testing.T) {
 	}
 }
 
+func TestClassifyRunPerCallTimeoutIsRetryableFailure(t *testing.T) {
+	store := allowedStore(t)
+	store.failStatus = "queued"
+	adapter := &fakeAdapter{kind: classify.KindOllama, err: &classify.Error{
+		Kind: classify.ErrorTimeout, Message: "request timed out", Retryable: true,
+	}}
+	service := newTestService(t, store, adapterFactory(adapter))
+
+	// The parent ctx is alive: the 8s per-call deadline is a transient provider
+	// failure, not a lost lease. It must count toward the circuit breaker.
+	outcome, err := service.ClassifyRun(context.Background(), testRun(snapshotFor(t, taskA, policyA, modelA, nil)))
+	if err != nil || outcome != OutcomeDeferred {
+		t.Fatalf("outcome=%s err=%v", outcome, err)
+	}
+	if store.failureCalls != 1 {
+		t.Fatalf("per-call timeout must record a policy failure, got %d", store.failureCalls)
+	}
+	if len(store.failCalls) != 1 {
+		t.Fatalf("expected one fail transition, got %+v", store.failCalls)
+	}
+	if !store.failCalls[0].Retry || store.failCalls[0].ErrorCode != "model_timeout" {
+		t.Fatalf("unexpected failure transition %+v", store.failCalls[0])
+	}
+}
+
+func TestClassifyRunParentCancellationIsLeaseLost(t *testing.T) {
+	store := allowedStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	adapter := &fakeAdapter{kind: classify.KindOllama, hook: func(classify.Request) error {
+		// The worker heartbeat cancels the parent ctx when the lease is lost.
+		cancel()
+		return context.Canceled
+	}}
+	service := newTestService(t, store, adapterFactory(adapter))
+
+	outcome, err := service.ClassifyRun(ctx, testRun(snapshotFor(t, taskA, policyA, modelA, nil)))
+	if err != nil || outcome != OutcomeLeaseLost {
+		t.Fatalf("outcome=%s err=%v", outcome, err)
+	}
+	if store.failureCalls != 0 || len(store.failCalls) != 0 {
+		t.Fatalf("lease loss must not count as a provider failure: failures=%d fail=%+v",
+			store.failureCalls, store.failCalls)
+	}
+}
+
+func TestClassifyRunSkipsDismissedProposedNames(t *testing.T) {
+	store := allowedStore(t)
+	store.dismissedNames = map[string]struct{}{"infra": {}}
+	adapter := &fakeAdapter{kind: classify.KindOllama, result: classify.Result{
+		Suggestions: []classify.Suggestion{
+			{TagName: "Infra", ProposedName: "INFRA", Confidence: 0.91},
+			{TagID: tagFront, TagName: "frontend", Confidence: 0.8},
+		},
+	}}
+	service := newTestService(t, store, adapterFactory(adapter))
+
+	outcome, err := service.ClassifyRun(context.Background(), testRun(snapshotFor(t, taskA, policyA, modelA, nil)))
+	if err != nil || outcome != OutcomeSucceeded {
+		t.Fatalf("outcome=%s err=%v", outcome, err)
+	}
+	var persisted []persistedSuggestion
+	if err := json.Unmarshal(store.completeCalls[0].Suggestions, &persisted); err != nil {
+		t.Fatalf("decode suggestions: %v", err)
+	}
+	if len(persisted) != 1 || persisted[0].TagName != "frontend" {
+		t.Fatalf("dismissed proposed name must stay suppressed, got %+v", persisted)
+	}
+}
+
+func TestClassifyRunPublishesAutoAppliedBoardEvent(t *testing.T) {
+	store := allowedStore(t)
+	eventID := uuid.New()
+	store.completeResult = &CompleteResult{
+		Completed:     true,
+		AppliedTagIDs: []uuid.UUID{tagBackend},
+		TaskEventID:   &eventID,
+	}
+	publisher := &capturePublisher{}
+	service, err := NewService(ServiceConfig{
+		Store:        store,
+		Adapters:     adapterFactory(&fakeAdapter{kind: classify.KindOllama, result: classify.Result{Suggestions: []classify.Suggestion{{TagID: tagBackend, TagName: "backend", Confidence: 0.9}}}}),
+		LeaseSeconds: DefaultLeaseSeconds,
+		Publisher:    publisher,
+		Sleep:        func(context.Context, time.Duration) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	outcome, err := service.ClassifyRun(context.Background(), testRun(snapshotFor(t, taskA, policyA, modelA, nil)))
+	if err != nil || outcome != OutcomeSucceeded {
+		t.Fatalf("outcome=%s err=%v", outcome, err)
+	}
+	events := publisher.snapshot()
+	if len(events) != 1 {
+		t.Fatalf("expected one board SSE event, got %d", len(events))
+	}
+	var payload taskv1.SubscribeBoardEventsResponse
+	if err := protojson.Unmarshal(events[0].Payload, &payload); err != nil {
+		t.Fatalf("decode board event: %v", err)
+	}
+	ev := payload.GetTaskEvent().GetEvent()
+	if ev.GetEventType() != taskv1.TaskEventType_TASK_EVENT_TYPE_TAG_ADDED {
+		t.Fatalf("unexpected event type %s", ev.GetEventType())
+	}
+	if !strings.Contains(ev.GetPayloadJson(), `"tag_name":"backend"`) {
+		t.Fatalf("tag name missing from payload: %s", ev.GetPayloadJson())
+	}
+	if !strings.Contains(ev.GetPayloadJson(), tagBackend.String()) {
+		t.Fatalf("applied tag missing from payload: %s", ev.GetPayloadJson())
+	}
+}
+
 func TestClassifyRunStaleCompletionIsSkipped(t *testing.T) {
 	store := allowedStore(t)
 	store.completeResult = &CompleteResult{Completed: false}
@@ -470,7 +607,7 @@ func TestAdapterKindMatrix(t *testing.T) {
 		{"llm_structured", "json_multi_label", "google", classify.KindGemini, true},
 		{"llm_structured", "json_multi_label", "ollama", classify.KindOllama, true},
 		{"llm_structured", "json_multi_label", "opencode", classify.KindChat, true},
-		{"llm_structured", "json_multi_label", "anthropic", "", false},
+		{"llm_structured", "json_multi_label", "anthropic", classify.KindAnthropic, true},
 		{"typesafe_systemone", "json_multi_label", "typesafe", "", false},
 		{"llm_structured", "per_tag_noul", "google", "", false},
 	}
