@@ -18,6 +18,7 @@ const maxLineBytes = 8 * 1024 * 1024
 
 type stdioConn struct {
 	cmd   *exec.Cmd
+	pc    *sandbox.ProcController
 	stdin io.WriteCloser
 
 	writeMu sync.Mutex
@@ -33,6 +34,9 @@ type stdioConn struct {
 }
 
 func newStdioConn(_ context.Context, cfg ServerConfig, allowUnsandboxed bool) (rpcConn, error) {
+	if cfg.DisableSandbox && !allowUnsandboxed {
+		return nil, fmt.Errorf("mcp: server %q requests DisableSandbox but unsandboxed stdio is not allowed", cfg.Name)
+	}
 	sbCfg := sandbox.Config{
 		WorktreeDir: cfg.WorktreeDir,
 		Env:         cfg.Env,
@@ -53,7 +57,7 @@ func newStdioConn(_ context.Context, cfg ServerConfig, allowUnsandboxed bool) (r
 	cmd.Dir = cfg.WorktreeDir
 	// Never inherit os.Environ(); only the explicit sanitized allowlist.
 	cmd.Env = sandbox.BuildSanitizedEnv(sbCfg, spec)
-	var pc sandbox.ProcController
+	pc := &sandbox.ProcController{}
 	pc.Configure(cmd)
 
 	stdin, err := cmd.StdinPipe()
@@ -71,9 +75,13 @@ func newStdioConn(_ context.Context, cfg ServerConfig, allowUnsandboxed bool) (r
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("mcp: start %s: %w", cfg.Name, err)
 	}
+	// On Windows the Job Object can only be assigned after Start; on Unix this is
+	// a no-op because Configure already established the process group.
+	pc.Attach(cmd)
 
 	c := &stdioConn{
 		cmd:     cmd,
+		pc:      pc,
 		stdin:   stdin,
 		pending: make(map[string]chan rpcResponse),
 		done:    make(chan struct{}),
@@ -223,11 +231,19 @@ func (c *stdioConn) Close() error {
 		if c.stdin != nil {
 			_ = c.stdin.Close()
 		}
-		var pc sandbox.ProcController
-		_ = pc.KillTree(c.cmd)
+		if c.pc != nil {
+			_ = c.pc.KillTree(c.cmd)
+		} else if c.cmd != nil && c.cmd.Process != nil {
+			_ = c.cmd.Process.Kill()
+		}
 		c.waitOnce.Do(func() {
 			c.waitErr = c.cmd.Wait()
 		})
+		if c.pc != nil {
+			// Release the Windows Job Object only after Wait so descendants are
+			// reaped by the kill-on-close handle rather than leaked.
+			c.pc.Release()
+		}
 		if c.waitErr != nil {
 			var exitErr *exec.ExitError
 			if !errors.As(c.waitErr, &exitErr) {

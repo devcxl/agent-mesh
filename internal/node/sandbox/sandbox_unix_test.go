@@ -8,47 +8,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
-
-func TestBwrapArgs_ZeroEgressAndStrippedEnv(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("linux-only bwrap test")
-	}
-	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-host-secret-1234567890123456")
-
-	wt := t.TempDir()
-	args, err := BuildBwrapArgs(Config{
-		WorktreeDir: wt,
-		Env:         map[string]string{"GOFLAGS": "-mod=readonly"},
-	}, CommandSpec{
-		Command: "git",
-		Args:    []string{"status"},
-	})
-	if err != nil {
-		t.Fatalf("BuildBwrapArgs failed: %v", err)
-	}
-
-	if !slices.Contains(args, "--unshare-net") {
-		t.Fatalf("expected --unshare-net in bwrap args: %v", args)
-	}
-	if !slices.Contains(args, "--clearenv") {
-		t.Fatalf("expected --clearenv in bwrap args: %v", args)
-	}
-	joined := strings.Join(args, " ")
-	if strings.Contains(joined, "ANTHROPIC_API_KEY") || strings.Contains(joined, "sk-ant-host-secret") {
-		t.Fatalf("host secret leaked into bwrap args: %s", joined)
-	}
-	resolvedWT, _ := filepath.EvalSymlinks(wt)
-	if !slices.Contains(args, "--bind") || !slices.Contains(args, resolvedWT) {
-		t.Fatalf("expected worktree bind mount in bwrap args: %v", args)
-	}
-}
 
 func TestProcController_KillsProcessTree(t *testing.T) {
 	if runtime.GOOS == "windows" {

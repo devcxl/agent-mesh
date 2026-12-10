@@ -31,8 +31,10 @@ type redactionRule struct {
 }
 
 var (
-	pemBeginPattern = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
-	pemEndPattern   = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	// Private key blocks include OpenSSL (RSA/EC/OPENSSH/ENCRYPTED ... PRIVATE KEY)
+	// and PGP armored blocks ("-----BEGIN PGP PRIVATE KEY BLOCK-----").
+	pemBeginPattern = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----`)
+	pemEndPattern   = regexp.MustCompile(`-----END (?:[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----`)
 )
 
 // Redactor scans text and JSON payloads for credentials and secrets before they cross
@@ -97,6 +99,31 @@ func NewRedactor() *Redactor {
 				name:      "bearer_jwt",
 				pattern:   regexp.MustCompile(`(?i)\bBearer\s+(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b`),
 				priority:  90,
+				spanGroup: 1,
+			},
+			{
+				// Opaque bearer tokens (agent-node local-service.token, Hub device
+				// tokens, OAuth access tokens) are not all JWTs. Match any long
+				// token-shaped value after a Bearer scheme; JWT-matching above keeps
+				// priority so the jwt rule wins for dotted tokens.
+				name:      "bearer_token",
+				pattern:   regexp.MustCompile(`(?i)\bBearer\s+([A-Za-z0-9._~+/=-]{16,})`),
+				priority:  80,
+				spanGroup: 1,
+			},
+			{
+				// One-shot WireGuard enrollment secrets minted by wgrelay.
+				name:     "mesh_enroll_token",
+				pattern:  regexp.MustCompile(`\bmesh_enroll_[A-Za-z0-9_-]{8,}\b`),
+				priority: 95,
+			},
+			{
+				// Common secret assignments in logs, .env dumps and config output.
+				// The value class excludes brackets/braces/quotes so the [REDACTED]
+				// marker (and template references like ${VAR}) are never re-matched.
+				name:      "secret_assignment",
+				pattern:   regexp.MustCompile(`(?i)\b[A-Z0-9_-]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API[-_]?KEY|APIKEY|PRIVATE[-_]?KEY|ACCESS[-_]?KEY|CLIENT[-_]?SECRET)[A-Z0-9_-]*["']?\s*[:=]\s*["']?([A-Za-z0-9_\-+/=]{8,})`),
+				priority:  80,
 				spanGroup: 1,
 			},
 			{

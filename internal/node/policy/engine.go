@@ -28,6 +28,13 @@ const (
 )
 
 // PolicyRules mirrors agent_tools.policy_rules JSONB configuration.
+//
+// Rules are supplied by the caller. agent-node currently builds its Engine with a
+// nil tool map (see cmd/agent-node/main.go), so these rule sets are inert until the
+// Hub's per-agent agent_tools.policy_rules are threaded into NewEngine. The
+// enforcement below is written so that wiring that source later is enough: allow
+// prefixes match argv tokens, deny patterns are applied to raw and canonical paths,
+// and unknown (including MCP) tools are never auto-approved.
 type PolicyRules struct {
 	AllowCmdPrefixes []string `json:"allow_cmd_prefixes,omitempty"`
 	DenyPatterns     []string `json:"deny_patterns,omitempty"`
@@ -100,6 +107,14 @@ func (e *Engine) Evaluate(toolName string, rawArgs json.RawMessage) Decision {
 	case "bash":
 		return e.evaluateBash(rawArgs, cfg)
 	default:
+		// Non-local tools (MCP catalog entries, future tools) have no argument
+		// schema the engine understands, so they can never be auto-approved. Still
+		// apply deny_patterns to the raw arguments (and every decoded JSON string,
+		// so \/etc\/passwd escapes cannot dodge the check) so a configured rule
+		// cannot be bypassed by routing the same payload through an MCP tool.
+		if d := checkDenyPatternsJSON(rawArgs, cfg.Rules.DenyPatterns); d != nil {
+			return *d
+		}
 		return Decision{
 			Kind:   DecisionRequireApproval,
 			Reason: "unknown tool requires approval",
@@ -140,6 +155,12 @@ func (e *Engine) evaluatePathTool(toolName string, rawArgs json.RawMessage, cfg 
 	}
 
 	if d := checkDenyPatterns(targetPath, cfg.Rules.DenyPatterns); d != nil {
+		return *d
+	}
+	// Deny patterns are substring checks over user-controlled text, so a raw path
+	// such as "docs/../secrets/db" can hide the banned component. Always apply them
+	// to the canonical root-relative path (and its absolute form) as well.
+	if d := checkCanonicalDenyPatterns(e.root, relPath, cfg.Rules.DenyPatterns); d != nil {
 		return *d
 	}
 
@@ -189,6 +210,12 @@ func (e *Engine) evaluateFetchAttachment(rawArgs json.RawMessage, cfg ToolPolicy
 		relPath, escapeDec := e.checkConfinement(dest, true)
 		if escapeDec != nil {
 			return *escapeDec
+		}
+		if d := checkDenyPatterns(dest, cfg.Rules.DenyPatterns); d != nil {
+			return *d
+		}
+		if d := checkCanonicalDenyPatterns(e.root, relPath, cfg.Rules.DenyPatterns); d != nil {
+			return *d
 		}
 		if len(cfg.Rules.AllowedPaths) > 0 && !matchesAllowedPaths(relPath, cfg.Rules.AllowedPaths) {
 			return Decision{
@@ -284,7 +311,7 @@ func (e *Engine) evaluateBash(rawArgs json.RawMessage, cfg ToolPolicyConfig) Dec
 	}
 
 	if cfg.ApprovalPolicy == PolicyRuleBased {
-		if matchesCommandPrefix(ast.NormalizedCommand, cfg.Rules.AllowCmdPrefixes) {
+		if matchesCommandPrefix(ast.Args, cfg.Rules.AllowCmdPrefixes) {
 			return Decision{
 				Kind:        DecisionAllow,
 				Reason:      "simple command matched allow_cmd_prefixes",
@@ -367,13 +394,84 @@ func checkDenyPatterns(input string, patterns []string) *Decision {
 	return nil
 }
 
-func matchesCommandPrefix(normalized string, prefixes []string) bool {
+// checkDenyPatternsJSON applies deny_patterns to the raw JSON text and to every
+// decoded JSON string value/key. Decoding matters because a client can encode
+// "/etc/passwd" as "\/etc\/passwd", which the raw substring check would miss.
+func checkDenyPatternsJSON(raw json.RawMessage, patterns []string) *Decision {
+	if len(patterns) == 0 || len(raw) == 0 {
+		return nil
+	}
+	if d := checkDenyPatterns(string(raw), patterns); d != nil {
+		return d
+	}
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return nil
+	}
+	var walk func(any) *Decision
+	walk = func(v any) *Decision {
+		switch value := v.(type) {
+		case string:
+			return checkDenyPatterns(value, patterns)
+		case []any:
+			for _, item := range value {
+				if d := walk(item); d != nil {
+					return d
+				}
+			}
+		case map[string]any:
+			for key, item := range value {
+				if d := checkDenyPatterns(key, patterns); d != nil {
+					return d
+				}
+				if d := walk(item); d != nil {
+					return d
+				}
+			}
+		}
+		return nil
+	}
+	return walk(decoded)
+}
+
+// checkCanonicalDenyPatterns applies deny_patterns to the canonical root-relative
+// path and, when available, its absolute form. Callers still check the raw input
+// first so patterns written against the literal user string keep matching.
+func checkCanonicalDenyPatterns(root *RootConfiner, relPath string, patterns []string) *Decision {
+	if len(patterns) == 0 || relPath == "" || relPath == "." {
+		return nil
+	}
+	if d := checkDenyPatterns(relPath, patterns); d != nil {
+		return d
+	}
+	if root != nil && root.RootDir() != "" {
+		if d := checkDenyPatterns(filepath.Join(root.RootDir(), filepath.FromSlash(relPath)), patterns); d != nil {
+			return d
+		}
+	}
+	return nil
+}
+
+// matchesCommandPrefix matches allow_cmd_prefixes per argv token. Comparing the
+// space-joined command would let `"go test" evil` (argv[0] == "go test") satisfy
+// the `go test` prefix even though the shell runs an entirely different binary.
+func matchesCommandPrefix(args []string, prefixes []string) bool {
+	if len(args) == 0 {
+		return false
+	}
 	for _, rawPrefix := range prefixes {
-		prefix := strings.Join(strings.Fields(rawPrefix), " ")
-		if prefix == "" {
+		prefix := strings.Fields(rawPrefix)
+		if len(prefix) == 0 || len(prefix) > len(args) {
 			continue
 		}
-		if normalized == prefix || strings.HasPrefix(normalized, prefix+" ") {
+		matched := true
+		for i, field := range prefix {
+			if args[i] != field {
+				matched = false
+				break
+			}
+		}
+		if matched {
 			return true
 		}
 	}
@@ -394,25 +492,93 @@ func matchesAllowedPaths(relPath string, allowed []string) bool {
 	return false
 }
 
+// looksLikeExternalOrEscapePath reports whether a command argument embeds a path
+// that leaves the worktree root. It understands value-carrying flags because
+// `ls -la` style tokens are not paths, while `--file=/etc/passwd`, `-C/etc` and
+// `--git-dir=/etc` are. Tilde expansion is always treated as external since the
+// shell would resolve it to a home directory outside the worktree.
 func looksLikeExternalOrEscapePath(arg string, root *RootConfiner) bool {
-	if arg == "" || strings.HasPrefix(arg, "-") {
+	for _, candidate := range pathCandidateValues(arg) {
+		if pathEscapesRoot(candidate, root) {
+			return true
+		}
+	}
+	return false
+}
+
+// pathCandidateValues extracts the path-like values a single argv token carries:
+//   - plain arguments ("src/main.go")
+//   - long flags with values ("--file=/etc/passwd", "--git-dir=/etc")
+//   - short flags with attached values ("-C/etc", "-C../..")
+//
+// Bare boolean flags ("--stat", "-la") yield no candidates.
+func pathCandidateValues(arg string) []string {
+	if arg == "" || arg == "-" || arg == "--" {
+		return nil
+	}
+	if strings.HasPrefix(arg, "--") {
+		name, value, found := strings.Cut(arg[2:], "=")
+		if !found || name == "" || value == "" || strings.HasPrefix(name, "no-") {
+			return nil
+		}
+		// Always inspect the value as a path candidate. Non-path values simply
+		// fail the existence checks and are ignored; a symlink named like a bare
+		// filename (--file=escape_file) still escapes and must be caught.
+		return []string{value}
+	}
+	if strings.HasPrefix(arg, "-") {
+		rest := arg[1:]
+		// Single-dash flags may attach their value directly ("-C/etc"). The flag
+		// name is conventionally one byte, so inspect the remainder.
+		if len(rest) > 1 {
+			candidate := rest[1:]
+			if looksPathLike(candidate) {
+				return []string{candidate}
+			}
+		}
+		return nil
+	}
+	return []string{arg}
+}
+
+func looksPathLike(value string) bool {
+	return strings.HasPrefix(value, "/") ||
+		strings.HasPrefix(value, "~") ||
+		strings.HasPrefix(value, ".") ||
+		strings.Contains(value, "/")
+}
+
+func pathEscapesRoot(candidate string, root *RootConfiner) bool {
+	if candidate == "" || candidate == "-" {
 		return false
 	}
-	if strings.HasPrefix(arg, "~/") || arg == "~" {
+	if strings.HasPrefix(candidate, "~") {
 		return true
 	}
-	if strings.Contains(arg, "..") {
-		if _, err := root.RelPath(arg); err != nil {
-			return true
-		}
+	// The AST stage rejects globs, but keep this defensive: an unresolved glob
+	// could expand to arbitrary paths at execution time.
+	if strings.ContainsAny(candidate, "*?[") {
+		return true
 	}
-	if filepath.IsAbs(arg) {
-		if _, err := root.CheckReadPath(arg); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if _, err := root.RelPath(candidate); err != nil {
+		return true
+	}
+	if filepath.IsAbs(candidate) {
+		if _, err := root.CheckReadPath(candidate); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return true
 		}
-		if _, err := root.RelPath(arg); err != nil {
-			return true
-		}
+		return false
+	}
+	if _, err := root.CheckReadPath(candidate); err == nil {
+		return false
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		// Existing symlink (or other stat failure) that os.Root refuses to follow.
+		return true
+	}
+	// The leaf does not exist; verify existing ancestors are not symlinks that
+	// escape the root (e.g. a worktree directory linked to /etc).
+	if _, err := root.CheckWritePath(candidate); err != nil {
+		return true
 	}
 	return false
 }

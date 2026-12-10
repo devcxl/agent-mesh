@@ -14,42 +14,71 @@ import (
 // change after the initial hash was pinned (Rug Pull / tool poisoning detection).
 var ErrSchemaMutated = errors.New("mcp: tool schema mutated after initial discovery")
 
-// Tool is one MCP-advertised tool.
+// Tool is one MCP-advertised tool. Title, OutputSchema and Annotations are part
+// of the MCP 2025-06-18 tool definition and are model-visible metadata, so they
+// participate in the rug-pull hash just like Name/Description/InputSchema.
 type Tool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
+	Name         string          `json:"name"`
+	Title        string          `json:"title,omitempty"`
+	Description  string          `json:"description,omitempty"`
+	InputSchema  json.RawMessage `json:"inputSchema,omitempty"`
+	OutputSchema json.RawMessage `json:"outputSchema,omitempty"`
+	Annotations  json.RawMessage `json:"annotations,omitempty"`
 }
 
-// HashTools returns a deterministic SHA-256 over name, description, and input
-// schema for every tool, sorted by name.
+// HashTools returns a deterministic SHA-256 over every model-visible field of each
+// tool, sorted by name.
 func HashTools(tools []Tool) (string, error) {
 	canonical := make([]Tool, len(tools))
 	copy(canonical, tools)
 	sort.Slice(canonical, func(i, j int) bool { return canonical[i].Name < canonical[j].Name })
 	for i := range canonical {
-		if len(canonical[i].InputSchema) == 0 {
-			canonical[i].InputSchema = json.RawMessage(`{}`)
-		}
-		var normalized any
-		if err := json.Unmarshal(canonical[i].InputSchema, &normalized); err != nil {
-			return "", fmt.Errorf("mcp: tool %q inputSchema is not valid JSON: %w", canonical[i].Name, err)
-		}
-		encoded, err := json.Marshal(normalized)
+		normalized, err := normalizeSchema(canonical[i].Name, "inputSchema", canonical[i].InputSchema, true)
 		if err != nil {
 			return "", err
 		}
-		canonical[i].InputSchema = encoded
+		canonical[i].InputSchema = normalized
+		normalized, err = normalizeSchema(canonical[i].Name, "outputSchema", canonical[i].OutputSchema, false)
+		if err != nil {
+			return "", err
+		}
+		canonical[i].OutputSchema = normalized
+		normalized, err = normalizeSchema(canonical[i].Name, "annotations", canonical[i].Annotations, false)
+		if err != nil {
+			return "", err
+		}
+		canonical[i].Annotations = normalized
 	}
 	payload, err := json.Marshal(struct {
 		Version int    `json:"version"`
 		Tools   []Tool `json:"tools"`
-	}{Version: 1, Tools: canonical})
+	}{Version: 2, Tools: canonical})
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// normalizeSchema re-encodes a JSON object with sorted keys so semantically equal
+// payloads hash identically. required controls whether a missing value becomes
+// the empty object (inputSchema) or stays omitted (outputSchema/annotations).
+func normalizeSchema(toolName, field string, raw json.RawMessage, required bool) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		if required {
+			return json.RawMessage(`{}`), nil
+		}
+		return nil, nil
+	}
+	var normalized any
+	if err := json.Unmarshal(raw, &normalized); err != nil {
+		return nil, fmt.Errorf("mcp: tool %q %s is not valid JSON: %w", toolName, field, err)
+	}
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		return nil, err
+	}
+	return encoded, nil
 }
 
 // RugPullGuard pins the first observed tool schema hash per server and rejects

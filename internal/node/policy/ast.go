@@ -158,7 +158,23 @@ func extractStaticWord(w *syntax.Word) (string, bool) {
 		return "", false
 	}
 	var b strings.Builder
-	for _, part := range w.Parts {
+	for i, part := range w.Parts {
+		// Only unquoted literals are subject to shell expansion. A literal `~` at
+		// the start of a word is tilde-expanded by the shell, glob metacharacters
+		// are pathname-expanded, and backslashes escape the following byte. None of
+		// these can be reproduced verbatim by the policy layer, so treat them as
+		// non-literal instead of guessing the expanded value.
+		if lit, ok := part.(*syntax.Lit); ok {
+			if i == 0 && strings.HasPrefix(lit.Value, "~") {
+				return "", false
+			}
+			if strings.ContainsAny(lit.Value, "*?[") {
+				return "", false
+			}
+			if strings.ContainsRune(lit.Value, '\\') {
+				return "", false
+			}
+		}
 		s, ok := extractStaticWordPart(part)
 		if !ok {
 			return "", false
@@ -173,6 +189,12 @@ func extractStaticWordPart(part syntax.WordPart) (string, bool) {
 	case *syntax.Lit:
 		return p.Value, true
 	case *syntax.SglQuoted:
+		// $'...' is ANSI-C quoting: the parser hands back the undecoded escape
+		// sequence (e.g. \x2f), so the static word would not match what the shell
+		// actually executes ($'...' can encode '/', 'rm', or any other byte).
+		if p.Dollar {
+			return "", false
+		}
 		return p.Value, true
 	case *syntax.DblQuoted:
 		var b strings.Builder

@@ -27,7 +27,12 @@ func (r *bwrapRunner) Launch(ctx context.Context, req LaunchRequest) (*Result, e
 }
 
 // BuildBwrapArgs constructs bubblewrap CLI arguments enforcing:
+//   - --unshare-pid (private PID namespace: /proc can never expose host processes,
+//     so /proc/<pid>/environ of agent-node is unreachable even with a shared UID)
+//   - --unshare-ipc / --unshare-uts (no SysV IPC or hostname sharing)
 //   - --unshare-net (strict zero-egress network isolation)
+//   - --die-with-parent (PDEATHSIG: killing the bwrap leader tears down the tree;
+//     with --unshare-pid the namespace init exit reaps every descendant)
 //   - read-only system directories
 //   - read-write bind mount strictly for WorktreeDir
 //   - --clearenv + explicit minimal environment (no host os.Environ() leakage)
@@ -65,6 +70,9 @@ func BuildBwrapArgs(cfg Config, spec CommandSpec) ([]string, error) {
 	}
 
 	args := []string{
+		"--unshare-pid",
+		"--unshare-ipc",
+		"--unshare-uts",
 		"--unshare-net",
 		"--die-with-parent",
 		"--new-session",
