@@ -3,6 +3,7 @@ package wgclient
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -25,10 +27,12 @@ type fakeTunnelServer struct {
 	t            *testing.T
 	requireToken string
 	pingFirst    bool
+	upgrades     atomic.Int32
 	respond      func(frame TunnelFrame) TunnelFrame
 }
 
 func (s *fakeTunnelServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.upgrades.Add(1)
 	if s.requireToken != "" {
 		if r.Header.Get("Authorization") != "Bearer "+s.requireToken {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -327,7 +331,7 @@ func TestReadWSMessageRejectsMaskedServerFrames(t *testing.T) {
 	key := [4]byte{1, 2, 3, 4}
 	buf.Write(encodeClientFrame(wsOpBinary, []byte("masked"), key))
 	br := bufio.NewReader(&buf)
-	if _, _, err := readWSMessage(br, 1024); err == nil {
+	if _, _, err := readWSMessage(br, 1024, nil); err == nil {
 		t.Fatal("server frames must not be masked")
 	}
 }
@@ -341,11 +345,129 @@ func TestReadWSMessageAssemblesFragments(t *testing.T) {
 	buf.Write([]byte{0x80 | wsOpContinuation, 3})
 	buf.WriteString("def")
 
-	opcode, payload, err := readWSMessage(bufio.NewReader(&buf), 1024)
+	opcode, payload, err := readWSMessage(bufio.NewReader(&buf), 1024, nil)
 	if err != nil {
 		t.Fatalf("readWSMessage: %v", err)
 	}
 	if opcode != wsOpBinary || string(payload) != "abcdef" {
 		t.Fatalf("unexpected assembled message %#x %q", opcode, payload)
+	}
+}
+
+func TestReadWSMessageHandlesPingInsideFragments(t *testing.T) {
+	var buf bytes.Buffer
+	buf.Write([]byte{wsOpBinary, 3})
+	buf.WriteString("abc")
+	buf.Write([]byte{0x80 | wsOpPing, 2})
+	buf.WriteString("hb")
+	buf.Write([]byte{0x80 | wsOpContinuation, 3})
+	buf.WriteString("def")
+
+	var pings []string
+	opcode, payload, err := readWSMessage(bufio.NewReader(&buf), 1024, func(op byte, control []byte) error {
+		if op == wsOpPing {
+			pings = append(pings, string(control))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("readWSMessage: %v", err)
+	}
+	if opcode != wsOpBinary || string(payload) != "abcdef" {
+		t.Fatalf("interleaved ping lost fragments: %#x %q", opcode, payload)
+	}
+	if len(pings) != 1 || pings[0] != "hb" {
+		t.Fatalf("expected one pong-worthy ping, got %v", pings)
+	}
+}
+
+func TestTunnelHeadersRejectsCRLFAndInvalidNames(t *testing.T) {
+	if _, err := tunnelHeaders(http.Header{"X-Valid": {"ok"}}); err != nil {
+		t.Fatalf("valid header rejected: %v", err)
+	}
+	if _, err := tunnelHeaders(http.Header{"X-Test": {"value\r\nX-Evil: 1"}}); err == nil {
+		t.Fatal("expected CRLF header value to be rejected")
+	}
+	if _, err := tunnelHeaders(http.Header{"Bad Name": {"value"}}); err == nil {
+		t.Fatal("expected invalid header name to be rejected")
+	}
+}
+
+type trackingReadCloser struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (b *trackingReadCloser) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+
+func TestTunnelTransportClosesRequestBody(t *testing.T) {
+	srv := &fakeTunnelServer{
+		t: t,
+		respond: func(frame TunnelFrame) TunnelFrame {
+			return TunnelFrame{Kind: "response", ID: frame.ID, Status: http.StatusOK}
+		},
+	}
+	server := httptest.NewServer(srv)
+	defer server.Close()
+
+	transport := newTestTunnelTransport(t, server, "", nil)
+	body := &trackingReadCloser{Reader: strings.NewReader("payload")}
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Body = body
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip: %v", err)
+	}
+	resp.Body.Close()
+	if !body.closed.Load() {
+		t.Fatal("RoundTrip must close the request body")
+	}
+}
+
+func TestTunnelTransportCallTimeoutDoesNotDropSharedConn(t *testing.T) {
+	srv := &fakeTunnelServer{
+		t: t,
+		respond: func(frame TunnelFrame) TunnelFrame {
+			if strings.Contains(frame.Path, "/slow") {
+				time.Sleep(80 * time.Millisecond)
+			}
+			return TunnelFrame{Kind: "response", ID: frame.ID, Status: http.StatusOK, Body: []byte("ok")}
+		},
+	}
+	server := httptest.NewServer(srv)
+	defer server.Close()
+
+	transport := newTestTunnelTransport(t, server, "", nil)
+	client := &http.Client{Transport: transport, Timeout: 2 * time.Second}
+
+	slowCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	slowReq, err := http.NewRequestWithContext(slowCtx, http.MethodGet, server.URL+"/slow", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Do(slowReq); err == nil {
+		t.Fatal("expected the slow request to time out")
+	} else if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context deadline, got %v", err)
+	}
+
+	fastReq, err := http.NewRequest(http.MethodGet, server.URL+"/fast", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(fastReq)
+	if err != nil {
+		t.Fatalf("fast request must reuse the healthy connection: %v", err)
+	}
+	resp.Body.Close()
+	if got := srv.upgrades.Load(); got != 1 {
+		t.Fatalf("per-call timeout forced %d tunnel upgrades, want 1", got)
 	}
 }

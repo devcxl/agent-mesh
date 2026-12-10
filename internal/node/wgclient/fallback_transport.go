@@ -16,6 +16,12 @@ import (
 // duplicate a non-idempotent side effect. Callers that must survive a mid-flight switch use
 // FallbackController.Send/Flush, which keeps the request in the idempotency outbox until it is
 // acknowledged.
+//
+// The outbox is not wired into RoundTrip itself because a generic http.Request does not carry a
+// Hub idempotency key: the ConnectRPC key lives inside the protobuf body, so synthesizing one
+// here would either duplicate side effects or require decoding every RPC schema. Producers that
+// own an idempotency key call Send/Flush directly; the state machine still records transport
+// failures so they can replay after the plane switch.
 type FailoverRoundTripper struct {
 	ctrl     *FallbackController
 	direct   http.RoundTripper

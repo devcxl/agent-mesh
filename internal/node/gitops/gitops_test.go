@@ -93,7 +93,7 @@ func TestCreateSnapshot_ExclusionsAndRefAnchor(t *testing.T) {
 		}
 	}
 
-	snap, err := CreateSnapshot(ctx, repo, SnapshotOptions{CheckpointID: "cp-1"})
+	snap, err := CreateSnapshot(ctx, repo, SnapshotOptions{CheckpointID: "cp-1", AnchorRef: true})
 	if err != nil {
 		t.Fatalf("CreateSnapshot failed: %v", err)
 	}
@@ -144,6 +144,94 @@ func TestCreateSnapshot_ExclusionsAndRefAnchor(t *testing.T) {
 		if slices.Contains(files, forbidden) {
 			t.Fatalf("forbidden file %q leaked into snapshot tree", forbidden)
 		}
+	}
+}
+
+func TestCreateSnapshotDoesNotLeakRefsByDefault(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestRepo(t)
+
+	for i := 0; i < 3; i++ {
+		snap, err := CreateSnapshot(ctx, repo, SnapshotOptions{CheckpointID: "ephemeral"})
+		if err != nil {
+			t.Fatalf("CreateSnapshot %d: %v", i, err)
+		}
+		if snap.RefName != "" {
+			t.Fatalf("transient snapshot must not set RefName, got %q", snap.RefName)
+		}
+		if len(gitTreeFiles(t, repo, snap.TreeSHA)) == 0 {
+			t.Fatal("transient snapshot did not produce a usable tree")
+		}
+	}
+
+	out, err := runGit(ctx, repo, nil, nil, "for-each-ref", "--format=%(refname)", CheckpointRefPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out) != "" {
+		t.Fatalf("transient snapshots leaked checkpoint refs:\n%s", out)
+	}
+}
+
+func TestRestoreSnapshotPreservesExcludedUntracked(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestRepo(t)
+
+	files := map[string][]byte{
+		"certs/private.pem": []byte("PEM"),
+		"ssh/id_rsa":        []byte("RSA"),
+		".env.production":   []byte("SECRET=keep\n"),
+		"big.bin":           bytes.Repeat([]byte("A"), 32),
+	}
+	for rel, content := range files {
+		full := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const maxSize = 16
+	cp, err := CreateSnapshot(ctx, repo, SnapshotOptions{CheckpointID: "cp-preserve", MaxFileSizeBytes: maxSize})
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+
+	newFile := filepath.Join(repo, "extra", "new.go")
+	if err := os.MkdirAll(filepath.Dir(newFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newFile, []byte("package extra\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := RestoreSnapshot(ctx, repo, RestoreOptions{
+		TargetTreeSHA:      cp.TreeSHA,
+		TargetBranchName:   cp.BranchName,
+		TargetHeadDetached: cp.HeadDetached,
+		TargetHeadSHA:      cp.HeadSHA,
+		SkipSafetySnapshot: true,
+		MaxFileSizeBytes:   maxSize,
+	})
+	if err != nil {
+		t.Fatalf("RestoreSnapshot: %v", err)
+	}
+	for rel, want := range files {
+		got, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("excluded untracked file %q was removed: %v", rel, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%q content changed: got %q want %q", rel, got, want)
+		}
+	}
+	if _, err := os.Stat(newFile); !os.IsNotExist(err) {
+		t.Fatalf("newly added file should be removed, stat err=%v", err)
+	}
+	if !slices.Contains(res.RemovedUntracked, "extra/new.go") {
+		t.Fatalf("expected extra/new.go in RemovedUntracked, got %v", res.RemovedUntracked)
 	}
 }
 

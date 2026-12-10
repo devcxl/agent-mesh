@@ -19,6 +19,9 @@ type RestoreOptions struct {
 	TargetHeadSHA      string
 	SafetyCheckpointID string
 	SkipSafetySnapshot bool
+	// MaxFileSizeBytes mirrors SnapshotOptions.MaxFileSizeBytes. Untracked files above this
+	// limit are preserved during cleanup because they were excluded from the snapshot.
+	MaxFileSizeBytes int64
 }
 
 // RestoreResult reports actions taken during RestoreSnapshot.
@@ -61,7 +64,9 @@ func RestoreSnapshot(ctx context.Context, repoDir string, opts RestoreOptions) (
 			safetyID = "safety-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 		}
 		safety, snapErr := CreateSnapshot(ctx, repoDir, SnapshotOptions{
-			CheckpointID: safetyID,
+			CheckpointID:     safetyID,
+			AnchorRef:        true,
+			MaxFileSizeBytes: opts.MaxFileSizeBytes,
 		})
 		if snapErr != nil {
 			return nil, fmt.Errorf("create safety snapshot: %w", snapErr)
@@ -118,8 +123,14 @@ func RestoreSnapshot(ctx context.Context, repoDir string, opts RestoreOptions) (
 		return nil, fmt.Errorf("git read-tree --reset -u %s: %w", opts.TargetTreeSHA, err)
 	}
 
-	// Step 5: Remove ONLY newly added non-ignored untracked files.
-	// --exclude-standard ensures .gitignore'd directories/files (node_modules, .env, target) are NOT listed.
+	// Step 5: Remove ONLY newly added non-ignored untracked files that the snapshot did not
+	// deliberately exclude. Paths matching the snapshot exclusions (*.pem, id_rsa, .env*,
+	// oversized files) remain untracked after read-tree, but they are user data, not restore
+	// residue, so they must survive.
+	maxSize := opts.MaxFileSizeBytes
+	if maxSize <= 0 {
+		maxSize = DefaultMaxFileSizeBytes
+	}
 	untrackedRaw, err := runGitBytes(ctx, repoDir, nil, nil, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return nil, fmt.Errorf("list remaining untracked files: %w", err)
@@ -131,11 +142,10 @@ func RestoreSnapshot(ctx context.Context, repoDir string, opts RestoreOptions) (
 	}
 
 	for _, rel := range splitNullTerminated(untrackedRaw) {
-		// Also never delete .env* even if it was omitted from .gitignore.
-		if isEnvFile(rel) {
+		fullPath := filepath.Join(absRepo, filepath.FromSlash(rel))
+		if isExcludedSnapshotPath(rel, nil) || exceedsSnapshotSize(fullPath, maxSize) {
 			continue
 		}
-		fullPath := filepath.Join(absRepo, filepath.FromSlash(rel))
 		if err := os.Remove(fullPath); err != nil && !os.IsNotExist(err) {
 			return nil, fmt.Errorf("remove untracked file %q: %w", rel, err)
 		}
@@ -162,9 +172,12 @@ func gitPathExists(ctx context.Context, repoDir, gitRel string) bool {
 	return statErr == nil
 }
 
-func isEnvFile(rel string) bool {
-	base := strings.ToLower(filepath.Base(filepath.FromSlash(rel)))
-	return base == ".env" || strings.HasPrefix(base, ".env.")
+func exceedsSnapshotSize(fullPath string, maxSize int64) bool {
+	info, err := os.Lstat(fullPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	return info.Size() > maxSize
 }
 
 func pruneEmptyParentDirs(dir, stopAt string) {

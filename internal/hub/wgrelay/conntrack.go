@@ -1,7 +1,6 @@
 package wgrelay
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -43,12 +42,13 @@ func (f *ExecConntrackFlusher) FlushPeerFlows(ctx context.Context, peerIP netip.
 
 	for _, flag := range []string{"-s", "-d"} {
 		cmd := exec.CommandContext(ctx, bin, "-D", flag, ipStr)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
-			msg := strings.TrimSpace(stderr.String())
-			// conntrack exits non-zero when zero matching entries exist; treat that as benign.
-			if strings.Contains(msg, "0 flow entries") || strings.Contains(msg, "No such file or directory") {
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			msg := strings.TrimSpace(string(out))
+			// conntrack exits non-zero when zero matching entries exist; that is the only
+			// benign failure. A missing binary/module ("No such file or directory") must surface,
+			// otherwise a revoked peer's long-lived flows silently survive the revocation.
+			if strings.Contains(msg, "0 flow entries") {
 				continue
 			}
 			return fmt.Errorf("wgrelay: conntrack -D %s %s: %w (%s)", flag, ipStr, err, msg)

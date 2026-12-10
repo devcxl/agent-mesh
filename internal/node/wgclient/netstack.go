@@ -38,7 +38,9 @@ type UserspaceNetstack struct {
 }
 
 // NewUserspaceNetstack constructs a UserspaceNetstack bound to localIP.
-// If dialFn is nil, it falls back to a standard net.Dialer.
+// If dialFn is nil, it falls back to a standard net.Dialer, which reaches the host network
+// directly and therefore is NOT a WireGuard tunnel. Production callers must inject a dialer
+// backed by wireguard-go/gVisor (or use ModeTUN); leaving dialFn nil is suitable only for tests.
 func NewUserspaceNetstack(localIP netip.Addr, dialFn DialContextFunc) *UserspaceNetstack {
 	if dialFn == nil {
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 25 * time.Second}
