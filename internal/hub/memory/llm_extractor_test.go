@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -419,3 +422,145 @@ func TestResolveExtractionModelErrors(t *testing.T) {
 }
 
 func stringPtrForTest(s string) *string { return &s }
+
+func TestLazyLLMExtractorStartsWithEmptyCatalogAndResolvesLater(t *testing.T) {
+	cat := &fakeCatalog{}
+	lazy := NewLazyLLMExtractor(LLMExtractorConfig{
+		Catalog:  cat,
+		Secrets:  &fakeSecretDecryptor{plaintext: []byte("sk-lazy")},
+		Selector: ModelSelector{ModelCode: "lazy-model"},
+		Fallback: DeterministicExtractor{},
+	})
+	result, err := lazy.Extract(context.Background(), ExtractionInput{
+		WorkspaceID: uuid.New(),
+		Blocks:      []MessageBlock{{MessageID: uuid.New(), Role: "user", BlockType: "text", Content: "remember: lazy fallback works"}},
+	})
+	if err != nil {
+		t.Fatalf("lazy Extract with empty catalog: %v", err)
+	}
+	if len(result.Candidates) != 1 {
+		t.Fatalf("expected deterministic fallback candidates, got %+v", result.Candidates)
+	}
+
+	secretID, providerID, modelID := uuid.New(), uuid.New(), uuid.New()
+	cat.providers = []catalog.ModelProviderRecord{{
+		ID: providerID, Name: "lazy-provider", ProviderType: "openai_compatible",
+		BaseURL: stringPtrForTest("https://example.invalid/v1"), SecretID: &secretID, IsEnabled: true,
+	}}
+	cat.models = []catalog.ModelRecord{{
+		ID: modelID, ProviderID: providerID, ModelCode: "lazy-model", DisplayName: "Lazy",
+		ContextWindow: 4096, MaxOutputTokens: 512, IsEnabled: true,
+	}}
+	lazy.Invalidate()
+	if extractor := lazy.current(context.Background()); extractor == nil {
+		t.Fatal("lazy extractor returned nil after catalog seed")
+	}
+	binding := lazy.Binding()
+	if binding == nil || binding.ModelID != modelID || binding.APIKey != "sk-lazy" {
+		t.Fatalf("unexpected lazy binding: %+v", binding)
+	}
+}
+
+func TestLLMExtractorPromptCarriesRealMessageIDs(t *testing.T) {
+	adapter := &captureExtractionLLM{response: LLMResponse{}}
+	extractor := &LLMExtractor{LLM: adapter}
+	messageID := uuid.New()
+	if _, err := extractor.Extract(context.Background(), ExtractionInput{
+		WorkspaceID: uuid.New(),
+		Blocks: []MessageBlock{{
+			MessageID: messageID, Role: "user", SeqIndex: 3, BlockType: "text", Content: "remember this",
+		}},
+	}); err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	if !strings.Contains(adapter.req.Input, "msg="+messageID.String()) {
+		t.Fatalf("prompt missing real message id: %q", adapter.req.Input)
+	}
+}
+
+func TestWorkerDropsOutOfBatchSourceMessageIDs(t *testing.T) {
+	w := &Worker{redactor: protocol.DefaultRedactor}
+	valid := uuid.New()
+	hallucinated := uuid.New()
+	input := ExtractionInput{Blocks: []MessageBlock{{MessageID: valid, Role: "user", BlockType: "text", Content: "hi"}}}
+	out := w.finalizeCandidates(input, []Candidate{
+		{MemoryType: "fact", Content: "valid provenance", SourceMessageID: &valid, TrustLevel: TrustVerified},
+		{MemoryType: "fact", Content: "bad provenance", SourceMessageID: &hallucinated, TrustLevel: TrustVerified},
+	})
+	if len(out) != 2 {
+		t.Fatalf("expected both candidates kept, got %d", len(out))
+	}
+	if out[0].SourceMessageID == nil || *out[0].SourceMessageID != valid || out[0].TrustLevel != TrustVerified {
+		t.Fatalf("valid candidate provenance lost: %+v", out[0])
+	}
+	if out[1].SourceMessageID != nil {
+		t.Fatalf("out-of-batch source_message_id must be dropped: %+v", out[1])
+	}
+	if out[1].TrustLevel != TrustAgentInferred {
+		t.Fatalf("candidate without user provenance must be downgraded: %s", out[1].TrustLevel)
+	}
+}
+
+type fakeEmbedder struct {
+	modelID uuid.UUID
+	code    string
+	texts   []string
+	err     error
+}
+
+func (f *fakeEmbedder) Embed(_ context.Context, texts []string) (EmbeddingResult, error) {
+	f.texts = append(f.texts, texts...)
+	if f.err != nil {
+		return EmbeddingResult{}, f.err
+	}
+	vectors := make([][]float32, len(texts))
+	for i := range vectors {
+		vectors[i] = make([]float32, EmbeddingDimensions)
+		vectors[i][0] = float32(i + 1)
+	}
+	return EmbeddingResult{Vectors: vectors, ModelID: f.modelID, ModelCode: f.code}, nil
+}
+
+func TestWorkerAttachesEmbeddingsWithModelBinding(t *testing.T) {
+	embedder := &fakeEmbedder{modelID: uuid.New(), code: "embed-v1"}
+	w := &Worker{embedder: embedder, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	out := w.attachEmbeddings(context.Background(), []Candidate{
+		{Content: "one"}, {Content: "two", Embedding: []float32{1}},
+	})
+	if len(out) != 2 || len(out[0].Embedding) != EmbeddingDimensions || len(out[1].Embedding) != 1 {
+		t.Fatalf("unexpected embedding attachment: %+v", out)
+	}
+	if out[0].EmbeddingModelID == nil || *out[0].EmbeddingModelID != embedder.modelID || out[0].EmbeddingModelCode != "embed-v1" {
+		t.Fatalf("embedding binding not stamped: %+v", out[0])
+	}
+	if len(embedder.texts) != 1 || embedder.texts[0] != "one" {
+		t.Fatalf("embedder should only receive missing vectors, got %v", embedder.texts)
+	}
+}
+
+func TestOpenAIEmbedderPostsBatch(t *testing.T) {
+	var gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), `"model":"text-embedding-3-small"`) {
+			t.Errorf("unexpected request body: %s", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"embedding":[0.1,0.2]},{"embedding":[0.3,0.4]}]}`))
+	}))
+	defer srv.Close()
+
+	embedder := &OpenAIEmbedder{BaseURL: srv.URL + "/v1", APIKey: "sk-test", ModelCode: "text-embedding-3-small"}
+	res, err := embedder.Embed(context.Background(), []string{"a", "b"})
+	if err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	if gotPath != "/v1/embeddings" || gotAuth != "Bearer sk-test" {
+		t.Fatalf("unexpected request path/auth: %q %q", gotPath, gotAuth)
+	}
+	if len(res.Vectors) != 2 || len(res.Vectors[0]) != 2 {
+		t.Fatalf("unexpected vectors: %+v", res.Vectors)
+	}
+}

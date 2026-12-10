@@ -2,6 +2,7 @@ package vault
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -10,10 +11,25 @@ import (
 	"github.com/devcxl/agent-mesh/internal/db"
 )
 
+var errRotationDryRun = errors.New("vault: rotation dry run rollback")
+
 // RotationReport summarizes the outcome of a KEK rotation pass.
 type RotationReport struct {
 	TargetKeyVersion string
 	RotatedCount     int64
+	ScannedCount     int64
+	DryRun           bool
+}
+
+// RotationOptions tunes a KEK rotation pass.
+type RotationOptions struct {
+	// TargetKeyVersion must match the keyring primary version (empty defaults to it).
+	TargetKeyVersion string
+	// Limit caps the number of secrets re-encrypted in one pass; <= 0 means all.
+	Limit int
+	// DryRun decrypts and re-encrypts in memory but rolls the transaction back,
+	// reporting how many rows would have been rotated.
+	DryRun bool
 }
 
 type secretRotationRow struct {
@@ -31,6 +47,14 @@ type secretRotationRow struct {
 // to targetKeyVersion (which must match the keyring's primary key version, or empty
 // to default to the primary key version) atomically inside db.WithSystemTx.
 func (s *Service) RotateKEK(ctx context.Context, targetKeyVersion string) (RotationReport, error) {
+	return s.RotateKEKWithOptions(ctx, RotationOptions{TargetKeyVersion: targetKeyVersion})
+}
+
+// RotateKEKWithOptions re-encrypts secrets under the primary KEK with optional
+// dry-run and batch limit. Both the primary and previous KEKs must be loaded from
+// the environment (AGENT_MESH_VAULT_KEK / AGENT_MESH_VAULT_KEK_PREVIOUS) so every
+// row can be decrypted before it is re-encrypted.
+func (s *Service) RotateKEKWithOptions(ctx context.Context, opts RotationOptions) (RotationReport, error) {
 	if s == nil || s.pool == nil {
 		return RotationReport{}, ErrNilPool
 	}
@@ -39,6 +63,7 @@ func (s *Service) RotateKEK(ctx context.Context, targetKeyVersion string) (Rotat
 	}
 
 	primary := s.keyring.PrimaryVersion()
+	targetKeyVersion := opts.TargetKeyVersion
 	if targetKeyVersion == "" {
 		targetKeyVersion = primary
 	}
@@ -46,7 +71,7 @@ func (s *Service) RotateKEK(ctx context.Context, targetKeyVersion string) (Rotat
 		return RotationReport{}, fmt.Errorf("%w: target=%q primary=%q", ErrInvalidRotationTarget, targetKeyVersion, primary)
 	}
 
-	var rotated int64
+	var rotated, scanned int64
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT id, workspace_id, name, secret_type, encrypted_value, iv_nonce, key_version, aad_version
@@ -77,6 +102,9 @@ func (s *Service) RotateKEK(ctx context.Context, targetKeyVersion string) (Rotat
 				return err
 			}
 			pending = append(pending, r)
+			if opts.Limit > 0 && len(pending) >= opts.Limit {
+				break
+			}
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -85,6 +113,7 @@ func (s *Service) RotateKEK(ctx context.Context, targetKeyVersion string) (Rotat
 		rows.Close()
 
 		for _, r := range pending {
+			scanned++
 			plaintext, err := s.keyring.Decrypt(
 				r.KeyVersion,
 				r.AADVersion,
@@ -111,6 +140,10 @@ func (s *Service) RotateKEK(ctx context.Context, targetKeyVersion string) (Rotat
 			if err != nil {
 				return fmt.Errorf("re-encrypt secret %s (%q): %w", r.ID, r.Name, err)
 			}
+			if opts.DryRun {
+				rotated++
+				continue
+			}
 
 			if _, err := tx.Exec(ctx, `
 				UPDATE secrets
@@ -129,14 +162,19 @@ func (s *Service) RotateKEK(ctx context.Context, targetKeyVersion string) (Rotat
 			}
 			rotated++
 		}
+		if opts.DryRun {
+			return errRotationDryRun
+		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errRotationDryRun) {
 		return RotationReport{}, mapPGError(err)
 	}
 
 	return RotationReport{
 		TargetKeyVersion: targetKeyVersion,
 		RotatedCount:     rotated,
+		ScannedCount:     scanned,
+		DryRun:           opts.DryRun,
 	}, nil
 }

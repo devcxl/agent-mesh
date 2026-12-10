@@ -199,7 +199,7 @@ func (l *LLMExtractor) Extract(ctx context.Context, input ExtractionInput) (Extr
 			break
 		}
 		content = truncateRunes(content, remaining)
-		line := fmt.Sprintf("[%s:%d] %s\n", block.Role, block.SeqIndex, content)
+		line := fmt.Sprintf("[msg=%s role=%s seq=%d] %s\n", block.MessageID, block.Role, block.SeqIndex, content)
 		b.WriteString(line)
 		inputRunes += utf8.RuneCountInString(line)
 	}

@@ -433,7 +433,9 @@ func TestVaultRLSAndRotationIntegration(t *testing.T) {
 	}
 	adminSecretID := uuid.MustParse(adminCreateResp.Msg.GetSecret().GetId())
 
-	listAdmin, err := svcV1.ListSecretsMetadata(adminCtx, connect.NewRequest(&hubv1.ListSecretsMetadataRequest{}))
+	listAdmin, err := svcV1.ListSecretsMetadata(adminCtx, connect.NewRequest(&hubv1.ListSecretsMetadataRequest{
+		WorkspaceId: f.wsAID.String(),
+	}))
 	if err != nil {
 		t.Fatalf("admin ListSecretsMetadata: %v", err)
 	}
@@ -446,15 +448,55 @@ func TestVaultRLSAndRotationIntegration(t *testing.T) {
 		}
 	}
 
-	// Owner cannot create a global secret via user RPC.
-	_, err = svcV1.CreateSecret(ownerCtx, connect.NewRequest(&hubv1.CreateSecretRequest{
+	// A system owner may create a global secret; it is not bound to the
+	// workspace header used for the RPC.
+	globalResp, err := svcV1.CreateSecret(ownerCtx, connect.NewRequest(&hubv1.CreateSecretRequest{
 		WorkspaceId:    "",
-		Name:           "escalated-global",
+		Name:           "global-model-provider-" + uuid.NewString(),
+		SecretType:     hubv1.SecretType_SECRET_TYPE_API_KEY,
+		PlaintextValue: "sk-global-admin-owned",
+	}))
+	if err != nil {
+		t.Fatalf("owner CreateSecret(global): %v", err)
+	}
+	if ws := globalResp.Msg.GetSecret().GetWorkspaceId(); ws != "" {
+		t.Fatalf("global secret returned workspace_id %q", ws)
+	}
+	globalSecretID := uuid.MustParse(globalResp.Msg.GetSecret().GetId())
+
+	// A plain member can neither create nor delete a global secret.
+	memberGlobalCtx := vault.WithScope(ctx, db.Scope{UserID: &f.memberID})
+	if _, err := svcV1.CreateSecret(memberGlobalCtx, connect.NewRequest(&hubv1.CreateSecretRequest{
+		Name:           "member-global",
 		SecretType:     hubv1.SecretType_SECRET_TYPE_API_KEY,
 		PlaintextValue: "nope",
-	}))
-	if connect.CodeOf(err) != connect.CodePermissionDenied {
-		t.Fatalf("expected CodePermissionDenied for global secret via RPC, got %v", err)
+	})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("member global create got %v, want CodePermissionDenied", err)
+	}
+	if _, err := svcV1.ListSecretsMetadata(memberGlobalCtx, connect.NewRequest(&hubv1.ListSecretsMetadataRequest{})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("member global list got %v, want CodePermissionDenied", err)
+	}
+	if _, err := svcV1.DeleteSecret(memberGlobalCtx, connect.NewRequest(&hubv1.DeleteSecretRequest{
+		SecretId: globalSecretID.String(),
+	})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("member global delete got %v, want CodePermissionDenied", err)
+	}
+
+	// Admin without a workspace scope lists and deletes only global secrets.
+	adminGlobalCtx := vault.WithScope(ctx, db.Scope{UserID: &f.adminID})
+	globalList, err := svcV1.ListSecretsMetadata(adminGlobalCtx, connect.NewRequest(&hubv1.ListSecretsMetadataRequest{}))
+	if err != nil {
+		t.Fatalf("admin global list: %v", err)
+	}
+	for _, sm := range globalList.Msg.GetSecrets() {
+		if sm.GetWorkspaceId() != "" {
+			t.Fatalf("global list leaked workspace secret %s (ws=%q)", sm.GetId(), sm.GetWorkspaceId())
+		}
+	}
+	if _, err := svcV1.DeleteSecret(adminGlobalCtx, connect.NewRequest(&hubv1.DeleteSecretRequest{
+		SecretId: globalSecretID.String(),
+	})); err != nil {
+		t.Fatalf("admin global delete: %v", err)
 	}
 
 	// NOBYPASSRLS: member and viewer get 0 rows on SELECT and 42501 on INSERT/UPDATE/DELETE.
@@ -613,11 +655,34 @@ func TestVaultRLSAndRotationIntegration(t *testing.T) {
 		t.Fatalf("NewService dual: %v", err)
 	}
 
+	dryReport, err := svcDual.RotateKEKWithOptions(ctx, vault.RotationOptions{TargetKeyVersion: "v2", DryRun: true})
+	if err != nil {
+		t.Fatalf("RotateKEK dry-run: %v", err)
+	}
+	if !dryReport.DryRun || dryReport.RotatedCount < 4 {
+		t.Fatalf("unexpected dry-run report: %+v", dryReport)
+	}
+	// Dry-run must not change any key_version.
+	var stillV1 int
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM secrets WHERE id = $1 AND key_version = 'v1'`, globalMeta.ID).Scan(&stillV1)
+	}); err != nil || stillV1 != 1 {
+		t.Fatalf("dry-run mutated key_version: count=%d err=%v", stillV1, err)
+	}
+
+	limited, err := svcDual.RotateKEKWithOptions(ctx, vault.RotationOptions{TargetKeyVersion: "v2", Limit: 1})
+	if err != nil {
+		t.Fatalf("RotateKEK limited: %v", err)
+	}
+	if limited.RotatedCount != 1 {
+		t.Fatalf("limited rotation rotated %d, want 1", limited.RotatedCount)
+	}
+
 	report, err := svcDual.RotateKEK(ctx, "v2")
 	if err != nil {
 		t.Fatalf("RotateKEK: %v", err)
 	}
-	if report.TargetKeyVersion != "v2" || report.RotatedCount < 4 {
+	if report.TargetKeyVersion != "v2" || report.RotatedCount < 3 {
 		t.Fatalf("unexpected rotation report: %+v", report)
 	}
 

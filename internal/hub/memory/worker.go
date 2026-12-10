@@ -25,17 +25,19 @@ type WorkerConfig struct {
 	Extractor Extractor   // defaults to DeterministicExtractor
 	Redactor  TextRedactor
 
-	WorkerID    string
-	Lease       time.Duration
-	BatchSize   int
-	Interval    time.Duration
-	MaxAttempts int16
-	MaxBlocks   int
+	WorkerID     string
+	Lease        time.Duration
+	BatchSize    int
+	Interval     time.Duration
+	ReapInterval time.Duration
+	MaxAttempts  int16
+	MaxBlocks    int
 
 	Logger *slog.Logger
 
 	EmbeddingModelID   *uuid.UUID
 	EmbeddingModelCode string
+	Embedder           Embedder
 
 	SupersedeThreshold float32
 	MaxSupersedes      int
@@ -43,19 +45,21 @@ type WorkerConfig struct {
 
 // Worker drains the durable extraction queue with lease-based claims.
 type Worker struct {
-	store       WorkerStore
-	extractor   Extractor
-	redactor    TextRedactor
-	workerID    string
-	lease       time.Duration
-	batchSize   int
-	interval    time.Duration
-	maxAttempts int16
-	maxBlocks   int
-	logger      *slog.Logger
+	store        WorkerStore
+	extractor    Extractor
+	redactor     TextRedactor
+	workerID     string
+	lease        time.Duration
+	batchSize    int
+	interval     time.Duration
+	reapInterval time.Duration
+	maxAttempts  int16
+	maxBlocks    int
+	logger       *slog.Logger
 
 	embeddingModelID   *uuid.UUID
 	embeddingModelCode string
+	embedder           Embedder
 	supersedeThreshold float32
 	maxSupersedes      int
 }
@@ -119,6 +123,13 @@ func NewWorker(cfg WorkerConfig) (*Worker, error) {
 	if interval <= 0 {
 		interval = DefaultExtractionStep
 	}
+	reapInterval := cfg.ReapInterval
+	if reapInterval <= 0 {
+		reapInterval = DefaultReapInterval
+	}
+	if reapInterval < interval {
+		reapInterval = interval
+	}
 
 	maxAttempts := cfg.MaxAttempts
 	if maxAttempts <= 0 {
@@ -154,11 +165,13 @@ func NewWorker(cfg WorkerConfig) (*Worker, error) {
 		lease:              lease,
 		batchSize:          batchSize,
 		interval:           interval,
+		reapInterval:       reapInterval,
 		maxAttempts:        maxAttempts,
 		maxBlocks:          maxBlocks,
 		logger:             logger,
 		embeddingModelID:   cfg.EmbeddingModelID,
 		embeddingModelCode: cfg.EmbeddingModelCode,
+		embedder:           cfg.Embedder,
 		supersedeThreshold: threshold,
 		maxSupersedes:      maxSupersedes,
 	}, nil
@@ -228,6 +241,8 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
+	reapTicker := time.NewTicker(w.reapInterval)
+	defer reapTicker.Stop()
 	for {
 		stats, err := w.ProcessOnce(ctx)
 		if err != nil {
@@ -245,6 +260,14 @@ func (w *Worker) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+		case <-reapTicker.C:
+			if n, err := w.Reap(ctx); err != nil {
+				if ctx.Err() == nil {
+					w.logger.WarnContext(ctx, "memory extraction reap failed", "error", err)
+				}
+			} else if n > 0 {
+				w.logger.InfoContext(ctx, "memory extraction reaped expired claims", "reaped", n)
+			}
 		}
 	}
 }
@@ -342,6 +365,7 @@ func (w *Worker) processRun(ctx context.Context, run db.MemoryExtractionRun) run
 	}
 
 	candidates := w.finalizeCandidates(input, result.Candidates)
+	candidates = w.attachEmbeddings(ctx, candidates)
 	_, persistErr := w.store.PersistExtraction(ctx, PersistParams{
 		Run:                run,
 		WorkspaceID:        input.WorkspaceID,
@@ -423,6 +447,13 @@ func (w *Worker) finalizeCandidates(input ExtractionInput, raw []Candidate) []Ca
 		if !ok {
 			continue
 		}
+		// A hallucinated or out-of-batch message id would violate the memories FK
+		// and fail the whole run. Drop only the provenance, never the memory.
+		if normalized.SourceMessageID != nil {
+			if _, inBatch := roles[*normalized.SourceMessageID]; !inBatch {
+				normalized.SourceMessageID = nil
+			}
+		}
 		if normalized.TrustLevel == TrustVerified {
 			verified := false
 			if normalized.SourceMessageID != nil {
@@ -448,4 +479,70 @@ func (w *Worker) finalizeCandidates(input ExtractionInput, raw []Candidate) []Ca
 		out = append(out, normalized)
 	}
 	return out
+}
+
+// embeddingBatchSize bounds one provider request during extraction.
+const embeddingBatchSize = 16
+
+// attachEmbeddings generates vectors for candidates that do not carry one. It is
+// fail-open: an embedding provider outage leaves candidates unembedded rather
+// than failing extraction, and no vector is persisted without a model binding.
+func (w *Worker) attachEmbeddings(ctx context.Context, candidates []Candidate) []Candidate {
+	if w.embedder == nil || len(candidates) == 0 {
+		return candidates
+	}
+	var pending []int
+	for i := range candidates {
+		if len(candidates[i].Embedding) == 0 {
+			pending = append(pending, i)
+		}
+	}
+	for start := 0; start < len(pending); start += embeddingBatchSize {
+		if ctx.Err() != nil {
+			return candidates
+		}
+		end := start + embeddingBatchSize
+		if end > len(pending) {
+			end = len(pending)
+		}
+		texts := make([]string, 0, end-start)
+		for _, idx := range pending[start:end] {
+			texts = append(texts, candidates[idx].Content)
+		}
+		result, err := w.embedder.Embed(ctx, texts)
+		if err != nil {
+			w.logger.WarnContext(ctx, "memory embedding generation failed; persisting without vectors", "error", err)
+			return candidates
+		}
+		if len(result.Vectors) != len(texts) {
+			w.logger.WarnContext(ctx, "memory embedding provider returned wrong result count; persisting without vectors",
+				"want", len(texts), "got", len(result.Vectors))
+			return candidates
+		}
+		modelID := result.ModelID
+		modelCode := result.ModelCode
+		if modelID == uuid.Nil && w.embeddingModelID != nil {
+			modelID = *w.embeddingModelID
+		}
+		if modelCode == "" {
+			modelCode = w.embeddingModelCode
+		}
+		if modelID == uuid.Nil || modelCode == "" {
+			w.logger.WarnContext(ctx, "memory embedding result has no model binding; dropping vectors")
+			return candidates
+		}
+		for offset, idx := range pending[start:end] {
+			vector := result.Vectors[offset]
+			if len(vector) != EmbeddingDimensions {
+				w.logger.WarnContext(ctx, "memory embedding has unexpected dimensions; dropping vector",
+					"want", EmbeddingDimensions, "got", len(vector))
+				continue
+			}
+			id := modelID
+			candidates[idx].Embedding = vector
+			candidates[idx].EmbeddingModelID = &id
+			candidates[idx].EmbeddingModelCode = modelCode
+		}
+	}
+	return candidates
 }

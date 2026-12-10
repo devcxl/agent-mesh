@@ -84,6 +84,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			return 0
+		case "vault":
+			if err := runVault(ctx, args[1:], stdout, stderr); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return 0
+				}
+				fmt.Fprintf(stderr, "error: %v\n", err)
+				return 1
+			}
+			return 0
 		case "serve":
 			args = args[1:]
 		case "version", "--version":
@@ -117,12 +126,24 @@ func printUsage(w io.Writer) {
 Usage:
   agent-hub [serve] [flags]
   agent-hub bootstrap [flags]
+  agent-hub vault rotate-kek [flags]
   agent-hub version
 
 Subcommands:
-  serve       Start the Hub dual-plane ConnectRPC/SSE gateway, reaper, and wgrelay
-  bootstrap   Idempotently seed initial owner, personal workspace, 5-column board, and enrollment token
-  version     Print the build version
+  serve                Start the Hub dual-plane ConnectRPC/SSE gateway, reaper, and wgrelay
+  bootstrap            Idempotently seed initial owner, personal workspace, 5-column board, and enrollment token
+  vault rotate-kek     Re-encrypt all vault secrets under the configured primary KEK
+  version              Print the build version
+
+vault rotate-kek requires a database role allowed to write secrets (migration/system
+role) and both KEKs in the environment:
+  AGENT_MESH_VAULT_KEK=<new 32-byte key>           (hex or base64)
+  AGENT_MESH_VAULT_KEK_VERSION=v2
+  AGENT_MESH_VAULT_KEK_PREVIOUS=<old 32-byte key>
+  AGENT_MESH_VAULT_KEK_PREVIOUS_VERSION=v1
+Run with --dry-run first, then without. Keep the previous KEK configured until a
+rotation pass reports RotatedCount=0. Without the previous KEK every still-encrypted
+row fails to decrypt and the command exits non-zero.
 `)
 }
 
@@ -203,6 +224,76 @@ func runBootstrap(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	}
 	if res.GeneratedPassword != "" {
 		fmt.Fprintf(stdout, "  Generated Password: %s\n", res.GeneratedPassword)
+	}
+	return nil
+}
+
+func runVault(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("vault", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if len(args) == 0 {
+		fs.Usage()
+		return errors.New("vault requires a subcommand (rotate-kek)")
+	}
+	sub := args[0]
+	if sub != "rotate-kek" {
+		return fmt.Errorf("unknown vault subcommand %q (want rotate-kek)", sub)
+	}
+
+	var (
+		dbURL  string
+		target string
+		dryRun bool
+		limit  int
+	)
+	fs.StringVar(&dbURL, "db-url", os.Getenv("DATABASE_URL"), "PostgreSQL connection URL")
+	fs.StringVar(&target, "target-version", "", "Target key version (must equal the primary KEK version; default primary)")
+	fs.BoolVar(&dryRun, "dry-run", false, "Verify decryption/re-encryption without committing updates")
+	fs.IntVar(&limit, "limit", 0, "Maximum secrets to rotate in one pass (0 = all)")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if strings.TrimSpace(dbURL) == "" {
+		return errors.New("--db-url or DATABASE_URL is required")
+	}
+
+	keyring, err := vault.LoadKeyringFromEnv()
+	if err != nil {
+		return fmt.Errorf("load vault keyring: %w", err)
+	}
+	if len(keyring.PreviousVersions()) == 0 {
+		fmt.Fprintf(stderr, "warning: no previous KEK configured; only secrets already on %q can rotate safely\n", keyring.PrimaryVersion())
+	}
+
+	pool, err := db.NewPool(ctx, dbURL)
+	if err != nil {
+		return fmt.Errorf("connect database: %w", err)
+	}
+	defer pool.Close()
+
+	svc, err := vault.NewService(pool, keyring)
+	if err != nil {
+		return fmt.Errorf("init vault service: %w", err)
+	}
+	report, err := svc.RotateKEKWithOptions(ctx, vault.RotationOptions{
+		TargetKeyVersion: target,
+		Limit:            limit,
+		DryRun:           dryRun,
+	})
+	if err != nil {
+		return fmt.Errorf("rotate KEK: %w", err)
+	}
+
+	mode := "committed"
+	if report.DryRun {
+		mode = "dry-run (rolled back)"
+	}
+	fmt.Fprintf(stdout, "KEK rotation %s:\n", mode)
+	fmt.Fprintf(stdout, "  Target key version: %s\n", report.TargetKeyVersion)
+	fmt.Fprintf(stdout, "  Secrets scanned:    %d\n", report.ScannedCount)
+	fmt.Fprintf(stdout, "  Secrets rotated:    %d\n", report.RotatedCount)
+	if !report.DryRun && report.RotatedCount > 0 {
+		fmt.Fprintln(stdout, "Re-run until RotatedCount is 0, then remove the previous KEK from the environment.")
 	}
 	return nil
 }
@@ -330,6 +421,20 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("init storage service: %w", err)
 	}
+	var storageGC *storage.GarbageCollector
+	if cfg.StorageGCInterval > 0 {
+		storageGC, err = storage.NewGarbageCollector(storage.GCConfig{
+			Pool:        pool,
+			Backend:     storageBackend,
+			BackendType: cfg.StorageBackend,
+			GracePeriod: storage.DefaultGCGracePeriod,
+			Interval:    cfg.StorageGCInterval,
+			Logger:      logger,
+		})
+		if err != nil {
+			return fmt.Errorf("init storage gc: %w", err)
+		}
+	}
 
 	// 5. Initialize the LLM gateway, task board, and builtin tool executor (Wave 3).
 	llmGw, err := llmgw.NewService(pool, vaultSvc, llmgw.WithScopeExtractor(auth.ScopeFromContext))
@@ -424,6 +529,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	memoryWorker, err := memory.NewWorker(memory.WorkerConfig{
 		Pool:      pool,
 		Extractor: buildMemoryExtractor(ctx, cfg, catalogSvc, vaultSvc, logger),
+		Embedder:  buildMemoryEmbedder(cfg, catalogSvc, vaultSvc, logger),
 		Logger:    logger,
 	})
 	if err != nil {
@@ -609,6 +715,16 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		defer bgWG.Done()
 		flusher.Start(runCtx)
 	}()
+
+	if storageGC != nil {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			if err := storageGC.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
+				logger.Error("storage GC exited unexpectedly", slog.Any("error", err))
+			}
+		}()
+	}
 
 	bgWG.Add(1)
 	go func() {

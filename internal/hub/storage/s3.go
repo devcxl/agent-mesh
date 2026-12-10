@@ -265,6 +265,45 @@ func (b *S3Backend) HeadObject(ctx context.Context, key string) (ObjectMeta, err
 	}, nil
 }
 
+// HashObject streams the object once and computes SHA-256 locally. It is the
+// fallback for S3-compatible providers that do not return a checksum header,
+// ensuring ConfirmUpload never skips integrity verification.
+func (b *S3Backend) HashObject(ctx context.Context, key string) (ObjectMeta, error) {
+	if err := validateObjectKey(key); err != nil {
+		return ObjectMeta{}, err
+	}
+	req, err := b.newSignedRequest(ctx, http.MethodGet, key, nil)
+	if err != nil {
+		return ObjectMeta{}, err
+	}
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		return ObjectMeta{}, fmt.Errorf("storage/s3: get object: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return ObjectMeta{}, ErrObjectNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return ObjectMeta{}, fmt.Errorf("storage/s3: get object returned status %d", resp.StatusCode)
+	}
+
+	h := sha256.New()
+	written, err := io.Copy(h, resp.Body)
+	if err != nil {
+		return ObjectMeta{}, fmt.Errorf("storage/s3: hash object: %w", err)
+	}
+	shaHex := hex.EncodeToString(h.Sum(nil))
+	return ObjectMeta{
+		SizeBytes:   written,
+		SHA256Hex:   shaHex,
+		ContentType: resp.Header.Get("Content-Type"),
+		ETag:        strings.Trim(resp.Header.Get("ETag"), `"`),
+	}, nil
+}
+
 // DeleteObject performs a SigV4-authenticated DELETE request. Missing objects succeed idempotently.
 func (b *S3Backend) DeleteObject(ctx context.Context, key string) error {
 	if err := validateObjectKey(key); err != nil {

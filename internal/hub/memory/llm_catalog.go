@@ -297,6 +297,8 @@ type LLMExtractorConfig struct {
 	MaxOutputTokens int32
 	Timeout         time.Duration
 	HTTPClient      *http.Client
+	// BindingTTL bounds the lazy extractor's decrypted binding cache.
+	BindingTTL time.Duration
 
 	// Fallback receives deterministic extraction when the cloud call fails.
 	Fallback Extractor

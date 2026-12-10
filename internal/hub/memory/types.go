@@ -56,6 +56,8 @@ const (
 	MaxWorkerIDLen        = 128
 	DefaultReapLimit      = 100
 	DefaultExtractionStep = 5 * time.Second
+	// DefaultReapInterval bounds how often expired extraction leases are reconciled.
+	DefaultReapInterval = 1 * time.Minute
 )
 
 // Supersede tuning for extraction-driven conflict resolution.
@@ -174,6 +176,20 @@ type ExtractionResult struct {
 // Extractor turns redacted session history into memory candidates.
 type Extractor interface {
 	Extract(ctx context.Context, input ExtractionInput) (ExtractionResult, error)
+}
+
+// EmbeddingResult is one batch of vectors bound to the model that produced them.
+type EmbeddingResult struct {
+	Vectors   [][]float32
+	ModelID   uuid.UUID
+	ModelCode string
+}
+
+// Embedder turns memory content into pgvector-compatible embeddings. When no
+// embedding model is configured the worker simply persists candidates without
+// vectors (text/hybrid retrieval still works).
+type Embedder interface {
+	Embed(ctx context.Context, texts []string) (EmbeddingResult, error)
 }
 
 // ExtractorFunc adapts a function to Extractor.

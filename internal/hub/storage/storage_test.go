@@ -988,6 +988,7 @@ func TestStorageServiceIntegrationWithRLS(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateUploadURL for expiry test: %v", err)
 		}
+		putUploadedBlob(t, httpSrv, expiredRes.Msg, []byte("expired-data"))
 		// Force expires_at in DB to past relative to curTime (pending_delete_at stays at DB now(),
 		// so GC with large grace period won't delete the storage_object yet).
 		if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
@@ -1014,6 +1015,12 @@ func TestStorageServiceIntegrationWithRLS(t *testing.T) {
 		}
 		if sweep1.ExpiredAttachments != 1 || sweep1.DeletedObjects != 0 {
 			t.Fatalf("unexpected grace sweep result: %+v", sweep1)
+		}
+		if sweep1.OrphanedBlobs != 1 {
+			t.Fatalf("expected 1 orphaned upload blob cleanup, got %+v", sweep1)
+		}
+		if _, err := lb.HeadObject(ctx, storage.ObjectKey(f.wsAID, sha256HexBytes([]byte("expired-data")))); !errors.Is(err, storage.ErrObjectNotFound) {
+			t.Fatalf("expected expired pending upload blob removed, got %v", err)
 		}
 
 		// Confirm expired attachment is marked 'failed'.
@@ -1087,4 +1094,94 @@ func TestStorageServiceIntegrationWithRLS(t *testing.T) {
 		}
 		checkObj(1, "active")
 	})
+}
+
+type flakyDeleteBackend struct {
+	storage.Backend
+}
+
+func (f *flakyDeleteBackend) DeleteObject(context.Context, string) error {
+	return errors.New("simulated storage outage")
+}
+
+func TestGarbageCollectorRunSurvivesSweepErrorsAndStops(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedIntegrationFixtures(t, sysPool)
+	ctx := context.Background()
+
+	lb, err := storage.NewLocalBackend(storage.LocalConfig{
+		RootDir:       t.TempDir(),
+		BaseURL:       "https://storage.example.invalid",
+		SigningSecret: []byte("gc-run-test-signing-secret-32b"),
+	})
+	if err != nil {
+		t.Fatalf("NewLocalBackend: %v", err)
+	}
+
+	// A pending_delete candidate guarantees every sweep hits the failing delete path.
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO storage_objects (workspace_id, storage_backend, sha256, size_bytes, storage_uri, ref_count, gc_status, pending_delete_at)
+			VALUES ($1, 'local', $2, 3, $3, 0, 'pending_delete', clock_timestamp() - interval '1 hour')`,
+			f.wsAID, sha256HexBytes([]byte("gc-run")), storage.ObjectKey(f.wsAID, sha256HexBytes([]byte("gc-run"))))
+		return err
+	}); err != nil {
+		t.Fatalf("seed pending_delete object: %v", err)
+	}
+
+	gc, err := storage.NewGarbageCollector(storage.GCConfig{
+		Pool:        appPool,
+		Backend:     &flakyDeleteBackend{Backend: lb},
+		GracePeriod: time.Minute,
+		Interval:    20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewGarbageCollector: %v", err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- gc.Run(runCtx) }()
+	time.Sleep(80 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("GC Run returned %v, want context.Canceled after graceful stop", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("GC Run did not stop after context cancellation")
+	}
+}
+
+func TestS3BackendHashObjectFallback(t *testing.T) {
+	payload := []byte("checksum-less payload")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected method %s", r.Method)
+		}
+		// Deliberately omit x-amz-checksum-sha256 to exercise the fallback.
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	b, err := storage.NewS3Backend(storage.S3Config{
+		Endpoint:        srv.URL,
+		Region:          "us-east-1",
+		Bucket:          "bucket",
+		AccessKeyID:     "AKIAEXAMPLE",
+		SecretAccessKey: "secret",
+		ForcePathStyle:  true,
+	})
+	if err != nil {
+		t.Fatalf("NewS3Backend: %v", err)
+	}
+	key := storage.ObjectKey(uuid.New(), sha256HexBytes(payload))
+	meta, err := b.HashObject(context.Background(), key)
+	if err != nil {
+		t.Fatalf("HashObject: %v", err)
+	}
+	if meta.SizeBytes != int64(len(payload)) || meta.SHA256Hex != sha256HexBytes(payload) {
+		t.Fatalf("unexpected hash meta: %+v", meta)
+	}
 }

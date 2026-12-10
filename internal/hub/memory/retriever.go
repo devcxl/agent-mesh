@@ -30,13 +30,21 @@ type VectorQuery struct {
 	ModelID     uuid.UUID
 	ModelCode   string
 	Limit       int
+	// Filters are pushed into SQL before LIMIT so over-fetching cannot hide
+	// matching rows behind filtered-out candidates.
+	MemoryTypes   []string
+	MinImportance int16
+	ExcludeGlobal bool
 }
 
 // TextQuery describes one pg_trgm lookup.
 type TextQuery struct {
-	WorkspaceID uuid.UUID
-	Text        string
-	Limit       int
+	WorkspaceID   uuid.UUID
+	Text          string
+	Limit         int
+	MemoryTypes   []string
+	MinImportance int16
+	ExcludeGlobal bool
 }
 
 // VectorCandidate is a single HNSW hit before fusion.
@@ -99,6 +107,9 @@ func (s *TxCandidateSource) VectorCandidates(ctx context.Context, query VectorQu
 		EmbeddingModelID:   uuidToPG(query.ModelID),
 		EmbeddingModelCode: query.ModelCode,
 		WorkspaceID:        uuidToPG(query.WorkspaceID),
+		MemoryTypes:        query.MemoryTypes,
+		MinImportance:      query.MinImportance,
+		ExcludeGlobal:      query.ExcludeGlobal,
 		LimitCount:         int32(query.Limit),
 	})
 	if err != nil {
@@ -127,9 +138,12 @@ func (s *TxCandidateSource) TextCandidates(ctx context.Context, query TextQuery)
 		return nil, fmt.Errorf("%w: query text is empty", ErrInvalidInput)
 	}
 	rows, err := s.q.MemorySearchTextCandidates(ctx, db.MemorySearchTextCandidatesParams{
-		QueryText:   text,
-		WorkspaceID: uuidToPG(query.WorkspaceID),
-		LimitCount:  int32(query.Limit),
+		QueryText:     text,
+		WorkspaceID:   uuidToPG(query.WorkspaceID),
+		MemoryTypes:   query.MemoryTypes,
+		MinImportance: query.MinImportance,
+		ExcludeGlobal: query.ExcludeGlobal,
+		LimitCount:    int32(query.Limit),
 	})
 	if err != nil {
 		return nil, err
@@ -268,11 +282,14 @@ func (r *Retriever) Search(ctx context.Context, source CandidateSource, req Sear
 	var textHits []TextCandidate
 	if hasEmbedding {
 		hits, err := source.VectorCandidates(ctx, VectorQuery{
-			WorkspaceID: req.WorkspaceID,
-			Embedding:   req.QueryEmbedding,
-			ModelID:     req.EmbeddingModelID,
-			ModelCode:   req.EmbeddingModelCode,
-			Limit:       pool,
+			WorkspaceID:   req.WorkspaceID,
+			Embedding:     req.QueryEmbedding,
+			ModelID:       req.EmbeddingModelID,
+			ModelCode:     req.EmbeddingModelCode,
+			Limit:         pool,
+			MemoryTypes:   req.MemoryTypes,
+			MinImportance: req.MinImportance,
+			ExcludeGlobal: req.ExcludeGlobal,
 		})
 		if err != nil {
 			return nil, err
@@ -282,9 +299,12 @@ func (r *Retriever) Search(ctx context.Context, source CandidateSource, req Sear
 	}
 	if text != "" {
 		hits, err := source.TextCandidates(ctx, TextQuery{
-			WorkspaceID: req.WorkspaceID,
-			Text:        text,
-			Limit:       pool,
+			WorkspaceID:   req.WorkspaceID,
+			Text:          text,
+			Limit:         pool,
+			MemoryTypes:   req.MemoryTypes,
+			MinImportance: req.MinImportance,
+			ExcludeGlobal: req.ExcludeGlobal,
 		})
 		if err != nil {
 			return nil, err

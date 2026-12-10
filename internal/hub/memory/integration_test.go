@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -428,4 +429,64 @@ func contains(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestRetrieverPushesFiltersBeforeSQLLimit(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedMemoryFixtures(t, sysPool)
+	ctx := context.Background()
+
+	var wantID uuid.UUID
+	if err := db.WithScopeTx(ctx, appPool, scopeFor(f.aliceID, f.wsAID), func(ctx context.Context, tx pgx.Tx) error {
+		q := db.New(tx)
+		for i := 0; i < 50; i++ {
+			if _, err := q.MemoryInsert(ctx, db.MemoryInsertParams{
+				WorkspaceID: uuidToPG(f.wsAID),
+				MemoryType:  MemoryTypeFact,
+				Content:     fmt.Sprintf("needle low-priority fact %02d", i),
+				Importance:  1,
+				Confidence:  1,
+				Metadata:    ensureJSON(nil),
+				TrustLevel:  TrustUnverified,
+			}); err != nil {
+				return err
+			}
+		}
+		inserted, err := q.MemoryInsert(ctx, db.MemoryInsertParams{
+			WorkspaceID: uuidToPG(f.wsAID),
+			MemoryType:  MemoryTypePreference,
+			Content:     "needle high-priority preference",
+			Importance:  9,
+			Confidence:  1,
+			Metadata:    ensureJSON(nil),
+			TrustLevel:  TrustUnverified,
+		})
+		if err != nil {
+			return err
+		}
+		wantID = pgToUUID(inserted.ID)
+		return nil
+	}); err != nil {
+		t.Fatalf("seed filtered memories: %v", err)
+	}
+
+	if err := db.WithScopeReadOnlyTx(ctx, appPool, scopeFor(f.aliceID, f.wsAID), func(ctx context.Context, tx pgx.Tx) error {
+		result, err := NewRetriever(DefaultRRFK).SearchTx(ctx, tx, SearchRequest{
+			WorkspaceID:    f.wsAID,
+			QueryText:      "needle",
+			Limit:          5,
+			CandidateLimit: 5,
+			MemoryTypes:    []string{MemoryTypePreference},
+			MinImportance:  8,
+		})
+		if err != nil {
+			return err
+		}
+		if len(result.Hits) != 1 || result.Hits[0].MemoryID != wantID {
+			t.Fatalf("filters were not applied before LIMIT: hits=%+v", result.Hits)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("filtered search: %v", err)
+	}
 }

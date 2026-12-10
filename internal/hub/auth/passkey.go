@@ -1,3 +1,8 @@
+// Package auth implements authentication. The passkey types below are a
+// planned WebAuthn extension: no RPC currently wires them, and the proto
+// contract intentionally does not expose passkey login yet. They are retained
+// as a bounded, tested contract so the future implementation cannot introduce
+// an unbounded challenge cache or replayable ceremonies.
 package auth
 
 import (
@@ -29,6 +34,10 @@ const (
 	ChallengeKindAssertion    ChallengeKind = "assertion"
 
 	DefaultPasskeyChallengeTTL = 5 * time.Minute
+	// MaxPasskeyChallenges bounds the in-memory challenge map. Expired entries
+	// are pruned on every Put; live entries are evicted oldest-first if a burst
+	// exceeds the cap, so a hostile client cannot grow memory without bound.
+	MaxPasskeyChallenges = 10000
 )
 
 // PasskeyRelyingParty defines WebAuthn Relying Party configuration.
@@ -157,6 +166,20 @@ func (s *InMemoryPasskeyChallengeStore) Put(_ context.Context, ch PasskeyChallen
 	for id, existing := range s.challenges {
 		if !existing.ExpiresAt.After(now) {
 			delete(s.challenges, id)
+		}
+	}
+	if len(s.challenges) >= MaxPasskeyChallenges {
+		// Deterministic oldest-first eviction keeps the cache bounded even when
+		// every live challenge is still within its TTL.
+		var oldestID uuid.UUID
+		var oldest time.Time
+		for id, existing := range s.challenges {
+			if oldestID == uuid.Nil || existing.CreatedAt.Before(oldest) {
+				oldestID, oldest = id, existing.CreatedAt
+			}
+		}
+		if oldestID != uuid.Nil {
+			delete(s.challenges, oldestID)
 		}
 	}
 	s.challenges[ch.ID] = ch

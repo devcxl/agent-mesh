@@ -59,6 +59,8 @@ type Config struct {
 	S3SecretAccessKey    string
 	S3SessionToken       string
 	S3ForcePathStyle     bool
+	// StorageGCInterval drives the object store garbage collector. Zero disables it.
+	StorageGCInterval time.Duration
 
 	// Reaper, flusher & queue dispatch
 	ReaperInterval          time.Duration
@@ -75,54 +77,62 @@ type Config struct {
 	MemoryModelID   string
 	MemoryModelCode string
 	MemoryProvider  string
+	// Optional embedding pipeline (OpenAI-compatible providers only).
+	MemoryEmbeddingModelID   string
+	MemoryEmbeddingModelCode string
+	MemoryEmbeddingProvider  string
 }
 
 // LoadConfigFromEnv populates Config from environment variables with safe defaults.
 func LoadConfigFromEnv() Config {
 	return Config{
-		DatabaseURL:             strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		JWTSigningKey:           strings.TrimSpace(os.Getenv("AGENT_MESH_JWT_SIGNING_KEY")),
-		JWTIssuer:               envOrDefault("AGENT_MESH_JWT_ISSUER", "agent-mesh-hub"),
-		A2ATicketKey:            strings.TrimSpace(os.Getenv("AGENT_MESH_A2A_TICKET_KEY")),
-		InternalAddr:            envOrDefault("AGENT_MESH_INTERNAL_ADDR", gateway.DefaultInternalAddr),
-		PublicAddr:              envOrDefault("AGENT_MESH_PUBLIC_ADDR", gateway.DefaultPublicAddr),
-		PublicTLSCertFile:       strings.TrimSpace(os.Getenv("AGENT_MESH_TLS_CERT")),
-		PublicTLSKeyFile:        strings.TrimSpace(os.Getenv("AGENT_MESH_TLS_KEY")),
-		ACMEDomains:             splitCSV(os.Getenv("AGENT_MESH_ACME_DOMAINS")),
-		ACMECacheDir:            envOrDefault("AGENT_MESH_ACME_CACHE_DIR", "/var/lib/agent-mesh/acme"),
-		ACMEEmail:               strings.TrimSpace(os.Getenv("AGENT_MESH_ACME_EMAIL")),
-		AllowInsecurePublicHTTP: envBool("AGENT_MESH_ALLOW_INSECURE_HTTP", false),
-		RateLimitRPS:            envFloat("AGENT_MESH_RATE_LIMIT_RPS", gateway.DefaultRateLimitRPS),
-		RateLimitBurst:          envInt("AGENT_MESH_RATE_LIMIT_BURST", gateway.DefaultRateLimitBurst),
-		MaxBodyBytes:            envInt64("AGENT_MESH_MAX_BODY_BYTES", gateway.DefaultMaxBodyBytes),
-		TrustedProxyHeaders:     envBool("AGENT_MESH_TRUSTED_PROXY_HEADERS", false),
-		WGEnabled:               envBool("AGENT_MESH_WG_ENABLED", false),
-		WGInterfaceName:         envOrDefault("AGENT_MESH_WG_INTERFACE", "wg0"),
-		WGUAPISocketDir:         envOrDefault("AGENT_MESH_WG_UAPI_DIR", "/var/run/wireguard"),
-		HubWGPublicKey:          strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_WG_PUBLIC_KEY")),
-		HubWGEndpoint:           strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_WG_ENDPOINT")),
-		HubJoinURL:              strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_JOIN_URL")),
-		StorageBackend:          strings.ToLower(envOrDefault("AGENT_MESH_STORAGE_BACKEND", "local")),
-		StorageLocalDir:         envOrDefault("AGENT_MESH_STORAGE_LOCAL_DIR", "./data/objects"),
-		StorageLocalBaseURL:     strings.TrimSpace(os.Getenv("AGENT_MESH_STORAGE_LOCAL_BASE_URL")),
-		StorageSigningSecret:    strings.TrimSpace(os.Getenv("AGENT_MESH_STORAGE_SIGNING_SECRET")),
-		S3Endpoint:              strings.TrimSpace(os.Getenv("AGENT_MESH_S3_ENDPOINT")),
-		S3Region:                envOrDefault("AGENT_MESH_S3_REGION", "us-east-1"),
-		S3Bucket:                strings.TrimSpace(os.Getenv("AGENT_MESH_S3_BUCKET")),
-		S3AccessKeyID:           strings.TrimSpace(os.Getenv("AGENT_MESH_S3_ACCESS_KEY_ID")),
-		S3SecretAccessKey:       strings.TrimSpace(os.Getenv("AGENT_MESH_S3_SECRET_ACCESS_KEY")),
-		S3SessionToken:          strings.TrimSpace(os.Getenv("AGENT_MESH_S3_SESSION_TOKEN")),
-		S3ForcePathStyle:        envBool("AGENT_MESH_S3_FORCE_PATH_STYLE", false),
-		ReaperInterval:          envDuration("AGENT_MESH_REAPER_INTERVAL", reaper.DefaultInterval),
-		QueueDispatchInterval:   envDurationAllowZero("AGENT_MESH_QUEUE_DISPATCH_INTERVAL", orchestrator.DefaultQueueDispatchInterval),
-		ReaperLimit:             int32(envInt("AGENT_MESH_REAPER_LIMIT", int(reaper.DefaultLimit))),
-		ReaperLeaseGraceSeconds: int32(envInt("AGENT_MESH_REAPER_LEASE_GRACE_SECONDS", int(reaper.DefaultLeaseGraceSeconds))),
-		BlockFlushInterval:      envDuration("AGENT_MESH_BLOCK_FLUSH_INTERVAL", 750*time.Millisecond),
-		ShutdownTimeout:         envDuration("AGENT_MESH_SHUTDOWN_TIMEOUT", gateway.DefaultShutdownTimeout),
-		MemoryExtractor:         strings.ToLower(envOrDefault("AGENT_MESH_MEMORY_EXTRACTOR", "deterministic")),
-		MemoryModelID:           strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_MODEL_ID")),
-		MemoryModelCode:         strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_MODEL_CODE")),
-		MemoryProvider:          strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_PROVIDER")),
+		DatabaseURL:              strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		JWTSigningKey:            strings.TrimSpace(os.Getenv("AGENT_MESH_JWT_SIGNING_KEY")),
+		JWTIssuer:                envOrDefault("AGENT_MESH_JWT_ISSUER", "agent-mesh-hub"),
+		A2ATicketKey:             strings.TrimSpace(os.Getenv("AGENT_MESH_A2A_TICKET_KEY")),
+		InternalAddr:             envOrDefault("AGENT_MESH_INTERNAL_ADDR", gateway.DefaultInternalAddr),
+		PublicAddr:               envOrDefault("AGENT_MESH_PUBLIC_ADDR", gateway.DefaultPublicAddr),
+		PublicTLSCertFile:        strings.TrimSpace(os.Getenv("AGENT_MESH_TLS_CERT")),
+		PublicTLSKeyFile:         strings.TrimSpace(os.Getenv("AGENT_MESH_TLS_KEY")),
+		ACMEDomains:              splitCSV(os.Getenv("AGENT_MESH_ACME_DOMAINS")),
+		ACMECacheDir:             envOrDefault("AGENT_MESH_ACME_CACHE_DIR", "/var/lib/agent-mesh/acme"),
+		ACMEEmail:                strings.TrimSpace(os.Getenv("AGENT_MESH_ACME_EMAIL")),
+		AllowInsecurePublicHTTP:  envBool("AGENT_MESH_ALLOW_INSECURE_HTTP", false),
+		RateLimitRPS:             envFloat("AGENT_MESH_RATE_LIMIT_RPS", gateway.DefaultRateLimitRPS),
+		RateLimitBurst:           envInt("AGENT_MESH_RATE_LIMIT_BURST", gateway.DefaultRateLimitBurst),
+		MaxBodyBytes:             envInt64("AGENT_MESH_MAX_BODY_BYTES", gateway.DefaultMaxBodyBytes),
+		TrustedProxyHeaders:      envBool("AGENT_MESH_TRUSTED_PROXY_HEADERS", false),
+		WGEnabled:                envBool("AGENT_MESH_WG_ENABLED", false),
+		WGInterfaceName:          envOrDefault("AGENT_MESH_WG_INTERFACE", "wg0"),
+		WGUAPISocketDir:          envOrDefault("AGENT_MESH_WG_UAPI_DIR", "/var/run/wireguard"),
+		HubWGPublicKey:           strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_WG_PUBLIC_KEY")),
+		HubWGEndpoint:            strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_WG_ENDPOINT")),
+		HubJoinURL:               strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_JOIN_URL")),
+		StorageBackend:           strings.ToLower(envOrDefault("AGENT_MESH_STORAGE_BACKEND", "local")),
+		StorageLocalDir:          envOrDefault("AGENT_MESH_STORAGE_LOCAL_DIR", "./data/objects"),
+		StorageLocalBaseURL:      strings.TrimSpace(os.Getenv("AGENT_MESH_STORAGE_LOCAL_BASE_URL")),
+		StorageSigningSecret:     strings.TrimSpace(os.Getenv("AGENT_MESH_STORAGE_SIGNING_SECRET")),
+		S3Endpoint:               strings.TrimSpace(os.Getenv("AGENT_MESH_S3_ENDPOINT")),
+		S3Region:                 envOrDefault("AGENT_MESH_S3_REGION", "us-east-1"),
+		S3Bucket:                 strings.TrimSpace(os.Getenv("AGENT_MESH_S3_BUCKET")),
+		S3AccessKeyID:            strings.TrimSpace(os.Getenv("AGENT_MESH_S3_ACCESS_KEY_ID")),
+		S3SecretAccessKey:        strings.TrimSpace(os.Getenv("AGENT_MESH_S3_SECRET_ACCESS_KEY")),
+		S3SessionToken:           strings.TrimSpace(os.Getenv("AGENT_MESH_S3_SESSION_TOKEN")),
+		S3ForcePathStyle:         envBool("AGENT_MESH_S3_FORCE_PATH_STYLE", false),
+		StorageGCInterval:        envDurationAllowZero("AGENT_MESH_STORAGE_GC_INTERVAL", time.Minute),
+		ReaperInterval:           envDuration("AGENT_MESH_REAPER_INTERVAL", reaper.DefaultInterval),
+		QueueDispatchInterval:    envDurationAllowZero("AGENT_MESH_QUEUE_DISPATCH_INTERVAL", orchestrator.DefaultQueueDispatchInterval),
+		ReaperLimit:              int32(envInt("AGENT_MESH_REAPER_LIMIT", int(reaper.DefaultLimit))),
+		ReaperLeaseGraceSeconds:  int32(envInt("AGENT_MESH_REAPER_LEASE_GRACE_SECONDS", int(reaper.DefaultLeaseGraceSeconds))),
+		BlockFlushInterval:       envDuration("AGENT_MESH_BLOCK_FLUSH_INTERVAL", 750*time.Millisecond),
+		ShutdownTimeout:          envDuration("AGENT_MESH_SHUTDOWN_TIMEOUT", gateway.DefaultShutdownTimeout),
+		MemoryExtractor:          strings.ToLower(envOrDefault("AGENT_MESH_MEMORY_EXTRACTOR", "deterministic")),
+		MemoryModelID:            strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_MODEL_ID")),
+		MemoryModelCode:          strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_MODEL_CODE")),
+		MemoryProvider:           strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_PROVIDER")),
+		MemoryEmbeddingModelID:   strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_EMBEDDING_MODEL_ID")),
+		MemoryEmbeddingModelCode: strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_EMBEDDING_MODEL_CODE")),
+		MemoryEmbeddingProvider:  strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_EMBEDDING_PROVIDER")),
 	}
 }
 
