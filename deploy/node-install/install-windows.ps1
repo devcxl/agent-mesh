@@ -16,7 +16,7 @@
     are kept unless -PurgeData is also supplied.
 
 .EXAMPLE
-    .\install-windows.ps1 -BinarySource .\agent-node.exe -HubURL https://10.66.0.1:7443 `
+    .\install-windows.ps1 -BinarySource .\agent-node.exe -HubURL http://10.66.0.1:7443 `
         -FallbackURL https://hub.example.com -WorkspaceId 11111111-1111-4111-8111-111111111111 `
         -SessionId 22222222-2222-4222-8222-222222222222 -WorktreeId 33333333-3333-4333-8333-333333333333 `
         -WorktreeDir C:\agent-worktrees\example
@@ -33,7 +33,8 @@ param(
     [string]$ConfigDir = (Join-Path $env:ProgramData 'agent-mesh'),
     [string]$StateDir = (Join-Path $env:ProgramData 'agent-mesh\state'),
     [string]$ServiceName = 'agent-mesh-node',
-    [string]$HubURL = 'https://10.66.0.1:7443',
+    # Internal plane is plaintext h2c over WireGuard; http:// is expected here.
+    [string]$HubURL = 'http://10.66.0.1:7443',
     [string]$FallbackURL = '',
     [string]$WorkspaceId = '00000000-0000-0000-0000-000000000000',
     [string]$SessionId = '00000000-0000-0000-0000-000000000000',
@@ -108,14 +109,16 @@ function Assert-WintunPrerequisites {
 }
 
 function Assert-ValidHubUrl {
-    param([string]$Value, [string]$Name, [switch]$Optional)
+    param([string]$Value, [string]$Name, [switch]$Optional, [switch]$AllowInternalHTTP)
     if ($Optional -and [string]::IsNullOrWhiteSpace($Value)) { return }
     $parsed = $null
     if (-not [Uri]::TryCreate($Value, [UriKind]::Absolute, [ref]$parsed)) {
         throw "$Name is not a valid absolute URL: $Value"
     }
-    if ($parsed.Scheme -ne 'https') {
-        throw "$Name must use https: $Value"
+    # HubURL is the WireGuard internal plane, which is plaintext h2c. The public
+    # fallback URL is always HTTPS.
+    if ($parsed.Scheme -ne 'https' -and -not ($AllowInternalHTTP -and $parsed.Scheme -eq 'http')) {
+        throw "$Name must use https (or http for the internal WireGuard plane): $Value"
     }
 }
 
@@ -218,7 +221,7 @@ function Build-ServiceCommandLine {
 }
 
 function Install-AgentNode {
-    Assert-ValidHubUrl -Value $HubURL -Name 'HubURL'
+    Assert-ValidHubUrl -Value $HubURL -Name 'HubURL' -AllowInternalHTTP
     if (-not [string]::IsNullOrWhiteSpace($FallbackURL)) {
         Assert-ValidHubUrl -Value $FallbackURL -Name 'FallbackURL'
     }

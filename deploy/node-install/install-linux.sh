@@ -52,7 +52,10 @@ if [[ ! -f "${CONFIG_DIR}/node.env" ]]; then
   cat >"${CONFIG_DIR}/node.env" <<'EOF'
 # agent-node non-secret runtime environment.
 # Adjust these placeholders for your deployment.
-AGENT_MESH_HUB_URL=https://10.66.0.1:7443
+# The internal plane (10.66.0.1:7443) is plaintext h2c over WireGuard, so the
+# scheme must be http://. The public 443 plane is HTTPS and is used only for
+# enrollment and the optional AGENT_MESH_FALLBACK_URL.
+AGENT_MESH_HUB_URL=http://10.66.0.1:7443
 AGENT_MESH_WORKSPACE_ID=00000000-0000-0000-0000-000000000000
 AGENT_MESH_SESSION_ID=00000000-0000-0000-0000-000000000000
 AGENT_MESH_WORKTREE_ID=00000000-0000-0000-0000-000000000000
