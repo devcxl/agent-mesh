@@ -46,9 +46,9 @@ export async function loadVAPIDPublicKey() {
 export async function getPushSubscription() {
   if (!pushSupported()) return null;
   try {
-    const registration =
-      (await navigator.serviceWorker.getRegistration("/")) ||
-      (await navigator.serviceWorker.ready);
+    // Never await navigator.serviceWorker.ready here: it can stay pending
+    // forever when registration failed, blocking the header state refresh.
+    const registration = await navigator.serviceWorker.getRegistration("/");
     if (!registration || !registration.pushManager) return null;
     return registration.pushManager.getSubscription();
   } catch {
