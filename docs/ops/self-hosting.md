@@ -435,6 +435,7 @@ journalctl -u agent-hub -n 50 --no-pager
 | `missing access token` / `invalid or expired access token` | CLI 未登录、token 过期、设备被 revoke | `agent-cli login`；重新 `node join` 并更新 token 文件 |
 | `sha256sum` 校验失败 | 下载不完整或被篡改 | 删除重下；核对 `SHA256SUMS` 与 Release 页面 |
 | Desktop 一直 offline | `AGENT_MESH_HUB_URL` 错、证书不受信、或 443 不可达 | 用 `curl -v https://hub.example.com/healthz` 排查；检查系统时间与 CA |
+| Desktop 登录报 `invalid device_id` | Hub 低于 v0.0.1-beta.2，把 `desktop-<hex>` 指纹当成 UUID 校验 | 升级 Hub 到 v0.0.1-beta.2+；该版本把非 UUID `device_id` 当指纹别名，旧 desktop 无需升级 |
 | Node 连 `https://10.66.0.1:7443` 失败 | 内网平面是明文 h2c | 改为 `http://10.66.0.1:7443` |
 | `goose` 报 extension 不存在 | 未以超级用户预建 `vector`/`pg_trgm` | 以 `postgres` 执行 `CREATE EXTENSION` 后再迁移 |
 
