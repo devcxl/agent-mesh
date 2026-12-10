@@ -1,8 +1,23 @@
 # 桌面端：agent-desktop（MyGo）
 
+> **一句话总结**：桌面端是你每天打开的那个“操作台”：拖任务卡片、看 AI 干活、点批准。
+>
+> **读完你会知道**：
+> 1. 桌面端为什么选 MyGo 原生 UI；
+> 2. 它怎么和同机的 `agent-node` 说话；
+> 3. 看板、会话、审批、标签这些界面各自怎么运作。
+>
+> **适合谁**：桌面端开发者，以及想理解本地通信、离线策略与自动启动边界的同学。先看[核心概念](../guide/core-concepts.md)，查词用[术语表](../guide/glossary.md)。
+
+## 0. 先打个比方
+
+桌面端像汽车驾驶舱：你在这里看仪表盘（看板）、看行车记录（会话流）、按确认键（审批）。发动机（`agent-node`）在机舱里，驾驶舱不会直接把手伸进发动机，只通过一根专用线（UDS）读取状态。
+
+默认情况下，驾驶舱只“看”发动机，不会替你点火：自动拉起 node 需要你明确配置开关和二进制路径。
+
 ## 1. 定位
 
-`agent-desktop` 是基于 **MyGo**（`github.com/egoist/mygo`，v0.11.x）构建的原生桌面工作台，承担四类高频操作：
+`agent-desktop` 是基于 **MyGo**（`github.com/egoist/mygo`，v0.11.x，一个用 Go 写原生桌面 UI 的框架）构建的原生桌面工作台，承担四类高频操作：
 
 - **任务看板**：每个工作空间一个看板，拖拽卡片驱动任务流转；
 - **会话工作区**：流式消息、思考链、工具调用与代码 Diff 审阅；
@@ -51,14 +66,14 @@ flowchart LR
     WG --- Hub
 ```
 
-- 桌面端**不直接读写用户文件、不执行任意命令**；与本地 `agent-node` 通过 **Unix Domain Socket（`0600` + `SO_PEERCRED`）/ Windows Named Pipe + 启动随机 Token** 通信（防同机进程与浏览器 CSRF）。唯一例外是用户在显式配置后授权桌面端启动的 `agent-node` 子进程（见下）；
-- **单一事实流（避免双流竞态）**：会话消息流与状态变更统一以 **Hub SSE（带 `Last-Event-ID`）** 为准；本地 UDS 仅负责节点健康、版本/协议、WireGuard 握手时间、租约与运行时长，以及本机目录选择/Diff 预览；
+- 桌面端**不直接读写用户文件、不执行任意命令**；与本地 `agent-node` 通过 **Unix Domain Socket（UDS，本机进程间通信套接字，`0600` 权限 + `SO_PEERCRED` 校验对端身份）/ Windows Named Pipe + 启动随机 Token** 通信，防同机其他进程与浏览器 CSRF（跨站请求伪造）越权。唯一例外是用户在显式配置后授权桌面端启动的 `agent-node` 子进程（见下）；
+- **单一事实流（避免双流竞态）**：会话消息流与状态变更统一以 **Hub SSE（Server-Sent Events，服务器单向推送事件流，带 `Last-Event-ID` 断线续传）** 为准；本地 UDS 仅负责节点健康、版本/协议、WireGuard 握手时间、租约与运行时长，以及本机目录选择/Diff 预览；
 - **本地 node 监督**：
-  - **默认仅观察**：每 5s 调用 `/healthz` 与 `/v1/status`，把状态映射到节点面板；不启动任何进程；
+  - **默认仅观察**：每 5s 调用 `/healthz` 与 `/v1/status`，把状态映射到节点面板；不启动任何进程。**常见误解**：以为桌面端会顺便把 node 拉起来——默认不会；
   - **可选自动启动**：仅当显式设置 `AGENT_MESH_NODE_AUTOSTART=1`（或 `--node-autostart`）**且** `AGENT_MESH_NODE_BIN`/`--node-bin` 给出绝对路径时才启用；额外参数用 `AGENT_MESH_NODE_ARGS` 或重复的 `--node-arg`。子进程继承桌面端环境，不经 shell；
   - **单实例**：启动前必须先观察到 `/healthz` 失败；已有健康节点时绝不启动第二个，`agent-node` 自身的 worktree 本地锁作为第二道防线；
   - **重启策略**：异常退出按指数退避（1s→2s→…→30s 封顶）重试，默认最多 5 次，达上限后停止并在面板显示原因；正常退出（exit 0）与本地令牌失败（缺失/0600 不满足/401）**永不重启**；
-  - **退出清理**：窗口关闭时对自有子进程发送 SIGINT（Windows 回退为 Kill），不触碰外部启动的 node；
+  - **退出清理**：窗口关闭时对自有子进程发送 SIGINT（中断信号，相当于礼貌地说“请退出”；Windows 回退为 Kill），不触碰外部启动的 node；
   - 所有启动/重启/失败事件写入结构化 slog，面板显示当前阶段（启动中 / 退避重试 / 已放弃 / 已退出 / 令牌失败）；
 - 单实例运行（MyGo 单实例 API），通过 `agentmesh://workspace/<id>/task/<id>` 深链接聚焦对应看板卡片；
 - 托盘常驻 + 系统通知：审批待办、会话完成、node 掉线。
@@ -107,7 +122,7 @@ internal/desktop/
 
 看板交互：
 
-- 列头展示 `WIP 上限` 与当前计数，超限时拖拽落点标红并阻止；
+- 列头展示 `WIP（Work In Progress，在制品）上限` 与当前计数，超限时拖拽落点标红并阻止；
 - 卡片拖拽跨列/列内排序 → 计算目标 `position`（相邻卡片中点）→ 乐观更新 → Hub 确认或回滚；
 - 卡片右键/命令面板：`Run with Agent`、`Assign`、`Open Session`、`Archive`；
 - 卡片详情抽屉：描述、优先级、多标签、指派 Agent、Worktree、关联会话历史、Checkpoint、活动时间线（`task_events`）；
@@ -132,7 +147,7 @@ internal/desktop/
 - **乐观更新**：拖拽先本地生效，Hub 事件到达后对账，失败则回滚并提示；
 - **冲突处理**：任务移动带版本号（`updated_at` + 服务端条件更新），并发拖拽以服务端最终状态为准；
 - **离线只读**：缓存最近看板、会话与审批快照，断网时可浏览但不能写入（与 ADR-0002 一致）；
-- **本地 node 状态**：`/healthz`（免鉴权、最小响应）判定可达性；`/v1/status`（Bearer token，来自 0600 令牌文件）提供 `node_id`、`version`、`protocol`（兼容旧键 `protocol_version`）、`state`、`started_at`、`uptime_seconds`、`wg_handshake_at`、`session_id`、`lease_session_id`、`fencing_token`、`lease_owner_id` 与 `last_error`。
+- **本地 node 状态**：`/healthz`（免鉴权、最小响应）判定可达性；`/v1/status`（Bearer token，即请求头里带 `Authorization: Bearer <token>`，令牌来自 0600 权限的令牌文件）提供 `node_id`、`version`、`protocol`（兼容旧键 `protocol_version`）、`state`、`started_at`、`uptime_seconds`、`wg_handshake_at`、`session_id`、`lease_session_id`、`fencing_token`、`lease_owner_id` 与 `last_error`。
   - `wg_handshake_at` 仅在节点确能观察到 WireGuard 握手（内核/用户态 `wg show latest-handshakes`）时上报；无法观察时字段留空，桌面端显示「未建立」，**不使用合成时间戳伪装健康**；
   - `uptime_seconds` 由节点在响应时按进程启动时间计算，不由客户端推算；
   - 面板在字段存在时直接展示，不再出现「未上报」占位；离线时只显示可达性、监督阶段与错误。
@@ -167,14 +182,14 @@ go tool mygo build -platform darwin/universal,windows/amd64,linux/amd64
 
 - macOS：`.app` + `.dmg`（签名/公证需 macOS 构建机）；
 - Windows：`.exe` + 安装器；原生 UI 无需 WebView2；
-- Linux：可执行文件 + `install.sh` + `.deb` / `.rpm`；原生 UI 仅依赖 GTK 3；
+- Linux：可执行文件 + `install.sh` + `.deb` / `.rpm`；原生 UI 仅依赖 GTK 3（Linux 上常用的图形界面库）；
 - 自动更新：MyGo 签名增量更新（GitHub Releases / S3 / 自建更新服务）；
 - CI：macOS / Windows / Linux 矩阵构建；发布 tag 后生成 draft release 并上传产物。
 
 ## 9. 约束与风险
 
 - **工具链版本与解耦**：MyGo 要求 Go 1.27.3+，通过根目录 `go.work` 与 `cmd/agent-desktop/go.mod` 与服务端解耦，不强制提升 `agent-hub` / `agent-node` 的工具链版本；
-- **前置 Spike 验证**：写业务 UI 前完成中文 IME、看板拖拽、大 Diff、流式 Markdown 与剪贴板截图粘贴验证（见 [实施路线图](roadmap.md#2-前置-spike-验证写业务前-12-天)）；
+- **前置 Spike 验证**：写业务 UI 前完成中文 IME（Input Method Editor，输入法）、看板拖拽、大 Diff、流式 Markdown 与剪贴板截图粘贴验证（见 [实施路线图](roadmap.md#2-前置-spike-验证写业务前-12-天)）；
 - **框架成熟度**：MyGo v0.11.x 仍在快速演进，锁定版本并在 `internal/desktop/platform` 封装适配层，降低 API 变更影响；
 - **Linux 依赖**：GTK 3 为原生 UI 必需；WebKitGTK 仅在使用 WebView 窗口时需要；
 - **平台限制**：不支持 32 位 Windows/Linux；移动端不在 V1 范围（MyGo 的 iOS/Android 支持留作后续）；
@@ -182,7 +197,7 @@ go tool mygo build -platform darwin/universal,windows/amd64,linux/amd64
 
 ## 10. 端到端测试（E2E）
 
-控制面 E2E 直接驱动真实 Hub（PostgreSQL + ConnectRPC/SSE 双平面），不依赖 mock：
+控制面 E2E（End-to-End，端到端测试：从入口一路跑到真实数据库）直接驱动真实 Hub（PostgreSQL + ConnectRPC/SSE 双平面），不依赖 mock：
 根包 `tests/e2e` 覆盖 auth/vault/catalog/board/approval/gateway/flusher/reaper 的完整装配，
 `cmd/agent-desktop/internal/desktop/hubclient` 的 E2E 则用同一套 `internal/testhub` 夹具验证桌面客户端的
 登录刷新、看板拉取、会话流（快照/增量/断线续传）、审批列表与决策、Checkpoint 列表/恢复。
@@ -201,7 +216,7 @@ GOWORK=off CGO_ENABLED=0 go test -count=1 ./internal/desktop/hubclient -run Test
 
 - 未设置 `DATABASE_URL` 时两个 E2E 都会 `t.Skip`，本地无数据库也可跑其余单测；
 - 每个用例通过 `auth.Bootstrap` 创建独立 owner/workspace/board，并在 `t.Cleanup` 中删除，可与其他包并行；
-- 局限：E2E 使用 `httptest` 承载双平面 handler，不覆盖 TLS/ACME、WireGuard 内核与桌面原生 UI；
+- 局限：E2E 使用 `httptest`（Go 内置的测试 HTTP 服务）承载双平面 handler，不覆盖 TLS/ACME、WireGuard 内核与桌面原生 UI；
   节点控制 RPC（PushMessageBlocks/SessionFinish）走内网平面，桌面生产环境由 WSS 隧道承载。
 - 审批写 RPC（`CreateApprovalBatch` / `ResolveApproval`）与桌面决策路径均携带 `idempotency_key`；
   E2E 断言首次调用真实执行、重放返回同一条决策（相同 `decided_at`、不重复触发 wakeup），

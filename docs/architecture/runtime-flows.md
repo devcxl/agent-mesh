@@ -1,6 +1,22 @@
 # 核心运行时闭环
 
-本文描述系统最关键的运行时端到端链路，覆盖引导/入网、审批 TOCTOU 与非破坏性回滚、双向跨机委派、上下文压缩、看板任务驱动、标签分类、流式续传与统一启动对账。
+> **一句话总结**：这一章把系统最关键的几条“剧情”从头到尾走一遍——新设备怎么入网、危险命令怎么审批、任务怎么跨设备派活、输出断了怎么续上。
+>
+> **读完你会知道**：
+> 1. 每条链路里谁先动、谁负责校验；
+> 2. 审批、租约、回滚这些安全动作靠什么保证；
+> 3. 某一步失败时，系统怎么把状态收回来。
+>
+> **适合谁**：想理解端到端行为、排查时序问题的同学。先看[核心概念](../guide/core-concepts.md)，查词用[术语表](../guide/glossary.md)。
+
+## 0. 先打个比方
+
+这些流程像日常办手续：
+
+- **入网 = 新员工落户**：前台发工牌、分配座位、开通门禁；
+- **审批 = 危险操作找主管签字**：签完还要核对“你动手时东西没被换过”；
+- **委派 = 把作业交给同学**：连没写完的草稿一起打包，做完再带回来合并；
+- **Checkpoint = 游戏存档**：回滚前先存一档，保证随时能退回来。
 
 ## 1. 首次引导、新设备零配置入网与 Hub 自愈
 
@@ -41,7 +57,7 @@ sequenceDiagram
     participant Hub as agent-hub
     participant P as 手机端
 
-    N->>Hub: worktree_lease_acquire（60s，CAS token）
+    N->>Hub: worktree_lease_acquire（60s，CAS token，比较并交换的版本号）
     N->>N: git write-tree + update-ref 安全快照（排除 .env/大文件）
     M-->>N: tool_use: bash("rm -rf dist")（经 Hub llmgw 流式返回）
     N->>N: Shell AST + os.Root 判定命中高危规则
@@ -51,7 +67,7 @@ sequenceDiagram
     P->>Hub: 点击「修改参数后批准」
     Hub->>Hub: 条件更新（幂等）+ 重检 schema/硬策略 + 确认同批次无剩余 pending
     Hub-->>N: 经内网长连接唤醒
-    N->>Hub: 重新抢占租约 + 比对 git_tree_sha == expected_git_tree_sha
+    N->>Hub: 重新抢占租约 + 比对 git_tree_sha == expected_git_tree_sha（防 TOCTOU）
     N->>N: 零出站沙箱内执行修改后的命令（PGID/cgroup/JobObject 管控）
     N->>Hub: 写 tool_result 块（带 fencing_token），继续推理
 ```
@@ -60,7 +76,7 @@ sequenceDiagram
 
 关键点：
 
-- 审批是**独立状态机**（`tool_approvals`），不是塞在消息 JSONB 里，手机端可一屏聚合所有设备的待审批项；
+- 审批是**独立状态机**（`tool_approvals`），不是塞在消息 JSONB（PostgreSQL 的 JSON 二进制字段）里，手机端可一屏聚合所有设备的待审批项；
 - 决策更新带幂等条件，重复点击/多端并发只有一次生效；
 - Checkpoint 的树对象有自定义 ref 锚定，不会被 `git gc` 静默回收（ADR-0004）。
 
@@ -68,7 +84,7 @@ Worktree 租约的权威实现是数据库函数（00006，见 [执行生命周�
 
 - 节点带 CAS token 调用 `worktree_lease_acquire`（仅空闲/过期）与 `worktree_lease_renew`（仅未过期 holder）；有效续期不递增 token，**租约过期或易主后重获必定递增**；
 - 续期必须同时匹配 holder、Worktree 宿主设备、token 与期限；过期租约只能重获换 epoch，不能原地续期；
-- 节点在每次文件写入 / Shell / Git 提交前用本地 token 校验；数据库只裁决租约状态，不物理阻止磁盘写入，续期失败即 `context.CancelFunc` 自我熔断；
+- 节点在每次文件写入 / Shell / Git 提交前用本地 Fencing Token（栅栏令牌，用来识别过期持有者）校验；数据库只裁决租约状态，不物理阻止磁盘写入，续期失败即 `context.CancelFunc` 自我熔断；
 - 终态回报由 `session_execution_finish`（可携带 epoch）原子完成「终态 + 匹配租约释放 + 匹配任务释放 + `task_events`」，重复/旧代回报不产生副作用。
 
 ## 3. 跨设备多 AI 委派（含脏代码同步与熔断）
@@ -83,8 +99,8 @@ sequenceDiagram
 
     A->>Hub: delegate_to_agent（目标角色/设备）
     Hub->>Hub: 校验 depth≤5、无环、device_workspaces + session_budget_reserve 预扣
-    Hub-->>A: 签发短时效 Delegation Ticket (JWT, ticket_jti)
-    A->>A: 含未 push commit 用 git bundle；否则用 git diff --binary 上传对象存储
+    Hub-->>A: 签发短时效 Delegation Ticket（JWT，JSON Web Token，带签名的短效凭证；ticket_jti）
+    A->>A: 含未 push commit 用 git bundle（含提交历史的单文件包）；否则用 git diff --binary 上传对象存储
     A->>B: 经 Hub 转发 WireGuard 内网 gRPC（携带 Delegation Ticket）
     B->>B: 校验 Ticket → 还原隔离 Worktree → delegation_lease_heartbeat 续租
     B->>B: 拉起 child_session 执行，实时回传进度
@@ -104,7 +120,7 @@ sequenceDiagram
 1. 会话历史 Token 接近模型 `context_window`（阈值如 75%）时触发压缩；
 2. 沿 `sessions.head_message_id` 回溯活跃分支，把 `compacted_up_to_message_id` 之后、最近 N 轮之前的消息压缩为新 `summary` 并前移水位线；**切分点强制对齐完整 turn，严禁拆散 `tool_use` / `tool_result` 配对**；
 3. 组装 Prompt 严格保持静态前缀不变：`workspace.system_prompt → agent.system_prompt → tools 定义 → summary`（保留 `thinking` 加密签名）；
-4. 该顺序使 Anthropic / OpenAI / Gemini 的 Prompt Cache 命中率最大化，显著降低长程编码成本。
+4. 该顺序使 Anthropic / OpenAI / Gemini 的 Prompt Cache（提示词缓存：前缀不变时复用已算过的部分）命中率最大化，显著降低长程编码成本。
 
 ## 5. 看板任务驱动会话（Task → Session）
 
@@ -128,7 +144,7 @@ sequenceDiagram
 规则：
 
 - **原子认领**：权威 SQL 为 `session_execution_claim(task, session, device, timeout)`（00006）：锁 session 后条件认领 `tasks.active_session_id`，同一 session 重复认领幂等，不使用基于会话状态的部分唯一索引（避免崩溃死锁，见 ADR-0003 / ADR-0009）；
-- **WIP 校验与防死循环**：跨列移动按 `column_id` 升序 `SELECT ... FOR UPDATE` 锁列防并发幻读；人工拖拽硬校验 `wip_limit`，系统自动流转采用 Soft WIP（写 `wip_override` 事件）；`auto_start_on_ready` 仅对人工移入触发，系统失败回退递增 `auto_retry_count`；启动前校验 `task_dependencies`；无 `worktree_id` 时按 `preferred_device_id` 或健康节点调度（离线入 `queued`）；
+- **WIP 校验与防死循环**：WIP 指 Work In Progress（在制品）上限。跨列移动按 `column_id` 升序 `SELECT ... FOR UPDATE` 锁列防并发幻读；人工拖拽硬校验 `wip_limit`，系统自动流转采用 Soft WIP（软上限，写 `wip_override` 事件而不硬拦）；`auto_start_on_ready` 仅对人工移入触发，系统失败回退递增 `auto_retry_count`；启动前校验 `task_dependencies`；无 `worktree_id` 时按 `preferred_device_id` 或健康节点调度（离线入 `queued`）；
 - **历史保留**：`sessions.task_id` 保留每次执行历史，`tasks.active_session_id` 只指向当前执行者；
 - **持久化执行期限**：认领时写入 `sessions.execution_deadline_at`；节点心跳 / 租约续期向后推。期限已过的心跳被拒绝，不会复活旧 run；
 - **终态原子释放**：`session_execution_finish(session, completed|failed|aborted, reason, device, epoch)` 在一次调用内完成状态 CAS、匹配租约释放、**仅当 `active_session_id` 仍等于回报会话时**清空任务认领并写 `task_events`。旧 run 的迟到/重复回报返回 `already_terminal` 或 `stale_fencing_token`，不会释放或终止新 run；
@@ -173,17 +189,19 @@ sequenceDiagram
 
 ## 7. 横切：流式输出与落盘节流
 
-LLM 流式输出每秒可达数十个 Chunk，若逐 Token 写库会迅速打爆 PostgreSQL WAL：
+LLM 流式输出每秒可达数十个 Chunk（数据块），若逐 Token 写库会迅速打爆 PostgreSQL WAL（Write-Ahead Log，预写日志，数据库每次写入都要记的流水账）：
 
 - `gateway`（Hub 侧）在内存按 `(message_id, seq_index)` 聚合 Block 内容；
 - 每 500ms~1s 批量 UPDATE 一次；
 - 仅在 Block 结束、会话状态切换或异常中断时强制刷盘；
 - 客户端流式体验不受影响（推送与落盘解耦）；
 - 消息终态后按 `message_id` 调用 `message_cost_settle` 结算一次：金额固定 6 位小数（`NUMERIC(18,6)`），`messages.settled_at` CAS 保证重试/重放不重复计费；
-- SSE 携带单调 cursor 与 `Last-Event-ID` 断线续传；Hub 优雅停机刷盘缓冲，Node 保留短时环形缓冲幂等重传；`message_blocks` 设 `fillfactor = 70`。
+- SSE 携带单调 cursor 与 `Last-Event-ID` 断线续传；Hub 优雅停机刷盘缓冲，Node 保留短时环形缓冲幂等重传；`message_blocks` 设 `fillfactor = 70`（给页面预留 30% 空间，减少频繁更新造成的页分裂）。
 
 详见 [ADR-0007](../adr/0007-stream-persistence-throttling.md)。
 
+> **常见误解**：以为客户端能看到流式输出，就代表内容已经逐字落库。实际上“推送”和“落盘”是解耦的：客户端实时收到，数据库按 500ms~1s 批量写。
+
 ## 8. 横切：统一启动对账与租约回收（00006 / 00007 / 00008）
 
-Hub 启动及周期巡检在 `app.rls_mode = 'system'` 事务内调用 `hub_startup_reconcile(200, 30)`，一次性幂等收敛 `sessions`/`worktrees`/孤儿 `tasks.active_session_id`（`execution_lifecycle_converge`）、分类队列（`reap_tag_classification_claims`）、跨机委派与预扣预算（`delegation_lifecycle_converge`）、记忆提炼队列（`reap_memory_extraction_claims`，超限 `dead_letter`）、超时/终态审批及过期幂等键。详见 [ADR-0013](../adr/0013-unified-lease-heartbeat-and-reconciliation.md)。
+Hub 启动及周期巡检在 `app.rls_mode = 'system'` 事务内调用 `hub_startup_reconcile(200, 30)`（RLS 是 Row-Level Security，行级安全；`system` 模式表示这次巡检可以跨工作空间读数据），一次性幂等收敛 `sessions`/`worktrees`/孤儿 `tasks.active_session_id`（`execution_lifecycle_converge`）、分类队列（`reap_tag_classification_claims`）、跨机委派与预扣预算（`delegation_lifecycle_converge`）、记忆提炼队列（`reap_memory_extraction_claims`，超限 `dead_letter`）、超时/终态审批及过期幂等键。详见 [ADR-0013](../adr/0013-unified-lease-heartbeat-and-reconciliation.md)。

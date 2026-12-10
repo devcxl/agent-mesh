@@ -1,9 +1,24 @@
 # 标签自动分类（Tag Classification）
 
+> **一句话总结**：标签自动分类就是让 AI 读完任务标题和描述，帮你贴上“后端 / 前端 / 安全”这类标签。
+>
+> **读完你会知道**：
+> 1. 有哪些分类后端、默认用哪个；
+> 2. 一次分类请求长什么样、结果怎么校验；
+> 3. 队列怎么保证不重复调用、不乱写标签。
+>
+> **适合谁**：配置分类策略、调分类效果或排查队列问题的同学。先看[核心概念](../guide/core-concepts.md)，查词用[术语表](../guide/glossary.md)。
+
+## 0. 先打个比方
+
+像图书馆管理员给新书贴标签：先看封面和简介（标题 + 描述），再从**现有**分类表里挑（不能自己发明分类），不确定的先放“待确认”架。
+
+管理员每次只拿一张借阅单（一个任务），贴完盖章结算；如果书在贴标签期间被换掉，这张单就作废重来——这就是下文说的 `stale_input`。
+
 ## 1. 目标与边界
 
 - **输入**：任务标题、描述、看板列、已有标签词表（`task_tags.name` + `description`）；
-- **输出**：带置信度的多标签建议（`TagSuggestion`）；
+- **输出**：带置信度（0~1，表示“有多确定”）的多标签建议（`TagSuggestion`）；
 - **不生成文本**：分类后端只回答结构化决策问题，不产生自由文本；
 - **不自动建标签**：分类器只能使用已有标签；新标签建议必须人工确认（`allow_new_tag_suggestions`）；
 - **可插拔**：TypeSafe System One、OpenCode Console、Gemini、OpenCode Chat 统一到同一接口。
@@ -22,13 +37,13 @@
 
 - `jev-1.13-free` 是**限时免费**模型，运行 Jev 1.13；免费层级对话模型仅限 OpenCode 客户端使用，System One 免费模型的第三方可用性以 OpenCode 控制台条款为准，生产环境必须配置付费 fallback。
 - OpenCode Console 的可用模型与价格以 `https://opencode.ai/inference/v1/models` 和官方文档为准；本表只固化默认值。
-- 决策模型不返回文本与推理过程，只返回类型化答案；不要把 `noul` 概率当作正确率。
+- 决策模型不返回文本与推理过程，只返回类型化答案。`noul` / `choice` / `score` 是三种回答格式：`noul` 回答“是/否”的概率，`choice` 从选项里选一个，`score` 给每个选项打分；不要把 `noul` 概率当作正确率。
 
 ## 3. 配置模型
 
 ### 3.1 Provider 与 Model
 
-`classifier_kind = 'typesafe_systemone'` 同时覆盖 TypeSafe 官方与 OpenCode Console（二者 wire-compatible）；`provider_type` 区分端点与凭证：
+`classifier_kind = 'typesafe_systemone'` 同时覆盖 TypeSafe 官方与 OpenCode Console（二者 wire-compatible，即请求/响应格式一致，换个地址就能用）；`provider_type` 区分端点与凭证：
 
 ```sql
 -- OpenCode Console System One（默认分类后端）
@@ -84,6 +99,8 @@ INSERT INTO tag_classification_policies (
 - `auto_apply = false`（推荐初始值）：结果只作为建议，桌面端人工确认后再写 `task_tag_links`；
 - 稳定后可对高置信度标签开启 `auto_apply`，但必须保留低置信度人工复核；
 - fallback 链放在 `metadata.fallback_model_ids`，按顺序尝试；**不跨 `classifier_kind`**（决策模型 → 决策模型，结构化 LLM → 结构化 LLM）。
+
+> **常见误解**：`auto_apply = false` 不是“分类没生效”，而是“只给建议、等人确认”。这是默认值，也是推荐的初始值。
 
 ## 4. 请求映射
 
@@ -159,7 +176,7 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
 
 ### 4.3 LLM 结构化：`json_multi_label`
 
-要求严格 JSON Schema（Gemini `responseSchema` / OpenCode Chat 的 `response_format`）：
+要求严格 JSON Schema（一种描述 JSON 结构的规范，Gemini 用 `responseSchema` / OpenCode Chat 用 `response_format`），不符合就拒绝：
 
 ```json
 {
@@ -181,18 +198,18 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
 ## 5. 执行管线
 
 1. **事件入队**：`task.created` / `task.updated` 调用 `enqueue_tag_classification_run(task_id, trigger_event)`；逻辑键为 `(task_id, input_hash)`，`input_hash` 覆盖任务实际内容列、策略配置摘要与词表摘要（见 §9.1）；
-2. **领取**：worker 调用 `claim_tag_classification_runs(worker_id, batch_size, lease_seconds)`，内部用 `FOR UPDATE SKIP LOCKED` 原子领取，每次领取生成新的 `claim_token` 并递增 `attempt_count`；
+2. **领取**：worker 调用 `claim_tag_classification_runs(worker_id, batch_size, lease_seconds)`，内部用 `FOR UPDATE SKIP LOCKED`（跳过已被别人锁定的行，避免多个 worker 抢同一条）原子领取，每次领取生成新的 `claim_token`（领取凭证）并递增 `attempt_count`；
 3. **组装 state**：标题 + 描述 + 看板列，以及当前词表的判定标准；已有任务标签不作为分类输入（不参与 v1 hash）。**先做敏感信息脱敏**（API Key、Token、私钥正则）；
 4. **调用分类器**：超时（默认 8s）+ 单次领取内的有界重试（最多 3 次，指数退避 + 抖动）+ 熔断；
 5. **校验**：类型化 `TagSuggestion` 校验；失败重试后标记 `failed`，绝不写入未校验结果；
-6. **阈值与落库**：`min_confidence` / `max_tags` / `auto_apply`（00008 起 DDL 默认 **`false`**）；调用 `complete_tag_classification_run` 做 CAS 结算（自动跳过 `task_tag_dismissals` 中人工已拒绝的标签），同一事务写入 `task_tag_links` 与 `task_events(classification_applied)`；长批次请求可调用 `heartbeat_tag_classification_run` 续租；
+6. **阈值与落库**：`min_confidence` / `max_tags` / `auto_apply`（00008 起 DDL 默认 **`false`**）；调用 `complete_tag_classification_run` 做 CAS（Compare-And-Swap，比较并交换：只有领取凭证和输入都没变才允许写入）结算，自动跳过 `task_tag_dismissals` 中人工已拒绝的标签，同一事务写入 `task_tag_links` 与 `task_events(classification_applied)`；长批次请求可调用 `heartbeat_tag_classification_run` 续租；
 7. **审计**：`suggestions`、`applied_tag_ids`、`input_snapshot`、`model_id`、`token_usage`、`cost_usd`（`NUMERIC(18,6)`）、`latency_ms`、`attempt_count` / `error_code` 全量落 `tag_classification_runs`。
 
 ## 6. Fallback、限流与成本
 
 - **Fallback**：`metadata.fallback_model_ids` 顺序尝试；仅在同一 `classifier_kind` 内回退；
 - **限流**：按工作空间配置 `requests_per_minute` 与月度预算；429 按 `Retry-After` 退避；
-- **熔断**：连续失败（如 5 次）暂停该策略 5 分钟，避免雪崩与费用失控；
+- **熔断**：连续失败（如 5 次）暂停该策略 5 分钟，避免雪崩与费用失控（熔断 = 发现对方一直失败就先停手，过一会再试）；
 - **成本**：Jev 1.13 输入约 $0.042/1M tokens、输出免费；`gemini-decision-1` 约 $0.10/1M；分类调用计入 `token_usage` 与工作空间预算；
 - **免费模型**：`jev-1.13-free` 仅用于开发/低量验证，生产默认付费模型并配置回退。
 
@@ -223,7 +240,7 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
   同一输入最终失败后，重复事件只会返回该失败行，不能借新 run 突破 `max_attempts`。
 - **旧历史**：`input_hash_version IS NULL`，不参与 v1 唯一键，不重新计算，也不会被伪装成 v1。
   新列默认值为 `1`；约束同时要求 `queued/running` 行必须有非空版本，禁止直接 SQL 插入空版本 active 行绕过唯一键。
-- **hash 覆盖**：`input_hash = lower(hex(sha256(convert_to(input_snapshot::text, 'UTF8'))))`，使用 PostgreSQL 内置 `sha256`，不依赖 `pgcrypto`。`input_snapshot` 由
+- **hash 覆盖**：`input_hash` 是输入快照的 SHA-256 摘要（`lower(hex(sha256(convert_to(input_snapshot::text, 'UTF8'))))`），使用 PostgreSQL 内置 `sha256`，不依赖 `pgcrypto`。`input_snapshot` 由
   `tag_classification_input_snapshot(task_id, policy_id)` 生成：
   - `task`：`title`、`description`、`priority`、看板列 `id/name/category`、`archived` 以及 `task_id/workspace_id`；
   - `policy`：策略整行的 **hash**（去掉 `created_at/updated_at`）加完成写库所需的标量
@@ -235,6 +252,8 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
   分类输入，会保存在快照中；按数据保留策略清理。
 - **不参与 hash**：`updated_at`、`position`、`active_session_id`、当前 `task_tag_links`、模型 token/延迟。
   这样避免无关改动与“分类写标签 → 再分类”反馈环；若未来改变语义，必须发布 `input_hash_version = 2`。
+
+> **为什么这样设计**：用“任务 + 输入摘要”做永久唯一键，同一份输入无论成功、失败还是跳过都只留一条记录。这样重复事件不会偷偷重试、也不会靠新建 run 绕过次数上限，排查时只需看一行。
 
 ### 9.2 入队
 
@@ -277,7 +296,7 @@ SELECT * FROM claim_tag_classification_runs('hub-worker-1', 10, 300);
 
 `complete_tag_classification_run(run_id, claim_token, suggestions, applied_tag_ids, model_id, latency_ms, token_usage)`：
 
-1. **stale 检查**：先对 `tasks` 与 `tag_classification_policies` 取 `FOR SHARE`，重新计算
+1. **stale（输入已过期）检查**：先对 `tasks` 与 `tag_classification_policies` 取 `FOR SHARE`（共享锁，防止读到一半被改），重新计算
    `tag_classification_input_hash(task_id, policy_id)`；与 run 快照 hash 不一致时把 run CAS 为
    `skipped`（`error_code = 'stale_input'`），不写任何链接或事件。
    任务在运行中被修改/归档、策略被禁用/修改、词表变化都属于 stale；不会按旧 `auto_apply` 盲写。

@@ -1,9 +1,24 @@
 # 长期记忆提炼（Memory Extraction）
 
+> **一句话总结**：长期记忆是 AI 的“备忘录”，会话结束后把值得记住的事实、偏好和流程存起来，下次能查。
+>
+> **读完你会知道**：
+> 1. 记忆怎么从会话里提炼出来；
+> 2. `deterministic` 和 `llm` 两种提取器有什么区别；
+> 3. 怎么防止密钥泄露、怎么限制费用和乱写。
+>
+> **适合谁**：配置记忆模型、关心隐私与费用的同学。先看[核心概念](../guide/core-concepts.md)，查词用[术语表](../guide/glossary.md)。
+
+## 0. 先打个比方
+
+像下班前整理工作笔记：只把明天还用得上的抄进小本子（`memories`），敏感信息先涂掉；小本子按工作空间分开，放在带锁抽屉里。
+
+抄笔记有两种方式：自己按固定格式抄（`deterministic`），或让助理读完聊天记录帮你总结（`llm`）。助理不靠谱（超时、答非所问）时，就退回自己抄，保证笔记不会断档。
+
 ## 1. 目标与边界
 
 - **目标**：会话结束后把稳定事实、偏好、决策与可复用流程提炼为 `memories` 行，供 `memory_search` 混合检索；
-- **队列**：`memory_extraction_runs` 持久化队列 + `claim_token` 租约 + `dead_letter`，实现细节见 `internal/hub/memory` 与[数据库契约](../database/schema.md)；
+- **队列**：`memory_extraction_runs` 持久化队列 + `claim_token`（领取凭证）+ 租约 + `dead_letter`（死信队列：多次失败后隔离起来，避免堵住正常任务），实现细节见 `internal/hub/memory` 与[数据库契约](../database/schema.md)；
 - **不阻塞会话**：worker 在后台消费队列，单次 run 失败只影响该批次；
 - **不暴露密钥**：提取器只看到 Hub 已脱敏的会话块；模型供应商密钥只在 Hub 内解密，绝不发往节点或日志。
 
@@ -12,9 +27,13 @@
 | 模式 | 触发 | 特点 | 适用 |
 |---|---|---|---|
 | `deterministic`（默认） | 无需配置 | 识别 `remember:` / `preference:` / `fact:` 显式标记；零外网、零费用 | 单机、隐私敏感、未配置模型目录 |
-| `llm` | 显式开启 | 从模型目录解析模型与 provider，经 Vault 解密 API Key，调用共享 `internal/llm/chat` 适配层 | 需要从自然对话中抽取隐含事实 |
+| `llm` | 显式开启 | 从模型目录解析模型与 provider，经 Vault（本项目保存密钥的加密仓库）解密 API Key，调用共享 `internal/llm/chat` 适配层 | 需要从自然对话中抽取隐含事实 |
+
+`deterministic` 是“按固定规则抄笔记”，只认显式标记；`llm` 是“让模型读懂对话再总结”，更灵活但会产生调用费用。
 
 `llm` 模式下仍保留 `deterministic` 作为**运行期 fallback**：供应商错误、超时、JSON 无效、密钥失效等都会降级到确定性提取，队列批次不会丢失。
+
+> **常见误解**：开启 `llm` 并不等于“所有记忆都由模型生成”。模型一出问题，系统就自动退回 `deterministic`；它保证的是“不会因为模型故障丢掉这批记忆”。
 
 ## 3. 配置
 
@@ -42,7 +61,7 @@ AGENT_MESH_MEMORY_MODEL_CODE=deepseek-v4.1-flash
 
 ## 4. 结构化输出契约
 
-系统提示要求模型只返回 JSON（版本 `memory_candidates.v1`）：
+系统提示要求模型只返回 JSON（一种结构化文本格式），版本为 `memory_candidates.v1`：
 
 ```json
 {
@@ -64,14 +83,14 @@ Hub 侧校验：
 - JSON 必须是单一对象，`memories` 为数组，未知字段直接拒绝；
 - `memory_type` 必须属于 `fact/preference/episodic/procedural`；
 - `importance ∈ [1,10]`，`confidence ∈ [0,1]`，超界/缺省时回落到安全默认值；
-- **trust clamp**：模型永远不能把记忆标为 `verified`；即使返回 `verified` 也会降为 `agent_inferred`，只有用户消息来源的确定性提取才可能保持 `verified`；
-- `source_message_id` 必须是 UUID；worker 还会根据输入块角色再次校验 provenance。
+- **trust clamp（信任级别封顶）**：模型永远不能把记忆标为 `verified`（已验证）；即使返回 `verified` 也会降为 `agent_inferred`（模型推断），只有用户消息来源的确定性提取才可能保持 `verified`；
+- `source_message_id` 必须是 UUID；worker 还会根据输入块角色再次校验 provenance（这条记忆到底来自哪条消息）。
 
 任一候选不满足 schema 时整次模型输出被视为无效 → 触发确定性 fallback。
 
 ## 5. 脱敏与隐私
 
-- worker 在调用任何 extractor 前对会话块执行 `protocol.Redactor`；
+- worker 在调用任何 extractor 前对会话块执行 `protocol.Redactor`（脱敏器，把 API Key、Token、私钥等替换掉）；
 - `LLMExtractor` 在拼装 prompt 前再次脱敏，形成双层防线；
 - 模型返回的候选内容与 metadata 在落 PostgreSQL 前再次脱敏；
 - fallback 日志只记录错误原因（同样脱敏并截断），不记录 prompt、候选内容或密钥；
@@ -81,7 +100,7 @@ Hub 侧校验：
 
 | 限制 | 默认 | 硬上限 |
 |---|---|---|
-| 单次输入 prompt | 24,000 runes | 由 `LLMExtractor.MaxInputRunes` 控制 |
+| 单次输入 prompt | 24,000 runes（Unicode 字符数） | 由 `LLMExtractor.MaxInputRunes` 控制 |
 | 输出 token | 模型 `max_output_tokens` | 4,096 |
 | 候选数量 | 10 | 20 |
 | 单次调用超时 | 20s | 60s |
