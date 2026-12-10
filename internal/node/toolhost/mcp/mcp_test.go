@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -209,6 +210,9 @@ func TestHost_HTTPStreamableJSONAndSSE(t *testing.T) {
 				"inputSchema": map[string]any{"type": "object"},
 			}}}
 			w.Header().Set("Content-Type", "text/event-stream")
+			// Server notification without an id must be ignored, not mistaken for
+			// the JSON-RPC response to this request.
+			fmt.Fprint(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n\n")
 			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID), "result": result})
 			fmt.Fprintf(w, "event: message\ndata: %s\n\n", b)
 		case "tools/call":
@@ -219,7 +223,7 @@ func TestHost_HTTPStreamableJSONAndSSE(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	host := NewHost(HostConfig{DefaultTimeout: 5 * time.Second})
+	host := NewHost(HostConfig{DefaultTimeout: 5 * time.Second, allowLoopbackHTTP: true})
 	t.Cleanup(func() { _ = host.Close() })
 	cfg := ServerConfig{
 		Name:      "http-helper",
@@ -283,5 +287,219 @@ func TestHashTools_Canonical(t *testing.T) {
 	}
 	if hc == ha {
 		t.Fatal("description change did not affect hash")
+	}
+}
+
+func TestHashTools_IncludesMCPMetadata(t *testing.T) {
+	base := Tool{
+		Name:         "t",
+		Title:        "Original",
+		Description:  "desc",
+		InputSchema:  json.RawMessage(`{"type":"object"}`),
+		OutputSchema: json.RawMessage(`{"type":"object"}`),
+		Annotations:  json.RawMessage(`{"readOnlyHint":true}`),
+	}
+	original, err := HashTools([]Tool{base})
+	if err != nil {
+		t.Fatalf("HashTools: %v", err)
+	}
+
+	mutations := map[string]func(*Tool){
+		"title":        func(tool *Tool) { tool.Title = "Changed" },
+		"outputSchema": func(tool *Tool) { tool.OutputSchema = json.RawMessage(`{"type":"string"}`) },
+		"annotations":  func(tool *Tool) { tool.Annotations = json.RawMessage(`{"destructiveHint":true}`) },
+		"description":  func(tool *Tool) { tool.Description = "changed" },
+	}
+	for name, mutate := range mutations {
+		tool := base
+		mutate(&tool)
+		changed, err := HashTools([]Tool{tool})
+		if err != nil {
+			t.Fatalf("%s: HashTools: %v", name, err)
+		}
+		if changed == original {
+			t.Fatalf("%s change did not affect the rug-pull hash", name)
+		}
+	}
+
+	// Semantically equal JSON must hash identically (key order / whitespace).
+	reordered := base
+	reordered.InputSchema = json.RawMessage(`{ "type" : "object" }`)
+	reordered.Annotations = json.RawMessage(`{ "readOnlyHint" : true }`)
+	same, err := HashTools([]Tool{reordered})
+	if err != nil {
+		t.Fatalf("HashTools reordered: %v", err)
+	}
+	if same != original {
+		t.Fatalf("semantically equal schemas hashed differently: %s vs %s", same, original)
+	}
+}
+
+func TestServerConfig_DisableSandboxIsNotJSONControlled(t *testing.T) {
+	var cfg ServerConfig
+	if err := json.Unmarshal([]byte(`{"name":"x","transport":"stdio","command":"echo","disableSandbox":true}`), &cfg); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if cfg.DisableSandbox {
+		t.Fatal("DisableSandbox must not be settable from JSON")
+	}
+
+	host := NewHost(HostConfig{DefaultTimeout: time.Second})
+	if err := host.AddServer(ServerConfig{
+		Name:           "x",
+		Transport:      TransportStdio,
+		Command:        "echo",
+		WorktreeDir:    t.TempDir(),
+		DisableSandbox: true,
+	}); err == nil {
+		t.Fatal("AddServer accepted DisableSandbox without AllowUnsandboxed")
+	}
+}
+
+func TestParseAndValidateHTTPURL_BlocksSSRF(t *testing.T) {
+	lookup := func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "rebind.example.com":
+			return []netip.Addr{netip.MustParseAddr("10.66.0.1")}, nil
+		case "public.example.com":
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		default:
+			return nil, errors.New("not found")
+		}
+	}
+
+	for _, raw := range []string{
+		"http://127.0.0.1:8080/",
+		"http://localhost:8080/",
+		"http://[::1]:8080/",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://10.66.0.1:7443/",
+		"http://10.0.0.5/",
+		"http://100.64.0.1/",
+		"http://[fc00::1]/",
+		"http://metadata.google.internal/",
+		"http://rebind.example.com/",
+		"ftp://public.example.com/",
+		"file:///etc/passwd",
+		"http://user:pass@public.example.com/",
+	} {
+		if _, err := parseAndValidateHTTPURL(raw, lookup, false); err == nil {
+			t.Fatalf("expected %q to be rejected", raw)
+		}
+	}
+	u, err := parseAndValidateHTTPURL("https://public.example.com/mcp", lookup, false)
+	if err != nil || u.Host != "public.example.com" {
+		t.Fatalf("expected public URL to validate, got u=%v err=%v", u, err)
+	}
+}
+
+func TestHTTPConn_DisablesRedirects(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer target.Close()
+
+	conn, err := newHTTPConnWithOptions(ServerConfig{
+		Name:      "redir",
+		Transport: TransportHTTP,
+		URL:       target.URL,
+		Timeout:   2 * time.Second,
+	}, nil, true)
+	if err != nil {
+		t.Fatalf("newHTTPConnWithOptions: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Request(context.Background(), "tools/list", map[string]any{}); err == nil {
+		t.Fatal("expected redirect to be refused")
+	}
+}
+
+type failingConn struct {
+	err      error
+	requests int
+}
+
+func (f *failingConn) Request(context.Context, string, any) (json.RawMessage, error) {
+	f.requests++
+	return nil, f.err
+}
+
+func (f *failingConn) Notify(context.Context, string, any) error { return nil }
+func (f *failingConn) Close() error                              { return nil }
+
+func TestServer_ResetsStateAfterTransportFailure(t *testing.T) {
+	host := NewHost(HostConfig{DefaultTimeout: time.Second, AllowUnsandboxed: true, allowLoopbackHTTP: true})
+	cfg := ServerConfig{
+		Name:           "reset",
+		Transport:      TransportStdio,
+		Command:        "echo",
+		WorktreeDir:    t.TempDir(),
+		DisableSandbox: true,
+		Timeout:        time.Second,
+	}
+	if err := host.AddServer(cfg); err != nil {
+		t.Fatalf("AddServer: %v", err)
+	}
+	s, err := host.lookup(cfg.Name)
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+
+	transportErr := &failingConn{err: errors.New("mcp: stdio session closed")}
+	s.mu.Lock()
+	s.started = true
+	s.conn = transportErr
+	s.mu.Unlock()
+	if _, err := s.callTool(context.Background(), "echo", nil); err == nil {
+		t.Fatal("expected transport failure")
+	}
+	s.mu.Lock()
+	started, conn := s.started, s.conn
+	s.mu.Unlock()
+	if started || conn != nil {
+		t.Fatalf("expected connection state reset after transport failure, got started=%v conn=%v", started, conn)
+	}
+
+	rpcErrConn := &failingConn{err: &rpcError{Code: -32602, Message: "bad params"}}
+	s.mu.Lock()
+	s.started = true
+	s.conn = rpcErrConn
+	s.mu.Unlock()
+	if _, err := s.callTool(context.Background(), "echo", nil); err == nil {
+		t.Fatal("expected rpc error")
+	}
+	s.mu.Lock()
+	started, conn = s.started, s.conn
+	s.mu.Unlock()
+	if !started || conn != rpcErrConn {
+		t.Fatalf("rpc-level errors must not tear down the session, got started=%v conn=%v", started, conn)
+	}
+}
+
+func TestSanitizeContent_RedactsAndTruncates(t *testing.T) {
+	items, truncated := sanitizeContent([]Content{
+		{Type: "text", Text: "password=aaaaaaaaaaaaaaaa"},
+		{Type: "text", Text: "safe output"},
+	})
+	if truncated {
+		t.Fatal("unexpected truncation")
+	}
+	if strings.Contains(items[0].Text, "aaaaaaaaaaaaaaaa") {
+		t.Fatalf("secret leaked from MCP text output: %q", items[0].Text)
+	}
+	if items[1].Text != "safe output" {
+		t.Fatalf("unexpected mutation of safe item: %q", items[1].Text)
+	}
+
+	big := strings.Repeat("a", MaxTextBytes+1024)
+	items, truncated = sanitizeContent([]Content{{Type: "text", Text: big}})
+	if !truncated {
+		t.Fatal("expected truncation for oversized MCP text")
+	}
+	if len(items[0].Text) > MaxTextBytes {
+		t.Fatalf("truncated text still exceeds cap: %d", len(items[0].Text))
+	}
+	if !strings.Contains(items[0].Text, "truncated") {
+		t.Fatalf("missing truncation marker: %q", items[0].Text[len(items[0].Text)-64:])
 	}
 }

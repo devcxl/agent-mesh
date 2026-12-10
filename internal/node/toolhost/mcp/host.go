@@ -37,15 +37,20 @@ type ServerConfig struct {
 	Env         map[string]string
 	WorktreeDir string
 	Timeout     time.Duration
-	// DisableSandbox is intended for tests only. Production stdio servers are
-	// launched under bwrap on Linux with a stripped environment.
-	DisableSandbox bool
+	// DisableSandbox is a test-only escape hatch. It is deliberately excluded
+	// from JSON so an MCP catalog file cannot silently disable the OS sandbox,
+	// and it is honoured only when HostConfig.AllowUnsandboxed is explicitly set
+	// by the embedding process.
+	DisableSandbox bool `json:"-"`
 }
 
 // HostConfig configures the MCP host.
 type HostConfig struct {
 	DefaultTimeout   time.Duration
 	AllowUnsandboxed bool
+	// allowLoopbackHTTP is a test-only hook. Production callers cannot set it (it
+	// is unexported), so HTTP MCP targets are always SSRF-checked in production.
+	allowLoopbackHTTP bool
 }
 
 // Content is one MCP content item.
@@ -62,6 +67,8 @@ type CallResult struct {
 	Content           []Content
 	IsError           bool
 	StructuredContent json.RawMessage
+	// Truncated reports that at least one text item was cut to MaxTextBytes.
+	Truncated bool
 }
 
 // Host owns MCP server sessions for all worktrees on this node.
@@ -97,9 +104,15 @@ func (h *Host) AddServer(cfg ServerConfig) error {
 		if strings.TrimSpace(cfg.Command) == "" {
 			return fmt.Errorf("mcp: server %q stdio transport requires Command", cfg.Name)
 		}
+		if cfg.DisableSandbox && !h.cfg.AllowUnsandboxed {
+			return fmt.Errorf("mcp: server %q requests DisableSandbox but unsandboxed stdio is not allowed (HostConfig.AllowUnsandboxed)", cfg.Name)
+		}
 	case TransportHTTP:
 		if strings.TrimSpace(cfg.URL) == "" {
 			return fmt.Errorf("mcp: server %q http transport requires URL", cfg.Name)
+		}
+		if _, err := parseAndValidateHTTPURL(cfg.URL, nil, h.cfg.allowLoopbackHTTP); err != nil {
+			return fmt.Errorf("mcp: server %q: %w", cfg.Name, err)
 		}
 	default:
 		return fmt.Errorf("mcp: server %q has unsupported transport %q", cfg.Name, cfg.Transport)
@@ -223,11 +236,15 @@ func (s *server) start(ctx context.Context) error {
 	case TransportStdio:
 		conn, err = newStdioConn(callCtx, s.cfg, s.host.cfg.AllowUnsandboxed)
 	case TransportHTTP:
-		conn, err = newHTTPConn(s.cfg)
+		conn, err = newHTTPConnWithOptions(s.cfg, defaultLookupIP, s.host.cfg.allowLoopbackHTTP)
 	default:
 		err = fmt.Errorf("unsupported transport %q", s.cfg.Transport)
 	}
 	if err != nil {
+		// Do not pin a permanent failure: a missing sandbox dependency or a
+		// transient start error should be retried by the next call instead of
+		// turning the server into a permanently broken session.
+		s.started = false
 		s.startErr = err
 		return err
 	}
@@ -244,16 +261,42 @@ func (s *server) start(ctx context.Context) error {
 	if _, err := conn.Request(callCtx, "initialize", params); err != nil {
 		_ = conn.Close()
 		s.conn = nil
+		s.started = false
 		s.startErr = fmt.Errorf("mcp: initialize %s: %w", s.cfg.Name, err)
 		return s.startErr
 	}
 	if err := conn.Notify(callCtx, "notifications/initialized", map[string]any{}); err != nil {
 		_ = conn.Close()
 		s.conn = nil
+		s.started = false
 		s.startErr = fmt.Errorf("mcp: initialized notification %s: %w", s.cfg.Name, err)
 		return s.startErr
 	}
 	return nil
+}
+
+// markBroken drops the cached connection after a transport-level failure. A
+// timed-out stdio call has already killed its process tree, so keeping started=true
+// would make every later call fail with "session closed" forever.
+func (s *server) markBroken(conn rpcConn) {
+	s.mu.Lock()
+	current := s.conn == conn
+	if current {
+		s.conn = nil
+		s.started = false
+		s.startErr = nil
+	}
+	s.mu.Unlock()
+	if current {
+		_ = conn.Close()
+	}
+}
+
+// isTransportFailure reports whether err came from the wire/process layer rather
+// than a JSON-RPC error returned by a healthy server.
+func isTransportFailure(err error) bool {
+	var rpcErr *rpcError
+	return !errors.As(err, &rpcErr)
 }
 
 func (s *server) listTools(ctx context.Context) ([]Tool, error) {
@@ -277,6 +320,9 @@ func (s *server) listTools(ctx context.Context) ([]Tool, error) {
 		}
 		raw, err := conn.Request(callCtx, "tools/list", params)
 		if err != nil {
+			if isTransportFailure(err) {
+				s.markBroken(conn)
+			}
 			return nil, fmt.Errorf("mcp: tools/list %s: %w", s.cfg.Name, err)
 		}
 		var result struct {
@@ -324,6 +370,9 @@ func (s *server) callTool(ctx context.Context, name string, args json.RawMessage
 		"arguments": json.RawMessage(args),
 	})
 	if err != nil {
+		if isTransportFailure(err) {
+			s.markBroken(conn)
+		}
 		return CallResult{}, fmt.Errorf("mcp: tools/call %s.%s: %w", s.cfg.Name, name, err)
 	}
 	var result struct {
@@ -334,10 +383,12 @@ func (s *server) callTool(ctx context.Context, name string, args json.RawMessage
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return CallResult{}, fmt.Errorf("mcp: decode tools/call %s.%s: %w", s.cfg.Name, name, err)
 	}
+	content, truncated := sanitizeContent(result.Content)
 	return CallResult{
-		Content:           result.Content,
+		Content:           content,
 		IsError:           result.IsError,
 		StructuredContent: result.StructuredContent,
+		Truncated:         truncated,
 	}, nil
 }
 

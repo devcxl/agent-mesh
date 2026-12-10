@@ -873,3 +873,53 @@ func TestRedactorKeysTruncatedPEMAndMalformedJSON(t *testing.T) {
 		t.Fatalf("false positive on benign malformed JSON: findings=%+v out=%s", benignFindings, string(outBenign))
 	}
 }
+
+func TestRedactorOpaqueBearerEnrollmentAndAssignments(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		input  string
+		secret string
+	}{
+		{"opaque_bearer", "Authorization: Bearer A1b2C3d4E5f6G7h8I9j0K_lMnOpQ", "A1b2C3d4E5f6G7h8I9j0K_lMnOpQ"},
+		{"local_service_token", "curl -H 'Authorization: Bearer mtIzNDU2Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXY'", "mtIzNDU2Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXY"},
+		{"mesh_enroll", "enroll with mesh_enroll_AbCdEfGhIjKlMnOpQrStUvWx", "mesh_enroll_AbCdEfGhIjKlMnOpQrStUvWx"},
+		{"pgp_private_block", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nYWJjZGVmZ2g=\n-----END PGP PRIVATE KEY BLOCK-----", "YWJjZGVmZ2g="},
+		{"env_secret", "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"},
+		{"password_assignment", "password: hunter2hunter2", "hunter2hunter2"},
+		{"client_secret_json", `"client_secret": "s3cr3tV4lue99"`, "s3cr3tV4lue99"},
+		{"api_key_header", "X-Api-Key: abcdef1234567890", "abcdef1234567890"},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, findings := RedactText(tc.input)
+			if len(findings) == 0 {
+				t.Fatalf("expected redaction finding for %q", tc.input)
+			}
+			if strings.Contains(out, tc.secret) {
+				t.Fatalf("secret leaked: %q", out)
+			}
+			if again, findings2 := RedactText(out); again != out || len(findings2) != 0 {
+				t.Fatalf("redaction not idempotent: %q findings=%+v", again, findings2)
+			}
+		})
+	}
+
+	benign := []string{
+		"Authorization: Bearer <token>",
+		"password=[REDACTED]",
+		"token=${GITHUB_TOKEN}",
+		"the bearer of good news",
+		"TOKENIZERS_PARALLELISM=false",
+		"maximum_tokens=4096",
+		"title=Secret Garden",
+	}
+	for _, input := range benign {
+		if out, findings := RedactText(input); len(findings) != 0 || out != input {
+			t.Fatalf("false positive on %q: out=%q findings=%+v", input, out, findings)
+		}
+	}
+}

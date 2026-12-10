@@ -15,6 +15,9 @@ import (
 // the call fails closed unless unsandboxed execution was explicitly allowed.
 func buildSandboxCommand(cfg ServerConfig, sbCfg sandbox.Config, spec sandbox.CommandSpec, allowUnsandboxed bool) (string, []string, error) {
 	if cfg.DisableSandbox {
+		if !allowUnsandboxed {
+			return "", nil, fmt.Errorf("mcp: server %q requests DisableSandbox but unsandboxed stdio is not allowed", cfg.Name)
+		}
 		return spec.Command, spec.Args, nil
 	}
 	bwrapPath, err := exec.LookPath("bwrap")
