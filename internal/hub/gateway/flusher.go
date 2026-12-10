@@ -138,6 +138,11 @@ func (f *Flusher) Assembler() *protocol.BlockAssembler {
 
 // Push applies an incremental delta to the in-memory BlockAssembler.
 // If delta.Completed is true, the block is flushed immediately to storage.
+//
+// A final block carries authoritative full content. Before applying it we flush
+// and evict the message's accumulated state so the final text replaces rather
+// than appends to the streamed text (nodes may send cumulative content), and a
+// retried final delivery cannot double the persisted content.
 func (f *Flusher) Push(
 	ctx context.Context,
 	scope db.Scope,
@@ -146,6 +151,14 @@ func (f *Flusher) Push(
 	idempotencyKey string,
 	delta protocol.BlockDelta,
 ) (protocol.AssembledBlock, error) {
+	if delta.Completed {
+		if _, err := f.FlushMessage(ctx, delta.MessageID); err != nil {
+			return protocol.AssembledBlock{}, err
+		}
+		f.assembler.EvictMessage(delta.MessageID)
+		f.evictMetaByMessage(delta.MessageID)
+	}
+
 	assembled, err := f.assembler.ApplyDelta(delta)
 	if err != nil {
 		return protocol.AssembledBlock{}, err
@@ -163,9 +176,13 @@ func (f *Flusher) Push(
 	f.mu.Unlock()
 
 	if delta.Completed {
-		if _, flushErr := f.FlushDirty(ctx); flushErr != nil {
+		if _, flushErr := f.FlushMessage(ctx, delta.MessageID); flushErr != nil {
 			return assembled, flushErr
 		}
+		// A final block terminates the message: drop assembled state now so a
+		// caller that never calls FlushAndEvictMessage still cannot leak memory.
+		f.assembler.EvictMessage(delta.MessageID)
+		f.evictMetaByMessage(delta.MessageID)
 	}
 	return assembled, nil
 }

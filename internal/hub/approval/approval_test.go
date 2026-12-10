@@ -306,8 +306,9 @@ func (m *memStore) ResolveApproval(_ context.Context, p approval.ResolveParams) 
 		if cached, ok := m.idempotency[k]; ok {
 			cr := cached.(*approval.ResolveResult)
 			return &approval.ResolveResult{
-				Response: cr.Response,
-				Replayed: true,
+				Response:    cr.Response,
+				WakeupEvent: cr.WakeupEvent,
+				Replayed:    true,
 			}, nil
 		}
 	}
@@ -501,6 +502,46 @@ func (m *memStore) ListNotificationChannels(_ context.Context, userID uuid.UUID,
 	return out, nil
 }
 
+func (m *memStore) ReconcileExpiredApprovals(_ context.Context, limit int32) ([]approval.ExpiredApprovalSession, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := m.now().UTC()
+	for _, a := range m.approvals {
+		if a.status == "pending" && !a.expiresAt.After(now) {
+			a.status = "expired"
+			a.proto.Status = hubv1.ApprovalStatus_APPROVAL_STATUS_EXPIRED
+		}
+	}
+
+	waiting := make(map[uuid.UUID]struct{})
+	for _, a := range m.approvals {
+		if a.status == "pending" {
+			waiting[a.sessionID] = struct{}{}
+		}
+	}
+
+	var out []approval.ExpiredApprovalSession
+	for id, sess := range m.sessions {
+		if sess.status != "waiting_approval" {
+			continue
+		}
+		if _, pending := waiting[id]; pending {
+			continue
+		}
+		sess.status = "active"
+		out = append(out, approval.ExpiredApprovalSession{
+			WorkspaceID: sess.workspaceID,
+			SessionID:   id,
+			TaskID:      sess.taskID,
+		})
+		if len(out) >= int(limit) {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (m *memStore) DeleteNotificationChannel(_ context.Context, userID uuid.UUID, scopeWS *uuid.UUID, channelID uuid.UUID) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -590,6 +631,38 @@ func (r *recordingWakeupPublisher) Events() []approval.BatchWakeupEvent {
 	out := make([]approval.BatchWakeupEvent, len(r.events))
 	copy(out, r.events)
 	return out
+}
+
+type recordingLifecyclePublisher struct {
+	mu       sync.Mutex
+	batches  []approval.ApprovalBatchEvent
+	statuses []struct {
+		WorkspaceID uuid.UUID
+		SessionID   uuid.UUID
+		Previous    string
+		Status      string
+		Reason      string
+	}
+}
+
+func (r *recordingLifecyclePublisher) PublishApprovalBatch(_ context.Context, event approval.ApprovalBatchEvent) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.batches = append(r.batches, event)
+	return nil
+}
+
+func (r *recordingLifecyclePublisher) PublishSessionStatus(_ context.Context, workspaceID, sessionID uuid.UUID, previousStatus, status, reason string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.statuses = append(r.statuses, struct {
+		WorkspaceID uuid.UUID
+		SessionID   uuid.UUID
+		Previous    string
+		Status      string
+		Reason      string
+	}{workspaceID, sessionID, previousStatus, status, reason})
+	return nil
 }
 
 type recordingDispatcher struct {
@@ -882,7 +955,8 @@ func TestBatchWakeupOnlyWhenLastItemResolvesAndRedaction(t *testing.T) {
 		t.Fatalf("unexpected wakeup event payload: %+v", events[0])
 	}
 
-	// Idempotent replay of item 3 MUST NOT fire a second wakeup!
+	// Idempotent replay of item 3 re-delivers the wakeup so a retry heals a
+	// publish that was lost after the original commit; the event is identical.
 	r3Replay, err := svc.ResolveApproval(principalCtx, connect.NewRequest(&hubv1.ResolveApprovalRequest{
 		WorkspaceId:           wsID.String(),
 		ApprovalId:            createResp.Msg.Approvals[2].Id,
@@ -893,8 +967,12 @@ func TestBatchWakeupOnlyWhenLastItemResolvesAndRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveApproval #3 replay: %v", err)
 	}
-	if !r3Replay.Msg.BatchWoken || len(wakeup.Events()) != 1 {
-		t.Fatalf("idempotent replay re-published wakeup event: count=%d", len(wakeup.Events()))
+	replayedEvents := wakeup.Events()
+	if !r3Replay.Msg.BatchWoken || len(replayedEvents) != 2 {
+		t.Fatalf("idempotent replay wakeup count=%d, want 2 (original + reliable replay)", len(replayedEvents))
+	}
+	if replayedEvents[1].ApprovalBatchID != batchID || len(replayedEvents[1].Approvals) != 3 {
+		t.Fatalf("replayed wakeup payload mismatch: %+v", replayedEvents[1])
 	}
 }
 
@@ -1983,5 +2061,190 @@ func TestWebhookErrorDoesNotEchoUpstreamBody(t *testing.T) {
 	}
 	if len(err.Error()) > 200 {
 		t.Fatalf("error message unexpectedly large: %d bytes", len(err.Error()))
+	}
+}
+
+func TestCreateApprovalBatchPublishesLifecycleSSE(t *testing.T) {
+	store := newMemStore(nil)
+	lifecycle := &recordingLifecyclePublisher{}
+	svc, err := approval.NewService(approval.ServiceConfig{Store: store, Lifecycle: lifecycle})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	wsID, sessID, userID := uuid.New(), uuid.New(), uuid.New()
+	batchID, cpID := uuid.New(), uuid.New()
+	store.sessions[sessID] = &memSession{id: sessID, workspaceID: wsID, status: "active"}
+	ctx := approval.WithScope(context.Background(), db.Scope{UserID: &userID, WorkspaceID: &wsID})
+
+	req := &hubv1.CreateApprovalBatchRequest{
+		WorkspaceId:          wsID.String(),
+		SessionId:            sessID.String(),
+		CheckpointId:         cpID.String(),
+		ExpectedGitTreeSha:   "abc123tree",
+		ExpectedFencingToken: 7,
+		ApprovalBatchId:      batchID.String(),
+		TtlSeconds:           300,
+		IdempotencyKey:       "batch-sse-1",
+		Items: []*hubv1.ApprovalItemInput{{
+			MessageBlockId:        uuid.NewString(),
+			ToolName:              "bash",
+			ArgumentsSnapshotJson: `{"command":"ls"}`,
+		}},
+	}
+	if _, err := svc.CreateApprovalBatch(ctx, connect.NewRequest(req)); err != nil {
+		t.Fatalf("CreateApprovalBatch: %v", err)
+	}
+
+	if len(lifecycle.batches) != 1 {
+		t.Fatalf("published approval batches = %d, want 1", len(lifecycle.batches))
+	}
+	ev := lifecycle.batches[0]
+	if ev.ApprovalBatchID != batchID || ev.CheckpointID == nil || *ev.CheckpointID != cpID ||
+		ev.ExpectedTreeSHA != "abc123tree" || ev.FencingToken != 7 || len(ev.Approvals) != 1 {
+		t.Fatalf("approval batch event = %+v, want frozen checkpoint/tree/fencing and approvals", ev)
+	}
+
+	// A replay does not re-publish: WAITING_APPROVAL must not be pushed back
+	// onto an already-resolved session.
+	if _, err := svc.CreateApprovalBatch(ctx, connect.NewRequest(req)); err != nil {
+		t.Fatalf("CreateApprovalBatch replay: %v", err)
+	}
+	if len(lifecycle.batches) != 1 {
+		t.Fatalf("replay publishes batches=%d, want 1 (fresh only)", len(lifecycle.batches))
+	}
+}
+
+func TestReconcileExpiredApprovalsAdvancesSession(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	store := newMemStore(func() time.Time { return now })
+	lifecycle := &recordingLifecyclePublisher{}
+	svc, err := approval.NewService(approval.ServiceConfig{
+		Store:     store,
+		Lifecycle: lifecycle,
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	wsID, sessID := uuid.New(), uuid.New()
+	store.sessions[sessID] = &memSession{id: sessID, workspaceID: wsID, status: "waiting_approval"}
+	approvalID := uuid.New()
+	store.approvals[approvalID] = &memApproval{
+		proto: &hubv1.ToolApproval{
+			Id:        approvalID.String(),
+			SessionId: sessID.String(),
+			Status:    hubv1.ApprovalStatus_APPROVAL_STATUS_PENDING,
+		},
+		workspaceID: wsID,
+		sessionID:   sessID,
+		status:      "pending",
+		expiresAt:   now.Add(-time.Minute),
+		createdAt:   now.Add(-time.Hour),
+	}
+
+	advanced, err := svc.ReconcileExpiredApprovals(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ReconcileExpiredApprovals: %v", err)
+	}
+	if advanced != 1 {
+		t.Fatalf("advanced sessions = %d, want 1", advanced)
+	}
+	if got := store.sessions[sessID].status; got != "active" {
+		t.Fatalf("session status = %q, want active", got)
+	}
+	if got := store.approvals[approvalID].status; got != "expired" {
+		t.Fatalf("approval status = %q, want expired", got)
+	}
+	if len(lifecycle.statuses) != 1 || lifecycle.statuses[0].Status != "active" || lifecycle.statuses[0].Reason != "approval_expired" {
+		t.Fatalf("status events = %+v, want waiting_approval->active (approval_expired)", lifecycle.statuses)
+	}
+}
+
+// TestNotificationChannelIdempotencyAndSecretCleanupIntegration pins P1-13 on
+// real PostgreSQL: a same-key retry replays the channel without leaking a second
+// Vault secret, and deleting the channel removes its dedicated secret.
+func TestNotificationChannelIdempotencyAndSecretCleanupIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedPGFixtures(t, sysPool)
+	ctx := context.Background()
+
+	kek := make([]byte, vault.KEKSize)
+	if _, err := io.ReadFull(rand.Reader, kek); err != nil {
+		t.Fatalf("rand KEK: %v", err)
+	}
+	kr, err := vault.NewKeyring("v1", kek)
+	if err != nil {
+		t.Fatalf("NewKeyring: %v", err)
+	}
+	vaultSvc, err := vault.NewService(appPool, kr)
+	if err != nil {
+		t.Fatalf("vault.NewService: %v", err)
+	}
+	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool, Vault: vaultSvc})
+	if err != nil {
+		t.Fatalf("approval.NewService: %v", err)
+	}
+
+	aliceCtx := approval.WithScope(ctx, db.Scope{UserID: &f.aliceID, WorkspaceID: &f.wsAID})
+	req := &authv1.CreateNotificationChannelRequest{
+		WorkspaceId:     f.wsAID.String(),
+		ChannelType:     authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEBHOOK,
+		Name:            "idem-hook",
+		ConfigJson:      `{"url":"https://example.invalid/hook"}`,
+		SecretPlaintext: "whsec-idem-secret",
+		IsEnabled:       true,
+		IdempotencyKey:  "channel-idem-1",
+	}
+
+	first, err := svc.CreateNotificationChannel(aliceCtx, connect.NewRequest(req))
+	if err != nil {
+		t.Fatalf("CreateNotificationChannel: %v", err)
+	}
+	if first.Msg.GetChannel().GetSecretId() == "" {
+		t.Fatal("expected channel secret_id")
+	}
+	channelID := first.Msg.GetChannel().GetId()
+
+	replay, err := svc.CreateNotificationChannel(aliceCtx, connect.NewRequest(req))
+	if err != nil {
+		t.Fatalf("CreateNotificationChannel replay: %v", err)
+	}
+	if replay.Msg.GetChannel().GetId() != channelID || replay.Msg.GetChannel().GetSecretId() != first.Msg.GetChannel().GetSecretId() {
+		t.Fatalf("replay returned channel=%s secret=%s, want %s/%s",
+			replay.Msg.GetChannel().GetId(), replay.Msg.GetChannel().GetSecretId(),
+			channelID, first.Msg.GetChannel().GetSecretId())
+	}
+
+	var channels, secrets int
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT count(*)::int FROM notification_channels WHERE user_id = $1`, f.aliceID).Scan(&channels); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `SELECT count(*)::int FROM secrets WHERE workspace_id = $1 AND secret_type = 'endpoint_token'`, f.wsAID).Scan(&secrets)
+	}); err != nil {
+		t.Fatalf("count channel/secret rows: %v", err)
+	}
+	if channels != 1 || secrets != 1 {
+		t.Fatalf("channels=%d secrets=%d after replay, want 1/1 (no orphan secret)", channels, secrets)
+	}
+
+	del, err := svc.DeleteNotificationChannel(aliceCtx, connect.NewRequest(&authv1.DeleteNotificationChannelRequest{
+		ChannelId: channelID,
+	}))
+	if err != nil {
+		t.Fatalf("DeleteNotificationChannel: %v", err)
+	}
+	if !del.Msg.GetDeleted() {
+		t.Fatal("expected channel to be deleted")
+	}
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*)::int FROM secrets WHERE workspace_id = $1 AND secret_type = 'endpoint_token'`, f.wsAID).Scan(&secrets)
+	}); err != nil {
+		t.Fatalf("count secrets after delete: %v", err)
+	}
+	if secrets != 0 {
+		t.Fatalf("secrets after channel delete = %d, want 0", secrets)
 	}
 }

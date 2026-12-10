@@ -1398,6 +1398,13 @@ func (s *BoardService) StartTaskSessionTx(
 		}
 	}
 
+	// Lock the workspace first so every concurrent start takes locks in the same
+	// order (workspace -> task -> session). The count check itself runs just
+	// before the session insert; queued starts return before then.
+	if err := lockWorkspaceForSessionStartTx(ctx, tx, workspaceID); err != nil {
+		return nil, nil, err
+	}
+
 	cur, err := getTaskForUpdateTx(ctx, tx, workspaceID, taskID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1461,6 +1468,7 @@ func (s *BoardService) StartTaskSessionTx(
 	// Offline device routing (#22): when the resolved target device is offline,
 	// persist a queued session instead of claiming execution. An online device
 	// falls through to the existing active-session path unchanged.
+	var routedDeviceID *uuid.UUID
 	if s.deps != nil {
 		startReq := StartRequest{
 			TaskID:            taskID,
@@ -1477,6 +1485,7 @@ func (s *BoardService) StartTaskSessionTx(
 			return nil, nil, mapStartRouteError(err)
 		}
 		pending = append(pending, routeEvents...)
+		routedDeviceID = route.DeviceID
 		if route.Queued {
 			if route.SessionID == nil {
 				return nil, nil, connect.NewError(connect.CodeInternal, errors.New("queued route missing session id"))
@@ -1536,6 +1545,12 @@ func (s *BoardService) StartTaskSessionTx(
 	if preferredDevID == nil {
 		preferredDevID = cur.PreferredDeviceID
 	}
+	// Always persist the routed worker device. The caller may be a read-only web
+	// actor whose device cannot execute the session; falling back to
+	// actor.DeviceID would fail later with session_device_mismatch on the node.
+	if routedDeviceID != nil {
+		preferredDevID = routedDeviceID
+	}
 	if preferredDevID == nil {
 		preferredDevID = actor.DeviceID
 	}
@@ -1552,6 +1567,13 @@ func (s *BoardService) StartTaskSessionTx(
 		budgetNumeric = amt.ToPGNumeric()
 	} else {
 		budgetNumeric = defaultBudget
+	}
+
+	// Enforce the workspace concurrency ceiling inside the creation transaction.
+	// Locking the workspace row serializes concurrent starts so two racing
+	// requests at the limit cannot both observe a stale count.
+	if err := enforceWorkspaceSessionLimitTx(ctx, tx, workspaceID); err != nil {
+		return nil, nil, err
 	}
 
 	sessionID := newUUIDv7()
@@ -1658,16 +1680,64 @@ func (s *BoardService) StartTaskSessionTx(
 	return resp, pending, nil
 }
 
+// lockWorkspaceForSessionStartTx takes the workspace row lock that serializes
+// concurrent session creation. It also establishes the canonical lock order for
+// StartTaskSessionTx (workspace before task) to avoid deadlocks.
+func lockWorkspaceForSessionStartTx(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID) error {
+	var id uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT id FROM workspaces WHERE id = $1 FOR UPDATE`, workspaceID).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return connect.NewError(connect.CodeNotFound, errors.New("workspace not found"))
+		}
+		return err
+	}
+	return nil
+}
+
+// enforceWorkspaceSessionLimitTx locks the workspace row and rejects session
+// creation once the configured max_concurrent_sessions ceiling is reached.
+// Queued sessions are excluded: they are not executing yet and get their own
+// check when dispatched.
+func enforceWorkspaceSessionLimitTx(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID) error {
+	var limit int32
+	if err := tx.QueryRow(ctx, `
+		SELECT max_concurrent_sessions
+		FROM workspaces
+		WHERE id = $1
+		FOR UPDATE`, workspaceID).Scan(&limit); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return connect.NewError(connect.CodeNotFound, errors.New("workspace not found"))
+		}
+		return err
+	}
+	var active int32
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*)::int
+		FROM sessions
+		WHERE workspace_id = $1
+		  AND status IN ('active', 'waiting_approval', 'paused')`, workspaceID).Scan(&active); err != nil {
+		return err
+	}
+	if active >= limit {
+		return connect.NewError(connect.CodeFailedPrecondition,
+			fmt.Errorf("workspace concurrency limit reached (max_concurrent_sessions=%d)", limit))
+	}
+	return nil
+}
+
 // SessionFinishResult describes the outcome of FinishTaskSessionTx.
 type SessionFinishResult struct {
-	Transitioned   bool
-	Status         string
-	TaskReleased   bool
-	LeaseReleased  bool
-	RolledBack     bool
-	AutoMovedToCol *uuid.UUID
-	AutoRetryCount int16
-	Reason         string
+	Transitioned    bool
+	PreviousStatus  string
+	Status          string
+	AlreadyTerminal bool
+	TaskReleased    bool
+	LeaseReleased   bool
+	RolledBack      bool
+	AutoMovedToCol  *uuid.UUID
+	AutoRetryCount  int16
+	TerminalAt      *time.Time
+	Reason          string
 }
 
 // FinishTaskSession invokes session_execution_finish inside a scoped/system tx and applies
@@ -1731,21 +1801,91 @@ func (s *BoardService) FinishTaskSessionTx(
 	}
 
 	res := SessionFinishResult{
-		Transitioned:  transitioned,
-		Status:        status,
-		TaskReleased:  taskReleased,
-		LeaseReleased: leaseReleased,
-		Reason:        reason,
+		Transitioned:    transitioned,
+		PreviousStatus:  prevStatus,
+		Status:          status,
+		AlreadyTerminal: alreadyTerminal,
+		TaskReleased:    taskReleased,
+		LeaseReleased:   leaseReleased,
+		TerminalAt:      terminalAt,
+		Reason:          reason,
 	}
 	if !transitioned {
 		return res, nil, nil
 	}
 
+	// A terminal child session must settle its reservation with the parent
+	// exactly once: the full reservation is released and the child's actual
+	// spend is charged to the parent so no reservation is stranded. The marker
+	// insert and the release share this transaction, so a crash either does both
+	// or neither.
+	if _, err := s.ReleaseChildSessionBudgetTx(ctx, tx, workspaceID, sessionID); err != nil {
+		return res, nil, err
+	}
+
+	automation, pending, err := s.applyTerminalTaskAutomationTx(ctx, tx, workspaceID, sessionID, status)
+	if err != nil {
+		return res, nil, err
+	}
+	res.RolledBack = automation.RolledBack
+	res.AutoMovedToCol = automation.MovedTo
+	res.AutoRetryCount = automation.AutoRetryCount
+	return res, pending, nil
+}
+
+// terminalAutomationResult captures the board side effects of a terminal session.
+type terminalAutomationResult struct {
+	RolledBack     bool
+	MovedTo        *uuid.UUID
+	AutoRetryCount int16
+}
+
+// claimTerminalAutomationTx inserts a durable per-session marker so board
+// post-terminal automation and child-budget release are applied exactly once,
+// including across reaper retries. The marker is written in the caller's tx.
+func claimTerminalAutomationTx(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, kind string, sessionID uuid.UUID) (bool, error) {
+	key := kind + ":" + sessionID.String()
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO hub_idempotency_keys (
+			workspace_id, idempotency_key, operation, request_hash, status, expires_at
+		) VALUES ($1, $2, 'board.terminal_automation', $3, 'completed', clock_timestamp() + interval '30 days')
+		ON CONFLICT (workspace_id, idempotency_key) DO NOTHING`,
+		workspaceID, key, sessionID.String(),
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// applyTerminalTaskAutomationTx promotes a completed task to the configured
+// completion column or rolls a failed task back with a bounded retry/cooldown.
+// The per-session marker makes it idempotent for both the live finish path and
+// reaper convergence.
+func (s *BoardService) applyTerminalTaskAutomationTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	workspaceID uuid.UUID,
+	sessionID uuid.UUID,
+	status string,
+) (terminalAutomationResult, []PendingBoardEvent, error) {
+	var res terminalAutomationResult
 	var taskID *uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT task_id FROM sessions WHERE id = $1`, sessionID).Scan(&taskID); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT task_id FROM sessions WHERE id = $1 AND workspace_id = $2`, sessionID, workspaceID).Scan(&taskID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return res, nil, nil
+		}
 		return res, nil, err
 	}
 	if taskID == nil {
+		return res, nil, nil
+	}
+
+	claimed, err := claimTerminalAutomationTx(ctx, tx, workspaceID, "board.terminal", sessionID)
+	if err != nil {
+		return res, nil, err
+	}
+	if !claimed {
 		return res, nil, nil
 	}
 
@@ -1776,7 +1916,7 @@ func (s *BoardService) FinishTaskSessionTx(
 				if err != nil {
 					return res, nil, err
 				}
-				res.AutoMovedToCol = &targetColID
+				res.MovedTo = &targetColID
 				pending = append(pending, moveEvents...)
 			}
 		}
@@ -1815,13 +1955,144 @@ func (s *BoardService) FinishTaskSessionTx(
 					return res, nil, err
 				}
 				res.RolledBack = true
-				res.AutoMovedToCol = &targetColID
+				res.MovedTo = &targetColID
 				pending = append(pending, moveEvents...)
 			}
 		}
 	}
 
 	return res, pending, nil
+}
+
+// ReleaseChildSessionBudgetTx returns a child session's reservation to its
+// parent exactly once: the full reserved amount is released and the child's
+// actual spend is charged to the parent. The marker is written before the
+// release in the same transaction; callers must pass the scoped/system tx that
+// is transitioning the child.
+func (s *BoardService) ReleaseChildSessionBudgetTx(ctx context.Context, tx pgx.Tx, workspaceID, sessionID uuid.UUID) (bool, error) {
+	var (
+		parentID  *uuid.UUID
+		maxBudget pgtype.Numeric
+		spent     pgtype.Numeric
+	)
+	if err := tx.QueryRow(ctx, `
+		SELECT parent_session_id, max_budget_usd, spent_usd
+		FROM sessions
+		WHERE id = $1 AND workspace_id = $2`,
+		sessionID, workspaceID,
+	).Scan(&parentID, &maxBudget, &spent); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if parentID == nil {
+		return false, nil
+	}
+
+	claimed, err := claimTerminalAutomationTx(ctx, tx, workspaceID, "board.child_budget", sessionID)
+	if err != nil {
+		return false, err
+	}
+	if !claimed {
+		return false, nil
+	}
+
+	maxAmt, err := protocol.FromPGNumeric(maxBudget)
+	if err != nil {
+		return true, err
+	}
+	spentAmt, err := protocol.FromPGNumeric(spent)
+	if err != nil {
+		return true, err
+	}
+	if maxAmt <= 0 {
+		return true, nil
+	}
+	// Release the whole reservation held on the parent and charge the child's
+	// actual spend, so the parent does not keep an idle reservation forever.
+	if _, err := tx.Exec(ctx, `SELECT * FROM session_budget_release($1::uuid, $2::numeric, $3::numeric)`,
+		*parentID, maxAmt.ToPGNumeric(), spentAmt.ToPGNumeric()); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// ConvergeTerminalSessions applies board auto-transition/retry-cooldown and
+// child-budget release for sessions whose terminal transition was performed by
+// the reaper's SQL convergence instead of the live finish RPC. Both side effects
+// are marker-guarded, so repeated passes are no-ops.
+func (s *BoardService) ConvergeTerminalSessions(ctx context.Context, limit int32) (int, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	type terminalSession struct {
+		id          uuid.UUID
+		workspaceID uuid.UUID
+		status      string
+	}
+	var byWorkspace = make(map[uuid.UUID][]PendingBoardEvent)
+	processed := 0
+	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT s.id, s.workspace_id, s.status
+			FROM sessions s
+			WHERE s.status IN ('completed', 'failed', 'aborted')
+			  AND s.terminal_at >= clock_timestamp() - interval '1 hour'
+			  AND (
+			      (s.task_id IS NOT NULL AND NOT EXISTS (
+			          SELECT 1 FROM hub_idempotency_keys k
+			          WHERE k.workspace_id = s.workspace_id
+			            AND k.idempotency_key = 'board.terminal:' || s.id::text))
+			      OR
+			      (s.parent_session_id IS NOT NULL AND NOT EXISTS (
+			          SELECT 1 FROM hub_idempotency_keys k
+			          WHERE k.workspace_id = s.workspace_id
+			            AND k.idempotency_key = 'board.child_budget:' || s.id::text))
+			  )
+			ORDER BY s.terminal_at ASC, s.id ASC
+			LIMIT $1`,
+			limit,
+		)
+		if err != nil {
+			return err
+		}
+		var found []terminalSession
+		for rows.Next() {
+			var rec terminalSession
+			if err := rows.Scan(&rec.id, &rec.workspaceID, &rec.status); err != nil {
+				rows.Close()
+				return err
+			}
+			found = append(found, rec)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+
+		for _, rec := range found {
+			if _, err := s.ReleaseChildSessionBudgetTx(ctx, tx, rec.workspaceID, rec.id); err != nil {
+				return err
+			}
+			_, events, err := s.applyTerminalTaskAutomationTx(ctx, tx, rec.workspaceID, rec.id, rec.status)
+			if err != nil {
+				return err
+			}
+			if len(events) > 0 {
+				byWorkspace[rec.workspaceID] = append(byWorkspace[rec.workspaceID], events...)
+			}
+			processed++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	for wsID, events := range byWorkspace {
+		s.PublishEvents(ctx, wsID, events)
+	}
+	return processed, nil
 }
 
 // ListTaskEvents lists paginated audit events for a task ordered newest-first.

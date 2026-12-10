@@ -189,8 +189,8 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 		!replay.GetApproval().GetDecidedAt().AsTime().Equal(first.GetApproval().GetDecidedAt().AsTime()) {
 		t.Fatalf("replay diverged: first=%+v replay=%+v", first, replay)
 	}
-	if got := len(wakeup.Events()); got != 1 {
-		t.Fatalf("idempotent replay re-published wakeup: events=%d", got)
+	if got := len(wakeup.Events()); got != 2 {
+		t.Fatalf("reliable wakeup replay: events=%d, want 2 (original + retry)", got)
 	}
 
 	// --- Same key + different request hash is a conflict. ---
@@ -243,8 +243,10 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 			t.Fatalf("concurrent same-key decided_at diverged: %s != %s", at, decidedAt)
 		}
 	}
-	if got := len(wakeup.Events()) - before; got != 1 {
-		t.Fatalf("concurrent same-key wakeups = %d, want exactly 1", got)
+	// Both callers may deliver the wakeup (at-least-once): one wins the CAS and
+	// the other is a reliable idempotency replay. Consumers must dedupe by batch.
+	if got := len(wakeup.Events()) - before; got != 2 {
+		t.Fatalf("concurrent same-key wakeups = %d, want 2 (winner + reliable replay)", got)
 	}
 
 	// --- Expiry reclaims the key for a new request. ---

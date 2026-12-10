@@ -69,6 +69,26 @@ type BatchWakeupEvent struct {
 	ResolvedAt      time.Time
 }
 
+// ApprovalBatchEvent describes a newly persisted approval batch that must be
+// pushed to the session SSE stream as ApprovalRequired + WAITING_APPROVAL.
+type ApprovalBatchEvent struct {
+	WorkspaceID     uuid.UUID
+	SessionID       uuid.UUID
+	TaskID          *uuid.UUID
+	ApprovalBatchID uuid.UUID
+	CheckpointID    *uuid.UUID
+	ExpectedTreeSHA string
+	FencingToken    int64
+	Approvals       []*hubv1.ToolApproval
+}
+
+// LifecyclePublisher fans approval lifecycle changes out to session SSE topics.
+// It is optional; when nil the service still persists everything.
+type LifecyclePublisher interface {
+	PublishApprovalBatch(ctx context.Context, event ApprovalBatchEvent) error
+	PublishSessionStatus(ctx context.Context, workspaceID, sessionID uuid.UUID, previousStatus, status, reason string) error
+}
+
 // BatchWakeupPublisher receives wakeup events when all items in an approval batch are resolved.
 type BatchWakeupPublisher interface {
 	PublishBatchWakeup(ctx context.Context, event BatchWakeupEvent) error
@@ -214,6 +234,14 @@ type CreateChannelParams struct {
 	RequestHash     string
 }
 
+// ExpiredApprovalSession is a session moved out of waiting_approval because it
+// no longer has any pending (unexpired) approvals.
+type ExpiredApprovalSession struct {
+	WorkspaceID uuid.UUID
+	SessionID   uuid.UUID
+	TaskID      *uuid.UUID
+}
+
 // Store abstracts persistence for approvals and notification channels (defaulting to PostgreSQL RLS via Pool).
 type Store interface {
 	CreateApprovalBatch(ctx context.Context, params CreateBatchParams) (*CreateBatchResult, error)
@@ -224,6 +252,7 @@ type Store interface {
 	ListNotificationChannels(ctx context.Context, userID uuid.UUID, filterWS *uuid.UUID) ([]ChannelRecord, error)
 	DeleteNotificationChannel(ctx context.Context, userID uuid.UUID, scopeWS *uuid.UUID, channelID uuid.UUID) (bool, error)
 	GetNotificationChannel(ctx context.Context, scope db.Scope, channelID uuid.UUID) (*ChannelRecord, error)
+	ReconcileExpiredApprovals(ctx context.Context, limit int32) ([]ExpiredApprovalSession, error)
 }
 
 // Metrics receives approval latency and pending-depth signals. Implementations
@@ -240,6 +269,7 @@ type ServiceConfig struct {
 	Vault           ChannelVault
 	Notifier        NotificationDispatcher
 	WakeupPublisher BatchWakeupPublisher
+	Lifecycle       LifecyclePublisher
 	ScopeExtractor  ScopeExtractor
 	Metrics         Metrics
 	Now             func() time.Time
@@ -253,6 +283,7 @@ type Service struct {
 	vault          ChannelVault
 	notifier       NotificationDispatcher
 	wakeup         BatchWakeupPublisher
+	lifecycle      LifecyclePublisher
 	scopeExtractor ScopeExtractor
 	metrics        Metrics
 	now            func() time.Time
@@ -299,6 +330,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		vault:          cfg.Vault,
 		notifier:       cfg.Notifier,
 		wakeup:         cfg.WakeupPublisher,
+		lifecycle:      cfg.Lifecycle,
 		scopeExtractor: extractor,
 		metrics:        cfg.Metrics,
 		now:            nowFn,
@@ -471,6 +503,25 @@ func (s *Service) CreateApprovalBatch(
 	})
 	if err != nil {
 		return nil, mapPGToConnectError(err)
+	}
+
+	if !res.Replayed && s.lifecycle != nil && len(res.Response.GetApprovals()) > 0 {
+		publishedBatchID := batchID
+		if parsed, err := uuid.Parse(res.Response.GetApprovalBatchId()); err == nil {
+			publishedBatchID = parsed
+		}
+		// Publish only for the fresh transition: replaying an old create request
+		// must not push WAITING_APPROVAL back onto an already-resolved session.
+		_ = s.lifecycle.PublishApprovalBatch(ctx, ApprovalBatchEvent{
+			WorkspaceID:     wsID,
+			SessionID:       sessionID,
+			TaskID:          res.SessionTaskID,
+			ApprovalBatchID: publishedBatchID,
+			CheckpointID:    checkpointID,
+			ExpectedTreeSHA: treeSHA,
+			FencingToken:    fencingToken,
+			Approvals:       res.Response.GetApprovals(),
+		})
 	}
 
 	if !res.Replayed && s.notifier != nil && len(res.Response.GetApprovals()) > 0 {
@@ -721,7 +772,9 @@ func (s *Service) ResolveApproval(
 		return nil, mapPGToConnectError(err)
 	}
 
-	if !res.Replayed && res.WakeupEvent != nil && s.wakeup != nil {
+	if res.WakeupEvent != nil && s.wakeup != nil {
+		// Publish on replays too: the event is reconstructed from durable rows, so
+		// a retried request heals a wakeup that was lost after the original commit.
 		if err := s.wakeup.PublishBatchWakeup(ctx, *res.WakeupEvent); err != nil {
 			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("publish batch wakeup: %w", err))
 		}
@@ -739,6 +792,26 @@ func (s *Service) ResolveApproval(
 	}
 
 	return connect.NewResponse(res.Response), nil
+}
+
+// ReconcileExpiredApprovals expires stale pending approvals and advances any
+// session left in waiting_approval with no pending approvals back to active.
+// It runs from the Hub reaper so an expired approval never strands a session.
+func (s *Service) ReconcileExpiredApprovals(ctx context.Context, limit int32) (int, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	advanced, err := s.store.ReconcileExpiredApprovals(ctx, limit)
+	if err != nil {
+		return 0, err
+	}
+	for _, sess := range advanced {
+		if s.lifecycle == nil {
+			continue
+		}
+		_ = s.lifecycle.PublishSessionStatus(ctx, sess.WorkspaceID, sess.SessionID, "waiting_approval", "active", "approval_expired")
+	}
+	return len(advanced), nil
 }
 
 // ============================================================================
@@ -1308,6 +1381,16 @@ func (s *pgxStore) ResolveApproval(ctx context.Context, p ResolveParams) (*Resol
 				}
 				resp = &out
 				replayed = true
+				// A retry after a commit that failed to publish the wakeup must
+				// still deliver it; the event is reconstructed from durable rows
+				// instead of being silently skipped by idempotency replay.
+				if out.GetBatchWoken() {
+					if ev, err := s.reconstructWakeupEventTx(ctx, tx, p.WorkspaceID, p.ApprovalID); err != nil {
+						return err
+					} else {
+						wakeupEvent = ev
+					}
+				}
 				return nil
 			}
 		}
@@ -1549,12 +1632,157 @@ func (s *pgxStore) ResolveApproval(ctx context.Context, p ResolveParams) (*Resol
 	}, nil
 }
 
+func (s *pgxStore) reconstructWakeupEventTx(ctx context.Context, tx pgx.Tx, workspaceID, approvalID uuid.UUID) (*BatchWakeupEvent, error) {
+	finalRow, err := scanApprovalRow(tx.QueryRow(ctx, `
+		SELECT
+			id, workspace_id, session_id, message_block_id, tool_id,
+			requested_by_device_id, requested_by_user_id,
+			tool_name, arguments_snapshot, risk_reason, status,
+			modified_arguments, decision_note,
+			decided_by_device_id, decided_by_user_id,
+			checkpoint_id, expected_git_tree_sha, expected_fencing_token,
+			approval_batch_id, expires_at, created_at, decided_at
+		FROM tool_approvals
+		WHERE workspace_id = $1 AND id = $2`,
+		workspaceID, approvalID,
+	))
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		sessionTaskID *uuid.UUID
+		sessionStatus string
+		sessionFence  *int64
+	)
+	if err := tx.QueryRow(ctx, `
+		SELECT task_id, status, execution_fencing_token
+		FROM sessions
+		WHERE id = $1 AND workspace_id = $2`,
+		finalRow.sessionID, workspaceID,
+	).Scan(&sessionTaskID, &sessionStatus, &sessionFence); err != nil {
+		return nil, err
+	}
+
+	var batchApprovals []*hubv1.ToolApproval
+	if finalRow.approvalBatchID != nil {
+		rows, err := tx.Query(ctx, `
+			SELECT
+				id, workspace_id, session_id, message_block_id, tool_id,
+				requested_by_device_id, requested_by_user_id,
+				tool_name, arguments_snapshot, risk_reason, status,
+				modified_arguments, decision_note,
+				decided_by_device_id, decided_by_user_id,
+				checkpoint_id, expected_git_tree_sha, expected_fencing_token,
+				approval_batch_id, expires_at, created_at, decided_at
+			FROM tool_approvals
+			WHERE workspace_id = $1 AND session_id = $2 AND approval_batch_id = $3
+			ORDER BY created_at ASC, id ASC`,
+			workspaceID, finalRow.sessionID, *finalRow.approvalBatchID,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			r, err := scanApprovalRow(rows)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			batchApprovals = append(batchApprovals, r.toProto())
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	} else {
+		batchApprovals = []*hubv1.ToolApproval{finalRow.toProto()}
+	}
+
+	var batchUUID uuid.UUID
+	if finalRow.approvalBatchID != nil {
+		batchUUID = *finalRow.approvalBatchID
+	}
+	var expectedTree string
+	if finalRow.expectedGitTreeSHA != nil {
+		expectedTree = *finalRow.expectedGitTreeSHA
+	}
+	fencing := finalRow.expectedFencingToken
+	if fencing == nil {
+		fencing = sessionFence
+	}
+	resolvedAt := s.now().UTC()
+	if finalRow.decidedAt != nil {
+		resolvedAt = finalRow.decidedAt.UTC()
+	}
+	return &BatchWakeupEvent{
+		WorkspaceID:     workspaceID,
+		SessionID:       finalRow.sessionID,
+		TaskID:          sessionTaskID,
+		ApprovalBatchID: batchUUID,
+		CheckpointID:    finalRow.checkpointID,
+		ExpectedTreeSHA: expectedTree,
+		FencingToken:    fencing,
+		Approvals:       batchApprovals,
+		ResolvedAt:      resolvedAt,
+	}, nil
+}
+
+func (s *pgxStore) ReconcileExpiredApprovals(ctx context.Context, limit int32) ([]ExpiredApprovalSession, error) {
+	var out []ExpiredApprovalSession
+	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			UPDATE tool_approvals a
+			SET status = 'expired', decided_at = clock_timestamp()
+			WHERE a.id IN (
+				SELECT x.id FROM tool_approvals x
+				WHERE x.status = 'pending' AND x.expires_at <= clock_timestamp()
+				ORDER BY x.expires_at, x.id
+				FOR UPDATE SKIP LOCKED
+				LIMIT $1
+			)`, limit); err != nil {
+			return err
+		}
+
+		rows, err := tx.Query(ctx, `
+			UPDATE sessions s
+			SET status = 'active'
+			WHERE s.id IN (
+				SELECT x.id FROM sessions x
+				WHERE x.status = 'waiting_approval'
+				  AND NOT EXISTS (
+				      SELECT 1 FROM tool_approvals a
+				      WHERE a.session_id = x.id AND a.status = 'pending'
+				  )
+				ORDER BY x.id
+				FOR UPDATE SKIP LOCKED
+				LIMIT $1
+			)
+			RETURNING s.id, s.workspace_id, s.task_id`, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var rec ExpiredApprovalSession
+			if err := rows.Scan(&rec.SessionID, &rec.WorkspaceID, &rec.TaskID); err != nil {
+				return err
+			}
+			out = append(out, rec)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *pgxStore) CreateNotificationChannel(ctx context.Context, p CreateChannelParams, v ChannelVault) (*ChannelRecord, bool, error) {
 	var userRole string
 	if p.WorkspaceID != nil {
-		var cachedResp *authv1.CreateNotificationChannelResponse
 		checkScope := db.Scope{UserID: &p.UserID, WorkspaceID: p.WorkspaceID}
-		err := db.WithScopeTx(ctx, s.pool, checkScope, func(ctx context.Context, tx pgx.Tx) error {
+		err := db.WithScopeReadOnlyTx(ctx, s.pool, checkScope, func(ctx context.Context, tx pgx.Tx) error {
 			if err := tx.QueryRow(ctx, `
 				SELECT role
 				FROM workspace_members
@@ -1576,34 +1804,17 @@ func (s *pgxStore) CreateNotificationChannel(ctx context.Context, p CreateChanne
 					return err
 				}
 			}
-
-			if p.IdempotencyKey != "" {
-				cached, hit, err := idempotency.AcquireHashed(ctx, tx, *p.WorkspaceID, p.IdempotencyKey, "notify.CreateNotificationChannel", p.RequestHash, s.now().UTC(), s.idempotencyTTL)
-				if err != nil {
-					return err
-				}
-				if hit {
-					var out authv1.CreateNotificationChannelResponse
-					if err := protojson.Unmarshal(cached, &out); err != nil {
-						return fmt.Errorf("unmarshal cached CreateNotificationChannel response: %w", err)
-					}
-					cachedResp = &out
-				}
-			}
 			return nil
 		})
 		if err != nil {
 			return nil, false, err
-		}
-		if cachedResp != nil {
-			rec := protoToChannelRecord(cachedResp.GetChannel())
-			return &rec, true, nil
 		}
 	} else if p.SecretID != nil {
 		return nil, false, connect.NewError(connect.CodePermissionDenied, errors.New("global notification channel cannot bind an existing secret_id; provide secret_plaintext instead"))
 	}
 
 	secretID := p.SecretID
+	var createdSecretID uuid.UUID
 	if p.SecretPlaintext != "" {
 		secInput := vault.CreateSecretInput{
 			WorkspaceID:     p.WorkspaceID,
@@ -1625,10 +1836,32 @@ func (s *pgxStore) CreateNotificationChannel(ctx context.Context, p CreateChanne
 			return nil, false, err
 		}
 		secretID = &meta.ID
+		createdSecretID = meta.ID
 	}
 
-	var rec ChannelRecord
+	var (
+		rec        ChannelRecord
+		cachedResp *authv1.CreateNotificationChannelResponse
+	)
 	insertFn := func(ctx context.Context, tx pgx.Tx) error {
+		// Acquire the idempotency key in the same transaction that inserts the
+		// channel: a failed insert rolls the claim back, so a stuck in_progress
+		// key can never block retries for the whole TTL.
+		if p.WorkspaceID != nil && p.IdempotencyKey != "" {
+			cached, hit, err := idempotency.AcquireHashed(ctx, tx, *p.WorkspaceID, p.IdempotencyKey, "notify.CreateNotificationChannel", p.RequestHash, s.now().UTC(), s.idempotencyTTL)
+			if err != nil {
+				return err
+			}
+			if hit {
+				var out authv1.CreateNotificationChannelResponse
+				if err := protojson.Unmarshal(cached, &out); err != nil {
+					return fmt.Errorf("unmarshal cached CreateNotificationChannel response: %w", err)
+				}
+				cachedResp = &out
+				return nil
+			}
+		}
+
 		var err error
 		rec, err = scanChannelRow(tx.QueryRow(ctx, `
 			INSERT INTO notification_channels (
@@ -1667,10 +1900,35 @@ func (s *pgxStore) CreateNotificationChannel(ctx context.Context, p CreateChanne
 	} else {
 		err = db.WithSystemTx(ctx, s.pool, insertFn)
 	}
+	if err != nil || cachedResp != nil {
+		// Compensate the freshly created Vault secret: on a replay the cached
+		// channel already references its original secret, and on failure there is
+		// no channel to reference this one.
+		if createdSecretID != uuid.Nil {
+			s.deleteSecretSystem(ctx, createdSecretID)
+		}
+	}
 	if err != nil {
 		return nil, false, err
 	}
+	if cachedResp != nil {
+		rec = protoToChannelRecord(cachedResp.GetChannel())
+		return &rec, true, nil
+	}
 	return &rec, false, nil
+}
+
+// deleteSecretSystem removes an orphaned channel secret without RLS scoping.
+// Best effort: the channel row is already gone, so a failure only leaves an
+// unreferenced secret rather than breaking the user-visible operation.
+func (s *pgxStore) deleteSecretSystem(ctx context.Context, secretID uuid.UUID) {
+	if secretID == uuid.Nil {
+		return
+	}
+	_ = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM secrets WHERE id = $1`, secretID)
+		return err
+	})
 }
 
 func (s *pgxStore) ListNotificationChannels(ctx context.Context, userID uuid.UUID, filterWS *uuid.UUID) ([]ChannelRecord, error) {
@@ -1735,29 +1993,55 @@ func (s *pgxStore) DeleteNotificationChannel(ctx context.Context, userID uuid.UU
 	}
 
 	var deleted bool
+	var secretID *uuid.UUID
 	if targetWS != nil {
 		err = db.WithScopeTx(ctx, s.pool, db.Scope{UserID: &userID, WorkspaceID: targetWS}, func(ctx context.Context, tx pgx.Tx) error {
-			tag, err := tx.Exec(ctx, `DELETE FROM notification_channels WHERE id = $1`, channelID)
+			err := tx.QueryRow(ctx, `DELETE FROM notification_channels WHERE id = $1 RETURNING secret_id`, channelID).Scan(&secretID)
 			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil
+				}
 				return err
 			}
-			deleted = tag.RowsAffected() > 0
+			deleted = true
 			return nil
 		})
 	} else {
 		err = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			tag, err := tx.Exec(ctx, `DELETE FROM notification_channels WHERE id = $1 AND user_id = $2 AND workspace_id IS NULL`, channelID, userID)
+			err := tx.QueryRow(ctx, `DELETE FROM notification_channels WHERE id = $1 AND user_id = $2 AND workspace_id IS NULL RETURNING secret_id`, channelID, userID).Scan(&secretID)
 			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil
+				}
 				return err
 			}
-			deleted = tag.RowsAffected() > 0
+			deleted = true
 			return nil
 		})
 	}
 	if err != nil {
 		return false, err
 	}
+	if deleted && secretID != nil {
+		// Only remove the dedicated secret this channel created; a user-supplied
+		// secret_id may be shared with other channels.
+		s.deleteChannelSecretSystem(ctx, *secretID, channelID)
+	}
 	return deleted, nil
+}
+
+// deleteChannelSecretSystem removes the dedicated secret a channel created
+// (named notify-channel-<channelID>). Best effort: the channel row is already
+// gone, so a failure only leaves an unreferenced secret.
+func (s *pgxStore) deleteChannelSecretSystem(ctx context.Context, secretID, channelID uuid.UUID) {
+	if secretID == uuid.Nil {
+		return
+	}
+	_ = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM secrets WHERE id = $1 AND name = $2`,
+			secretID, "notify-channel-"+channelID.String())
+		return err
+	})
 }
 
 func (s *pgxStore) GetNotificationChannel(ctx context.Context, scope db.Scope, channelID uuid.UUID) (*ChannelRecord, error) {

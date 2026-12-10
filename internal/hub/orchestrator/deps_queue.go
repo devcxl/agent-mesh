@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -244,6 +245,75 @@ func (s *DepsService) DispatchQueued(ctx context.Context, workspaceID uuid.UUID,
 			}
 			report.Claimed = append(report.Claimed, res)
 			events = append(events, evts...)
+		}
+
+		// Task-less child sessions created by session_create share the queue but
+		// are not covered by DepsListDispatchableQueuedSessions (which joins
+		// tasks). Start them on an online execute device once it reconnects.
+		if err := enforceWorkspaceSessionLimitTx(ctx, tx, workspaceID); err != nil {
+			var connectErr *connect.Error
+			if !errors.As(err, &connectErr) {
+				return err
+			}
+			return nil
+		}
+		childRows, err := tx.Query(ctx, `
+			SELECT s.id, s.device_id
+			FROM sessions s
+			JOIN devices d ON d.id = s.device_id
+			JOIN device_workspaces dw ON dw.device_id = d.id AND dw.workspace_id = s.workspace_id
+			WHERE s.workspace_id = $1
+			  AND s.status = 'queued'
+			  AND s.task_id IS NULL
+			  AND d.status IN ('online', 'busy')
+			  AND dw.access_mode = 'execute'
+			ORDER BY s.created_at ASC, s.id ASC
+			LIMIT $2
+			FOR UPDATE OF s SKIP LOCKED`,
+			workspaceID, depsQueueLimit(limit),
+		)
+		if err != nil {
+			return err
+		}
+		type queuedChild struct {
+			sessionID uuid.UUID
+			deviceID  uuid.UUID
+		}
+		children := make([]queuedChild, 0, 8)
+		for childRows.Next() {
+			var sid, did pgtype.UUID
+			if err := childRows.Scan(&sid, &did); err != nil {
+				childRows.Close()
+				return err
+			}
+			children = append(children, queuedChild{sessionID: uuidFromPG(sid), deviceID: uuidFromPG(did)})
+		}
+		childRows.Close()
+		if err := childRows.Err(); err != nil {
+			return err
+		}
+		for _, child := range children {
+			tag, err := tx.Exec(ctx, `
+				UPDATE sessions
+				SET status = 'active',
+				    execution_started_at = COALESCE(execution_started_at, clock_timestamp()),
+				    execution_deadline_at = clock_timestamp() + interval '300 seconds'
+				WHERE id = $1 AND workspace_id = $2 AND status = 'queued'`,
+				child.sessionID, workspaceID,
+			)
+			if err != nil {
+				report.Failures = append(report.Failures, DispatchFailure{SessionID: child.sessionID, Reason: err.Error()})
+				continue
+			}
+			if tag.RowsAffected() == 0 {
+				continue
+			}
+			dev := child.deviceID
+			report.Claimed = append(report.Claimed, DispatchResult{
+				SessionID: child.sessionID,
+				DeviceID:  &dev,
+				Status:    "active",
+			})
 		}
 		return nil
 	})

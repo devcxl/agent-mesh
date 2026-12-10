@@ -29,6 +29,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
+	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -45,6 +46,15 @@ type ChatStreamer interface {
 	StreamChat(ctx context.Context, stream *connect.BidiStream[hubv1.StreamChatRequest, hubv1.StreamChatResponse]) error
 }
 
+// SessionFinalizer runs the task-aware terminal transition (session finish plus
+// board automation) inside the caller's transaction. orchestrator.BoardService
+// implements it; a nil finalizer falls back to the raw session_execution_finish
+// SQL path.
+type SessionFinalizer interface {
+	FinishTaskSessionTx(ctx context.Context, tx pgx.Tx, workspaceID, sessionID uuid.UUID, terminalStatus, terminalReason string, actorDeviceID *uuid.UUID, expectedFencingToken *int64) (orchestrator.SessionFinishResult, []orchestrator.PendingBoardEvent, error)
+	PublishEvents(ctx context.Context, workspaceID uuid.UUID, events []orchestrator.PendingBoardEvent)
+}
+
 // HTTPScopeAuthenticator extracts a fail-closed db.Scope from an HTTP request (e.g. for SSE endpoints).
 type HTTPScopeAuthenticator func(r *http.Request) (db.Scope, error)
 
@@ -54,6 +64,7 @@ type ServerConfig struct {
 	Broker             *Broker
 	Flusher            *Flusher
 	ChatStreamer       ChatStreamer
+	Board              SessionFinalizer
 	ScopeExtractor     func(ctx context.Context) (db.Scope, bool)
 	PrincipalExtractor func(ctx context.Context) (auth.Principal, bool)
 	HTTPAuthenticator  HTTPScopeAuthenticator
@@ -76,6 +87,7 @@ type Server struct {
 	broker             *Broker
 	flusher            *Flusher
 	chatStreamer       ChatStreamer
+	board              SessionFinalizer
 	scopeExtractor     func(ctx context.Context) (db.Scope, bool)
 	principalExtractor func(ctx context.Context) (auth.Principal, bool)
 	httpAuth           HTTPScopeAuthenticator
@@ -142,6 +154,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		broker:             broker,
 		flusher:            flusher,
 		chatStreamer:       cfg.ChatStreamer,
+		board:              cfg.Board,
 		scopeExtractor:     scopeEx,
 		principalExtractor: principalEx,
 		httpAuth:           cfg.HTTPAuthenticator,
@@ -676,6 +689,7 @@ func (s *Server) SessionFinish(
 		newStatusStr  string
 		headMsgID     *uuid.UUID
 		taskReleased  bool
+		pendingEvents []orchestrator.PendingBoardEvent
 	)
 	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		if idemKey != "" {
@@ -711,57 +725,94 @@ func (s *Server) SessionFinish(
 		}
 		headMsgID = curHead
 
-		if scope.DeviceID != nil && curFence != nil && expectedTok == nil {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("expected_fencing_token is required for active epoch"))
-		}
-		if expectedTok != nil && (curFence == nil || *curFence != *expectedTok) {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("stale_fencing_token"))
-		}
-
-		var (
-			transitioned    bool
-			prevStatus      *string
-			status          *string
-			alreadyTerminal bool
-			leaseReleased   bool
-			tskReleased     bool
-			terminalAt      *time.Time
-			reason          string
-		)
-		const q = `
-			SELECT transitioned, previous_status, status, already_terminal, lease_released, task_released, terminal_at, reason
-			FROM session_execution_finish($1, $2, $3, $4, $5)`
-		if err := tx.QueryRow(ctx, q, sessionID, termStatus, termReason, scope.DeviceID, expectedTok).Scan(
-			&transitioned, &prevStatus, &status, &alreadyTerminal, &leaseReleased, &tskReleased, &terminalAt, &reason,
-		); err != nil {
-			return err
-		}
-		if reason == "session_not_found" {
-			return connect.NewError(connect.CodeNotFound, errors.New(reason))
-		}
-		if reason == "actor_device_mismatch" {
-			return connect.NewError(connect.CodePermissionDenied, errors.New(reason))
-		}
-		if reason == "epoch_required" || reason == "stale_fencing_token" {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New(reason))
+		// Terminal replay wins over fencing: a finished session must return its
+		// cached terminal state even when the caller's epoch token is stale or
+		// omitted. Fencing only guards the live transition.
+		if !isTerminalSessionStatus(curStatus) {
+			if scope.DeviceID != nil && curFence != nil && expectedTok == nil {
+				return connect.NewError(connect.CodeFailedPrecondition, errors.New("expected_fencing_token is required for active epoch"))
+			}
+			if expectedTok != nil && (curFence == nil || *curFence != *expectedTok) {
+				return connect.NewError(connect.CodeFailedPrecondition, errors.New("stale_fencing_token"))
+			}
 		}
 
-		out := &hubv1.SessionFinishResponse{
-			Transitioned:    transitioned,
-			PreviousStatus:  derefStr(prevStatus),
-			Status:          derefStr(status),
-			AlreadyTerminal: alreadyTerminal,
-			LeaseReleased:   leaseReleased,
-			TaskReleased:    tskReleased,
-			Reason:          reason,
+		if s.board != nil {
+			res, events, err := s.board.FinishTaskSessionTx(ctx, tx, *scope.WorkspaceID, sessionID, termStatus, derefStr(termReason), scope.DeviceID, expectedTok)
+			if err != nil {
+				return err
+			}
+			switch res.Reason {
+			case "session_not_found":
+				return connect.NewError(connect.CodeNotFound, errors.New(res.Reason))
+			case "actor_device_mismatch":
+				return connect.NewError(connect.CodePermissionDenied, errors.New(res.Reason))
+			case "epoch_required", "stale_fencing_token":
+				return connect.NewError(connect.CodeFailedPrecondition, errors.New(res.Reason))
+			}
+			pendingEvents = events
+			taskReleased = res.TaskReleased
+			prevStatusStr = res.PreviousStatus
+			newStatusStr = res.Status
+			out := &hubv1.SessionFinishResponse{
+				Transitioned:    res.Transitioned,
+				PreviousStatus:  res.PreviousStatus,
+				Status:          res.Status,
+				AlreadyTerminal: res.AlreadyTerminal,
+				LeaseReleased:   res.LeaseReleased,
+				TaskReleased:    res.TaskReleased,
+				Reason:          res.Reason,
+			}
+			if res.TerminalAt != nil {
+				out.TerminalAt = timestamppb.New(*res.TerminalAt)
+			}
+			resp = out
+		} else {
+			var (
+				transitioned    bool
+				prevStatus      *string
+				status          *string
+				alreadyTerminal bool
+				leaseReleased   bool
+				tskReleased     bool
+				terminalAt      *time.Time
+				reason          string
+			)
+			const q = `
+				SELECT transitioned, previous_status, status, already_terminal, lease_released, task_released, terminal_at, reason
+				FROM session_execution_finish($1, $2, $3, $4, $5)`
+			if err := tx.QueryRow(ctx, q, sessionID, termStatus, termReason, scope.DeviceID, expectedTok).Scan(
+				&transitioned, &prevStatus, &status, &alreadyTerminal, &leaseReleased, &tskReleased, &terminalAt, &reason,
+			); err != nil {
+				return err
+			}
+			if reason == "session_not_found" {
+				return connect.NewError(connect.CodeNotFound, errors.New(reason))
+			}
+			if reason == "actor_device_mismatch" {
+				return connect.NewError(connect.CodePermissionDenied, errors.New(reason))
+			}
+			if reason == "epoch_required" || reason == "stale_fencing_token" {
+				return connect.NewError(connect.CodeFailedPrecondition, errors.New(reason))
+			}
+
+			out := &hubv1.SessionFinishResponse{
+				Transitioned:    transitioned,
+				PreviousStatus:  derefStr(prevStatus),
+				Status:          derefStr(status),
+				AlreadyTerminal: alreadyTerminal,
+				LeaseReleased:   leaseReleased,
+				TaskReleased:    tskReleased,
+				Reason:          reason,
+			}
+			if terminalAt != nil {
+				out.TerminalAt = timestamppb.New(*terminalAt)
+			}
+			resp = out
+			prevStatusStr = derefStr(prevStatus)
+			newStatusStr = derefStr(status)
+			taskReleased = tskReleased
 		}
-		if terminalAt != nil {
-			out.TerminalAt = timestamppb.New(*terminalAt)
-		}
-		resp = out
-		prevStatusStr = derefStr(prevStatus)
-		newStatusStr = derefStr(status)
-		taskReleased = tskReleased
 
 		if idemKey != "" {
 			payload, err := protojson.Marshal(resp)
@@ -779,6 +830,9 @@ func (s *Server) SessionFinish(
 	}
 
 	if resp.Transitioned {
+		if s.board != nil && len(pendingEvents) > 0 {
+			s.board.PublishEvents(ctx, *scope.WorkspaceID, pendingEvents)
+		}
 		_, _ = s.broker.PublishSessionStatus(sessionID.String(), &hubv1.SessionStatusEvent{
 			PreviousStatus: dbSessionStatusToProto(prevStatusStr),
 			NewStatus:      dbSessionStatusToProto(newStatusStr),
@@ -803,6 +857,15 @@ func (s *Server) SessionFinish(
 		}
 	}
 	return connect.NewResponse(resp), nil
+}
+
+func isTerminalSessionStatus(status string) bool {
+	switch status {
+	case "completed", "failed", "aborted", "archived":
+		return true
+	default:
+		return false
+	}
 }
 
 // ReportDeviceEndpoints upserts WireGuard-reachable endpoints and capability metadata for the authenticated device.
@@ -1337,11 +1400,11 @@ func (s *Server) PushMessageBlocks(
 				delta.PayloadPatch = pb.payloadJSON
 			}
 
-			if _, err := s.flusher.Push(ctx, scope, *scope.WorkspaceID, sessionID, idemKey, delta); err != nil {
-				return mapGatewayDBError(err, "buffer/flush message block")
-			}
 			if finalOnly && !pb.isFinal {
 				continue
+			}
+			if _, err := s.flusher.Push(ctx, scope, *scope.WorkspaceID, sessionID, idemKey, delta); err != nil {
+				return mapGatewayDBError(err, "buffer/flush message block")
 			}
 
 			_, _ = s.broker.PublishSessionDelta(sessionID.String(), &hubv1.BlockDeltaEvent{
