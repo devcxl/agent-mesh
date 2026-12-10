@@ -1071,6 +1071,46 @@ func TestBootstrapAndAuthServiceIntegration(t *testing.T) {
 		}
 	})
 
+	// 8b. ManageDeviceWorkspace must not let a workspace admin bind another
+	// user's device; the device owner or a system admin may.
+	carolDevID := uuid.New()
+	createdDevices = append(createdDevices, carolDevID)
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO devices (id, device_fingerprint, name, device_type, acl_role, owner_user_id, status)
+			VALUES ($1, $2, 'carol-node', 'desktop', 'readonly_client', $3, 'online')`,
+			carolDevID, "fp-"+carolDevID.String(), carolID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE workspace_members SET role = 'admin' WHERE workspace_id = $1 AND user_id = $2`,
+			teamWSID, bobID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed carol device / promote bob: %v", err)
+	}
+
+	hijackReq := connect.NewRequest(&authv1.ManageDeviceWorkspaceRequest{
+		WorkspaceId: teamWSID.String(),
+		DeviceId:    carolDevID.String(),
+		AccessMode:  authv1.DeviceAccessMode_DEVICE_ACCESS_MODE_EXECUTE,
+		Action:      authv1.MembershipAction_MEMBERSHIP_ACTION_UPSERT,
+	})
+	hijackReq.Header().Set(auth.HeaderAuthorization, "Bearer "+bobAccess)
+	if _, err := client.ManageDeviceWorkspace(ctx, hijackReq); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("cross-user device hijack got %v, want CodePermissionDenied", err)
+	}
+
+	// Promote Bob to system admin: binding is now allowed.
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE users SET system_role = 'admin' WHERE id = $1`, bobID)
+		return err
+	}); err != nil {
+		t.Fatalf("promote bob to system admin: %v", err)
+	}
+	if _, err := client.ManageDeviceWorkspace(ctx, hijackReq); err != nil {
+		t.Fatalf("system admin ManageDeviceWorkspace: %v", err)
+	}
+
 	// 9. token_version & auth_token_version & device revocation invalidation.
 	t.Run("token_version and auth_token_version invalidation", func(t *testing.T) {
 		// Bump Bob's users.token_version -> Bob's existing access token must immediately fail.

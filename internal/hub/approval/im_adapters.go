@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/smtp"
 	"strconv"
@@ -46,7 +48,7 @@ type TelegramSender struct {
 // NewTelegramSender constructs a TelegramSender.
 func NewTelegramSender(client *http.Client) *TelegramSender {
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		client = NewSafeHTTPClient(defaultHTTPTimeout)
 	}
 	return &TelegramSender{HTTPClient: client}
 }
@@ -100,7 +102,7 @@ type SlackSender struct {
 // NewSlackSender constructs a SlackSender.
 func NewSlackSender(client *http.Client) *SlackSender {
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		client = NewSafeHTTPClient(defaultHTTPTimeout)
 	}
 	return &SlackSender{HTTPClient: client}
 }
@@ -170,7 +172,7 @@ type FeishuSender struct {
 // NewFeishuSender constructs a FeishuSender.
 func NewFeishuSender(client *http.Client, now func() time.Time) *FeishuSender {
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		client = NewSafeHTTPClient(defaultHTTPTimeout)
 	}
 	if now == nil {
 		now = time.Now
@@ -234,7 +236,7 @@ type WeComSender struct {
 // NewWeComSender constructs a WeComSender.
 func NewWeComSender(client *http.Client) *WeComSender {
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		client = NewSafeHTTPClient(defaultHTTPTimeout)
 	}
 	return &WeComSender{HTTPClient: client}
 }
@@ -282,8 +284,64 @@ type EmailTransport interface {
 
 type stdSMTPTransport struct{}
 
-func (stdSMTPTransport) SendMail(_ context.Context, addr string, auth smtp.Auth, from string, to []string, msg []byte) error {
-	return smtp.SendMail(addr, auth, from, to, msg)
+// SendMail dials with the caller's context and a hard deadline. smtp.SendMail
+// ignores ctx and can block forever on a black-holed SMTP server.
+func (stdSMTPTransport) SendMail(ctx context.Context, addr string, auth smtp.Auth, from string, to []string, msg []byte) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("email: invalid smtp_addr %q: %w", addr, err)
+	}
+	dialer := &net.Dialer{Timeout: defaultHTTPTimeout, KeepAlive: 30 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("email: dial smtp: %w", err)
+	}
+	defer conn.Close()
+
+	// Unblock reads/writes when the context is cancelled or its deadline fires.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(defaultHTTPTimeout))
+	}
+
+	client, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return fmt.Errorf("email: smtp handshake: %w", err)
+	}
+	defer client.Close()
+	if ok, _ := client.Extension("STARTTLS"); ok {
+		if err := client.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
+			return fmt.Errorf("email: starttls: %w", err)
+		}
+	}
+	if auth != nil {
+		if err := client.Auth(auth); err != nil {
+			return fmt.Errorf("email: smtp auth: %w", err)
+		}
+	}
+	if err := client.Mail(from); err != nil {
+		return fmt.Errorf("email: mail from: %w", err)
+	}
+	for _, rcpt := range to {
+		if err := client.Rcpt(rcpt); err != nil {
+			return fmt.Errorf("email: rcpt: %w", err)
+		}
+	}
+	w, err := client.Data()
+	if err != nil {
+		return fmt.Errorf("email: data: %w", err)
+	}
+	if _, err := w.Write(msg); err != nil {
+		_ = w.Close()
+		return fmt.Errorf("email: write message: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("email: close message: %w", err)
+	}
+	return client.Quit()
 }
 
 type emailConfig struct {

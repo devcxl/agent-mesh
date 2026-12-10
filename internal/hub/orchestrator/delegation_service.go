@@ -18,6 +18,7 @@ import (
 	a2av1 "github.com/devcxl/agent-mesh/gen/proto/a2a/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/a2a/v1/a2av1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -93,9 +94,9 @@ func NewDelegationService(pool *pgxpool.Pool, issuer TicketIssuer, opts ...Deleg
 	if pool == nil {
 		return nil, db.ErrNilPool
 	}
-	if issuer == nil {
-		return nil, errors.New("orchestrator: delegation ticket issuer is required")
-	}
+	// A nil issuer is valid: A2A ticket issuance is disabled until the operator
+	// configures AGENT_MESH_A2A_TICKET_KEY. Every ticket RPC then fails closed
+	// with FailedPrecondition instead of falling back to another signing key.
 	s := &DelegationService{
 		pool:               pool,
 		issuer:             issuer,
@@ -123,16 +124,41 @@ func (s *DelegationService) IssueTicket(
 	req *connect.Request[a2av1.IssueTicketRequest],
 ) (*connect.Response[a2av1.IssueTicketResponse], error) {
 	msg := req.Msg
+	if s.issuer == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, ErrDelegationTicketDisabled)
+	}
 	scope, err := s.resolveScope(ctx, msg.GetWorkspaceId())
 	if err != nil {
 		return nil, err
 	}
 
+	idemKey := strings.TrimSpace(msg.GetIdempotencyKey())
+	if len(idemKey) > idempotency.MaxKeyLen {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", idempotency.MaxKeyLen))
+	}
+
 	var resp *a2av1.IssueTicketResponse
 	txErr := db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		resp, err = s.issueTicketTx(ctx, tx, scope, msg)
-		return err
+		respMsg := &a2av1.IssueTicketResponse{}
+		if idemKey != "" {
+			replayed, err := idempotency.Acquire(ctx, tx, *scope.WorkspaceID, idemKey, "a2a:issue_ticket", msg, respMsg, s.now(), idempotency.DefaultTTL)
+			if err != nil {
+				return err
+			}
+			if replayed {
+				resp = respMsg
+				return nil
+			}
+		}
+		out, err := s.issueTicketTx(ctx, tx, scope, msg)
+		if err != nil {
+			return err
+		}
+		resp = out
+		if idemKey != "" {
+			return idempotency.Complete(ctx, tx, *scope.WorkspaceID, idemKey, out)
+		}
+		return nil
 	})
 	if txErr != nil {
 		return nil, mapDelegationError(txErr)
@@ -434,6 +460,9 @@ func (s *DelegationService) Heartbeat(
 			}
 			return err
 		}
+		if err := verifyDelegationTicketBinding(claims, current.TicketJti, current.TargetDeviceID); err != nil {
+			return err
+		}
 		if isTerminalDelegationStatus(current.Status) {
 			resp = &a2av1.HeartbeatResponse{
 				Renewed: false,
@@ -548,17 +577,34 @@ func (s *DelegationService) Cancel(
 		}
 
 		ids := make([]uuid.UUID, 0, len(rows))
-		releaseAmounts := make(map[uuid.UUID]protocol.USDAmount)
 		for _, row := range rows {
 			ids = append(ids, pgToUUID(row.ID))
+		}
+		// Lock every cancellation target in a deterministic order before
+		// deciding how much budget to release. Without this, two concurrent
+		// cancels can both observe a non-terminal row and release its reserved
+		// budget twice.
+		locked, err := lockDelegationsForCancel(ctx, tx, ids)
+		if err != nil {
+			return err
+		}
+		releaseAmounts := make(map[uuid.UUID]protocol.USDAmount)
+		primarySeen := false
+		for _, row := range locked {
+			if row.ID == delegationID {
+				primarySeen = true
+				if err := verifyDelegationTicketBinding(claims, row.TicketJti, row.TargetDeviceID); err != nil {
+					return err
+				}
+			}
 			if isTerminalDelegationStatus(row.Status) {
 				continue
 			}
-			parentID := pgToUUID(row.ParentSessionID)
-			if parentID == uuid.Nil || !row.ReservedBudgetUsd.Valid {
+			parentID := row.ParentSessionID
+			if parentID == uuid.Nil || !row.ReservedBudgetUSD.Valid {
 				continue
 			}
-			amt, err := protocol.FromPGNumeric(row.ReservedBudgetUsd)
+			amt, err := protocol.FromPGNumeric(row.ReservedBudgetUSD)
 			if err != nil || amt <= 0 {
 				continue
 			}
@@ -567,6 +613,9 @@ func (s *DelegationService) Cancel(
 				return err
 			}
 			releaseAmounts[parentID] = sum
+		}
+		if !primarySeen {
+			return connect.NewError(connect.CodeNotFound, ErrDelegationNotFound)
 		}
 
 		cancelled, err := q.DelegationCancelByIDs(ctx, uuidSliceToPG(ids))
@@ -781,6 +830,9 @@ func (s *DelegationService) resolveScope(ctx context.Context, rawWorkspaceID str
 }
 
 func (s *DelegationService) verifyTicket(token, workspaceID string, delegationID uuid.UUID) (*DelegationTicketClaims, error) {
+	if s.issuer == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, ErrDelegationTicketDisabled)
+	}
 	claims, err := s.issuer.Verify(token)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, err)
@@ -915,6 +967,58 @@ func validateCommitSHA(sha string) error {
 		default:
 			return errors.New("orchestrator: commit sha must be hexadecimal")
 		}
+	}
+	return nil
+}
+
+type cancelDelegationRow struct {
+	ID                uuid.UUID
+	ParentSessionID   uuid.UUID
+	ReservedBudgetUSD pgtype.Numeric
+	Status            string
+	TicketJti         pgtype.UUID
+	TargetDeviceID    pgtype.UUID
+}
+
+// lockDelegationsForCancel locks the cancellation targets with FOR UPDATE and
+// returns their freshly locked budget/status state.
+func lockDelegationsForCancel(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) ([]cancelDelegationRow, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT id, parent_session_id, reserved_budget_usd, status, ticket_jti, target_device_id
+		FROM agent_delegations
+		WHERE id = ANY($1::uuid[])
+		ORDER BY id
+		FOR UPDATE`, uuidSliceToPG(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]cancelDelegationRow, 0, len(ids))
+	for rows.Next() {
+		var row cancelDelegationRow
+		if err := rows.Scan(&row.ID, &row.ParentSessionID, &row.ReservedBudgetUSD, &row.Status, &row.TicketJti, &row.TargetDeviceID); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// verifyDelegationTicketBinding ensures the presented ticket is the exact one
+// recorded for this delegation row and targets the row's device.
+func verifyDelegationTicketBinding(claims *DelegationTicketClaims, jti, targetDeviceID pgtype.UUID) error {
+	if claims == nil {
+		return connect.NewError(connect.CodePermissionDenied, ErrDelegationTicketInvalid)
+	}
+	if !jti.Valid || claims.ID != pgToUUID(jti).String() {
+		return connect.NewError(connect.CodePermissionDenied, errors.New("delegation ticket jti mismatch"))
+	}
+	if !targetDeviceID.Valid || claims.TargetDeviceID != pgToUUID(targetDeviceID).String() {
+		return connect.NewError(connect.CodePermissionDenied, errors.New("delegation ticket target device mismatch"))
 	}
 	return nil
 }

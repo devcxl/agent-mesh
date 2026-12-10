@@ -38,7 +38,7 @@ type WebhookSender struct {
 // NewWebhookSender constructs a WebhookSender.
 func NewWebhookSender(client *http.Client, now func() time.Time) *WebhookSender {
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		client = NewSafeHTTPClient(defaultHTTPTimeout)
 	}
 	if now == nil {
 		now = time.Now

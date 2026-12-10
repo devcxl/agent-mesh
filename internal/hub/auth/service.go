@@ -958,8 +958,11 @@ func (s *Service) ManageDeviceWorkspace(
 			return nil
 		}
 
-		var devStatus string
-		err = tx.QueryRow(ctx, `SELECT status FROM devices WHERE id = $1`, devID).Scan(&devStatus)
+		var (
+			devStatus string
+			devOwner  *uuid.UUID
+		)
+		err = tx.QueryRow(ctx, `SELECT status, owner_user_id FROM devices WHERE id = $1`, devID).Scan(&devStatus, &devOwner)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				rpcErr = connect.NewError(connect.CodeNotFound, errors.New("device not found"))
@@ -970,6 +973,20 @@ func (s *Service) ManageDeviceWorkspace(
 		if action == authv1.MembershipAction_MEMBERSHIP_ACTION_UPSERT && devStatus == "revoked" {
 			rpcErr = connect.NewError(connect.CodeFailedPrecondition, errors.New("cannot grant workspace access to a revoked device"))
 			return nil
+		}
+		// A workspace owner/admin may only manage devices they own. Binding or
+		// unbinding another user's device is a cross-tenant hijack vector (it
+		// grants execute rights over their hardware), so only the device owner
+		// or a system admin/owner may do it.
+		var callerSystemRole string
+		if err := tx.QueryRow(ctx, `SELECT system_role FROM users WHERE id = $1`, *p.UserID).Scan(&callerSystemRole); err != nil {
+			return err
+		}
+		if callerSystemRole != "owner" && callerSystemRole != "admin" {
+			if devOwner == nil || *devOwner != *p.UserID {
+				rpcErr = connect.NewError(connect.CodePermissionDenied, errors.New("only the device owner or a system admin can manage its workspace access"))
+				return nil
+			}
 		}
 
 		if action == authv1.MembershipAction_MEMBERSHIP_ACTION_REMOVE {

@@ -1,6 +1,7 @@
 package a2a
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,7 +20,39 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	a2av1 "github.com/devcxl/agent-mesh/gen/proto/a2a/v1"
+	"github.com/devcxl/agent-mesh/internal/node/sandbox"
 )
+
+// localTestRunner runs commands on the test host with the same sanitized
+// environment the production sandbox would build. Tests never need bwrap.
+type localTestRunner struct{}
+
+func (localTestRunner) Run(ctx context.Context, cfg sandbox.Config, spec sandbox.CommandSpec) (*sandbox.Result, error) {
+	cmd := exec.CommandContext(ctx, spec.Command, spec.Args...)
+	cmd.Dir = spec.Dir
+	cmd.Env = sandbox.BuildSanitizedEnv(cfg, spec)
+	// Ensure a cancelled context unblocks Run even when a grandchild keeps the
+	// stdout/stderr pipes open (e.g. `sh -c "sleep 30"`).
+	cmd.WaitDelay = time.Second
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	res := &sandbox.Result{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		res.Killed = true
+		return res, ctxErr
+	}
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			res.ExitCode = exitErr.ExitCode()
+			return res, nil
+		}
+		return res, err
+	}
+	return res, nil
+}
 
 func gitT(t *testing.T, dir string, args ...string) string {
 	t.Helper()
@@ -118,6 +151,7 @@ func newTestServer(t *testing.T, key []byte, hb func()) (*Server, *httptest.Serv
 	opts := []ServerOption{
 		WithServerRoot(t.TempDir()),
 		WithServerHeartbeatInterval(20 * time.Millisecond),
+		WithServerRunner(localTestRunner{}),
 	}
 	if hb != nil {
 		opts = append(opts, WithServerHeartbeatFunc(func(context.Context, uuid.UUID, string, string, string, int32) error {
@@ -301,6 +335,7 @@ func TestGarbageCollectRemovesFinishedWorktrees(t *testing.T) {
 	srv, err := NewServer(verifier,
 		WithServerRoot(t.TempDir()),
 		WithServerGCTTL(10*time.Millisecond),
+		WithServerRunner(localTestRunner{}),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -348,5 +383,258 @@ func TestGarbageCollectRemovesFinishedWorktrees(t *testing.T) {
 	}
 	if _, err := os.Stat(worktree); !os.IsNotExist(err) {
 		t.Fatalf("worktree still present after GC: %v", err)
+	}
+}
+
+func signTicketWithAlg(t *testing.T, key []byte, method jwt.SigningMethod, claims TicketClaims) string {
+	t.Helper()
+	tok, err := jwt.NewWithClaims(method, claims).SignedString(key)
+	if err != nil {
+		t.Fatalf("sign ticket: %v", err)
+	}
+	return tok
+}
+
+func baseTicketClaims(delegationID, workspaceID string, exp time.Time) TicketClaims {
+	return TicketClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    TicketIssuer,
+			Audience:  jwt.ClaimStrings{TicketAudience},
+			Subject:   delegationID,
+			ID:        uuid.NewString(),
+			IssuedAt:  jwt.NewNumericDate(time.Now().Add(-time.Minute)),
+			ExpiresAt: jwt.NewNumericDate(exp),
+		},
+		WorkspaceID:     workspaceID,
+		DelegationID:    delegationID,
+		ParentSessionID: uuid.NewString(),
+		SourceDeviceID:  uuid.NewString(),
+		TargetDeviceID:  uuid.NewString(),
+		TargetAgentID:   uuid.NewString(),
+		BudgetLimitUSD:  "1.000000",
+		CallChain:       []string{uuid.NewString()},
+		DelegationDepth: 1,
+	}
+}
+
+func TestHMACVerifierRejectsEmptyDefaultKey(t *testing.T) {
+	rotated := []byte("rotated-key-0123456789abcdef")
+	v, err := NewHMACVerifierWithKeys(map[string][]byte{"rotated": rotated})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delegationID, workspaceID := uuid.NewString(), uuid.NewString()
+	claims := baseTicketClaims(delegationID, workspaceID, time.Now().Add(time.Minute))
+	// No kid, signed with an empty key: golang-jwt would accept this if the
+	// verifier fell back to a nil map lookup.
+	emptySigned := signTicketWithAlg(t, []byte{}, jwt.SigningMethodHS256, claims)
+	if _, err := v.Verify(emptySigned); err == nil {
+		t.Fatal("ticket signed with empty key must be rejected when no default key exists")
+	}
+	// A ticket with an explicit unknown kid is also rejected.
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	tok.Header["kid"] = "missing"
+	signed, _ := tok.SignedString(rotated)
+	if _, err := v.Verify(signed); err == nil {
+		t.Fatal("unknown kid must be rejected")
+	}
+	// The configured rotation key works with its kid.
+	tok = jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	tok.Header["kid"] = "rotated"
+	signed, _ = tok.SignedString(rotated)
+	if _, err := v.Verify(signed); err != nil {
+		t.Fatalf("valid rotated key rejected: %v", err)
+	}
+}
+
+func TestHMACVerifierRejectsNonHS256(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	v, err := NewHMACVerifier(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delegationID, workspaceID := uuid.NewString(), uuid.NewString()
+	claims := baseTicketClaims(delegationID, workspaceID, time.Now().Add(time.Minute))
+	if _, err := v.Verify(signTicketWithAlg(t, key, jwt.SigningMethodHS512, claims)); err == nil {
+		t.Fatal("HS512 ticket must be rejected")
+	}
+	none := jwt.NewWithClaims(jwt.SigningMethodNone, claims)
+	signedNone, err := none.SignedString(jwt.UnsafeAllowNoneSignatureType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Verify(signedNone); err == nil {
+		t.Fatal("none-alg ticket must be rejected")
+	}
+}
+
+func TestServerRejectsCrossNodeTicket(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	verifier, err := NewHMACVerifier(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localDevice, workspaceID := uuid.NewString(), uuid.NewString()
+	srv, err := NewServer(verifier,
+		WithServerRoot(t.TempDir()),
+		WithServerRunner(localTestRunner{}),
+		WithServerIdentity(localDevice, workspaceID),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, handler := srv.Handler()
+	mux := http.NewServeMux()
+	mux.Handle(path, handler)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	delegationID := uuid.NewString()
+	otherClaims := baseTicketClaims(delegationID, workspaceID, time.Now().Add(time.Minute))
+	otherClaims.TargetDeviceID = uuid.NewString()
+	otherTicket := signTicketWithAlg(t, key, jwt.SigningMethodHS256, otherClaims)
+	client, err := NewClient(ts.Client(), ts.URL, otherTicket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.SubmitTask(context.Background(), &a2av1.SubmitTaskRequest{
+		DelegationId: delegationID,
+		WorkspaceId:  workspaceID,
+	})
+	if err == nil {
+		t.Fatal("ticket for another device must be rejected")
+	}
+
+	// Correct device but wrong workspace is rejected too.
+	wrongWS := baseTicketClaims(uuid.NewString(), uuid.NewString(), time.Now().Add(time.Minute))
+	wrongWS.TargetDeviceID = localDevice
+	client2, err := NewClient(ts.Client(), ts.URL, signTicketWithAlg(t, key, jwt.SigningMethodHS256, wrongWS))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client2.SubmitTask(context.Background(), &a2av1.SubmitTaskRequest{
+		DelegationId: wrongWS.DelegationID,
+		WorkspaceId:  wrongWS.WorkspaceID,
+	})
+	if err == nil {
+		t.Fatal("ticket for another workspace must be rejected")
+	}
+}
+
+type captureRunner struct {
+	got sandbox.CommandSpec
+}
+
+func (c *captureRunner) Run(_ context.Context, cfg sandbox.Config, spec sandbox.CommandSpec) (*sandbox.Result, error) {
+	c.got = spec
+	env := sandbox.BuildSanitizedEnv(cfg, spec)
+	if strings.Contains(strings.Join(env, "\n"), "A2A_TEST_HOST_SECRET") {
+		return nil, errors.New("host environment leaked into sandbox spec")
+	}
+	return &sandbox.Result{}, nil
+}
+
+func TestSandboxedTaskUsesSanitizedEnv(t *testing.T) {
+	t.Setenv("A2A_TEST_HOST_SECRET", "super-secret")
+	key := []byte("0123456789abcdef0123456789abcdef")
+	verifier, err := NewHMACVerifier(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &captureRunner{}
+	srv, err := NewServer(verifier,
+		WithServerRoot(t.TempDir()),
+		WithServerRunner(runner),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, handler := srv.Handler()
+	mux := http.NewServeMux()
+	mux.Handle(path, handler)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	delegationID, workspaceID := uuid.NewString(), uuid.NewString()
+	ticket := signTicket(t, key, delegationID, workspaceID, time.Now().Add(time.Minute))
+	client, err := NewClient(ts.Client(), ts.URL, ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"command":["sh","-c","true"],"env":{"EXPLICIT_OK":"1"}}`
+	if _, err := client.SubmitTask(context.Background(), &a2av1.SubmitTaskRequest{
+		DelegationId:     delegationID,
+		WorkspaceId:      workspaceID,
+		InputPayloadJson: payload,
+	}); err != nil {
+		t.Fatalf("SubmitTask: %v", err)
+	}
+	srv.mu.Lock()
+	task := srv.tasks[delegationID]
+	srv.mu.Unlock()
+	select {
+	case <-task.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("task did not finish")
+	}
+	if runner.got.Command != "sh" {
+		t.Fatalf("runner got command %q", runner.got.Command)
+	}
+	if runner.got.Env["EXPLICIT_OK"] != "1" {
+		t.Fatalf("explicit env not propagated: %+v", runner.got.Env)
+	}
+	if _, ok := runner.got.Env["A2A_TEST_HOST_SECRET"]; ok {
+		t.Fatal("host env leaked into explicit env")
+	}
+}
+
+func TestServerCloseCancelsRunningTasks(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	verifier, err := NewHMACVerifier(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(verifier,
+		WithServerRoot(t.TempDir()),
+		WithServerRunner(localTestRunner{}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, handler := srv.Handler()
+	mux := http.NewServeMux()
+	mux.Handle(path, handler)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	delegationID, workspaceID := uuid.NewString(), uuid.NewString()
+	ticket := signTicket(t, key, delegationID, workspaceID, time.Now().Add(time.Minute))
+	client, err := NewClient(ts.Client(), ts.URL, ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"command":["sh","-c","sleep 30"]}`
+	if _, err := client.SubmitTask(context.Background(), &a2av1.SubmitTaskRequest{
+		DelegationId:     delegationID,
+		WorkspaceId:      workspaceID,
+		InputPayloadJson: payload,
+	}); err != nil {
+		t.Fatalf("SubmitTask: %v", err)
+	}
+	srv.mu.Lock()
+	task := srv.tasks[delegationID]
+	srv.mu.Unlock()
+	if task == nil {
+		t.Fatal("task not registered")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case <-task.done:
+	default:
+		t.Fatal("task still running after Close")
 	}
 }

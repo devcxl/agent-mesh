@@ -3,6 +3,10 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"math"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -463,4 +467,149 @@ func numericString(n pgtype.Numeric) (string, error) {
 		return "", err
 	}
 	return amt.String(), nil
+}
+
+func TestDelegationIssueTicketIdempotencyIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 4)
+	svc, _ := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	req := issueReq(f, f.execDeviceID, "1.000000")
+	req.IdempotencyKey = "deleg-idem-1"
+	first, err := svc.IssueTicket(ctx, connect.NewRequest(req))
+	if err != nil {
+		t.Fatalf("first IssueTicket: %v", err)
+	}
+	second, err := svc.IssueTicket(ctx, connect.NewRequest(req))
+	if err != nil {
+		t.Fatalf("replayed IssueTicket: %v", err)
+	}
+	if first.Msg.GetDelegationId() != second.Msg.GetDelegationId() || first.Msg.GetTicket() != second.Msg.GetTicket() {
+		t.Fatalf("idempotent replay returned a different delegation/ticket")
+	}
+
+	var reserved, active int64
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		var reservedNumeric pgtype.Numeric
+		if err := tx.QueryRow(ctx, `SELECT reserved_budget_usd FROM sessions WHERE id = $1`, f.parentSess).Scan(&reservedNumeric); err != nil {
+			return err
+		}
+		got, err := numericString(reservedNumeric)
+		if err != nil {
+			return err
+		}
+		reserved, _ = strconv.ParseInt(strings.ReplaceAll(got, ".", ""), 10, 64)
+		return tx.QueryRow(ctx, `SELECT count(*) FROM agent_delegations WHERE parent_session_id = $1`, f.parentSess).Scan(&active)
+	}); err != nil {
+		t.Fatalf("inspect idempotent issue: %v", err)
+	}
+	if reserved != 1000000 {
+		t.Fatalf("reserved budget after replay = %d, want 1000000", reserved)
+	}
+	if active != 1 {
+		t.Fatalf("delegations after replay = %d, want 1", active)
+	}
+
+	// Same key with a different payload is a conflict, not a second delegation.
+	changed := issueReq(f, f.execDeviceID, "2.000000")
+	changed.IdempotencyKey = req.IdempotencyKey
+	if _, err := svc.IssueTicket(ctx, connect.NewRequest(changed)); connect.CodeOf(err) != connect.CodeAlreadyExists {
+		t.Fatalf("changed idempotent request error = %v, want AlreadyExists", err)
+	}
+}
+
+func TestDelegationCancelRejectsForgedJTIAndReleasesOnceIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 4)
+	svc, issuer := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	issued, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000")))
+	if err != nil {
+		t.Fatalf("IssueTicket: %v", err)
+	}
+	claims, err := issuer.Verify(issued.Msg.GetTicket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same delegation/target but a different jti must not authorize Cancel.
+	forged := *claims
+	forged.ID = uuid.NewString()
+	forgedTicket, _, err := issuer.Issue(forged, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Cancel(ctx, connect.NewRequest(&a2av1.CancelRequest{
+		DelegationId: issued.Msg.GetDelegationId(),
+		Ticket:       forgedTicket,
+		WorkspaceId:  f.workspaceID.String(),
+	})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("forged jti cancel error = %v, want PermissionDenied", err)
+	}
+
+	// Concurrent cancels must release the reservation exactly once.
+	var wg sync.WaitGroup
+	released := make([]string, 2)
+	errs := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			resp, err := svc.Cancel(ctx, connect.NewRequest(&a2av1.CancelRequest{
+				DelegationId: issued.Msg.GetDelegationId(),
+				Ticket:       issued.Msg.GetTicket(),
+				WorkspaceId:  f.workspaceID.String(),
+				Propagate:    true,
+			}))
+			errs[i] = err
+			if err == nil {
+				released[i] = resp.Msg.GetReleasedBudgetUsd()
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	var reserved pgtype.Numeric
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT reserved_budget_usd FROM sessions WHERE id = $1`, f.parentSess).Scan(&reserved)
+	}); err != nil {
+		t.Fatalf("read reserved: %v", err)
+	}
+	got, err := numericString(reserved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "0.000000" {
+		t.Fatalf("reserved after concurrent cancels = %s, want 0.000000", got)
+	}
+	total := 0.0
+	for i, v := range released {
+		if errs[i] != nil {
+			t.Fatalf("cancel %d failed: %v", i, errs[i])
+		}
+		if v == "" {
+			continue
+		}
+		parsed, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			t.Fatalf("parse released %q: %v", v, err)
+		}
+		total += parsed
+	}
+	if math.Abs(total-1.0) > 1e-9 {
+		t.Fatalf("total released = %f, want 1.0", total)
+	}
+}
+
+func TestDelegationIssueTicketDisabledWithoutKeyIntegration(t *testing.T) {
+	_, appPool := db.OpenTestPools(t)
+	svc, err := NewDelegationService(appPool, nil, WithDelegationClock(time.Now))
+	if err != nil {
+		t.Fatalf("NewDelegationService(nil issuer): %v", err)
+	}
+	_, err = svc.IssueTicket(context.Background(), connect.NewRequest(&a2av1.IssueTicketRequest{}))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("disabled issuance error = %v, want FailedPrecondition", err)
+	}
 }

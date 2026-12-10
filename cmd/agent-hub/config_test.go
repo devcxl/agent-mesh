@@ -38,6 +38,27 @@ func TestLoadConfigMemoryExtractorLLM(t *testing.T) {
 	}
 }
 
+func TestValidateServeA2ATicketKey(t *testing.T) {
+	base := Config{
+		DatabaseURL:     "postgres://example.invalid/db",
+		JWTSigningKey:   strings.Repeat("k", 32),
+		StorageBackend:  "local",
+		MemoryExtractor: "deterministic",
+	}
+	// Empty A2A key is allowed and disables issuance.
+	if err := base.ValidateServe(); err != nil {
+		t.Fatalf("empty A2A key rejected: %v", err)
+	}
+	base.A2ATicketKey = "short"
+	if err := base.ValidateServe(); err == nil {
+		t.Fatal("short A2A ticket key must be rejected")
+	}
+	base.A2ATicketKey = strings.Repeat("a", 32)
+	if err := base.ValidateServe(); err != nil {
+		t.Fatalf("valid A2A key rejected: %v", err)
+	}
+}
+
 func TestValidateServeMemoryExtractor(t *testing.T) {
 	base := Config{
 		DatabaseURL:    "postgres://example.invalid/db",

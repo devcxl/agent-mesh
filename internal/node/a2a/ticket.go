@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 )
 
 const (
@@ -30,6 +31,8 @@ var (
 	ErrTicketExpired = errors.New("a2a: delegation ticket expired")
 	// ErrTicketAudience is returned when a ticket targets another audience.
 	ErrTicketAudience = errors.New("a2a: delegation ticket audience mismatch")
+	// ErrTicketTarget is returned when a ticket targets another device or workspace.
+	ErrTicketTarget = errors.New("a2a: delegation ticket target mismatch")
 )
 
 // TicketClaims mirrors the Hub-issued Delegation Ticket JWT payload.
@@ -135,18 +138,33 @@ func (v *HMACVerifier) Verify(token string) (*TicketClaims, error) {
 	}
 	claims := &TicketClaims{}
 	parsed, err := jwt.ParseWithClaims(token, claims, func(t *jwt.Token) (any, error) {
+		// Delegation tickets are HS256-only. Reject "none" and every other
+		// algorithm family before any key material is selected.
+		if t.Method.Alg() != jwt.SigningMethodHS256.Alg() {
+			return nil, fmt.Errorf("unexpected signing method %v", t.Method.Alg())
+		}
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method %v", t.Method.Alg())
 		}
 		kid, _ := t.Header["kid"].(string)
 		if kid != "" {
-			if key, ok := v.keys[kid]; ok {
-				return key, nil
+			key, ok := v.keys[kid]
+			if !ok || len(key) == 0 {
+				return nil, fmt.Errorf("unknown kid %q", kid)
 			}
-			return nil, fmt.Errorf("unknown kid %q", kid)
+			return key, nil
 		}
-		return v.keys["default"], nil
+		// A ticket without a kid is only valid when an explicit non-empty
+		// "default" key is configured. Never fall back to nil/empty key bytes:
+		// golang-jwt accepts an empty HMAC key, which would let anyone forge
+		// tickets against rotation-only configurations.
+		key, ok := v.keys["default"]
+		if !ok || len(key) == 0 {
+			return nil, errors.New("ticket has no kid and no default verification key is configured")
+		}
+		return key, nil
 	},
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
 		jwt.WithIssuer(v.issuer),
 		jwt.WithAudience(v.audience),
 		jwt.WithExpirationRequired(),
@@ -176,6 +194,18 @@ func (v *HMACVerifier) Verify(token string) (*TicketClaims, error) {
 		return nil, fmt.Errorf("%w: jti missing", ErrTicketInvalid)
 	case claims.ExpiresAt == nil:
 		return nil, fmt.Errorf("%w: exp missing", ErrTicketInvalid)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(claims.DelegationID)); err != nil {
+		return nil, fmt.Errorf("%w: delegation_id must be a UUID", ErrTicketInvalid)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(claims.ID)); err != nil {
+		return nil, fmt.Errorf("%w: jti must be a UUID", ErrTicketInvalid)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(claims.WorkspaceID)); err != nil {
+		return nil, fmt.Errorf("%w: workspace_id must be a UUID", ErrTicketInvalid)
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(claims.TargetDeviceID)); err != nil {
+		return nil, fmt.Errorf("%w: target_device_id must be a UUID", ErrTicketInvalid)
 	}
 	return claims, nil
 }
