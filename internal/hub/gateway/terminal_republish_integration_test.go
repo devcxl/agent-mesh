@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -25,9 +26,21 @@ func TestPushMessageBlocksTerminalRepublishIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
 	f := seedGatewayFixtures(t, sysPool)
 
-	s := testServer(t, appPool, func(*http.Request) (db.Scope, error) {
+	auth := func(*http.Request) (db.Scope, error) {
 		return userScope(f.userID, f.workspace), nil
+	}
+	s, err := NewServer(ServerConfig{
+		Pool:              appPool,
+		Broker:            NewBroker(BrokerConfig{}),
+		Flusher:           testFlusher(t),
+		ScopeExtractor:    func(context.Context) (db.Scope, bool) { return userScope(f.userID, f.workspace), true },
+		HTTPAuthenticator: auth,
+		HeartbeatInterval: time.Hour,
+		Now:               func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
 	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
 	t.Cleanup(func() { s.Broker().Close() })
 
 	mux := http.NewServeMux()

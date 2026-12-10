@@ -3871,7 +3871,9 @@ func (x *RegisterWorktreeRequest) GetIdempotencyKey() string {
 type RegisterWorktreeResponse struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Worktree *Worktree              `protobuf:"bytes,1,opt,name=worktree,proto3" json:"worktree,omitempty"`
-	// True when a new row was inserted; false for an idempotent update/replay.
+	// True when this request inserted the row. An idempotency-key replay returns
+	// the original value; re-registering an existing path with a new key returns
+	// false and updates the row in place.
 	Created       bool `protobuf:"varint,2,opt,name=created,proto3" json:"created,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

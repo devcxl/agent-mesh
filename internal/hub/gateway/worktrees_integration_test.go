@@ -46,10 +46,11 @@ func TestRegisterAndListWorktreesIntegration(t *testing.T) {
 		t.Fatalf("device = %s, want %s", first.GetWorktree().GetDeviceId(), f.deviceID)
 	}
 
-	// Same idempotency key replays the cached response.
+	// Same idempotency key replays the cached response byte for byte, including
+	// the original created=true result.
 	replay := register("register-1", "registered")
-	if replay.GetCreated() || replay.GetWorktree().GetId() != first.GetWorktree().GetId() {
-		t.Fatalf("idempotent replay = %+v, want same id %s", replay, first.GetWorktree().GetId())
+	if !replay.GetCreated() || replay.GetWorktree().GetId() != first.GetWorktree().GetId() {
+		t.Fatalf("idempotent replay = %+v, want cached created row %s", replay, first.GetWorktree().GetId())
 	}
 
 	// A different key with the same (device, local_path) updates in place.

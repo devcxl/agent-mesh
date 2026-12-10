@@ -527,7 +527,9 @@ message RegisterWorktreeRequest {
 
 message RegisterWorktreeResponse {
   Worktree worktree = 1;
-  // True when a new row was inserted; false for an idempotent update/replay.
+  // True when this request inserted the row. An idempotency-key replay returns
+  // the original value; re-registering an existing path with a new key returns
+  // false and updates the row in place.
   bool created = 2;
 }
 
