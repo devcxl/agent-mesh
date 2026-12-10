@@ -28,6 +28,7 @@ export class SessionView {
     this.messageEls = new Map();
     this.blockEls = new Map();
     this.errorNotified = false;
+    this.lastCursor = "";
 
     this.refs.form?.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -113,6 +114,7 @@ export class SessionView {
     this.messageEls.clear();
     this.blockEls.clear();
     this.errorNotified = false;
+    this.lastCursor = "";
     if (this.refs.log) clear(this.refs.log);
     if (this.refs.meta) clear(this.refs.meta);
     if (this.refs.badge) {
@@ -168,13 +170,34 @@ export class SessionView {
 
   handleEvent(event) {
     const payload = event.payload;
-    switch (event.kind) {
-      case "snapshot":
-        this.renderSnapshot(payload);
+    const cursor = event.eventId || (event.envelope && event.envelope.id) || "";
+    const kind = event.kind;
+    if (kind === "snapshot") {
+      // A snapshot is authoritative: always render it and adopt its cursor.
+      if (cursor) this.lastCursor = cursor;
+      this.renderSnapshot(payload);
+      return;
+    }
+    // Deduplicate replayed events after a reconnect using the Hub's monotonic
+    // <seq>:<id> cursor; otherwise the same cumulative text would be re-applied.
+    if (cursor) {
+      if (this.lastCursor && compareCursor(cursor, this.lastCursor) <= 0) return;
+      this.lastCursor = cursor;
+    }
+    switch (kind) {
+      case "delta": {
+        const type = payload && payload.type;
+        if (type === "status_changed") {
+          this.applyStatusChange(payload);
+        } else if (type === "approval_required") {
+          this.showToast("The agent is waiting for approval.", "warn");
+          this.onApprovalRequired();
+        } else {
+          this.applyDelta(payload);
+        }
         break;
-      case "delta":
-        this.applyDelta(payload);
-        break;
+      }
+      // Legacy/alternate wire spellings where kind itself carries the type.
       case "status_changed":
         this.applyStatusChange(payload);
         break;
@@ -357,7 +380,14 @@ export class SessionView {
     if (contentDelta) {
       const content = block.querySelector('[data-role="content"]');
       if (content) {
-        content.textContent += contentDelta;
+        const existing = content.textContent || "";
+        // The Hub publishes the assembled block content (cumulative). Replace
+        // when the new value extends what is rendered; append genuine deltas.
+        if (existing && contentDelta !== existing && contentDelta.startsWith(existing)) {
+          content.textContent = contentDelta;
+        } else if (contentDelta !== existing) {
+          content.textContent = existing + contentDelta;
+        }
         block.classList.add("has-content");
       }
     }
@@ -385,6 +415,18 @@ export class SessionView {
 
 function blockKey(messageId, seq) {
   return `${messageId || "unknown"}:${seq}`;
+}
+
+function cursorSeq(cursor) {
+  const seq = Number(String(cursor || "").split(":")[0]);
+  return Number.isFinite(seq) ? seq : -1;
+}
+
+function compareCursor(a, b) {
+  const sa = cursorSeq(a);
+  const sb = cursorSeq(b);
+  if (sa !== sb) return sa - sb;
+  return String(a).localeCompare(String(b));
 }
 
 function blockTypeName(value) {

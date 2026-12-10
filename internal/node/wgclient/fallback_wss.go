@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -184,6 +185,11 @@ func (t *TunnelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// WireGuard-internal Hub URL, while the tunnel dials the public 443/TCP origin from config.
 	// Only the method, path, headers and body cross the tunnel.
 	ctx := req.Context()
+	if isStreamingTunnelRequest(req) {
+		// Bidirectional/server-streaming Connect RPCs must not be buffered: keep
+		// the request body open and multiplex response chunks back as they arrive.
+		return t.streamRoundTrip(ctx, req)
+	}
 	if _, ok := ctx.Deadline(); !ok && t.cfg.RequestTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, t.cfg.RequestTimeout)
@@ -414,4 +420,219 @@ func readTunnelHandshake(br *bufio.Reader) (int, textproto.MIMEHeader, error) {
 func computeWSAccept(key string) string {
 	sum := sha1.Sum([]byte(key + wsAcceptGUID))
 	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
+// Multiplexed stream frame kinds; mirrors internal/hub/gateway/wss_tunnel_stream.go.
+const (
+	tunnelKindStreamOpen    = "stream_open"
+	tunnelKindStreamData    = "stream_data"
+	tunnelKindStreamEnd     = "stream_end"
+	tunnelKindStreamClose   = "stream_close"
+	tunnelKindStreamHeaders = "stream_headers"
+	tunnelKindStreamReset   = "stream_reset"
+)
+
+func isStreamingTunnelRequest(req *http.Request) bool {
+	ct := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Type")))
+	return strings.HasPrefix(ct, "application/connect+") || strings.HasPrefix(ct, "text/event-stream")
+}
+
+type clientTunnelStream struct {
+	id     string
+	conn   *tunnelClientConn
+	events chan *TunnelFrame
+	done   chan struct{}
+	once   sync.Once
+}
+
+func newClientTunnelStream(conn *tunnelClientConn, id string) *clientTunnelStream {
+	return &clientTunnelStream{
+		id:     id,
+		conn:   conn,
+		events: make(chan *TunnelFrame, 64),
+		done:   make(chan struct{}),
+	}
+}
+
+func (st *clientTunnelStream) push(frame *TunnelFrame) {
+	select {
+	case st.events <- frame:
+	case <-st.done:
+	}
+}
+
+func (st *clientTunnelStream) close() {
+	st.once.Do(func() { close(st.done) })
+}
+
+func (c *tunnelClientConn) registerStream(st *clientTunnelStream) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return c.closeErrLocked()
+	}
+	if len(c.streams) >= tunnelFrameLimit {
+		return errors.New("wgclient: tunnel has too many open streams")
+	}
+	c.streams[st.id] = st
+	return nil
+}
+
+func (c *tunnelClientConn) unregisterStream(id string) {
+	c.mu.Lock()
+	st := c.streams[id]
+	delete(c.streams, id)
+	c.mu.Unlock()
+	if st != nil {
+		st.close()
+	}
+}
+
+func (c *tunnelClientConn) writeTunnelFrame(frame *TunnelFrame) error {
+	payload, err := json.Marshal(frame)
+	if err != nil {
+		return fmt.Errorf("wgclient: encode tunnel frame: %w", err)
+	}
+	return c.writeMessage(wsOpBinary, payload)
+}
+
+func (c *tunnelClientConn) closeErrLocked() error {
+	if c.err != nil {
+		return c.err
+	}
+	return io.ErrClosedPipe
+}
+
+func (t *TunnelTransport) streamRoundTrip(ctx context.Context, req *http.Request) (*http.Response, error) {
+	conn, err := t.connection(ctx)
+	if err != nil {
+		return nil, err
+	}
+	st := newClientTunnelStream(conn, t.frameID())
+	if err := conn.registerStream(st); err != nil {
+		return nil, err
+	}
+	open := &TunnelFrame{
+		Kind:    tunnelKindStreamOpen,
+		ID:      st.id,
+		Method:  req.Method,
+		Path:    req.URL.RequestURI(),
+		Headers: tunnelHeaders(req.Header),
+	}
+	if err := conn.writeTunnelFrame(open); err != nil {
+		conn.unregisterStream(st.id)
+		t.drop(conn)
+		return nil, err
+	}
+	go st.pumpRequest(ctx, req.Body)
+
+	contentType := strings.TrimSpace(req.Header.Get("Content-Type"))
+	if contentType == "" {
+		contentType = "application/connect+proto"
+	}
+	return &http.Response{
+		Status:        "200 OK",
+		StatusCode:    http.StatusOK,
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        http.Header{"Content-Type": []string{contentType}},
+		Body:          &tunnelStreamBody{ctx: ctx, conn: conn, stream: st},
+		ContentLength: -1,
+		Request:       req,
+	}, nil
+}
+
+func (st *clientTunnelStream) pumpRequest(ctx context.Context, body io.ReadCloser) {
+	if body == nil {
+		_ = st.conn.writeTunnelFrame(&TunnelFrame{Kind: tunnelKindStreamEnd, ID: st.id})
+		return
+	}
+	defer func() { _ = body.Close() }()
+	buf := make([]byte, 32*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = st.conn.writeTunnelFrame(&TunnelFrame{Kind: tunnelKindStreamReset, ID: st.id, Error: err.Error()})
+			return
+		}
+		n, readErr := body.Read(buf)
+		if n > 0 {
+			chunk := append([]byte(nil), buf[:n]...)
+			if err := st.conn.writeTunnelFrame(&TunnelFrame{Kind: tunnelKindStreamData, ID: st.id, Body: chunk}); err != nil {
+				st.conn.unregisterStream(st.id)
+				return
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			_ = st.conn.writeTunnelFrame(&TunnelFrame{Kind: tunnelKindStreamEnd, ID: st.id})
+			return
+		}
+		if readErr != nil {
+			_ = st.conn.writeTunnelFrame(&TunnelFrame{Kind: tunnelKindStreamReset, ID: st.id, Error: readErr.Error()})
+			return
+		}
+	}
+}
+
+type tunnelStreamBody struct {
+	ctx    context.Context
+	conn   *tunnelClientConn
+	stream *clientTunnelStream
+
+	mu     sync.Mutex
+	buf    []byte
+	closed bool
+}
+
+func (b *tunnelStreamBody) Read(p []byte) (int, error) {
+	for len(b.buf) == 0 {
+		select {
+		case frame := <-b.stream.events:
+			if frame == nil {
+				return 0, io.EOF
+			}
+			switch frame.Kind {
+			case tunnelKindStreamHeaders:
+				continue
+			case tunnelKindStreamData:
+				b.buf = append(b.buf, frame.Body...)
+			case tunnelKindStreamClose:
+				b.conn.unregisterStream(b.stream.id)
+				return 0, io.EOF
+			case tunnelKindStreamReset:
+				b.conn.unregisterStream(b.stream.id)
+				if frame.Error == "" {
+					frame.Error = "stream reset by hub"
+				}
+				return 0, fmt.Errorf("wgclient: tunnel stream reset: %s", frame.Error)
+			case "error":
+				b.conn.unregisterStream(b.stream.id)
+				return 0, fmt.Errorf("wgclient: tunnel error: %s", frame.Error)
+			default:
+				continue
+			}
+		case <-b.stream.done:
+			return 0, io.EOF
+		case <-b.ctx.Done():
+			return 0, b.ctx.Err()
+		case <-b.conn.done:
+			return 0, b.conn.closeErr()
+		}
+	}
+	n := copy(p, b.buf)
+	b.buf = b.buf[n:]
+	return n, nil
+}
+
+func (b *tunnelStreamBody) Close() error {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil
+	}
+	b.closed = true
+	b.mu.Unlock()
+	_ = b.conn.writeTunnelFrame(&TunnelFrame{Kind: tunnelKindStreamReset, ID: b.stream.id, Error: "response body closed"})
+	b.conn.unregisterStream(b.stream.id)
+	return nil
 }

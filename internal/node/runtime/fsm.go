@@ -225,6 +225,9 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 			return nil, e.fail(err)
 		}
 		if len(pending) > 0 {
+			if err := e.ReplayUnacked(ctx); err != nil {
+				return nil, e.fail(err)
+			}
 			e.setState(StateWaitApproval)
 			approvalResults, approvalErr := e.handleApprovals(ctx, pending)
 			if approvalErr != nil {
@@ -278,6 +281,9 @@ func (e *Engine) Recover(ctx context.Context) ([]HistoryMessage, error) {
 func (e *Engine) Finish(ctx context.Context, status, reason string) (FinishResult, error) {
 	if e.cfg.Control == nil {
 		return FinishResult{}, errors.New("runtime: control client is not configured")
+	}
+	if err := e.ReplayUnacked(ctx); err != nil {
+		return FinishResult{}, err
 	}
 	req := FinishRequest{
 		SessionID:      e.cfg.SessionID,
@@ -364,6 +370,9 @@ func (e *Engine) currentHead() uuid.UUID {
 }
 
 func (e *Engine) commit(ctx context.Context, branch []HistoryMessage, parentID uuid.UUID, t *assistantTurn) (CompactionPlan, error) {
+	if err := e.ReplayUnacked(ctx); err != nil {
+		return CompactionPlan{}, err
+	}
 	assistant := t.AsHistoryMessage()
 	assistant.ParentID = parentID
 	e.mu.Lock()
@@ -407,7 +416,13 @@ func (e *Engine) push(ctx context.Context, blocks []OutboundBlock) error {
 		e.ring.Record(b)
 	}
 	if err := e.cfg.Sink.Push(ctx, blocks); err != nil {
-		return err
+		// Retry once from the unacked ring (covers transient Hub restarts or
+		// network blips). If the retry also fails, surface the error so the
+		// caller fails the turn instead of silently losing the message.
+		if replayErr := e.ReplayUnacked(ctx); replayErr != nil {
+			return fmt.Errorf("push message blocks: %w (replay: %v)", err, replayErr)
+		}
+		return nil
 	}
 	e.ring.Ack(blockKeys(blocks))
 	return nil

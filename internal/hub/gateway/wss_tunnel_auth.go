@@ -12,9 +12,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
 )
+
+// ConnectRPC streams use POST even for pure reads. These procedures are safe
+// for `read_only` devices even though they arrive as POST.
+var readOnlyTunnelProcedures = map[string]struct{}{
+	hubv1connect.HubControlServiceSubscribeSessionStreamProcedure: {},
+	hubv1connect.HubControlServiceListMessagesProcedure:           {},
+}
 
 // Access modes granted through `device_workspaces`.
 const (
@@ -184,13 +192,18 @@ func EvaluateTunnelAccess(accessMode, method, path string) error {
 		return nil
 	}
 	if _, ok := writeHTTPMethods[normalized]; ok {
-		if mode != TunnelAccessExecute {
-			return &TunnelAccessError{
-				Status: http.StatusForbidden,
-				Reason: fmt.Sprintf("device access_mode %q cannot perform %s %s", mode, normalized, path),
-			}
+		if mode == TunnelAccessExecute {
+			return nil
 		}
-		return nil
+		// ConnectRPC encodes even read-only RPCs as POST; allow an explicit
+		// allowlist of side-effect-free procedures for read_only devices.
+		if _, readOnly := readOnlyTunnelProcedures[path]; readOnly {
+			return nil
+		}
+		return &TunnelAccessError{
+			Status: http.StatusForbidden,
+			Reason: fmt.Sprintf("device access_mode %q cannot perform %s %s", mode, normalized, path),
+		}
 	}
 	return &TunnelAccessError{Status: http.StatusMethodNotAllowed, Reason: "unsupported tunnel method " + normalized}
 }

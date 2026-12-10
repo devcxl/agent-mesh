@@ -666,7 +666,7 @@ func (s *Server) SessionFinish(
 	}
 
 	// Best-effort force flush any buffered streaming blocks before finishing session.
-	_, _ = s.flusher.FlushSession(ctx, sessionID)
+	_, _ = s.flusher.FlushAndEvictSession(ctx, sessionID)
 
 	reqHash := hashStrings("SessionFinish", sessionID.String(), termStatus, derefStr(termReason), uuidPtrStr(scope.DeviceID), fmt.Sprintf("%v", expectedTok))
 
@@ -1310,57 +1310,68 @@ func (s *Server) PushMessageBlocks(
 		return nil, mapGatewayDBError(err, "push message blocks")
 	}
 
-	if deduplicated {
-		return connect.NewResponse(cachedResp), nil
-	}
-
 	// Feed blocks into Flusher (throttled UPSERT, forced on block completion/status transition)
-	// and fan out live BlockDeltaEvents over PubSub.
-	for _, pb := range parsedBlocks {
-		delta := protocol.BlockDelta{
-			MessageID:    pb.messageID,
-			SeqIndex:     pb.seqIndex,
-			BlockType:    pb.blockType,
-			ToolID:       pb.toolID,
-			ToolCallID:   pb.toolCallID,
-			AttachmentID: pb.attachmentID,
-			Completed:    pb.isFinal,
-		}
-		switch pb.blockType {
-		case protocol.BlockTypeText:
-			delta.TextDelta = pb.content
-		case protocol.BlockTypeThinking:
-			delta.TextDelta = pb.content
-			delta.PayloadPatch = pb.payloadJSON
-		default:
-			delta.TextDelta = pb.content
-			delta.PayloadPatch = pb.payloadJSON
+	// and fan out live BlockDeltaEvents over PubSub. finalOnly is used on the idempotent
+	// retry path: the response is deduplicated, but a previous attempt may have committed
+	// the transaction and crashed before publishing, so re-publish the terminal block
+	// (and re-persist) instead of silently skipping the broadcast forever.
+	ingest := func(finalOnly bool) error {
+		for _, pb := range parsedBlocks {
+			delta := protocol.BlockDelta{
+				MessageID:    pb.messageID,
+				SeqIndex:     pb.seqIndex,
+				BlockType:    pb.blockType,
+				ToolID:       pb.toolID,
+				ToolCallID:   pb.toolCallID,
+				AttachmentID: pb.attachmentID,
+				Completed:    pb.isFinal,
+			}
+			switch pb.blockType {
+			case protocol.BlockTypeText:
+				delta.TextDelta = pb.content
+			case protocol.BlockTypeThinking:
+				delta.TextDelta = pb.content
+				delta.PayloadPatch = pb.payloadJSON
+			default:
+				delta.TextDelta = pb.content
+				delta.PayloadPatch = pb.payloadJSON
+			}
+
+			if _, err := s.flusher.Push(ctx, scope, *scope.WorkspaceID, sessionID, idemKey, delta); err != nil {
+				return mapGatewayDBError(err, "buffer/flush message block")
+			}
+			if finalOnly && !pb.isFinal {
+				continue
+			}
+
+			_, _ = s.broker.PublishSessionDelta(sessionID.String(), &hubv1.BlockDeltaEvent{
+				MessageId:    pb.messageID.String(),
+				SeqIndex:     pb.seqIndex,
+				BlockType:    pb.pbBlockType,
+				ContentDelta: pb.content,
+				PayloadJson:  string(pb.payloadJSON),
+				ToolCallId:   pb.toolCallID,
+				IsFinal:      pb.isFinal,
+			})
 		}
 
-		if _, err := s.flusher.Push(ctx, scope, *scope.WorkspaceID, sessionID, idemKey, delta); err != nil {
-			return nil, mapGatewayDBError(err, "buffer/flush message block")
+		seenFlush := make(map[uuid.UUID]struct{})
+		for _, mid := range forceFlushMessages {
+			if _, ok := seenFlush[mid]; ok {
+				continue
+			}
+			seenFlush[mid] = struct{}{}
+			// Terminal messages are gone from this connection: flush and evict the
+			// in-memory assembler entry so streaming sessions cannot leak memory.
+			if _, err := s.flusher.FlushAndEvictMessage(ctx, mid); err != nil {
+				return mapGatewayDBError(err, "force flush message blocks")
+			}
 		}
-
-		_, _ = s.broker.PublishSessionDelta(sessionID.String(), &hubv1.BlockDeltaEvent{
-			MessageId:    pb.messageID.String(),
-			SeqIndex:     pb.seqIndex,
-			BlockType:    pb.pbBlockType,
-			ContentDelta: pb.content,
-			PayloadJson:  string(pb.payloadJSON),
-			ToolCallId:   pb.toolCallID,
-			IsFinal:      pb.isFinal,
-		})
+		return nil
 	}
 
-	seenFlush := make(map[uuid.UUID]struct{})
-	for _, mid := range forceFlushMessages {
-		if _, ok := seenFlush[mid]; ok {
-			continue
-		}
-		seenFlush[mid] = struct{}{}
-		if _, err := s.flusher.FlushMessage(ctx, mid); err != nil {
-			return nil, mapGatewayDBError(err, "force flush message blocks")
-		}
+	if err := ingest(deduplicated); err != nil {
+		return nil, err
 	}
 
 	return connect.NewResponse(cachedResp), nil

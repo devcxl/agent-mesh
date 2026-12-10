@@ -131,6 +131,7 @@ type DualPlaneServer struct {
 	publicServer    *http.Server
 	publicTLSConfig *tls.Config
 	autocertMgr     *autocert.Manager
+	tunnel          *tunnelHandler
 }
 
 // NewDualPlaneServer constructs the internal and public muxes, guards, rate limiters,
@@ -206,7 +207,7 @@ func NewDualPlaneServer(cfg DualPlaneConfig, deps ServerDeps) (*DualPlaneServer,
 	if deps.HubControlService != nil {
 		hubPath, hubHandler := hubv1connect.NewHubControlServiceHandler(deps.HubControlService, handlerOpts...)
 		internalMux.Handle(hubPath, hubHandler)
-		// On the public plane, only SubscribeSessionStream is exposed; node control RPCs are WG-only.
+		// On the public plane only the session read RPCs are exposed; node control RPCs are WG-only.
 		publicMux.Handle(hubPath, guardPublicHubControl(hubHandler))
 	}
 
@@ -230,6 +231,7 @@ func NewDualPlaneServer(cfg DualPlaneConfig, deps ServerDeps) (*DualPlaneServer,
 
 	// Weak-network 443/TCP WSS control-plane fallback: mounted only when an authenticator is
 	// configured, so the public plane is unchanged by default.
+	var tunnelServer *tunnelHandler
 	if deps.WSSTunnelAuthenticator != nil {
 		tunnelCfg := TunnelConfig{}
 		if deps.WSSTunnelConfig != nil {
@@ -237,11 +239,14 @@ func NewDualPlaneServer(cfg DualPlaneConfig, deps ServerDeps) (*DualPlaneServer,
 		}
 		tunnelCfg.Backend = http.Handler(internalMux)
 		tunnelCfg.Authenticator = deps.WSSTunnelAuthenticator
-		tunnelHandler, tunnelErr := NewTunnelHandler(tunnelCfg)
+		tunnelHTTP, tunnelErr := NewTunnelHandler(tunnelCfg)
 		if tunnelErr != nil {
 			return nil, tunnelErr
 		}
-		publicMux.Handle(TunnelPath, tunnelHandler)
+		publicMux.Handle(TunnelPath, tunnelHTTP)
+		if handler, ok := tunnelHTTP.(*tunnelHandler); ok {
+			tunnelServer = handler
+		}
 	}
 
 	// Static PWA / Web light-client fallback on public plane.
@@ -290,6 +295,7 @@ func NewDualPlaneServer(cfg DualPlaneConfig, deps ServerDeps) (*DualPlaneServer,
 		publicServer:    publicSrv,
 		publicTLSConfig: tlsCfg,
 		autocertMgr:     acmeMgr,
+		tunnel:          tunnelServer,
 	}, nil
 }
 
@@ -357,6 +363,13 @@ func (d *DualPlaneServer) ServeListeners(ctx context.Context, internalLn, public
 // Shutdown gracefully stops both internal and public HTTP servers.
 func (d *DualPlaneServer) Shutdown(ctx context.Context) error {
 	var errs []error
+	// Hijacked WebSocket tunnels are invisible to http.Server.Shutdown; close
+	// them explicitly so streaming RPCs see cancellation.
+	if d.tunnel != nil {
+		if err := d.tunnel.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("shutdown wss tunnel: %w", err))
+		}
+	}
 	if d.publicServer != nil {
 		if err := d.publicServer.Shutdown(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("shutdown public server: %w", err))
@@ -412,7 +425,13 @@ func buildPublicTLSConfig(cfg DualPlaneConfig) (*tls.Config, *autocert.Manager, 
 }
 
 func isPublicAllowedHubControlProcedure(path string) bool {
-	return path == hubv1connect.HubControlServiceSubscribeSessionStreamProcedure
+	switch path {
+	case hubv1connect.HubControlServiceSubscribeSessionStreamProcedure,
+		hubv1connect.HubControlServiceListMessagesProcedure:
+		return true
+	default:
+		return false
+	}
 }
 
 func guardPublicHubControl(next http.Handler) http.Handler {

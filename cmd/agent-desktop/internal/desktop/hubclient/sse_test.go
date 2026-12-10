@@ -191,3 +191,92 @@ func writeSSE(w http.ResponseWriter, ev protocol.SSEEvent) {
 		f.Flush()
 	}
 }
+
+func TestStreamStopsOnPermanentForbidden(t *testing.T) {
+	var requests atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/streams/sessions/s1", func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Error(w, "forbidden", http.StatusForbidden)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c, err := New(Config{BaseURL: srv.URL, Store: &MemoryTokenStore{}, DeviceID: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := c.SaveTokens(ctx, Tokens{AccessToken: "access-1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	err = c.StreamSession(ctx, "s1", "", StreamConfig{ReconnectInitial: 5 * time.Millisecond}, SessionHandlers{})
+	if !errors.Is(err, errPermanentStream) {
+		t.Fatalf("expected permanent stream error, got %v", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("403 must not be retried, got %d requests", got)
+	}
+}
+
+func TestStreamIgnoresClientTotalTimeout(t *testing.T) {
+	snapshot, err := protojson.Marshal(&hubv1.SessionSnapshot{SessionId: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/streams/sessions/s1", func(w http.ResponseWriter, r *http.Request) {
+		writeSSE(w, protocol.SSEEvent{
+			ID:        protocol.Cursor{Seq: 1, ID: "hb"},
+			Topic:     "session/s1",
+			Kind:      protocol.SSEKindHeartbeat,
+			Timestamp: time.Now(),
+			Payload:   []byte(`{}`),
+		})
+		// Sleep well past the unary client timeout before the real event.
+		time.Sleep(150 * time.Millisecond)
+		writeSSE(w, protocol.SSEEvent{
+			ID:        protocol.Cursor{Seq: 2, ID: "snap"},
+			Topic:     "session/s1",
+			Kind:      protocol.SSEKindSnapshot,
+			Timestamp: time.Now(),
+			Payload:   snapshot,
+		})
+		<-r.Context().Done()
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c, err := New(Config{
+		BaseURL:    srv.URL,
+		HTTPClient: &http.Client{Timeout: 40 * time.Millisecond},
+		Store:      &MemoryTokenStore{},
+		DeviceID:   "dev",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := c.SaveTokens(ctx, Tokens{AccessToken: "access-1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := make(chan struct{})
+	err = c.StreamSession(ctx, "s1", "", StreamConfig{ReconnectInitial: 5 * time.Millisecond}, SessionHandlers{
+		OnSnapshot: func(SessionSnapshot) {
+			close(got)
+			cancel()
+		},
+	})
+	if err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("stream error: %v", err)
+	}
+	select {
+	case <-got:
+	default:
+		t.Fatal("snapshot after the unary timeout was never delivered")
+	}
+}

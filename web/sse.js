@@ -138,22 +138,27 @@ export class SessionStream {
       else if (field === "id") eventId = value;
       else if (field === "data") dataLines.push(value);
     }
-    if (eventId) this.lastEventId = eventId;
-    if (dataLines.length === 0) return;
 
     let envelope = null;
-    try {
-      envelope = JSON.parse(dataLines.join("\n"));
-    } catch {
-      return;
+    if (dataLines.length > 0) {
+      try {
+        envelope = JSON.parse(dataLines.join("\n"));
+      } catch {
+        return;
+      }
     }
     const kind = (envelope && envelope.kind) || eventName;
+    // Heartbeats carry a synthetic "0:hb" id. Applying it as Last-Event-ID
+    // would rewind the cursor to zero and replay the whole stream on reconnect.
     if (kind === "heartbeat") return;
+    if (eventId) this.lastEventId = eventId;
+    if (!envelope) return;
+
     this.onEvent({
       kind,
       eventName,
       eventId,
-      payload: envelope ? envelope.payload : null,
+      payload: envelope.payload,
       envelope,
     });
   }

@@ -84,6 +84,10 @@ type Client struct {
 	skew        time.Duration
 	store       TokenStore
 	http        *http.Client
+	// stream is a copy of http without a total Timeout. http.Client.Timeout
+	// covers the whole Response.Body read, so using it for SSE would kill every
+	// long-lived stream; Transport dial/TLS/response-header timeouts still apply.
+	sseHTTP *http.Client
 
 	auth       authv1connect.AuthServiceClient
 	task       taskv1connect.TaskBoardServiceClient
@@ -129,6 +133,8 @@ func New(cfg Config) (*Client, error) {
 		store = &MemoryTokenStore{}
 	}
 	base := strings.TrimRight(raw, "/")
+	streamHC := *hc
+	streamHC.Timeout = 0
 	c := &Client{
 		baseURL:         base,
 		fingerprint:     cfg.DeviceID,
@@ -136,6 +142,7 @@ func New(cfg Config) (*Client, error) {
 		skew:            skew,
 		store:           store,
 		http:            hc,
+		sseHTTP:         &streamHC,
 		onTokensChanged: cfg.OnTokensChanged,
 	}
 	c.auth = authv1connect.NewAuthServiceClient(hc, base)

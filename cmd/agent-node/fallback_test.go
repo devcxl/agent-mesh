@@ -190,3 +190,17 @@ func TestControlPlaneFailoverToWSSTunnel(t *testing.T) {
 		t.Fatalf("device token must be presented on the tunnel upgrade, got %q", token)
 	}
 }
+
+func TestNewStreamingHTTPClientDropsTotalTimeout(t *testing.T) {
+	unary := &http.Client{Timeout: 60 * time.Second}
+	streaming := newStreamingHTTPClient(unary)
+	if streaming.Timeout != 0 {
+		t.Fatalf("streaming client Timeout = %s, want 0", streaming.Timeout)
+	}
+	if streaming == unary {
+		t.Fatal("streaming client must be a copy, not the unary client")
+	}
+	if streaming.Transport != unary.Transport {
+		t.Fatal("streaming client must share the unary transport")
+	}
+}
