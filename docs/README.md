@@ -1,6 +1,6 @@
 # agent-mesh 设计文档
 
-本目录描述多端协同 AI Coding Agent 工作台的架构与数据库契约。数据库契约以 [`sql/migrations/`](../sql/migrations/)（`00001`~`00009`）按版本顺序执行后的结果为准；部署前阅读[数据库升级说明](database/migrations.md)。
+本目录描述多端协同 AI Coding Agent 工作台的架构与数据库契约。数据库契约以 [`sql/migrations/`](../sql/migrations/)（`00001`~`00010`）按版本顺序执行后的结果为准；部署前阅读[自托管部署指南](ops/self-hosting.md)与[数据库升级说明](database/migrations.md)。
 
 ## 阅读顺序
 
@@ -18,8 +18,9 @@
 | 10 | [database/schema.md](database/schema.md) | 37 张表总览、复合外键、RLS 行级安全与演进记录 |
 | 11 | [database/scope-integrity.md](database/scope-integrity.md) · [execution-lifecycle.md](database/execution-lifecycle.md) · [classification-queue.md](database/classification-queue.md) | 00005 / 00006 / 00007 数据库写入契约 |
 | 12 | [database/migrations.md](database/migrations.md) | 数据库升级演练、带数据升级与故障恢复 |
-| 13 | [architecture/tech-stack.md](architecture/tech-stack.md) | Go 技术栈选型与 Monorepo 目录 |
-| 14 | [adr/](adr/) | 关键架构决策记录（ADR-0001 ~ 0015） |
+| 13 | [ops/self-hosting.md](ops/self-hosting.md) | **自托管部署指南**：Hub/PostgreSQL/WireGuard/TLS、Node 入网、Desktop 安装与运维 |
+| 14 | [architecture/tech-stack.md](architecture/tech-stack.md) | Go 技术栈选型与 Monorepo 目录 |
+| 15 | [adr/](adr/) | 关键架构决策记录（ADR-0001 ~ 0015） |
 
 ## 文档约定
 

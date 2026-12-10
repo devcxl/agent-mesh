@@ -1,6 +1,6 @@
 # 实施路线图与 MVP 分期
 
-当前数据库迁移（`00001`~`00008`）已将 37 张表、复合外键、Fail-Closed PostgreSQL RLS、执行生命周期/队列契约与租约对账收敛齐备，避免后续大规模重构表结构；但在**代码落地阶段严格分三期推进**，先交付可用的最小闭环，防止首版范围失控。
+当前数据库迁移（`00001`~`00010`）已将 37 张表、复合外键、Fail-Closed PostgreSQL RLS、执行生命周期/队列契约与租约对账收敛齐备，避免后续大规模重构表结构；但在**代码落地阶段严格分三期推进**，先交付可用的最小闭环，防止首版范围失控。可复制粘贴的部署步骤见[自托管部署指南](../ops/self-hosting.md)。
 
 ## 1. Go Workspace 模块解耦
 
@@ -61,7 +61,8 @@ agent-mesh/
   - `tests/db/check_*.sql` 全通过（含 `NOBYPASSRLS` 角色 Fail-Closed 校验）；
   - `kill -9 agent-node` 后由 `hub_startup_reconcile` / `execution_lifecycle_converge` 自动回收租约、会话与 `tasks.active_session_id`；
   - `agent-hub` 滚动重启（30s 租约宽限期）不误杀存活节点会话；
-  - 沙箱内 `bash` 默认 `--unshare-net` / `(deny network*)`，无法直连 `10.66.0.1:7443`。
+  - 沙箱内 `bash` 默认 `--unshare-net` / `(deny network*)`，无法直连 `10.66.0.1:7443`；
+  - 部署验收按[自托管部署指南](../ops/self-hosting.md)完成 Hub/Node/Desktop 冒烟（当前 Node 为一会话一进程，多会话编排仍是缺口）。
 
 ### Phase 2｜协作与自动化（看板标签 + 跨机委派）
 

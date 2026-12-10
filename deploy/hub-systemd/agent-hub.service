@@ -1,8 +1,11 @@
 [Unit]
 Description=Agent Mesh Control Plane & WireGuard Star Relay Hub
-Documentation=https://github.com/devcxl/agent-mesh
+Documentation=https://github.com/devcxl/agent-mesh/blob/main/docs/ops/self-hosting.md
 After=network-online.target postgresql.service
 Wants=network-online.target
+# When the Hub terminates WireGuard itself (wg-quick@wg0), order after the
+# interface so 10.66.0.1:7443 can bind. Uncomment if you use wg-quick:
+# After=wg-quick@wg0.service
 
 [Service]
 Type=simple
@@ -10,17 +13,21 @@ User=agent-hub
 Group=agent-hub
 WorkingDirectory=/var/lib/agent-hub
 EnvironmentFile=-/etc/agent-mesh/hub.env
+# Every file the Hub creates (local objects, ACME cache) stays private.
+UMask=0077
 
 # Public endpoints:
-#   443/TCP -> ConnectRPC / HTTPS / WSS Fallback
+#   443/TCP -> ConnectRPC / HTTPS / WSS fallback
 #   443/UDP -> WireGuard Star Relay (wg0: 10.66.0.1/16, MTU 1280)
-# Internal mesh control plane:
-#   10.66.0.1:7443/TCP -> Node ConnectRPC over WireGuard
-ExecStart=/usr/local/bin/agent-hub \
+# Internal mesh control plane (plaintext h2c, WireGuard-only):
+#   10.66.0.1:7443/TCP -> Node ConnectRPC
+#
+# WireGuard is enabled through hub.env, not flags:
+#   AGENT_MESH_WG_ENABLED=true
+#   AGENT_MESH_WG_INTERFACE=wg0
+#   AGENT_MESH_WG_UAPI_DIR=/run/wireguard
+ExecStart=/usr/local/bin/agent-hub serve \
     --public-addr=:443 \
-    --wg-listen-port=443 \
-    --wg-iface=wg0 \
-    --wg-mtu=1280 \
     --internal-addr=10.66.0.1:7443
 
 # Minimum required Linux capabilities for binding 443/TCP+UDP and managing wg0 + nftables + conntrack
@@ -40,7 +47,11 @@ PrivateTmp=true
 ProtectControlGroups=true
 ProtectKernelLogs=true
 RestrictSUIDSGID=true
-ReadWritePaths=/var/lib/agent-hub /run/wireguard
+StateDirectory=agent-hub agent-mesh
+StateDirectoryMode=0700
+# /run/wireguard exists only when a userspace WireGuard UAPI socket is in use;
+# the leading '-' keeps the unit valid on kernel-WireGuard-only hosts.
+ReadWritePaths=/var/lib/agent-hub /var/lib/agent-mesh -/run/wireguard
 
 [Install]
 WantedBy=multi-user.target

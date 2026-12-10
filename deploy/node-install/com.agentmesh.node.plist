@@ -18,8 +18,9 @@
 
   <key>EnvironmentVariables</key>
   <dict>
+    <!-- Internal plane is plaintext h2c over WireGuard: use http:// here. -->
     <key>AGENT_MESH_HUB_URL</key>
-    <string>https://10.66.0.1:7443</string>
+    <string>http://10.66.0.1:7443</string>
     <key>AGENT_MESH_WORKSPACE_ID</key>
     <string>00000000-0000-0000-0000-000000000000</string>
     <key>AGENT_MESH_SESSION_ID</key>
