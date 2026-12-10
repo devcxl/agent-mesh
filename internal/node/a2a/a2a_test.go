@@ -31,6 +31,9 @@ func (localTestRunner) Run(ctx context.Context, cfg sandbox.Config, spec sandbox
 	cmd := exec.CommandContext(ctx, spec.Command, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = sandbox.BuildSanitizedEnv(cfg, spec)
+	// Ensure a cancelled context unblocks Run even when a grandchild keeps the
+	// stdout/stderr pipes open (e.g. `sh -c "sleep 30"`).
+	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
