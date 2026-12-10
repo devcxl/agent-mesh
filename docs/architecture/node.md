@@ -45,8 +45,8 @@ internal/node/
 
 | 模式 | 适用场景 | 行为 |
 |---|---|---|
-| 系统 TUN 网卡（默认） | 主力电脑、服务器 | 调用内核 WireGuard 或 `wireguard-go` 创建系统虚拟网卡（TUN，操作系统里的虚拟网络设备）；宿主机浏览器、SSH、`curl` 可直接访问 `10.66.0.x`（如打开远程 GPU 节点上的前端预览服务） |
-| 纯用户态 netstack | 容器、无管理员权限环境 | `wireguard-go` + `gvisor/pkg/tcpip`，在进程内存里实现一套虚拟网络栈（netstack），免 Root、不改宿主机路由；仅承载进程内 ConnectRPC / MCP 流量，宿主机其他程序不可见该网段 |
+| 系统 TUN/WireGuard 接口（生产路径） | 主力电脑、服务器 | 由宿主机 `wg-quick@wg0` 创建并维护内核 WireGuard 网卡（TUN，操作系统里的虚拟网络设备）；宿主机浏览器、SSH、`curl` 可直接访问 `10.66.0.x`。agent-node 只使用该接口，不自己建隧道 |
+| 纯用户态 netstack（`--wg-enabled`，**占位实现**） | 容器、无管理员权限环境（规划） | 目标是用 `wireguard-go` + `gvisor/pkg/tcpip` 在进程内存里实现虚拟网络栈；当前代码里的 `UserspaceNetstack` 仍回退到宿主机 `net.Dialer`，并未建立 WireGuard 隧道，**不能当作可用数据面** |
 
 - 节点 WireGuard 配置永远只有 **1 个 Peer**（Hub），`AllowedIPs = 10.66.0.0/16`，不劫持默认公网流量；
 - `PersistentKeepalive = 25` 秒；

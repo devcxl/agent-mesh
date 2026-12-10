@@ -52,11 +52,19 @@ func TestInstrumentsEmitAllSignals(t *testing.T) {
 	requireAttr(t, active.DataPoints[0].Attributes.ToSlice(), AttrLeaseKind, "worktree")
 
 	backlog := requireMetric[metricdata.Gauge[int64]](t, metrics, MetricQueueBacklog)
-	if len(backlog.DataPoints) != 1 || backlog.DataPoints[0].Value != 42 {
-		t.Fatalf("queue backlog = %+v, want one point value 42", backlog.DataPoints)
+	// The provider primes three zero-valued series at startup; the recorded
+	// session_dispatch/queued point must carry the recorded value.
+	var queued *metricdata.DataPoint[int64]
+	for idx := range backlog.DataPoints {
+		point := &backlog.DataPoints[idx]
+		if attrValue(point.Attributes.ToSlice(), AttrQueue) == "session_dispatch" &&
+			attrValue(point.Attributes.ToSlice(), AttrState) == "queued" {
+			queued = point
+		}
 	}
-	requireAttr(t, backlog.DataPoints[0].Attributes.ToSlice(), AttrQueue, "session_dispatch")
-	requireAttr(t, backlog.DataPoints[0].Attributes.ToSlice(), AttrState, "queued")
+	if queued == nil || queued.Value != 42 {
+		t.Fatalf("queue backlog = %+v, want session_dispatch/queued value 42", backlog.DataPoints)
+	}
 
 	cost := requireMetric[metricdata.Sum[float64]](t, metrics, MetricClassificationCostUSD)
 	if len(cost.DataPoints) != 1 || cost.DataPoints[0].Value <= 0 {
@@ -82,6 +90,67 @@ func TestInstrumentsEmitAllSignals(t *testing.T) {
 	if len(pending.DataPoints) != 1 || pending.DataPoints[0].Value != 7 {
 		t.Fatalf("approval pending = %+v, want one point value 7", pending.DataPoints)
 	}
+}
+
+// TestInstrumentsPrimeZeroSeries ensures a freshly built provider exposes the
+// queue/lease series that the telemetry-absent alert depends on, even before
+// any traffic is recorded.
+func TestInstrumentsPrimeZeroSeries(t *testing.T) {
+	t.Parallel()
+
+	reader := sdkmetric.NewManualReader()
+	p, err := New(context.Background(), Config{ServiceName: "agent-hub"}, WithMetricReader(reader))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = p.Shutdown(context.Background()) }()
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	metrics := flattenMetrics(rm)
+
+	expirations := requireMetric[metricdata.Sum[int64]](t, metrics, MetricLeaseExpirations)
+	if len(expirations.DataPoints) != 1 || expirations.DataPoints[0].Value != 0 {
+		t.Fatalf("lease expirations = %+v, want one zero point", expirations.DataPoints)
+	}
+
+	backlog := requireMetric[metricdata.Gauge[int64]](t, metrics, MetricQueueBacklog)
+	wantSeries := map[string]bool{
+		"session_dispatch/queued":        false,
+		"tag_classification/running":     false,
+		"tag_classification/dead_letter": false,
+	}
+	for _, point := range backlog.DataPoints {
+		attrs := point.Attributes.ToSlice()
+		key := attrValue(attrs, AttrQueue) + "/" + attrValue(attrs, AttrState)
+		if _, ok := wantSeries[key]; ok {
+			wantSeries[key] = true
+			if point.Value != 0 {
+				t.Errorf("primed series %s = %d, want 0", key, point.Value)
+			}
+		}
+	}
+	for key, seen := range wantSeries {
+		if !seen {
+			t.Errorf("primed queue series %s missing: %+v", key, backlog.DataPoints)
+		}
+	}
+
+	pending := requireMetric[metricdata.Gauge[int64]](t, metrics, MetricApprovalPending)
+	if len(pending.DataPoints) != 1 || pending.DataPoints[0].Value != 0 {
+		t.Fatalf("approval pending = %+v, want one zero point", pending.DataPoints)
+	}
+}
+
+func attrValue(attrs []attribute.KeyValue, key string) string {
+	for _, kv := range attrs {
+		if string(kv.Key) == key {
+			return kv.Value.AsString()
+		}
+	}
+	return ""
 }
 
 func flattenMetrics(rm metricdata.ResourceMetrics) map[string]metricdata.Aggregation {

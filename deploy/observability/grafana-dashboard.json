@@ -75,7 +75,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "editorMode": "code",
-          "expr": "sum(rate(agent_mesh_classification_cost_usd_total[1h]))",
+          "expr": "sum(increase(agent_mesh_classification_cost_usd_total[1h]))",
           "legendFormat": "USD / hour",
           "range": true,
           "refId": "A"

@@ -86,6 +86,8 @@ go run ./cmd/agent-hub bootstrap \
 
 ```bash
 export AGENT_MESH_JWT_SIGNING_KEY="$(openssl rand -hex 32)"
+# Required: `agent-hub serve` loads the vault KEK at startup and exits without it.
+export AGENT_MESH_VAULT_KEK="$(openssl rand -base64 32)"
 
 go run ./cmd/agent-hub serve \
   --public-addr 127.0.0.1:8443 \

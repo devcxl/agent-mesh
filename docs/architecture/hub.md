@@ -30,10 +30,19 @@ Hub 像一家公司的前台兼档案室：访客登记（新设备入网）、�
 |---|---|---|---|
 | WireGuard | `0.0.0.0:443/UDP`（`wg0`） | WireGuard | 全设备星型隧道；选 443/UDP 以穿透企业网对 51820 的封锁（**禁用 HTTP/3 QUIC、不可过 Cloudflare Proxy**） |
 | 内网 RPC | `10.66.0.1:7443` | ConnectRPC（gRPC） | 节点心跳/租约、云端 LLM 代理流、任务下发、流式 BlockDelta、A2A 转发 |
-| 公网接入 | `0.0.0.0:443/TCP` | HTTPS / WSS | 一次性入网注册、短效 JWT 网关（ACME TLS + 限流 + 请求体上限）、SSE（`Last-Event-ID`）、审批回执；443/TCP WSS 弱网降级已交付（[#24](https://github.com/devcxl/agent-mesh/issues/24)） |
+| 公网接入 | `0.0.0.0:443/TCP` | HTTPS / WSS | 入网注册 + 11 个 ConnectRPC 服务 + `/objects` + SSE（`Last-Event-ID`）+ 受限 `HubControlService`（仅 `SubscribeSessionStream`）；ACME TLS + 限流 + 请求体上限；443/TCP WSS 弱网降级已交付（[#24](https://github.com/devcxl/agent-mesh/issues/24)） |
 | 管理面 | 仅本机回环或 SSH 隧道 | — | 运维 CLI，不暴露公网 |
 
-业务 API 默认只监听 WireGuard 内网地址，公网仅两个受限入口。
+公网平面由 `mountBoth` 同时挂载 **11 个 ConnectRPC 服务**（`Auth`、`Enrollment`、
+`Vault`、`Storage`、`Checkpoint`、`Approval`、`NotificationChannel`、`TaskBoard`、
+`Tagging`、`TaskGraph`、`Delegation`）以及 `/objects`（预签名本地上传/下载）、
+`/v1/streams/sessions/{id}`、`/v1/streams/workspaces/{id}/board` 两个 SSE 端点；
+`HubControlService` 在公网只放行 `SubscribeSessionStream`，`ToolService` 仅内网。
+也就是说“公网只有两个入口”不成立：公网是多服务 + 受限 Hub 控制面的组合，认证仍由
+短效 JWT 与租户范围（RLS）约束。
+
+> 登录方式现状：本地账号（`LoginLocal`）是唯一生产可用的登录路径；OIDC 只有
+> `StaticOIDCVerifier` 测试替身，Passkey 尚未接线。团队多成员登录要等后续版本。
 
 ## 3. 内部模块（14 个包）
 
@@ -41,13 +50,13 @@ Hub 像一家公司的前台兼档案室：访客登记（新设备入网）、�
 
 ### 3.0 `auth` — 身份、RBAC 与 JWT 生命周期
 
-- 同时支持**个人零配置**（`agent-hub bootstrap` 自动创建 1 个 `owner` 用户、默认 `personal` 工作空间与首个入网令牌）与**小团队多成员**（OIDC / Passkey / 本地账号、`workspace_members`、`device_workspaces`）。OIDC 是 OpenID Connect，一种第三方登录协议；Passkey 指指纹/面容等免密码登录；
+- 同时支持**个人零配置**（`agent-hub bootstrap` 自动创建 1 个 `owner` 用户、默认 `personal` 工作空间与首个入网令牌）与**小团队多成员**（`workspace_members`、`device_workspaces`）。登录目前只有**本地账号**生产可用；OIDC 仅有测试用 `StaticOIDCVerifier`（无生产验证器，`LoginOIDC` 默认 `Unimplemented`），Passkey 尚未接线。OIDC 是 OpenID Connect，一种第三方登录协议；Passkey 指指纹/面容等免密码登录；
 - 签发短效 Access JWT（15min，含 `sub`/`did`/`u_ver`/`d_ver`）+ `auth_refresh_tokens` 轮换令牌（SHA-256 摘要 + `family_id` 重放时整族吊销）；
 - 改密/禁用递增 `users.token_version`，吊销设备递增 `devices.auth_token_version`；内网 RPC 校验 TCP 来源 IP == `devices.wg_ip` + `session_token`。
 
 ### 3.1 `wgrelay` — WireGuard 与防火墙控制器
 
-- 启动时 `SELECT` 所有 `devices` 中 `wg_ip`/`wg_public_key` 非空且未 `revoked` 的节点，通过 `wgctrl-go` 一次性初始化内核 `wg0`；
+- 启动时 `SELECT` 所有 `devices` 中 `wg_ip`/`wg_public_key` 非空且未 `revoked` 的节点，通过宿主机的 `wg` CLI / UAPI 一次性同步内核 `wg0`（不引入 `wgctrl-go` 依赖）；
 - 新设备入网：校验 `enrollment_tokens`（SHA-256 哈希、10 分钟过期、单次使用），事务内加 `pg_advisory_xact_lock` 完成 IPAM（IP Address Management，地址分配）分配（`10.66.0.2` 起，排除 `.0.0`/`.0.1`/`.255.255`），写入 `devices` 与预授权 `device_workspaces` 后**热添加** Peer；
 - ACL（Access Control List，访问控制列表）：使用独立命名空间 `table inet agent_mesh`（不清空宿主机已有 Docker/UFW/fail2ban 规则），禁用无关 IPv6；同时保护 **`INPUT` 链**（仅放行 `10.66.0.1:7443`，拦截访问 PostgreSQL 5432 / SSH 22 / metrics）与 **`FORWARD` 链**（默认拒绝，仅放行注册过的 `device_endpoints`）；
 - 后台协程每 30 秒刷新 `devices.wg_last_handshake_at`；吊销或降权时同步清理 conntrack（连接跟踪表）中已建立的连接。

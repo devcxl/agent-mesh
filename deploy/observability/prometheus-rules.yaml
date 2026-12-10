@@ -30,11 +30,16 @@ groups:
       - record: agent_mesh:queue_backlog:max
         expr: max by (queue) (agent_mesh_queue_backlog)
 
+      # Only tag_classification emits state="dead_letter" today; memory
+      # extraction reporting is tracked separately (P1-16). The series is
+      # primed at 0 by internal/obs so this rule stays valid while idle.
       - record: agent_mesh:queue_dead_letter:max
         expr: max by (queue) (agent_mesh_queue_backlog{state="dead_letter"})
 
-      - record: agent_mesh:classification_cost_usd:rate1h
-        expr: sum(rate(agent_mesh_classification_cost_usd_total[1h]))
+      # rate() returns USD per second; multiply by 3600 so the alert threshold
+      # and Grafana panel are USD per hour (the old rule was 3600x too small).
+      - record: agent_mesh:classification_cost_usd:per_hour
+        expr: sum(rate(agent_mesh_classification_cost_usd_total[1h])) * 3600
 
       - record: agent_mesh:approval_latency:p95_15m
         expr: histogram_quantile(0.95, sum by (le, decision) (rate(agent_mesh_approval_latency_seconds_bucket[15m])))
@@ -98,7 +103,7 @@ groups:
   - name: agent_mesh_cost
     rules:
       - alert: AgentMeshClassificationCostSpike
-        expr: agent_mesh:classification_cost_usd:rate1h > 5
+        expr: agent_mesh:classification_cost_usd:per_hour > 5
         for: 30m
         labels:
           severity: warning
@@ -149,6 +154,9 @@ groups:
   # --------------------------------------------------------------------------
   - name: agent_mesh_pipeline
     rules:
+      # internal/obs primes zero-valued queue/lease series at startup, so a
+      # healthy but idle Hub keeps these metrics present. absent() therefore
+      # only fires when the process or the export pipeline is actually gone.
       - alert: AgentMeshTelemetryAbsent
         expr: absent(agent_mesh_queue_backlog) or absent(agent_mesh_lease_expirations_total)
         for: 10m

@@ -110,6 +110,70 @@ func TestOTLPExporterSendsTracesAndMetrics(t *testing.T) {
 	}
 }
 
+func TestOTLPTemporalityMapping(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		in   metricdata.Temporality
+		want int
+	}{
+		{name: "cumulative maps to OTLP 2", in: metricdata.CumulativeTemporality, want: 2},
+		{name: "delta maps to OTLP 1", in: metricdata.DeltaTemporality, want: 1},
+		{name: "unspecified maps to OTLP 0", in: metricdata.Temporality(0), want: 0},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := otlpTemporality(tc.in); got != tc.want {
+				t.Fatalf("otlpTemporality(%d) = %d, want %d", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEncodeMetricUsesOTLPTemporalityForSumAndHistogram(t *testing.T) {
+	t.Parallel()
+
+	for _, temporality := range []metricdata.Temporality{
+		metricdata.CumulativeTemporality,
+		metricdata.DeltaTemporality,
+	} {
+		want := otlpTemporality(temporality)
+
+		sum := encodeMetric(metricdata.Metrics{
+			Name: "test.sum",
+			Data: metricdata.Sum[int64]{Temporality: temporality},
+		})
+		if sum == nil {
+			t.Fatalf("encodeMetric(Sum) = nil for temporality %d", temporality)
+		}
+		encodedSum, ok := sum["sum"].(map[string]any)
+		if !ok {
+			t.Fatalf("encodeMetric(Sum) missing sum object: %+v", sum)
+		}
+		if got := encodedSum["aggregationTemporality"]; got != want {
+			t.Errorf("sum temporality %d encoded as %v, want %d", temporality, got, want)
+		}
+
+		histogram := encodeMetric(metricdata.Metrics{
+			Name: "test.histogram",
+			Data: metricdata.Histogram[float64]{Temporality: temporality},
+		})
+		if histogram == nil {
+			t.Fatalf("encodeMetric(Histogram) = nil for temporality %d", temporality)
+		}
+		encodedHistogram, ok := histogram["histogram"].(map[string]any)
+		if !ok {
+			t.Fatalf("encodeMetric(Histogram) missing histogram object: %+v", histogram)
+		}
+		if got := encodedHistogram["aggregationTemporality"]; got != want {
+			t.Errorf("histogram temporality %d encoded as %v, want %d", temporality, got, want)
+		}
+	}
+}
+
 func TestNewOTLPExporterFromEnvInvalidEndpointFailsOpen(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "://not-a-url")
 	exporter, warnings := newOTLPExporterFromEnv()

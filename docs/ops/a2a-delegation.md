@@ -25,7 +25,7 @@ goroutine，也不处理任何票证。
 
 ```bash
 agent-node \
-  --hub-url https://10.66.0.1:7443 \
+  --hub-url http://10.66.0.1:7443 \
   --a2a-listen 10.66.0.2:7444 \        # 必须是 WireGuard 内网地址
   --a2a-root /var/lib/agent-node/a2a \ # 默认 <state-dir>/a2a
   --a2a-ticket-key "$AGENT_MESH_A2A_TICKET_KEY"

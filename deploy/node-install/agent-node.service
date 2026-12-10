@@ -25,6 +25,17 @@ RuntimeDirectoryMode=0700
 # Hardened defaults. The runtime must be able to read/write its worktree, so add
 # the specific worktree path (for example /srv/agent-worktrees/example) to
 # ReadWritePaths before enabling the unit.
+#
+# Do NOT add MemoryDenyWriteExecute=true: Node.js/V8, the JVM and CPython ctypes
+# need W+X mappings for JIT and FFI, and the node executes arbitrary local
+# agents. It would break every non-trivial sandbox workload.
+#
+# bubblewrap: the unit keeps NoNewPrivileges/CapabilityBoundingSet empty, which
+# is safe when unprivileged user namespaces are enabled (the default on most
+# distributions). If /proc/sys/kernel/unprivileged_userns_clone is 0 or bwrap is
+# only available as a setuid binary that needs capabilities, either enable
+# unprivileged userns (recommended) or relax NoNewPrivileges/CapabilityBoundingSet
+# for this unit. install-linux.sh prints a warning when it detects that case.
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=false
@@ -36,7 +47,6 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 RestrictRealtime=true
 LockPersonality=true
-MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
 CapabilityBoundingSet=
 ReadWritePaths=/var/lib/agent-node /run/agent-node

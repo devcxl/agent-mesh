@@ -168,6 +168,11 @@ MTU = 1280
 SaveConfig = false
 EOF
 sudo systemctl enable --now wg-quick@wg0
+
+# wg0 专属 sysctl 必须在接口存在之后应用；放在 /etc/sysctl.d 会在开机时
+# 因 “cannot stat /proc/sys/net/ipv4/conf/wg0” 报错。
+sudo install -m 0644 deploy/hub-systemd/agent-mesh-wg0.sysctl /etc/agent-mesh/wg0.sysctl
+sudo sysctl -p /etc/agent-mesh/wg0.sysctl
 ```
 
 若主机是纯 nftables、`wg-quick` 的 iptables 调用失败，改用等价的内核命令：
@@ -177,6 +182,7 @@ sudo ip link add wg0 type wireguard
 sudo ip addr add 10.66.0.1/16 dev wg0
 sudo wg setconf wg0 <(printf '[Interface]\nPrivateKey = %s\nListenPort = 443\nMTU = 1280\n' "$(sudo cat /etc/wireguard/wg0.key)")
 sudo ip link set dev wg0 mtu 1280 up
+sudo sysctl -p /etc/agent-mesh/wg0.sysctl
 ```
 
 在 `hub.env` 中启用并填入公开值：
@@ -194,7 +200,7 @@ AGENT_MESH_HUB_JOIN_URL=https://hub.example.com
 
 ### 3.6 TLS：ACME 或自有证书
 
-- **ACME**：`AGENT_MESH_ACME_DOMAINS=hub.example.com`、`AGENT_MESH_ACME_EMAIL=ops@example.com`、`AGENT_MESH_ACME_CACHE_DIR=/var/lib/agent-mesh/acme`。要求公网 443/TCP 直达、DNS 指向本机，且**不要**把 Cloudflare 代理打开（TLS-ALPN/HTTP-01 会被拦截）。
+- **ACME**：`AGENT_MESH_ACME_DOMAINS=hub.example.com`、`AGENT_MESH_ACME_EMAIL=ops@example.com`、`AGENT_MESH_ACME_CACHE_DIR=/var/lib/agent-mesh/acme`。内置 ACME **仅支持 TLS-ALPN-01**（复用 443/TCP，不监听 80 端口做 HTTP-01）。要求公网 443/TCP 直达、DNS 指向本机，且**不要**把 Cloudflare 代理打开（TLS-ALPN 会被拦截）。若必须用 HTTP-01，请在前面放一个支持它的反向代理终止 TLS。
 - **自有证书**：同时设置 `AGENT_MESH_TLS_CERT` 与 `AGENT_MESH_TLS_KEY`；两者只设一个会启动失败。证书优先于 ACME。
 - **开发模式**：`AGENT_MESH_ALLOW_INSECURE_HTTP=true` 才允许公网明文 HTTP；生产禁用。
 - 若既无证书/ACME 又未开启不安全 HTTP，Hub 启动时报 `public plane requires TLS cert/key or ACME domains`。
@@ -303,7 +309,11 @@ sha256sum --ignore-missing -c SHA256SUMS
 sudo ./deploy/node-install/install-linux.sh ./agent-node_${VERSION}_linux_amd64
 ```
 
-> 脚本末尾会 `systemctl enable --now`；此时 `node.env` 仍是占位 UUID、worktree 也可能不存在，首次启动失败是预期的。先完成下面的配置，再 `systemctl restart`。
+> 脚本**只 `systemctl enable`，不会立即启动**：此时 `node.env` 仍是占位 UUID、token
+> 也为空，直接启动会进入 5s 一次的崩溃循环。先完成下面的配置，再
+> `systemctl daemon-reload && systemctl start agent-node`。脚本还会检查 token 文件必须
+> 是 `0600` 且属于服务账号，并在检测到“禁用了非特权 user namespace”时警告 bwrap 沙箱
+> 可能不可用（`agent-node.service` 不带 `MemoryDenyWriteExecute`，不会破坏 JIT/FFI）。
 
 安装脚本会创建 `agent-mesh-node` 用户、`/etc/agent-node`、`/var/lib/agent-node`、`/run/agent-node`、systemd 单元与初始 `node.env`。然后：
 
@@ -311,6 +321,8 @@ sudo ./deploy/node-install/install-linux.sh ./agent-node_${VERSION}_linux_amd64
 sudo install -m 0600 -o agent-mesh-node -g agent-mesh-node /dev/null /etc/agent-node/token
 sudo sh -c 'jq -r .sessionToken join.json > /etc/agent-node/token'
 sudo chown agent-mesh-node:agent-mesh-node /etc/agent-node/token
+# agent-node 目前不强制校验权限位；请务必保持 0600，避免同机其他用户读取设备 token。
+sudo chmod 0600 /etc/agent-node/token
 sudo install -m 0640 -o root -g agent-mesh-node \
   deploy/node-install/node.env.example /etc/agent-node/node.env
 sudo editor /etc/agent-node/node.env   # 填 workspace/session/worktree 与路径
@@ -344,7 +356,7 @@ sudo systemctl restart agent-node
 
 ### 4.6 Windows / macOS 补充
 
-- **Windows**：`agent-node_0.0.1-beta_windows_amd64.exe` + `install-windows.ps1`（管理员 PowerShell）。需要 Wintun 才能用 443/UDP 直连；没有 Wintun 时仍可通过 `-FallbackURL https://hub.example.com` 走 443/TCP。AppContainer：`AGENT_MESH_WINDOWS_APPCONTAINER=auto|require|off`，高风险工具在不可用时 **fail closed**；仅显式 `AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK=true` 时非高风险工具才回退 Job Object。
+- **Windows**：`agent-node_0.0.1-beta_windows_amd64.exe` + `install-windows.ps1`（管理员 PowerShell）。`agent-node.exe` **没有实现 SCM**（`StartServiceCtrlDispatcher`），因此安装器注册的是**开机计划任务**（默认以低权限 `NT AUTHORITY\LocalService` 运行），不是 Windows 服务；真正的 SCM 模式是后续项。需要 Wintun 才能用 443/UDP 直连；没有 Wintun 时仍可通过 `-FallbackURL https://hub.example.com` 走 443/TCP（此路径不需要高权限）。若直连模式必须创建 Wintun 适配器，可用 `-TaskAccount 'NT AUTHORITY\SYSTEM' -RunLevel Highest` 显式提权，自行承担风险。token 文件 ACL 用通用 SID（`*S-1-5-18` / `*S-1-5-32-544` + 任务账号只读）设置并校验，不依赖英文组名。AppContainer：`AGENT_MESH_WINDOWS_APPCONTAINER=auto|require|off`，高风险工具在不可用时 **fail closed**；仅显式 `AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK=true` 时非高风险工具才回退 Job Object。
 - **macOS**：`agent-node_0.0.1-beta_darwin_arm64`（或 amd64）+ `com.agentmesh.node.plist`，放入 `~/Library/LaunchAgents` 或 `/Library/LaunchDaemons` 并 `launchctl load`。plist 内的 `AGENT_MESH_HUB_URL` 必须是 `http://10.66.0.1:7443`，并填入三个 UUID、token 路径与 worktree 路径。
 
 ## 5. Desktop
@@ -428,7 +440,7 @@ journalctl -u agent-hub -n 50 --no-pager
 | 现象 | 可能原因 | 处理 |
 |---|---|---|
 | Hub 启动报 `permission denied for table ...`（SQLSTATE `42501`） | `DATABASE_URL` 用了迁移角色或应用角色缺表权限 | 用 `agent_mesh_app` 连接；重跑 §3.2 的 GRANT（每次迁移后） |
-| RLS 策略报 `stack depth limit exceeded`（`54001`） | 迁移 00009 未在 `BYPASSRLS`/超级用户角色下执行 | 用 `agent_mesh` 执行 `ALTER FUNCTION app_can_read_workspace(uuid) SECURITY DEFINER`（及 `app_can_write_workspace` / `app_is_workspace_admin`），确认函数所有者；或按指南重建库 |
+| RLS 策略报 `stack depth limit exceeded`（`54001`） | 迁移 00009 未在 `BYPASSRLS`/超级用户角色下执行，或 RLS helper 函数属主不是 `agent_mesh` | 用 `agent_mesh` 依次执行 `ALTER FUNCTION app_can_read_workspace(uuid) OWNER TO agent_mesh;`，以及 `app_can_write_workspace` / `app_is_workspace_admin` 的同样语句。注意：`SECURITY DEFINER` 只改变执行身份，**不会**改变函数属主，无法让函数获得 `BYPASSRLS`；或按指南重建库 |
 | ACME 申请失败 / 443 被占用 | 反向代理、Cloudflare 代理、或旧进程占用 443 | 释放 443/TCP；关闭 TLS 终止代理；确认 DNS 直达 |
 | `wg show wg0` 无 peer / 节点握手失败 | Hub 未设置 `AGENT_MESH_HUB_WG_*`，443/UDP 被防火墙拦截，或 Node 未 join | 检查 `AGENT_MESH_WG_ENABLED=true`、公钥/Endpoint；放行 443/UDP；重新 join |
 | Node 显示 `queued`/`offline` | Node 进程已退出（一会话一进程）或租约未续 | 为每个会话启动新进程；检查 `journalctl -u agent-node` 的 lease 错误 |

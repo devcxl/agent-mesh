@@ -37,14 +37,15 @@
 
 ## 1. Go Workspace 模块解耦
 
-`agent-desktop` 强依赖 MyGo（v0.11.x，要求 Go 1.27.3+），而服务端 `agent-hub` / `agent-node` / `agent-cli` 部署在各类 Linux 服务器与容器环境。使用 `go.work` 拆分模块，避免桌面端依赖污染服务端构建与容器镜像：
+`agent-desktop` 强依赖 MyGo（v0.11.x，要求 Go 1.27.3+），而服务端 `agent-hub` / `agent-node` / `agent-cli` 部署在各类 Linux 服务器与容器环境。桌面端是**独立 `go.mod`**，而根 `go.work` **刻意只串联服务端模块、不包含桌面端**；桌面端用 `GOWORK=off` 单独构建/测试，避免 MyGo 依赖污染服务端与容器镜像：
 
 ```text
 agent-mesh/
-├── go.work                 # 串联根目录模块与桌面端模块
+├── go.work                 # 仅串联根模块（不含 cmd/agent-desktop）
 ├── go.mod                  # 根模块：proto / db / hub / node / cli（不引入 mygo）
 └── cmd/agent-desktop/
-    └── go.mod              # 桌面端模块：Go 1.27.3+、github.com/egoist/mygo，依赖根模块 proto/protocol
+    ├── go.mod              # 桌面端独立模块：Go 1.27.3+、github.com/egoist/mygo
+    └── internal/desktop/   # 桌面端实现（不在根 internal/ 下）
 ```
 
 ## 2. 前置 Spike 验证（写业务前 1~2 天）

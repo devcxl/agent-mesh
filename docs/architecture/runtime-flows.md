@@ -35,7 +35,7 @@ sequenceDiagram
     N->>N: 本地生成 Curve25519 密钥对（私钥永不上传）
     N->>Hub: agent-cli node join 提交 public_key + device 信息 + token
     Hub->>Hub: 校验 token → advisory lock 分配 IP → 写 devices + device_workspaces
-    Hub->>WG: wgctrl-go 热添加 Peer + 刷新 nftables
+    Hub->>WG: 宿主 `wg` CLI/UAPI 热添加 Peer + 刷新 `nft` ACL
     Hub-->>N: 返回 hub_public_key / hub_endpoint / assigned_ip / mesh_cidr
     N->>WG: 拉起隧道并完成握手
     N->>Hub: 经 10.66.0.1:7443 建立 ConnectRPC 长连接

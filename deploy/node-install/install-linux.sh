@@ -71,14 +71,46 @@ fi
 
 if [[ ! -f "${CONFIG_DIR}/token" ]]; then
   install -m 0600 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" /dev/null "${CONFIG_DIR}/token"
-  echo "install-linux.sh: write the device token to ${CONFIG_DIR}/token (0600) before starting." >&2
 fi
 
-systemctl daemon-reload
-systemctl enable --now agent-node.service
+# The node reads the token file as-is; require 0600 before anyone starts it.
+TOKEN_MODE="$(stat -c '%a' "${CONFIG_DIR}/token")"
+TOKEN_OWNER="$(stat -c '%U' "${CONFIG_DIR}/token")"
+if [[ "${TOKEN_MODE}" != "600" || "${TOKEN_OWNER}" != "${SERVICE_USER}" ]]; then
+  echo "install-linux.sh: fixing ${CONFIG_DIR}/token permissions (was ${TOKEN_OWNER} ${TOKEN_MODE})" >&2
+  chown "${SERVICE_USER}:${SERVICE_GROUP}" "${CONFIG_DIR}/token"
+  chmod 0600 "${CONFIG_DIR}/token"
+fi
 
-echo "agent-node installed."
-echo "  1. Set non-secret values in ${CONFIG_DIR}/node.env"
-echo "  2. Write the device token to ${CONFIG_DIR}/token (0600)"
+warn_bubblewrap_conflict() {
+  if ! command -v bwrap >/dev/null 2>&1; then
+    echo "install-linux.sh: bubblewrap (bwrap) not found; sandboxed Linux execution will be unavailable." >&2
+    return
+  fi
+  local userns=1
+  if [[ -r /proc/sys/kernel/unprivileged_userns_clone ]]; then
+    userns="$(cat /proc/sys/kernel/unprivileged_userns_clone)"
+  elif [[ -r /proc/sys/user/max_user_namespaces ]]; then
+    [[ "$(cat /proc/sys/user/max_user_namespaces)" -gt 0 ]] || userns=0
+  fi
+  if [[ "${userns}" = "0" ]]; then
+    echo "install-linux.sh: WARNING unprivileged user namespaces are disabled." >&2
+    echo "  agent-node.service sets NoNewPrivileges + an empty CapabilityBoundingSet," >&2
+    echo "  so a setuid bwrap cannot create the sandbox. Enable unprivileged userns" >&2
+    echo "  (sysctl kernel.unprivileged_userns_clone=1) or relax those unit settings." >&2
+  fi
+}
+
+warn_bubblewrap_conflict
+
+systemctl daemon-reload
+# Enable only: the service config still has placeholder IDs and an empty token.
+# Starting now would crash-loop every 5s (see RestartSec above).
+systemctl enable agent-node.service
+
+echo "agent-node installed but NOT started."
+echo "  1. Set real values in ${CONFIG_DIR}/node.env"
+echo "  2. Write the device token to ${CONFIG_DIR}/token (mode 0600, owner ${SERVICE_USER})"
 echo "  3. Add the worktree path to ReadWritePaths in ${UNIT_DEST}"
-echo "  4. systemctl restart agent-node"
+echo "  4. systemctl daemon-reload && systemctl start agent-node"
+echo "     (one process per session; see docs/ops/self-hosting.md §4.5)"

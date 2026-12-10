@@ -89,7 +89,10 @@ func newInstruments(meter metric.Meter) (*Instruments, error) {
 	cost, err := meter.Float64Counter(
 		MetricClassificationCostUSD,
 		metric.WithDescription("Classification spend in USD"),
-		metric.WithUnit("USD"),
+		// The instrument name already carries the _usd suffix, so express the
+		// unit as a UCUM annotation. This keeps the Prometheus exporter from
+		// appending a second "USD" suffix to agent_mesh_classification_cost_usd.
+		metric.WithUnit("{USD}"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("classification cost counter: %w", err)
@@ -132,6 +135,42 @@ func newInstruments(meter metric.Meter) (*Instruments, error) {
 		ApprovalLatencySeconds: latency,
 		ApprovalPending:        pending,
 	}, nil
+}
+
+// primeZeroSeries records zero-valued data points for the label sets that
+// production actually emits. OTel only exports series that have been observed,
+// so without this a healthy but idle Hub has no queue/lease series at all and
+// the AgentMeshTelemetryAbsent alert fires forever. Seeding zero keeps the
+// series present while the process is up; a stopped process still goes absent.
+//
+// dead_letter is primed because the Prometheus rule references it, even though
+// the tagging worker does not emit non-zero values yet (see
+// docs/ops/observability.md).
+func (i *Instruments) primeZeroSeries(ctx context.Context) {
+	if i == nil {
+		return
+	}
+	if i.LeaseExpirations != nil {
+		i.LeaseExpirations.Add(ctx, 0, metric.WithAttributes(
+			attribute.String(AttrLeaseKind, "session"),
+			attribute.String(AttrReason, "reconcile"),
+		))
+	}
+	if i.QueueBacklog != nil {
+		for _, series := range [][2]string{
+			{"session_dispatch", "queued"},
+			{"tag_classification", "running"},
+			{"tag_classification", "dead_letter"},
+		} {
+			i.QueueBacklog.Record(ctx, 0, metric.WithAttributes(
+				attribute.String(AttrQueue, series[0]),
+				attribute.String(AttrState, series[1]),
+			))
+		}
+	}
+	if i.ApprovalPending != nil {
+		i.ApprovalPending.Record(ctx, 0)
+	}
 }
 
 // RecordLeaseExpiration increments the lease-expiration counter.

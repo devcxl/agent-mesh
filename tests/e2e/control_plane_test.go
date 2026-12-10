@@ -29,7 +29,10 @@ const (
 // client-visible state, so a regression in wiring, RLS scope propagation, or
 // event fan-out fails the test.
 func TestControlPlaneLoop(t *testing.T) {
-	hub := testhub.New(t, testhub.Options{RunStartupReconcile: true})
+	// Keep the global startup reconcile off: this test shares the CI database
+	// with other packages, and a global convergence pass can reap their
+	// fixtures and cause random flakes. Reconcile is covered by reaper tests.
+	hub := testhub.New(t, testhub.Options{RunStartupReconcile: false})
 	workspaceID := hub.Bootstrap.WorkspaceID.String()
 
 	httpClient := &http.Client{Timeout: dialTimeout}

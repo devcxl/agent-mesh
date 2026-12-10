@@ -350,6 +350,22 @@ func encodeMetricRequest(rm *metricdata.ResourceMetrics) ([]byte, error) {
 	return json.Marshal(body)
 }
 
+// otlpTemporality maps the Go SDK's metricdata.Temporality to the OTLP wire
+// enum. The two enums are not interchangeable: the SDK defines
+// CumulativeTemporality=1 and DeltaTemporality=2, while OTLP/JSON defines
+// DELTA=1 and CUMULATIVE=2. Casting the SDK value directly inverts the signal
+// and makes cumulative backends double-count.
+func otlpTemporality(t metricdata.Temporality) int {
+	switch t {
+	case metricdata.CumulativeTemporality:
+		return 2 // AGGREGATION_TEMPORALITY_CUMULATIVE
+	case metricdata.DeltaTemporality:
+		return 1 // AGGREGATION_TEMPORALITY_DELTA
+	default:
+		return 0 // AGGREGATION_TEMPORALITY_UNSPECIFIED
+	}
+}
+
 func encodeMetric(metric metricdata.Metrics) map[string]any {
 	out := map[string]any{
 		"name": metric.Name,
@@ -367,19 +383,19 @@ func encodeMetric(metric metricdata.Metrics) map[string]any {
 	case metricdata.Sum[int64]:
 		out["sum"] = map[string]any{
 			"dataPoints":             encodeSumPoints(data.DataPoints),
-			"aggregationTemporality": int(data.Temporality),
+			"aggregationTemporality": otlpTemporality(data.Temporality),
 			"isMonotonic":            data.IsMonotonic,
 		}
 	case metricdata.Sum[float64]:
 		out["sum"] = map[string]any{
 			"dataPoints":             encodeSumFloatPoints(data.DataPoints),
-			"aggregationTemporality": int(data.Temporality),
+			"aggregationTemporality": otlpTemporality(data.Temporality),
 			"isMonotonic":            data.IsMonotonic,
 		}
 	case metricdata.Histogram[float64]:
 		out["histogram"] = map[string]any{
 			"dataPoints":             encodeHistogramPoints(data.DataPoints),
-			"aggregationTemporality": int(data.Temporality),
+			"aggregationTemporality": otlpTemporality(data.Temporality),
 		}
 	default:
 		return nil

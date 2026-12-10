@@ -28,7 +28,8 @@
 | （可选）KEK 旧版本 | `AGENT_MESH_VAULT_KEK_PREVIOUS` | 轮换窗口内旧密文无法解密 | 否 |
 
 实现参考：`internal/hub/vault/crypto.go`（`EnvVaultKEK` / `EnvVaultKEKPrevious`，
-`KEKSize=32`）；Hub WG 私钥由 `wgrelay` 读取，公钥写入 `devices.wg_public_key`。
+`KEKSize=32`）。**Hub 进程不读取 `wg0.key`**：接口与私钥由宿主机 `wg-quick` 创建并持有，
+`wgrelay` 只通过 `wg`/UAPI 增删 Peer；`devices.wg_public_key` 存的是**节点**公钥，不是 Hub 私钥。
 
 ## 2. 托管介质与分离要求
 

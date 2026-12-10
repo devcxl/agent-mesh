@@ -94,15 +94,19 @@ flowchart TB
 
 桌面端与本地 `agent-node` 通过 **Unix Domain Socket（UDS，本机进程间通信的套接字，文件权限 `0600`）/ Windows Named Pipe** 上的**普通 HTTP** 协作：未认证的 `GET /healthz` 与 Bearer Token 认证的 `GET /v1/status` 两个端点，用于健康检查与状态快照。
 
-当前没有租约、预览或目录选择等本地端点；也没有桌面端代管/自动拉起 node 进程的能力（跟踪 [#50](https://github.com/devcxl/agent-mesh/issues/50)）。同机进程越权与浏览器 CSRF（Cross-Site Request Forgery，跨站请求伪造）由 UDS 权限与随机 Token 阻断。
+UDS 目前**只有**上述 `/healthz` 与 `/v1/status` 两个端点，没有租约、目录选择或 Diff
+预览接口。桌面端**可选**自动拉起 node：仅在显式设置 `AGENT_MESH_NODE_AUTOSTART=1`
+并提供 `AGENT_MESH_NODE_BIN` 绝对路径时启用；默认只观察，完整监督/多会话能力仍跟踪
+[#50](https://github.com/devcxl/agent-mesh/issues/50)。同机进程越权与浏览器 CSRF
+（Cross-Site Request Forgery，跨站请求伪造）由 UDS 权限与随机 Token 阻断。
 
 ## 5. 角色与职责
 
 | 角色 | 部署位置 | 职责 |
 |---|---|---|
 | `agent-hub` | 公网 VPS（单台 2C4G 起步） | 唯一的元数据与状态写入口；WireGuard 组网与 ACL；审批状态机；委派编排与预算熔断；任务看板 CRUD 与自动流转；记忆提炼；对象存储预签名 |
-| `agent-node` | 每台电脑 / GPU 主机 / 服务器 | 本地 Agent 执行循环；Worktree 租约与 Git 快照；工具与 MCP 宿主；沙箱执行；A2A 服务端；WireGuard 双模接入 |
-| `agent-desktop` | 与本地 `agent-node` 同机的桌面设备 | MyGo 原生 UI：任务看板、会话与 Diff 审阅、审批收件箱；通过 UDS/Named Pipe 读取本地 node 状态；监督/自动拉起 node 进程为规划中（[#50](https://github.com/devcxl/agent-mesh/issues/50)）；托盘与系统通知 |
+| `agent-node` | 每台电脑 / GPU 主机 / 服务器 | 本地 Agent 执行循环；Worktree 租约与 Git 快照；工具与 MCP 宿主；沙箱执行；A2A 服务端；通过宿主机 WireGuard 接口接入（进程内用户态 netstack 仍为规划项） |
+| `agent-desktop` | 与本地 `agent-node` 同机的桌面设备 | MyGo 原生 UI：任务看板、会话与 Diff 审阅、审批收件箱；通过 UDS/Named Pipe 读取本地 node 状态；可选 opt-in 自动拉起 node（`AGENT_MESH_NODE_AUTOSTART=1` + 绝对二进制路径），完整监督/多会话仍规划中（[#50](https://github.com/devcxl/agent-mesh/issues/50)）；托盘与系统通知 |
 | `agent-cli` | 任意终端 | 入网令牌（`node token`）、入网（`node join`）、吊销（`revoke`）、授权（`grant`）与运维调试 |
 | Web / Mobile | 浏览器 / 手机 | 只读/轻交互：会话查看、流式订阅、审批决策、看板浏览 |
 
