@@ -243,6 +243,7 @@ type AdapterFactory func(kind classify.Kind, cfg classify.Config) (classify.Adap
 // Store is the persistence boundary for the tagging worker. The production
 // implementation runs every call in db.WithSystemTx.
 type Store interface {
+	ReconcileCandidates(ctx context.Context, since time.Time, limit int) ([]uuid.UUID, error)
 	EnqueueRun(ctx context.Context, taskID uuid.UUID, trigger string, maxAttempts int) (uuid.UUID, error)
 	ReapClaims(ctx context.Context, limit int) error
 	ClaimRuns(ctx context.Context, workerID string, batchSize, leaseSeconds int) ([]RunView, error)

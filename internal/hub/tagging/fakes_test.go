@@ -52,6 +52,10 @@ type fakeStore struct {
 	enqueueErr      error
 	enqueuedTask    uuid.UUID
 	enqueuedTrigger string
+	enqueueResults  map[string]uuid.UUID
+
+	reconcileCandidates []uuid.UUID
+	reconcileErr        error
 
 	claimRuns    []RunView
 	claimErr     error
@@ -88,7 +92,19 @@ func (f *fakeStore) EnqueueRun(_ context.Context, taskID uuid.UUID, trigger stri
 	defer f.mu.Unlock()
 	f.enqueuedTask = taskID
 	f.enqueuedTrigger = trigger
+	if f.enqueueResults != nil {
+		if id, ok := f.enqueueResults[trigger]; ok {
+			return id, f.enqueueErr
+		}
+		return uuid.Nil, f.enqueueErr
+	}
 	return f.enqueueRunID, f.enqueueErr
+}
+
+func (f *fakeStore) ReconcileCandidates(context.Context, time.Time, int) ([]uuid.UUID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]uuid.UUID(nil), f.reconcileCandidates...), f.reconcileErr
 }
 
 func (f *fakeStore) ReapClaims(context.Context, int) error { return nil }

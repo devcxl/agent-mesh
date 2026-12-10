@@ -69,6 +69,32 @@ LIMIT sqlc.arg(limit_count)::integer;
 -- Extraction queue: enqueue / claim / heartbeat / fail / complete / reap
 -- ============================================================================
 
+-- name: MemoryTerminalSessionsMissingExtraction :many
+-- Startup reconciliation for the post-session enqueue hook. It returns terminal
+-- sessions whose latest completed message has no extraction run at all, which
+-- is exactly the window where the Hub crashed (or the in-memory hook was
+-- saturated) between the finish transaction and the enqueue.
+SELECT s.id
+FROM sessions s
+WHERE s.status IN ('completed', 'failed', 'aborted')
+  AND s.updated_at >= sqlc.arg(updated_since)::timestamptz
+  AND EXISTS (
+      SELECT 1 FROM messages m
+      WHERE m.session_id = s.id AND m.status = 'completed'
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM memory_extraction_runs r
+      WHERE r.session_id = s.id
+        AND r.up_to_message_id IS NOT DISTINCT FROM (
+            SELECT m.id FROM messages m
+            WHERE m.session_id = s.id AND m.status = 'completed'
+            ORDER BY m.created_at DESC, m.id DESC
+            LIMIT 1
+        )
+  )
+ORDER BY s.updated_at DESC, s.id
+LIMIT sqlc.arg(limit_count)::integer;
+
 -- name: MemoryEnqueueExtractionRun :one
 INSERT INTO memory_extraction_runs (
     workspace_id,

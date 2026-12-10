@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -65,6 +66,31 @@ func (s *pgWorkerStore) CountSessionMessages(ctx context.Context, sessionID uuid
 		return nil
 	})
 	return count, err
+}
+
+// TerminalSessionsMissingExtraction lists terminal sessions updated since the
+// window whose latest completed message has no extraction run. It backfills the
+// window between the finish transaction and the post-commit enqueue hook.
+func (s *pgWorkerStore) TerminalSessionsMissingExtraction(ctx context.Context, since time.Time, limit int) ([]uuid.UUID, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var out []uuid.UUID
+	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		rows, qErr := db.New(tx).MemoryTerminalSessionsMissingExtraction(ctx, db.MemoryTerminalSessionsMissingExtractionParams{
+			UpdatedSince: pgtype.Timestamptz{Time: since, Valid: true},
+			LimitCount:   int32(limit),
+		})
+		if qErr != nil {
+			return qErr
+		}
+		out = make([]uuid.UUID, 0, len(rows))
+		for _, id := range rows {
+			out = append(out, pgToUUID(id))
+		}
+		return nil
+	})
+	return out, err
 }
 
 func (s *pgWorkerStore) EnqueueExtractionRun(ctx context.Context, params EnqueueParams) (*db.MemoryExtractionRun, error) {
