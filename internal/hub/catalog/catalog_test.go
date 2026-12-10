@@ -457,3 +457,124 @@ func TestCatalogCRUDAndRestrictionsIntegration(t *testing.T) {
 		t.Fatalf("expected device_endpoint delete to succeed after provider removal: %v", err)
 	}
 }
+
+func TestCatalogBedrockRejectedAndUpsertsIdempotentIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	ctx := context.Background()
+
+	ownerID := uuid.New()
+	wsID := uuid.New()
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO users (id, email, display_name, system_role)
+			VALUES ($1, $2, 'Catalog Idem Owner', 'owner')`,
+			ownerID, "cat-idem-"+ownerID.String()+"@example.invalid"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO workspaces (id, name, owner_user_id, workspace_mode)
+			VALUES ($1, 'cat-idem-ws', $2, 'team')`, wsID, ownerID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed catalog idempotency fixtures: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = db.WithSystemTx(cleanCtx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, _ = tx.Exec(ctx, `DELETE FROM models WHERE provider_id IN (SELECT id FROM model_providers WHERE name LIKE 'cat-idem-%')`)
+			_, _ = tx.Exec(ctx, `DELETE FROM model_providers WHERE name LIKE 'cat-idem-%'`)
+			_, _ = tx.Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, wsID)
+			_, _ = tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, ownerID)
+			return nil
+		})
+	})
+
+	svc, err := catalog.NewService(appPool)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ownerCtx := catalog.WithScope(ctx, db.Scope{UserID: &ownerID, WorkspaceID: &wsID})
+	noWSCtx := catalog.WithScope(ctx, db.Scope{UserID: &ownerID})
+
+	// Bedrock has no adapter; it must fail at write time with an actionable error.
+	_, err = svc.UpsertModelProvider(ownerCtx, connect.NewRequest(&hubv1.UpsertModelProviderRequest{
+		Name:         "cat-idem-bedrock",
+		ProviderType: hubv1.ModelProviderType_MODEL_PROVIDER_TYPE_BEDROCK,
+		BaseUrl:      "https://bedrock-runtime.us-east-1.amazonaws.com",
+	}))
+	if connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), "bedrock is not implemented") {
+		t.Fatalf("bedrock upsert error = %v, want InvalidArgument mentioning bedrock", err)
+	}
+
+	// A key cannot be honored without a workspace to namespace it.
+	_, err = svc.UpsertModelProvider(noWSCtx, connect.NewRequest(&hubv1.UpsertModelProviderRequest{
+		Name:           "cat-idem-no-ws",
+		ProviderType:   hubv1.ModelProviderType_MODEL_PROVIDER_TYPE_ANTHROPIC,
+		BaseUrl:        "https://api.anthropic.com",
+		IdempotencyKey: "cat-idem-no-ws",
+	}))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("key without workspace error = %v, want FailedPrecondition", err)
+	}
+
+	provReq := &hubv1.UpsertModelProviderRequest{
+		Name:           "cat-idem-provider",
+		ProviderType:   hubv1.ModelProviderType_MODEL_PROVIDER_TYPE_ANTHROPIC,
+		BaseUrl:        "https://api.anthropic.com",
+		IsEnabled:      true,
+		IdempotencyKey: "cat-idem-provider-key",
+	}
+	first, err := svc.UpsertModelProvider(ownerCtx, connect.NewRequest(provReq))
+	if err != nil {
+		t.Fatalf("first UpsertModelProvider: %v", err)
+	}
+	second, err := svc.UpsertModelProvider(ownerCtx, connect.NewRequest(provReq))
+	if err != nil {
+		t.Fatalf("replayed UpsertModelProvider: %v", err)
+	}
+	if first.Msg.GetProvider().GetId() == "" || first.Msg.GetProvider().GetId() != second.Msg.GetProvider().GetId() {
+		t.Fatalf("idempotent provider ids = %q / %q", first.Msg.GetProvider().GetId(), second.Msg.GetProvider().GetId())
+	}
+
+	var provCount int
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM model_providers WHERE name = 'cat-idem-provider'`).Scan(&provCount)
+	}); err != nil {
+		t.Fatalf("count providers: %v", err)
+	}
+	if provCount != 1 {
+		t.Fatalf("provider rows = %d, want 1 after replay", provCount)
+	}
+
+	// Reusing the key with a different payload is a conflict, not a second write.
+	conflictReq := &hubv1.UpsertModelProviderRequest{
+		Name:           "cat-idem-provider-conflict",
+		ProviderType:   hubv1.ModelProviderType_MODEL_PROVIDER_TYPE_ANTHROPIC,
+		BaseUrl:        "https://api.anthropic.com",
+		IsEnabled:      true,
+		IdempotencyKey: "cat-idem-provider-key",
+	}
+	if _, err := svc.UpsertModelProvider(ownerCtx, connect.NewRequest(conflictReq)); connect.CodeOf(err) != connect.CodeAlreadyExists {
+		t.Fatalf("conflicting provider replay error = %v, want AlreadyExists", err)
+	}
+
+	modelReq := &hubv1.UpsertModelRequest{
+		ProviderId:      first.Msg.GetProvider().GetId(),
+		ModelCode:       "cat-idem-model",
+		DisplayName:     "Catalog Idem Model",
+		ContextWindow:   8192,
+		MaxOutputTokens: 2048,
+		IdempotencyKey:  "cat-idem-model-key",
+		IsEnabled:       true,
+	}
+	modelFirst, err := svc.UpsertModel(ownerCtx, connect.NewRequest(modelReq))
+	if err != nil {
+		t.Fatalf("first UpsertModel: %v", err)
+	}
+	modelSecond, err := svc.UpsertModel(ownerCtx, connect.NewRequest(modelReq))
+	if err != nil {
+		t.Fatalf("replayed UpsertModel: %v", err)
+	}
+	if modelFirst.Msg.GetModel().GetId() == "" || modelFirst.Msg.GetModel().GetId() != modelSecond.Msg.GetModel().GetId() {
+		t.Fatalf("idempotent model ids = %q / %q", modelFirst.Msg.GetModel().GetId(), modelSecond.Msg.GetModel().GetId())
+	}
+}

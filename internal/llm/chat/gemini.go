@@ -94,6 +94,9 @@ func (p *GeminiProvider) StreamChat(ctx context.Context, req ChatRequest) (<-cha
 	if strings.TrimSpace(req.ModelCode) == "" {
 		return nil, fmt.Errorf("%w: model_code is required", ErrInvalidRequest)
 	}
+	if err := validateAttachments("google", req.Messages); err != nil {
+		return nil, err
+	}
 
 	payload := buildGeminiRequest(req)
 	bodyBytes, err := json.Marshal(payload)
@@ -236,9 +239,9 @@ func buildGeminiRequest(req ChatRequest) geminiRequest {
 					},
 				})
 			case protocol.BlockTypeAttachment:
-				if b.AttachmentID != "" {
-					parts = append(parts, geminiPart{Text: "[attachment:" + b.AttachmentID + "]"})
-				}
+				// Rejected up-front by validateAttachments; never downgrade
+				// image/PDF payloads to a text placeholder.
+				continue
 			}
 		}
 		if len(parts) == 0 {
@@ -306,7 +309,7 @@ func (p *GeminiProvider) consumeSSE(ctx context.Context, body interface{ Read([]
 	var usage TokenUsage
 	hasUsage := false
 	stopReason := "STOP"
-	completedSent := false
+	sawFinishReason := false
 	toolSeq := 0
 
 	err := parseSSEStream(ctx, body, func(frame sseFrame) (bool, error) {
@@ -375,6 +378,35 @@ func (p *GeminiProvider) consumeSSE(ctx context.Context, body interface{ Read([]
 						continue
 					}
 
+					// A functionCall part may carry a thoughtSignature without any
+					// visible thought text. Gemini 3 requires that signature to be
+					// replayed on the matching functionCall part, so keep it attached
+					// to the tool-use event instead of splitting it into a standalone
+					// thinking delta (which replay cannot associate with the call).
+					if part.FunctionCall != nil {
+						toolSeq++
+						callID := part.FunctionCall.ID
+						if callID == "" {
+							callID = fmt.Sprintf("gemini_call_%d_%s", toolSeq, part.FunctionCall.Name)
+						}
+						argsStr := "{}"
+						if trimmed := bytes.TrimSpace(part.FunctionCall.Args); len(trimmed) > 0 {
+							argsStr = string(trimmed)
+						}
+						if !sendStreamEvent(ctx, ch, StreamEvent{
+							Type:               EventToolUseDelta,
+							Provider:           "google",
+							ThoughtSignature:   part.ThoughtSignature,
+							ToolCallID:         callID,
+							ToolName:           part.FunctionCall.Name,
+							ArgumentsJSONDelta: argsStr,
+							ToolCallComplete:   true,
+						}) {
+							return true, ctx.Err()
+						}
+						continue
+					}
+
 					if part.ThoughtSignature != "" {
 						if !sendStreamEvent(ctx, ch, StreamEvent{
 							Type:             EventThinkingDelta,
@@ -394,38 +426,25 @@ func (p *GeminiProvider) consumeSSE(ctx context.Context, body interface{ Read([]
 							return true, ctx.Err()
 						}
 					}
-
-					if part.FunctionCall != nil {
-						toolSeq++
-						callID := part.FunctionCall.ID
-						if callID == "" {
-							callID = fmt.Sprintf("gemini_call_%d_%s", toolSeq, part.FunctionCall.Name)
-						}
-						argsStr := "{}"
-						if trimmed := bytes.TrimSpace(part.FunctionCall.Args); len(trimmed) > 0 {
-							argsStr = string(trimmed)
-						}
-						if !sendStreamEvent(ctx, ch, StreamEvent{
-							Type:               EventToolUseDelta,
-							Provider:           "google",
-							ToolCallID:         callID,
-							ToolName:           part.FunctionCall.Name,
-							ArgumentsJSONDelta: argsStr,
-							ToolCallComplete:   true,
-						}) {
-							return true, ctx.Err()
-						}
-					}
 				}
 			}
 			if cand.FinishReason != "" {
 				stopReason = cand.FinishReason
+				sawFinishReason = true
 			}
 		}
 		return false, nil
 	})
 	if err != nil {
 		return err
+	}
+
+	// EOF before any candidate reported a finishReason means the upstream stream
+	// was truncated (proxy idle timeout, network reset). Reporting EventCompleted
+	// here would silently truncate generated code, so surface an incomplete stream
+	// instead and let the caller mark the turn failed/aborted.
+	if !sawFinishReason {
+		return ErrStreamUnexpectedEOF
 	}
 
 	if hasUsage {
@@ -438,14 +457,12 @@ func (p *GeminiProvider) consumeSSE(ctx context.Context, body interface{ Read([]
 			return ctx.Err()
 		}
 	}
-	if !completedSent {
-		if !sendStreamEvent(ctx, ch, StreamEvent{
-			Type:       EventCompleted,
-			Provider:   "google",
-			StopReason: stopReason,
-		}) {
-			return ctx.Err()
-		}
+	if !sendStreamEvent(ctx, ch, StreamEvent{
+		Type:       EventCompleted,
+		Provider:   "google",
+		StopReason: stopReason,
+	}) {
+		return ctx.Err()
 	}
 	return nil
 }

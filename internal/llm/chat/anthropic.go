@@ -97,6 +97,9 @@ func (p *AnthropicProvider) StreamChat(ctx context.Context, req ChatRequest) (<-
 	if strings.TrimSpace(req.ModelCode) == "" {
 		return nil, fmt.Errorf("%w: model_code is required", ErrInvalidRequest)
 	}
+	if err := validateAttachments("anthropic", req.Messages); err != nil {
+		return nil, err
+	}
 
 	payload, err := buildAnthropicRequest(req)
 	if err != nil {
@@ -269,12 +272,9 @@ func buildAnthropicRequest(req ChatRequest) (anthropicRequest, error) {
 					IsError:   b.IsError,
 				})
 			case protocol.BlockTypeAttachment:
-				if b.AttachmentID != "" {
-					blocks = append(blocks, anthropicContentBlock{
-						Type: "text",
-						Text: "[attachment:" + b.AttachmentID + "]",
-					})
-				}
+				// Rejected up-front by validateAttachments; never downgrade
+				// image/PDF payloads to a text placeholder.
+				continue
 			}
 		}
 		if len(blocks) == 0 {

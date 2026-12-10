@@ -868,6 +868,24 @@ func isTerminalSessionStatus(status string) bool {
 	}
 }
 
+// enforceCheckpointFencing binds checkpoint mutations to the current lease epoch.
+// A session with an active epoch must supply the matching token; treating a zero
+// token as "no fencing requested" would let a stale holder write checkpoints or
+// roll the head back after another worker acquired the lease.
+func enforceCheckpointFencing(requestToken int64, sessionFence *int64) error {
+	if sessionFence == nil {
+		// Unfenced legacy/user-only session: no epoch to protect.
+		return nil
+	}
+	if requestToken == 0 {
+		return connect.NewError(connect.CodeFailedPrecondition, errors.New("fencing_token is required for active epoch"))
+	}
+	if requestToken != *sessionFence {
+		return connect.NewError(connect.CodeFailedPrecondition, errors.New("stale_fencing_token"))
+	}
+	return nil
+}
+
 // ReportDeviceEndpoints upserts WireGuard-reachable endpoints and capability metadata for the authenticated device.
 func (s *Server) ReportDeviceEndpoints(
 	ctx context.Context,
@@ -934,7 +952,13 @@ func (s *Server) ReportDeviceEndpoints(
 		})
 	}
 
+	idemKey := strings.TrimSpace(req.Msg.GetIdempotencyKey())
+	if len(idemKey) > maxIdempotencyKeyLen {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	}
+
 	var outEndpoints []*hubv1.DeviceEndpoint
+	var resp *hubv1.ReportDeviceEndpointsResponse
 	now := s.now().UTC()
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var devStatus string
@@ -946,6 +970,25 @@ func (s *Server) ReportDeviceEndpoints(
 		}
 		if devStatus == "revoked" {
 			return connect.NewError(connect.CodePermissionDenied, errors.New("device is revoked"))
+		}
+
+		// hub_idempotency_keys is workspace-scoped. Device bootstrap reports may
+		// arrive without an X-Workspace-Id; those stay naturally idempotent
+		// because every endpoint write is an UPSERT keyed by
+		// (device_id, port, base_path).
+		if idemKey != "" && scope.WorkspaceID != nil {
+			cached, hit, err := s.claimIdempotency(ctx, tx, *scope.WorkspaceID, idemKey, "hub.ReportDeviceEndpoints", hashStrings("ReportDeviceEndpoints", scope.DeviceID.String(), protoVer, strings.Join(builtinKeys, ",")))
+			if err != nil {
+				return err
+			}
+			if hit {
+				var out hubv1.ReportDeviceEndpointsResponse
+				if err := protojson.Unmarshal(cached, &out); err != nil {
+					return err
+				}
+				resp = &out
+				return nil
+			}
 		}
 
 		if _, err := tx.Exec(ctx, `
@@ -1016,16 +1059,24 @@ func (s *Server) ReportDeviceEndpoints(
 			}
 			outEndpoints = append(outEndpoints, pbEP)
 		}
+		resp = &hubv1.ReportDeviceEndpointsResponse{
+			Endpoints: outEndpoints,
+			UpdatedAt: timestamppb.New(now),
+		}
+		if idemKey != "" && scope.WorkspaceID != nil {
+			payload, err := protojson.Marshal(resp)
+			if err != nil {
+				return err
+			}
+			return s.completeIdempotency(ctx, tx, *scope.WorkspaceID, idemKey, payload)
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, mapGatewayDBError(err, "report device endpoints")
 	}
 
-	return connect.NewResponse(&hubv1.ReportDeviceEndpointsResponse{
-		Endpoints: outEndpoints,
-		UpdatedAt: timestamppb.New(now),
-	}), nil
+	return connect.NewResponse(resp), nil
 }
 
 // StreamChat delegates bidirectional chat streaming to the injectable ChatStreamer (#13).
@@ -1502,6 +1553,10 @@ func (s *Server) CreateCheckpoint(
 		summarySnap = &redacted
 	}
 
+	if req.Msg.GetFencingToken() < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("fencing_token must be non-negative"))
+	}
+
 	reqHash := hashStrings("CreateCheckpoint", scope.WorkspaceID.String(), sessionID.String(), messageID.String(), req.Msg.GetLabel(), req.Msg.GetGitHeadSha(), req.Msg.GetGitTreeSha())
 
 	var resp *hubv1.CreateCheckpointResponse
@@ -1537,8 +1592,8 @@ func (s *Server) CreateCheckpoint(
 			return err
 		}
 
-		if req.Msg.GetFencingToken() > 0 && sessFence != nil && req.Msg.GetFencingToken() != *sessFence {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("stale fencing_token"))
+		if err := enforceCheckpointFencing(req.Msg.GetFencingToken(), sessFence); err != nil {
+			return err
 		}
 
 		if summarySnap == nil && sessSummary != nil {
@@ -1631,6 +1686,10 @@ func (s *Server) RestoreCheckpoint(
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
 	}
 
+	if req.Msg.GetFencingToken() < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("fencing_token must be non-negative"))
+	}
+
 	reqHash := hashStrings("RestoreCheckpoint", scope.WorkspaceID.String(), sessionID.String(), checkpointID.String(), fmt.Sprintf("%d:%v", req.Msg.GetFencingToken(), req.Msg.GetCreateSafetySnapshot()))
 
 	var resp *hubv1.RestoreCheckpointResponse
@@ -1670,8 +1729,12 @@ func (s *Server) RestoreCheckpoint(
 			}
 			return err
 		}
-		if req.Msg.GetFencingToken() > 0 && sessFence != nil && req.Msg.GetFencingToken() != *sessFence {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("stale fencing_token"))
+		if isTerminalSessionStatus(currentStatus) {
+			return connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Errorf("cannot restore a checkpoint into terminal session (%s)", currentStatus))
+		}
+		if err := enforceCheckpointFencing(req.Msg.GetFencingToken(), sessFence); err != nil {
+			return err
 		}
 
 		cp, cpMsgID, cpSummarySnap, cpCompactedSnap, err := getCheckpointTx(ctx, tx, checkpointID, sessionID, *scope.WorkspaceID)

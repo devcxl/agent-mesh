@@ -462,3 +462,97 @@ func TestReleaseWorktreeLeaseIntegration(t *testing.T) {
 	}
 
 }
+
+func TestReleaseWorktreeLeaseHonorsIdempotencyKeyIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedGatewayFixtures(t, sysPool)
+	ctx := context.Background()
+
+	scope := db.Scope{UserID: &f.userID, DeviceID: &f.deviceID, WorkspaceID: &f.workspace}
+	client := startHubControlClient(t, appPool, scope)
+
+	req := &hubv1.ReleaseWorktreeLeaseRequest{
+		SessionId:      f.sessionID.String(),
+		WorktreeId:     f.worktreeID.String(),
+		FencingToken:   5,
+		IdempotencyKey: "release-wt-idem-1",
+	}
+	first, err := client.ReleaseWorktreeLease(ctx, connect.NewRequest(req))
+	if err != nil {
+		t.Fatalf("first ReleaseWorktreeLease: %v", err)
+	}
+	if !first.Msg.GetReleased() || first.Msg.GetReason() != "released" {
+		t.Fatalf("first release = %+v, want released", first.Msg)
+	}
+
+	// Same key replays the recorded outcome instead of re-reading the now-empty
+	// lease (which would report already_released).
+	replay, err := client.ReleaseWorktreeLease(ctx, connect.NewRequest(req))
+	if err != nil {
+		t.Fatalf("replayed ReleaseWorktreeLease: %v", err)
+	}
+	if !replay.Msg.GetReleased() || replay.Msg.GetReason() != "released" {
+		t.Fatalf("idempotent replay = %+v, want the cached released response", replay.Msg)
+	}
+
+	// A different key observes the true post-release state.
+	again, err := client.ReleaseWorktreeLease(ctx, connect.NewRequest(&hubv1.ReleaseWorktreeLeaseRequest{
+		SessionId:      f.sessionID.String(),
+		WorktreeId:     f.worktreeID.String(),
+		FencingToken:   5,
+		IdempotencyKey: "release-wt-idem-2",
+	}))
+	if err != nil {
+		t.Fatalf("fresh-key ReleaseWorktreeLease: %v", err)
+	}
+	if again.Msg.GetReleased() || !again.Msg.GetAlreadyReleased() {
+		t.Fatalf("fresh key release = %+v, want already_released", again.Msg)
+	}
+}
+
+func TestReportDeviceEndpointsHonorsIdempotencyKeyIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedGatewayFixtures(t, sysPool)
+	ctx := context.Background()
+
+	scope := db.Scope{UserID: &f.userID, DeviceID: &f.deviceID, WorkspaceID: &f.workspace}
+	client := startHubControlClient(t, appPool, scope)
+
+	req := &hubv1.ReportDeviceEndpointsRequest{
+		ProtocolVersion:      "v-idem",
+		SupportedBuiltinKeys: []string{"task_create", "session_start"},
+		IdempotencyKey:       "report-endpoints-idem-1",
+	}
+	first, err := client.ReportDeviceEndpoints(ctx, connect.NewRequest(req))
+	if err != nil {
+		t.Fatalf("first ReportDeviceEndpoints: %v", err)
+	}
+	if !first.Msg.GetUpdatedAt().IsValid() {
+		t.Fatal("first ReportDeviceEndpoints returned no updated_at")
+	}
+
+	// A replayed key must return the recorded payload verbatim, even though a
+	// fresh execution would stamp a new updated_at.
+	time.Sleep(5 * time.Millisecond)
+	replay, err := client.ReportDeviceEndpoints(ctx, connect.NewRequest(req))
+	if err != nil {
+		t.Fatalf("replayed ReportDeviceEndpoints: %v", err)
+	}
+	if !replay.Msg.GetUpdatedAt().AsTime().Equal(first.Msg.GetUpdatedAt().AsTime()) {
+		t.Fatalf("replay updated_at = %v, want cached %v", replay.Msg.GetUpdatedAt(), first.Msg.GetUpdatedAt())
+	}
+
+	// A new key executes normally and observes a later timestamp.
+	time.Sleep(5 * time.Millisecond)
+	next, err := client.ReportDeviceEndpoints(ctx, connect.NewRequest(&hubv1.ReportDeviceEndpointsRequest{
+		ProtocolVersion:      "v-idem",
+		SupportedBuiltinKeys: []string{"task_create", "session_start"},
+		IdempotencyKey:       "report-endpoints-idem-2",
+	}))
+	if err != nil {
+		t.Fatalf("fresh ReportDeviceEndpoints: %v", err)
+	}
+	if !next.Msg.GetUpdatedAt().AsTime().After(first.Msg.GetUpdatedAt().AsTime()) {
+		t.Fatalf("fresh updated_at %v not after %v", next.Msg.GetUpdatedAt(), first.Msg.GetUpdatedAt())
+	}
+}

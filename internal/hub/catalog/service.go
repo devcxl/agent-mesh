@@ -15,10 +15,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -218,6 +220,14 @@ func (s *Service) ListProviders(ctx context.Context, enabledOnly bool) ([]ModelP
 }
 
 // DeleteProvider deletes a model provider by ID inside db.WithSystemTx.
+//
+// Deliberately not exposed as a proto RPC yet: adding DeleteModelProvider /
+// DeleteModel (plus their request/response messages and every generated client)
+// is a larger wire-contract change than the catalog consistency pass warrants.
+// Callers must currently delete through an admin path that uses this method
+// directly. List RPCs are also unpaginated for the same reason: both tables are
+// small, globally scoped catalogs, and page_size/page_token would require a
+// breaking proto addition.
 func (s *Service) DeleteProvider(ctx context.Context, id uuid.UUID) (bool, error) {
 	if id == uuid.Nil {
 		return false, fmt.Errorf("%w: provider id must not be nil", ErrInvalidProvider)
@@ -322,6 +332,17 @@ func (s *Service) UpsertModelProvider(ctx context.Context, req *connect.Request[
 	}
 
 	msg := req.Msg
+	idemKey := strings.TrimSpace(msg.GetIdempotencyKey())
+	if len(idemKey) > idempotency.MaxKeyLen {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", idempotency.MaxKeyLen))
+	}
+	// hub_idempotency_keys is keyed by workspace. Catalog writes are global, but
+	// every admin RPC still arrives with a workspace header; refuse to silently
+	// ignore a key we cannot honor.
+	if idemKey != "" && scope.WorkspaceID == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("workspace scope is required to honor idempotency_key"))
+	}
+
 	var id uuid.UUID
 	if msg.GetId() != "" {
 		parsed, err := uuid.Parse(msg.GetId())
@@ -368,22 +389,44 @@ func (s *Service) UpsertModelProvider(ctx context.Context, req *connect.Request[
 		return nil, ToConnectError(err)
 	}
 
-	var rec *ModelProviderRecord
+	var respProto *hubv1.UpsertModelProviderResponse
 	err = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
 			return err
 		}
-		var err error
-		rec, err = upsertProviderTx(ctx, tx, prepared)
-		return err
+		if idemKey != "" {
+			var replay hubv1.UpsertModelProviderResponse
+			hit, err := idempotency.Acquire(ctx, tx, *scope.WorkspaceID, idemKey,
+				"catalog.UpsertModelProvider", msg, &replay, time.Now().UTC(), idempotency.DefaultTTL)
+			if err != nil {
+				return err
+			}
+			if hit {
+				respProto = &replay
+				return nil
+			}
+		}
+		rec, err := upsertProviderTx(ctx, tx, prepared)
+		if err != nil {
+			return err
+		}
+		respProto = &hubv1.UpsertModelProviderResponse{
+			Provider: providerRecordToProto(rec),
+		}
+		if idemKey != "" {
+			payload, err := protojson.Marshal(respProto)
+			if err != nil {
+				return err
+			}
+			return idempotency.CompletePayload(ctx, tx, *scope.WorkspaceID, idemKey, payload)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, ToConnectError(MapPGError(err))
 	}
 
-	return connect.NewResponse(&hubv1.UpsertModelProviderResponse{
-		Provider: providerRecordToProto(rec),
-	}), nil
+	return connect.NewResponse(respProto), nil
 }
 
 // ListModelProviders implements the catalog RPC of hub.v1.VaultService.
@@ -420,6 +463,14 @@ func (s *Service) UpsertModel(ctx context.Context, req *connect.Request[hubv1.Up
 	}
 
 	msg := req.Msg
+	idemKey := strings.TrimSpace(msg.GetIdempotencyKey())
+	if len(idemKey) > idempotency.MaxKeyLen {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", idempotency.MaxKeyLen))
+	}
+	if idemKey != "" && scope.WorkspaceID == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("workspace scope is required to honor idempotency_key"))
+	}
+
 	var id uuid.UUID
 	if msg.GetId() != "" {
 		parsed, err := uuid.Parse(msg.GetId())
@@ -454,26 +505,45 @@ func (s *Service) UpsertModel(ctx context.Context, req *connect.Request[hubv1.Up
 		return nil, ToConnectError(err)
 	}
 
-	var rec *ModelRecord
+	var respProto *hubv1.UpsertModelResponse
 	err = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
 			return err
 		}
-		var err error
-		rec, err = upsertModelTx(ctx, tx, prepared)
-		return err
+		if idemKey != "" {
+			var replay hubv1.UpsertModelResponse
+			hit, err := idempotency.Acquire(ctx, tx, *scope.WorkspaceID, idemKey,
+				"catalog.UpsertModel", msg, &replay, time.Now().UTC(), idempotency.DefaultTTL)
+			if err != nil {
+				return err
+			}
+			if hit {
+				respProto = &replay
+				return nil
+			}
+		}
+		rec, err := upsertModelTx(ctx, tx, prepared)
+		if err != nil {
+			return err
+		}
+		pbModel, err := modelRecordToProto(rec)
+		if err != nil {
+			return err
+		}
+		respProto = &hubv1.UpsertModelResponse{Model: pbModel}
+		if idemKey != "" {
+			payload, err := protojson.Marshal(respProto)
+			if err != nil {
+				return err
+			}
+			return idempotency.CompletePayload(ctx, tx, *scope.WorkspaceID, idemKey, payload)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, ToConnectError(MapPGError(err))
 	}
-
-	pbModel, err := modelRecordToProto(rec)
-	if err != nil {
-		return nil, ToConnectError(err)
-	}
-	return connect.NewResponse(&hubv1.UpsertModelResponse{
-		Model: pbModel,
-	}), nil
+	return connect.NewResponse(respProto), nil
 }
 
 // ListModels implements the catalog RPC of hub.v1.VaultService.
@@ -1213,7 +1283,11 @@ func protoProviderTypeToDB(pt hubv1.ModelProviderType) (string, error) {
 	case hubv1.ModelProviderType_MODEL_PROVIDER_TYPE_OLLAMA:
 		return "ollama", nil
 	case hubv1.ModelProviderType_MODEL_PROVIDER_TYPE_BEDROCK:
-		return "bedrock", nil
+		// No Bedrock adapter exists in internal/llm/chat (AWS SigV4 + the
+		// Converse streaming protocol are unimplemented). Accepting the row here
+		// would only surface as a runtime "unsupported provider" surprise on the
+		// first chat turn, so reject it at write time with an actionable message.
+		return "", fmt.Errorf("%w: bedrock is not implemented; use an openai_compatible or anthropic provider pointed at a Bedrock-compatible proxy", ErrInvalidProvider)
 	case hubv1.ModelProviderType_MODEL_PROVIDER_TYPE_TYPESAFE:
 		return "typesafe", nil
 	case hubv1.ModelProviderType_MODEL_PROVIDER_TYPE_OPENCODE:
@@ -1246,7 +1320,9 @@ func dbProviderTypeToProto(pt string) hubv1.ModelProviderType {
 
 func isValidDBProviderType(pt string) bool {
 	switch pt {
-	case "anthropic", "openai_compatible", "google", "ollama", "bedrock", "typesafe", "opencode":
+	// "bedrock" is intentionally absent: the DB CHECK constraint still allows
+	// legacy rows, but no adapter implements it, so new writes are rejected.
+	case "anthropic", "openai_compatible", "google", "ollama", "typesafe", "opencode":
 		return true
 	default:
 		return false
@@ -1311,6 +1387,12 @@ func MapPGError(err error) error {
 
 // ToConnectError maps typed catalog errors to appropriate ConnectRPC status codes.
 func ToConnectError(err error) error {
+	// Preserve already-classified connect errors (e.g. idempotency conflicts and
+	// in-progress claims) instead of flattening them to CodeInternal.
+	var connectErr *connect.Error
+	if errors.As(err, &connectErr) {
+		return connectErr
+	}
 	switch {
 	case errors.Is(err, ErrPermissionDenied):
 		return connect.NewError(connect.CodePermissionDenied, err)

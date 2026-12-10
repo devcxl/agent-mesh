@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
@@ -280,5 +281,64 @@ func TestWorkspaceBoardSSEIntegrationReplay(t *testing.T) {
 	}
 	if board.Type != "task_moved" || board.Data.TaskID != f.sessionID.String() || board.Data.Position != "1500.0000000000" {
 		t.Fatalf("unexpected board payload %+v", board)
+	}
+}
+
+func TestSessionSSESnapshotBlocksCarryFinalStatusIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedGatewayFixtures(t, sysPool)
+
+	s := testServer(t, appPool, func(*http.Request) (db.Scope, error) {
+		return userScope(f.userID, f.workspace), nil
+	})
+	t.Cleanup(func() { s.Broker().Close() })
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/streams/sessions/{session_id}", s.HandleSessionSSE)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		srv.URL+"/v1/streams/sessions/"+f.sessionID.String(), nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("GET snapshot stream: %v", err)
+	}
+	defer resp.Body.Close()
+
+	data := newSSEReader(resp.Body).next(t)
+	var envelope struct {
+		Kind    string          `json:"kind"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(data), &envelope); err != nil {
+		t.Fatalf("decode snapshot envelope: %v", err)
+	}
+	var snap hubv1.SessionSnapshot
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(envelope.Payload, &snap); err != nil {
+		t.Fatalf("decode snapshot payload: %v", err)
+	}
+	if len(snap.GetMessages()) == 0 {
+		t.Fatal("snapshot has no active-branch messages")
+	}
+	blocks := 0
+	for _, msg := range snap.GetMessages() {
+		for _, block := range msg.GetBlocks() {
+			blocks++
+			if !block.GetIsFinal() {
+				t.Fatalf("block %s in message %s is not final", block.GetId(), msg.GetId())
+			}
+			if block.GetStatus() != hubv1.MessageStatus_MESSAGE_STATUS_COMPLETED {
+				t.Fatalf("block %s status = %v, want COMPLETED", block.GetId(), block.GetStatus())
+			}
+		}
+	}
+	if blocks == 0 {
+		t.Fatal("snapshot messages carry no blocks")
 	}
 }
