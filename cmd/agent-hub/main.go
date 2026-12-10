@@ -176,6 +176,12 @@ func runBootstrap(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	if err != nil {
 		return err
 	}
+	// Seed the global builtin catalog in its own system transaction so a
+	// freshly bootstrapped Hub can authorize builtin tools immediately and
+	// fail closed instead of rejecting every call.
+	if err := builtin.SyncGlobalCatalog(ctx, pool); err != nil {
+		return fmt.Errorf("sync builtin tool catalog: %w", err)
+	}
 
 	if jsonOut {
 		enc := json.NewEncoder(stdout)
@@ -230,6 +236,13 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		return fmt.Errorf("connect database: %w", err)
 	}
 	defer pool.Close()
+
+	// 0. Seed the global builtin tool catalog before serving. authorizeBuiltinToolTx
+	// is fail-closed for unknown builtin keys, so without this every builtin
+	// execution is denied on a fresh deployment.
+	if err := builtin.SyncGlobalCatalog(ctx, pool); err != nil {
+		return fmt.Errorf("sync builtin tool catalog: %w", err)
+	}
 
 	// 1. Initialize Reaper & run synchronous startup reconciliation before serving traffic.
 	reap, err := reaper.New(
@@ -407,13 +420,19 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	memoryEnqueue := newMemoryEnqueueHook(memoryWorker, logger)
 
-	// 5c. Wire A2A delegation (#21). The Hub signs short-lived HS256 Delegation
-	// Tickets with the JWT signing key; agent nodes verify them with the same
-	// shared key. Issuer/audience intentionally use the library defaults
-	// (agent-mesh-hub / agent-mesh-a2a-node) so Hub and node agree.
-	ticketIssuer, err := orchestrator.NewHMACTicketIssuer([]byte(cfg.JWTSigningKey), "agent-mesh-delegation")
-	if err != nil {
-		return fmt.Errorf("init delegation ticket issuer: %w", err)
+	// 5c. Wire A2A delegation (#21). Tickets are signed with a dedicated A2A key
+	// shared only with worker nodes, never the Hub's user-JWT signing key. When
+	// the key is absent, ticket issuance is disabled (fail closed) instead of
+	// silently deriving from the JWT key.
+	var ticketIssuer orchestrator.TicketIssuer
+	if cfg.A2ATicketKey == "" {
+		logger.Warn("A2A delegation ticket issuance disabled: AGENT_MESH_A2A_TICKET_KEY is not set")
+	} else {
+		hmacIssuer, err := orchestrator.NewHMACTicketIssuer([]byte(cfg.A2ATicketKey), "a2a-ticket-v1")
+		if err != nil {
+			return fmt.Errorf("init delegation ticket issuer: %w", err)
+		}
+		ticketIssuer = hmacIssuer
 	}
 	delegationSvc, err := orchestrator.NewDelegationService(
 		pool,

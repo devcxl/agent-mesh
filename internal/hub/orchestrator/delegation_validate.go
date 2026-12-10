@@ -34,6 +34,8 @@ var (
 	ErrDelegationTicketInvalid = errors.New("orchestrator: delegation ticket invalid")
 	// ErrDelegationTerminal is returned when a terminal delegation is mutated.
 	ErrDelegationTerminal = errors.New("orchestrator: delegation is already terminal")
+	// ErrDelegationTicketDisabled is returned when no A2A ticket key is configured.
+	ErrDelegationTicketDisabled = errors.New("orchestrator: A2A delegation ticket issuance is disabled (AGENT_MESH_A2A_TICKET_KEY unset)")
 )
 
 // ValidateDelegationDepth rejects depths outside (0, MaxDelegationDepth].

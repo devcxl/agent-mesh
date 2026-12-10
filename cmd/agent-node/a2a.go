@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -44,6 +45,20 @@ func startA2AListener(
 	if strings.TrimSpace(cfg.A2AListen) == "" {
 		return noop, nil
 	}
+	if err := validateA2AListenAddr(cfg.A2AListen, cfg.WGMeshCIDR); err != nil {
+		return noop, err
+	}
+	deviceID := strings.TrimSpace(os.Getenv("AGENT_MESH_DEVICE_ID"))
+	if deviceID == "" {
+		return noop, errors.New("agent-node: inbound A2A requires AGENT_MESH_DEVICE_ID so tickets bound to another node can be rejected")
+	}
+	if _, err := uuid.Parse(deviceID); err != nil {
+		return noop, fmt.Errorf("agent-node: invalid AGENT_MESH_DEVICE_ID: %w", err)
+	}
+	workspaceID := strings.TrimSpace(cfg.Workspace)
+	if workspaceID == "" {
+		return noop, errors.New("agent-node: inbound A2A requires AGENT_MESH_WORKSPACE_ID")
+	}
 
 	verifier, err := a2a.NewHMACVerifier(
 		[]byte(cfg.A2ATicketKey),
@@ -65,6 +80,7 @@ func startA2AListener(
 		verifier,
 		a2a.WithServerRoot(cfg.A2ARoot),
 		a2a.WithServerHeartbeatFunc(a2aHeartbeatFunc(heartbeatClient)),
+		a2a.WithServerIdentity(deviceID, workspaceID),
 	)
 	if err != nil {
 		return noop, fmt.Errorf("agent-node: init a2a server: %w", err)
@@ -123,10 +139,39 @@ func startA2AListener(
 	shutdown := func(shutdownCtx context.Context) error {
 		cancelGC()
 		shutdownErr := httpSrv.Shutdown(shutdownCtx)
+		closeErr := srv.Close(shutdownCtx)
 		<-gcDone
-		return errors.Join(shutdownErr, <-serveErr)
+		return errors.Join(shutdownErr, closeErr, <-serveErr)
 	}
 	return shutdown, nil
+}
+
+// validateA2AListenAddr restricts the inbound A2A listener to the WireGuard
+// mesh or loopback. Binding 0.0.0.0/public interfaces would expose
+// ticket-authorized command execution beyond the mesh plane.
+func validateA2AListenAddr(addr, meshCIDR string) error {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return fmt.Errorf("agent-node: invalid a2a listen address %q: %w", addr, err)
+	}
+	ip := net.ParseIP(strings.TrimSpace(host))
+	if ip == nil {
+		return fmt.Errorf("agent-node: a2a listen host must be a numeric IP on the WireGuard or loopback plane, got %q", host)
+	}
+	if ip.IsLoopback() {
+		return nil
+	}
+	if strings.TrimSpace(meshCIDR) == "" {
+		meshCIDR = "10.66.0.0/16"
+	}
+	_, network, err := net.ParseCIDR(meshCIDR)
+	if err != nil {
+		return fmt.Errorf("agent-node: invalid mesh CIDR %q: %w", meshCIDR, err)
+	}
+	if network.Contains(ip) {
+		return nil
+	}
+	return fmt.Errorf("agent-node: a2a listen IP %s is outside the WireGuard mesh %s and is not loopback", ip, network)
 }
 
 // a2aHeartbeatFunc renews delegation leases on the Hub. The workspace id is

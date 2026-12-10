@@ -59,7 +59,7 @@ type WebPushSender struct {
 // NewWebPushSender creates a WebPushSender.
 func NewWebPushSender(client *http.Client, now func() time.Time) *WebPushSender {
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		client = NewSafeHTTPClient(defaultHTTPTimeout)
 	}
 	if now == nil {
 		now = time.Now
@@ -148,9 +148,9 @@ func (s *WebPushSender) Send(ctx context.Context, ch ChannelRecord, secret []byt
 		return err
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBodyBytes))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("webpush: http %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return fmt.Errorf("webpush: http %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 	return nil
 }

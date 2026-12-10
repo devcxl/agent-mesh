@@ -117,7 +117,7 @@ type Notifier struct {
 func NewNotifier(cfg NotifierConfig) *Notifier {
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		client = NewSafeHTTPClient(defaultHTTPTimeout)
 	}
 	nowFn := cfg.Now
 	if nowFn == nil {
@@ -347,7 +347,7 @@ func doJSONPost(ctx context.Context, client *http.Client, targetURL string, head
 		return err
 	}
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		client = NewSafeHTTPClient(defaultHTTPTimeout)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
@@ -362,13 +362,11 @@ func doJSONPost(ctx context.Context, client *http.Client, targetURL string, head
 		return err
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBodyBytes))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(respBody))
-		if msg == "" {
-			msg = resp.Status
-		}
-		return fmt.Errorf("http %d: %s", resp.StatusCode, msg)
+		// Never echo the upstream body: TestNotificationChannel returns this
+		// error to the caller and a hostile endpoint can reflect secrets.
+		return fmt.Errorf("http %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 	return nil
 }

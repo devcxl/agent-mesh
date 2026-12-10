@@ -26,7 +26,7 @@ type NtfySender struct {
 // NewNtfySender constructs an NtfySender.
 func NewNtfySender(client *http.Client) *NtfySender {
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		client = NewSafeHTTPClient(defaultHTTPTimeout)
 	}
 	return &NtfySender{HTTPClient: client}
 }
@@ -92,9 +92,9 @@ func (s *NtfySender) Send(ctx context.Context, ch ChannelRecord, secret []byte, 
 		return err
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBodyBytes))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("ntfy: http %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return fmt.Errorf("ntfy: http %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 	return nil
 }
@@ -115,7 +115,7 @@ type BarkSender struct {
 // NewBarkSender constructs a BarkSender.
 func NewBarkSender(client *http.Client) *BarkSender {
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		client = NewSafeHTTPClient(defaultHTTPTimeout)
 	}
 	return &BarkSender{HTTPClient: client}
 }

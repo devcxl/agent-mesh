@@ -21,6 +21,10 @@ type Config struct {
 	JWTSigningKey string
 	JWTIssuer     string
 
+	// A2A delegation tickets use an independent shared key so worker nodes
+	// never hold the Hub's user-JWT signing key. Empty disables issuance.
+	A2ATicketKey string
+
 	// Dual-plane listeners
 	InternalAddr            string
 	PublicAddr              string
@@ -79,6 +83,7 @@ func LoadConfigFromEnv() Config {
 		DatabaseURL:             strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		JWTSigningKey:           strings.TrimSpace(os.Getenv("AGENT_MESH_JWT_SIGNING_KEY")),
 		JWTIssuer:               envOrDefault("AGENT_MESH_JWT_ISSUER", "agent-mesh-hub"),
+		A2ATicketKey:            strings.TrimSpace(os.Getenv("AGENT_MESH_A2A_TICKET_KEY")),
 		InternalAddr:            envOrDefault("AGENT_MESH_INTERNAL_ADDR", gateway.DefaultInternalAddr),
 		PublicAddr:              envOrDefault("AGENT_MESH_PUBLIC_ADDR", gateway.DefaultPublicAddr),
 		PublicTLSCertFile:       strings.TrimSpace(os.Getenv("AGENT_MESH_TLS_CERT")),
@@ -128,6 +133,9 @@ func (c Config) ValidateServe() error {
 	}
 	if len(c.JWTSigningKey) < 16 {
 		return errors.New("AGENT_MESH_JWT_SIGNING_KEY must be at least 16 bytes")
+	}
+	if c.A2ATicketKey != "" && len(c.A2ATicketKey) < 16 {
+		return errors.New("AGENT_MESH_A2A_TICKET_KEY must be at least 16 bytes when set")
 	}
 	switch c.StorageBackend {
 	case "local", "s3", "r2", "minio":

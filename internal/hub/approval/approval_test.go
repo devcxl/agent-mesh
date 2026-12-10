@@ -1942,3 +1942,46 @@ func decryptRFC8291ForTest(t *testing.T, body []byte, uaPriv *ecdh.PrivateKey, a
 	}
 	return bytes.TrimSuffix(plain, []byte{0x02})
 }
+
+func TestSafeHTTPClientBlocksInternalDestinations(t *testing.T) {
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer internal.Close()
+
+	client := approval.NewSafeHTTPClient(2 * time.Second)
+	resp, err := client.Get(internal.URL)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("safe HTTP client connected to a loopback destination")
+	}
+	if !strings.Contains(err.Error(), "not a public address") {
+		t.Fatalf("unexpected SSRF rejection error: %v", err)
+	}
+}
+
+func TestWebhookErrorDoesNotEchoUpstreamBody(t *testing.T) {
+	secretBody := strings.Repeat("SECRET-UPSTREAM-BODY-", 4000)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(secretBody))
+	}))
+	defer upstream.Close()
+
+	n := approval.NewNotifier(approval.NotifierConfig{HTTPClient: upstream.Client()})
+	ch := approval.ChannelRecord{
+		ID:          uuid.New(),
+		ChannelType: authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEBHOOK,
+		ConfigJSON:  json.RawMessage(fmt.Sprintf(`{"url":%q}`, upstream.URL)),
+	}
+	err := n.SendToChannel(context.Background(), ch, []byte("secret"), approval.NotificationPayload{Title: "t", Summary: "s"})
+	if err == nil {
+		t.Fatal("expected upstream 500 to fail")
+	}
+	if strings.Contains(err.Error(), "SECRET-UPSTREAM-BODY") {
+		t.Fatalf("error leaked upstream body: %v", err)
+	}
+	if len(err.Error()) > 200 {
+		t.Fatalf("error message unexpectedly large: %d bytes", len(err.Error()))
+	}
+}

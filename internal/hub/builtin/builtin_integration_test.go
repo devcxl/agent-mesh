@@ -24,6 +24,7 @@ type builtinFixture struct {
 	agentID   uuid.UUID
 	sessionID uuid.UUID
 	terminal  uuid.UUID
+	toolID    uuid.UUID
 }
 
 func seedBuiltinFixture(t *testing.T, sysPool *pgxpool.Pool) builtinFixture {
@@ -34,6 +35,7 @@ func seedBuiltinFixture(t *testing.T, sysPool *pgxpool.Pool) builtinFixture {
 	f := builtinFixture{
 		userID: uuid.New(), wsID: uuid.New(), provider: uuid.New(),
 		modelID: uuid.New(), agentID: uuid.New(), sessionID: uuid.New(), terminal: uuid.New(),
+		toolID: uuid.New(),
 	}
 	err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO users (id, email, display_name, system_role)
@@ -66,6 +68,18 @@ func seedBuiltinFixture(t *testing.T, sysPool *pgxpool.Pool) builtinFixture {
 			f.sessionID, f.terminal, f.wsID, f.agentID); err != nil {
 			return err
 		}
+		// Every builtin handler must have a catalog row now that authorization
+		// is fail-closed.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO tools (id, workspace_id, name, description, tool_type, risk_level, execution_target, builtin_key)
+			VALUES ($1, NULL, 'echo', 'test echo', 'builtin', 'safe', 'hub', 'echo')`, f.toolID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO agent_tools (agent_id, tool_id, approval_policy)
+			VALUES ($1, $2, 'auto')`, f.agentID, f.toolID); err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil {
@@ -76,6 +90,7 @@ func seedBuiltinFixture(t *testing.T, sysPool *pgxpool.Pool) builtinFixture {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_ = db.WithSystemTx(cleanCtx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, _ = tx.Exec(ctx, `DELETE FROM tools WHERE id = $1`, f.toolID)
 			_, _ = tx.Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, f.wsID)
 			_, _ = tx.Exec(ctx, `DELETE FROM agents WHERE id = $1`, f.agentID)
 			_, _ = tx.Exec(ctx, `DELETE FROM models WHERE id = $1`, f.modelID)
@@ -195,5 +210,154 @@ func TestExecuteBuiltinFencingIdempotencyIntegration(t *testing.T) {
 	_, err = e.ExecuteBuiltin(ctx, newExecuteRequest(f.sessionID, "idem-in-progress", `{"a":1}`, 7))
 	if connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatalf("in-progress key error = %v, want Aborted", err)
+	}
+}
+
+func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedBuiltinFixture(t, sysPool)
+
+	e, err := NewExecutor(appPool, nil, WithSkipDefaultHandlers())
+	if err != nil {
+		t.Fatalf("new executor: %v", err)
+	}
+	var calls atomic.Int64
+	handler := func(_ context.Context, _ HandlerContext, args json.RawMessage) (HandlerResult, error) {
+		calls.Add(1)
+		return HandlerResult{ResultJSON: args}, nil
+	}
+	e.RegisterHandlerFunc("echo", handler)
+	e.RegisterHandlerFunc("rogue", handler)
+
+	ctx := f.scopeCtx()
+
+	// Uncatalogued handlers fail closed even when registered in-process.
+	_, err = e.ExecuteBuiltin(ctx, connect.NewRequest(&toolv1.ExecuteBuiltinRequest{
+		SessionId: f.sessionID.String(), BuiltinKey: "rogue", ArgumentsJson: `{}`, FencingToken: 7,
+	}))
+	if connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("uncatalogued builtin error = %v, want PermissionDenied", err)
+	}
+
+	// Seed a message block and an approved approval for the echo tool.
+	msgID, blockID := uuid.New(), uuid.New()
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, role) VALUES ($1, $2, 'assistant')`, msgID, f.sessionID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (id, message_id, seq_index, block_type, tool_id, tool_call_id)
+			VALUES ($1, $2, 0, 'tool_use', $3, 'call-1')`, blockID, msgID, f.toolID); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed message block: %v", err)
+	}
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE agent_tools SET approval_policy = 'require_approval' WHERE agent_id = $1 AND tool_id = $2`,
+			f.agentID, f.toolID)
+		return err
+	}); err != nil {
+		t.Fatalf("set approval policy: %v", err)
+	}
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO tool_approvals
+				(id, workspace_id, session_id, message_block_id, tool_id, tool_name, arguments_snapshot, status, expires_at)
+			VALUES (gen_random_uuid(), $1, $2, $3, $4, 'echo', '{"a":1,"b":2}'::jsonb, 'approved', now() + interval '10 minutes')`,
+			f.wsID, f.sessionID, blockID, f.toolID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed approval: %v", err)
+	}
+
+	approvalReq := func(args string) *connect.Request[toolv1.ExecuteBuiltinRequest] {
+		return connect.NewRequest(&toolv1.ExecuteBuiltinRequest{
+			SessionId:      f.sessionID.String(),
+			BuiltinKey:     "echo",
+			ArgumentsJson:  args,
+			MessageBlockId: blockID.String(),
+			FencingToken:   7,
+		})
+	}
+
+	// Arguments that differ from the approved snapshot are rejected.
+	if _, err := e.ExecuteBuiltin(ctx, approvalReq(`{"a":9}`)); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("argument mismatch error = %v, want PermissionDenied", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("handler ran despite argument mismatch: %d", calls.Load())
+	}
+
+	// The approved arguments execute exactly once.
+	if _, err := e.ExecuteBuiltin(ctx, approvalReq(`{ "b": 2, "a": 1 }`)); err != nil {
+		t.Fatalf("approved execute: %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("handler calls = %d, want 1", calls.Load())
+	}
+	// Replaying the same approval is rejected.
+	if _, err := e.ExecuteBuiltin(ctx, approvalReq(`{"a":1,"b":2}`)); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("approval replay error = %v, want PermissionDenied", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("handler re-ran on approval replay: %d", calls.Load())
+	}
+
+	// Cross-tool replay: an approval issued for another tool must not authorize echo.
+	crossBlock := uuid.New()
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (id, message_id, seq_index, block_type, tool_id, tool_call_id)
+			VALUES ($1, $2, 1, 'tool_use', $3, 'call-2')`, crossBlock, msgID, f.toolID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO tool_approvals
+				(id, workspace_id, session_id, message_block_id, tool_id, tool_name, arguments_snapshot, status, expires_at)
+			VALUES (gen_random_uuid(), $1, $2, $3, $4, 'other_tool', '{"a":1,"b":2}'::jsonb, 'approved', now() + interval '10 minutes')`,
+			f.wsID, f.sessionID, crossBlock, f.toolID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed cross-tool approval: %v", err)
+	}
+	crossReq := approvalReq(`{"a":1,"b":2}`)
+	crossReq.Msg.MessageBlockId = crossBlock.String()
+	if _, err := e.ExecuteBuiltin(ctx, crossReq); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("cross-tool approval error = %v, want PermissionDenied", err)
+	}
+
+	// modified_approved executes only the human-modified arguments.
+	modifiedBlock := uuid.New()
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (id, message_id, seq_index, block_type, tool_id, tool_call_id)
+			VALUES ($1, $2, 2, 'tool_use', $3, 'call-3')`, modifiedBlock, msgID, f.toolID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO tool_approvals
+				(id, workspace_id, session_id, message_block_id, tool_id, tool_name, arguments_snapshot,
+				 modified_arguments, status, expires_at)
+			VALUES (gen_random_uuid(), $1, $2, $3, $4, 'echo', '{"a":1,"b":2}'::jsonb,
+				'{"a":5}'::jsonb, 'modified_approved', now() + interval '10 minutes')`,
+			f.wsID, f.sessionID, modifiedBlock, f.toolID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed modified approval: %v", err)
+	}
+	modifiedReq := approvalReq(`{"a":5}`)
+	modifiedReq.Msg.MessageBlockId = modifiedBlock.String()
+	if _, err := e.ExecuteBuiltin(ctx, modifiedReq); err != nil {
+		t.Fatalf("modified-approved execute: %v", err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("handler calls after modified execute = %d, want 2", calls.Load())
+	}
+	originalReq := approvalReq(`{"a":1,"b":2}`)
+	originalReq.Msg.MessageBlockId = modifiedBlock.String()
+	if _, err := e.ExecuteBuiltin(ctx, originalReq); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("original args against modified approval = %v, want PermissionDenied", err)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,6 +19,7 @@ import (
 	a2av1 "github.com/devcxl/agent-mesh/gen/proto/a2a/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/a2a/v1/a2av1connect"
 	"github.com/devcxl/agent-mesh/internal/node/gitops"
+	"github.com/devcxl/agent-mesh/internal/node/sandbox"
 )
 
 var _ a2av1connect.DelegationServiceHandler = (*Server)(nil)
@@ -44,7 +44,6 @@ type runningTask struct {
 	ticket       string
 	claims       *TicketClaims
 	worktree     *Worktree
-	cmd          *exec.Cmd
 	cancel       context.CancelFunc
 	done         chan struct{}
 	startedAt    time.Time
@@ -69,6 +68,9 @@ type Server struct {
 	gcTTL             time.Duration
 	leaseOwner        string
 	heartbeatFn       HeartbeatFunc
+	runner            sandbox.Runner
+	localDeviceID     string
+	localWorkspaceID  string
 
 	mu    sync.Mutex
 	tasks map[string]*runningTask
@@ -140,6 +142,30 @@ func WithServerLeaseOwner(owner string) ServerOption {
 	}
 }
 
+// WithServerIdentity binds the server to the local node device and workspace.
+// Tickets whose target_device_id/workspace_id do not match are rejected so a
+// ticket issued for one node cannot be replayed against another.
+func WithServerIdentity(deviceID, workspaceID string) ServerOption {
+	return func(s *Server) {
+		if trimmed := strings.TrimSpace(deviceID); trimmed != "" {
+			s.localDeviceID = trimmed
+		}
+		if trimmed := strings.TrimSpace(workspaceID); trimmed != "" {
+			s.localWorkspaceID = trimmed
+		}
+	}
+}
+
+// WithServerRunner overrides the command sandbox runner (tests use a local
+// runner; production defaults to sandbox.DefaultRunner).
+func WithServerRunner(runner sandbox.Runner) ServerOption {
+	return func(s *Server) {
+		if runner != nil {
+			s.runner = runner
+		}
+	}
+}
+
 // NewServer constructs a node-side A2A server.
 func NewServer(verifier TicketVerifier, opts ...ServerOption) (*Server, error) {
 	if verifier == nil {
@@ -157,6 +183,7 @@ func NewServer(verifier TicketVerifier, opts ...ServerOption) (*Server, error) {
 		leaseTTL:          DefaultLeaseTTL,
 		gcTTL:             24 * time.Hour,
 		leaseOwner:        owner,
+		runner:            sandbox.DefaultRunner(),
 		tasks:             make(map[string]*runningTask),
 	}
 	for _, opt := range opts {
@@ -186,11 +213,21 @@ func (s *Server) SubmitTask(
 	if claims.DelegationID != msg.GetDelegationId() || claims.WorkspaceID != msg.GetWorkspaceId() {
 		return nil, connect.NewError(connect.CodePermissionDenied, ErrTicketInvalid)
 	}
-	if dl := msg.GetDeadlineAt(); dl != nil && s.now().After(dl.AsTime()) {
+	now := s.now()
+	if dl := msg.GetDeadlineAt(); dl != nil && now.After(dl.AsTime()) {
 		return nil, connect.NewError(connect.CodeDeadlineExceeded, errors.New("a2a: delegation deadline exceeded"))
 	}
-	if claims.ExpiresAt != nil && s.now().After(claims.ExpiresAt.Time) {
+	if claims.ExpiresAt != nil && now.After(claims.ExpiresAt.Time) {
 		return nil, connect.NewError(connect.CodeDeadlineExceeded, ErrTicketExpired)
+	}
+	// The task must never outlive the ticket or the explicit delegation
+	// deadline; the earlier of the two wins.
+	effectiveDeadline := now.Add(DefaultLeaseTTL)
+	if claims.ExpiresAt != nil {
+		effectiveDeadline = claims.ExpiresAt.Time
+	}
+	if dl := msg.GetDeadlineAt(); dl != nil && dl.AsTime().Before(effectiveDeadline) {
+		effectiveDeadline = dl.AsTime()
 	}
 
 	delegationID, err := uuid.Parse(claims.DelegationID)
@@ -241,7 +278,7 @@ func (s *Server) SubmitTask(
 		wt = &Worktree{Dir: dir, CreatedAt: s.now().UTC()}
 	}
 
-	taskCtx, cancel := context.WithCancel(context.Background())
+	taskCtx, cancel := context.WithDeadline(context.Background(), effectiveDeadline)
 	task := &runningTask{
 		delegationID: delegationID,
 		workspaceID:  workspaceID,
@@ -253,19 +290,6 @@ func (s *Server) SubmitTask(
 		startedAt:    s.now().UTC(),
 		claimToken:   uuid.NewString(),
 		mergeStatus:  "none",
-	}
-
-	var cmd *exec.Cmd
-	if len(spec.Command) > 0 {
-		cmd = exec.CommandContext(taskCtx, spec.Command[0], spec.Command[1:]...)
-		cmd.Dir = wt.Dir
-		cmd.Env = mergedEnv(spec.Env, gitAuthEnv(spec.GitToken))
-		configureProcessGroup(cmd)
-		if err := cmd.Start(); err != nil {
-			cancel()
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("a2a: start task: %w", err))
-		}
-		task.cmd = cmd
 	}
 
 	s.mu.Lock()
@@ -283,13 +307,14 @@ func (s *Server) SubmitTask(
 
 func (s *Server) runTask(ctx context.Context, task *runningTask, spec taskSpec) {
 	defer close(task.done)
+	defer task.cancel()
 
 	hbDone := make(chan struct{})
 	go s.heartbeatLoop(ctx, task, hbDone)
 	defer close(hbDone)
 
-	if task.cmd != nil {
-		err := task.cmd.Wait()
+	if len(spec.Command) > 0 {
+		err := s.runSandboxed(ctx, task, spec)
 		task.mu.Lock()
 		task.exitErr = err
 		task.mu.Unlock()
@@ -306,6 +331,53 @@ func (s *Server) runTask(ctx context.Context, task *runningTask, spec taskSpec) 
 		return
 	}
 	s.collectReturnArtifact(task, spec)
+}
+
+// runSandboxed executes the delegated command through the platform sandbox with
+// a sanitized environment. Host process environment, including node tokens and
+// WireGuard private keys, is never inherited.
+func (s *Server) runSandboxed(ctx context.Context, task *runningTask, spec taskSpec) error {
+	runner := s.runner
+	if runner == nil {
+		return errors.New("a2a: no sandbox runner configured")
+	}
+	timeout := DefaultLeaseTTL
+	if deadline, ok := ctx.Deadline(); ok {
+		timeout = time.Until(deadline)
+	}
+	if timeout <= 0 {
+		return context.DeadlineExceeded
+	}
+	cfg := sandbox.Config{
+		WorktreeDir: task.worktree.Dir,
+		TempDir:     filepath.Join(s.root, "tmp"),
+		Timeout:     timeout,
+	}
+	if err := os.MkdirAll(cfg.TempDir, 0o700); err != nil {
+		return err
+	}
+	env := map[string]string{}
+	for k, v := range spec.Env {
+		env[k] = v
+	}
+	for _, kv := range gitAuthEnv(spec.GitToken) {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			env[k] = v
+		}
+	}
+	res, err := runner.Run(ctx, cfg, sandbox.CommandSpec{
+		Command: spec.Command[0],
+		Args:    spec.Command[1:],
+		Dir:     task.worktree.Dir,
+		Env:     env,
+	})
+	if err != nil {
+		return err
+	}
+	if res != nil && res.ExitCode != 0 {
+		return fmt.Errorf("a2a: command exited with code %d", res.ExitCode)
+	}
+	return nil
 }
 
 func (s *Server) heartbeatLoop(ctx context.Context, task *runningTask, stop <-chan struct{}) {
@@ -422,10 +494,9 @@ func (s *Server) Cancel(
 		t.mu.Lock()
 		t.cancelled = true
 		t.mu.Unlock()
+		// The sandbox runner owns the process group and terminates the whole
+		// tree when the context is cancelled.
 		t.cancel()
-		if t.cmd != nil {
-			_ = killProcessTree(t.cmd)
-		}
 		select {
 		case <-t.done:
 		case <-time.After(5 * time.Second):
@@ -530,6 +601,12 @@ func (s *Server) verifyTicket(token string) (*TicketClaims, error) {
 	if err != nil {
 		return nil, connect.NewError(connect.CodeUnauthenticated, err)
 	}
+	if s.localDeviceID != "" && claims.TargetDeviceID != s.localDeviceID {
+		return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("%w: ticket targets device %s", ErrTicketTarget, claims.TargetDeviceID))
+	}
+	if s.localWorkspaceID != "" && claims.WorkspaceID != s.localWorkspaceID {
+		return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("%w: ticket targets workspace %s", ErrTicketTarget, claims.WorkspaceID))
+	}
 	return claims, nil
 }
 
@@ -544,13 +621,32 @@ func decodeTaskSpec(raw string) (taskSpec, error) {
 	return spec, nil
 }
 
-func mergedEnv(extra map[string]string, authEnv []string) []string {
-	env := append([]string{}, os.Environ()...)
-	for k, v := range extra {
-		env = append(env, k+"="+v)
+// Close cancels every running delegated task and waits for their process trees
+// to exit, bounded by ctx. It is safe to call multiple times.
+func (s *Server) Close(ctx context.Context) error {
+	s.mu.Lock()
+	tasks := make([]*runningTask, 0, len(s.tasks))
+	for _, t := range s.tasks {
+		tasks = append(tasks, t)
 	}
-	env = append(env, authEnv...)
-	return env
+	s.mu.Unlock()
+
+	for _, t := range tasks {
+		t.mu.Lock()
+		t.cancelled = true
+		t.mu.Unlock()
+		t.cancel()
+	}
+	var errs []error
+	for _, t := range tasks {
+		select {
+		case <-t.done:
+		case <-ctx.Done():
+			errs = append(errs, ctx.Err())
+			return errors.Join(errs...)
+		}
+	}
+	return nil
 }
 
 func firstNonEmpty(values ...string) string {

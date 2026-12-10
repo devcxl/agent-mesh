@@ -353,8 +353,8 @@ func (e *Executor) ExecuteBuiltin(
 			return err
 		}
 
-		// Verify tool catalog entry and agent_tools authorization when present in catalog.
-		if err := authorizeBuiltinToolTx(ctx, tx, sess.ID, sess.AgentID, builtinKey, msgBlockID, allowedTools); err != nil {
+		// Verify tool catalog entry, agent_tools authorization and approval.
+		if err := authorizeBuiltinToolTx(ctx, tx, sess.WorkspaceID, sess.ID, sess.AgentID, builtinKey, redactedArgs, msgBlockID, allowedTools); err != nil {
 			return err
 		}
 
@@ -488,9 +488,11 @@ func loadAgentToolsTx(ctx context.Context, tx pgx.Tx, agentID uuid.UUID) (map[uu
 func authorizeBuiltinToolTx(
 	ctx context.Context,
 	tx pgx.Tx,
+	workspaceID uuid.UUID,
 	sessionID uuid.UUID,
 	agentID uuid.UUID,
 	builtinKey string,
+	argsJSON []byte,
 	msgBlockID *uuid.UUID,
 	allowedTools map[uuid.UUID]AgentToolGrant,
 ) error {
@@ -507,8 +509,11 @@ func authorizeBuiltinToolTx(
 		builtinKey,
 	).Scan(&toolID, &execTarget, &isEnabled)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Custom handler registered in-process without a catalog row.
-		return nil
+		// Fail closed: every builtin handler must have a global catalog row
+		// (builtin.SyncGlobalCatalog) so agent_tools grants and approval
+		// policies are always enforced.
+		return connect.NewError(connect.CodePermissionDenied,
+			fmt.Errorf("builtin tool %q is not in the global tool catalog", builtinKey))
 	}
 	if err != nil {
 		return err
@@ -528,22 +533,103 @@ func authorizeBuiltinToolTx(
 		if msgBlockID == nil {
 			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("builtin tool %q requires approval and message_block_id", builtinKey))
 		}
-		var approvalStatus string
-		err := tx.QueryRow(ctx, `
-			SELECT status
-			FROM tool_approvals
-			WHERE session_id = $1 AND message_block_id = $2
-			LIMIT 1`,
-			sessionID, *msgBlockID,
-		).Scan(&approvalStatus)
-		if errors.Is(err, pgx.ErrNoRows) || (approvalStatus != "approved" && approvalStatus != "modified_approved") {
-			return connect.NewError(connect.CodePermissionDenied, fmt.Errorf("builtin tool %q lacks approved tool_approvals record", builtinKey))
-		}
-		if err != nil {
+		if err := consumeApprovalTx(ctx, tx, workspaceID, sessionID, builtinKey, argsJSON, *msgBlockID); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// consumeApprovalTx verifies an approval matches the exact tool and redacted
+// arguments being executed (including human-modified arguments), then records a
+// single-use consumption marker in the same transaction. Replaying the same
+// approval for another tool or argument set is rejected.
+func consumeApprovalTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	workspaceID uuid.UUID,
+	sessionID uuid.UUID,
+	builtinKey string,
+	argsJSON []byte,
+	msgBlockID uuid.UUID,
+) error {
+	var (
+		approvalID   uuid.UUID
+		toolName     string
+		status       string
+		snapshot     []byte
+		modified     []byte
+		approvedArgs []byte
+	)
+	err := tx.QueryRow(ctx, `
+		SELECT id, tool_name, status, arguments_snapshot, COALESCE(modified_arguments, 'null'::jsonb)
+		FROM tool_approvals
+		WHERE session_id = $1 AND message_block_id = $2
+		  AND expires_at > now()
+		LIMIT 1`,
+		sessionID, msgBlockID,
+	).Scan(&approvalID, &toolName, &status, &snapshot, &modified)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return connect.NewError(connect.CodePermissionDenied, fmt.Errorf("builtin tool %q lacks an unexpired tool_approvals record", builtinKey))
+	}
+	if err != nil {
+		return err
+	}
+	if status != "approved" && status != "modified_approved" {
+		return connect.NewError(connect.CodePermissionDenied, fmt.Errorf("builtin tool %q approval status is %q", builtinKey, status))
+	}
+	if toolName != builtinKey {
+		return connect.NewError(connect.CodePermissionDenied,
+			fmt.Errorf("approval %s is for tool %q, not %q", approvalID, toolName, builtinKey))
+	}
+	approvedArgs = snapshot
+	if status == "modified_approved" {
+		if !json.Valid(modified) || string(bytes.TrimSpace(modified)) == "null" {
+			return connect.NewError(connect.CodePermissionDenied, fmt.Errorf("approval %s is missing modified arguments", approvalID))
+		}
+		approvedArgs = modified
+	}
+	if !jsonArgumentsEqual(approvedArgs, argsJSON) {
+		return connect.NewError(connect.CodePermissionDenied,
+			fmt.Errorf("arguments do not match approval %s", approvalID))
+	}
+
+	// Single-use marker: the (workspace_id, key) primary key makes a second
+	// execution attempt for the same approval fail inside the same tx.
+	requestHash, err := ComputeBuiltinRequestHash(sessionID, builtinKey, argsJSON)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO hub_idempotency_keys (
+			workspace_id, idempotency_key, operation, request_hash, status, response_payload, expires_at
+		) VALUES ($1, $2, 'builtin_approval_consume', $3, 'completed', '{}'::jsonb, $4)
+		ON CONFLICT (workspace_id, idempotency_key) DO NOTHING`,
+		workspaceID, approvalConsumptionKey(approvalID), requestHash, time.Now().UTC().Add(7*24*time.Hour),
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return connect.NewError(connect.CodePermissionDenied, fmt.Errorf("approval %s has already been consumed", approvalID))
+	}
+	return nil
+}
+
+func approvalConsumptionKey(approvalID uuid.UUID) string {
+	return "builtin_approval:" + approvalID.String()
+}
+
+func jsonArgumentsEqual(a, b []byte) bool {
+	ca, err := canonicalizeJSON(a)
+	if err != nil {
+		return false
+	}
+	cb, err := canonicalizeJSON(b)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(ca, cb)
 }
 
 func (e *Executor) acquireIdempotencyTx(
