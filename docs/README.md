@@ -1,8 +1,24 @@
-# agent-mesh 设计文档
+# agent-mesh 文档
+
+> **一句话总结**：这里既有给第一次接触项目的人看的“人话版”入门，也有架构、数据库、运维和 ADR 的完整技术契约。
+
+**在线文档站点**：<https://devcxl.github.io/agent-mesh/>
+
+## 先选一条阅读路线
+
+| 你是…… | 推荐路线 | 大约时间 |
+|---|---|---|
+| **第一次听说这个项目** | [Agent-Mesh 是什么](guide/what-is-agent-mesh.md) → [核心概念速查](guide/core-concepts.md) → [阅读地图](guide/reading-map.md) | 15 分钟 |
+| **想本地跑起来 / 参与开发** | [第一次运行](guide/first-run.md) → [系统架构总览](architecture/overview.md) → [核心运行时闭环](architecture/runtime-flows.md) → [数据库设计](database/schema.md) | 2~3 小时 |
+| **负责部署和值班** | [自托管部署指南](ops/self-hosting.md) → [离线密钥托管](ops/backup-secrets.md) → [灾难恢复运行手册](ops/dr-runbook.md) → [生产可观测性](ops/observability.md) | 1.5 小时 |
+
+遇到不懂的词，先查[术语表](guide/glossary.md)；想按角色安排顺序，看[阅读地图](guide/reading-map.md)。
+
+## 项目简介
 
 本目录描述多端协同 AI Coding Agent 工作台的架构与数据库契约。数据库契约以 [`sql/migrations/`](../sql/migrations/)（`00001`~`00010`）按版本顺序执行后的结果为准；部署前阅读[自托管部署指南](ops/self-hosting.md)与[数据库升级说明](database/migrations.md)。
 
-## 阅读顺序
+## 技术阅读顺序
 
 | # | 文档 | 说明 |
 |---|---|---|
@@ -22,9 +38,20 @@
 | 14 | [architecture/tech-stack.md](architecture/tech-stack.md) | Go 技术栈选型与 Monorepo 目录 |
 | 15 | [adr/](adr/) | 关键架构决策记录（ADR-0001 ~ 0015） |
 
+## 运维与部署
+
+| 文档 | 内容 |
+|---|---|
+| [ops/self-hosting.md](ops/self-hosting.md) | 单机公网 Hub 部署、TLS、WireGuard、Node 入网与升级 |
+| [ops/backup-secrets.md](ops/backup-secrets.md) | Hub WireGuard 私钥与 Vault KEK 的离线托管 |
+| [ops/dr-runbook.md](ops/dr-runbook.md) | 备份、恢复与换机演练 |
+| [ops/observability.md](ops/observability.md) | 指标、Trace、日志与告警骨架 |
+| [ops/a2a-delegation.md](ops/a2a-delegation.md) | A2A 委派端点（默认关闭） |
+
 ## 文档约定
 
 - 正文使用中文；表名、字段名、协议名等标识符保持英文，与 DDL 一致。
-- 架构图使用 Mermaid，GitHub 原生渲染。
+- 架构图使用 Mermaid，GitHub 原生渲染，文档站点同样支持。
 - ADR 一经采纳只允许追加「状态变更」，不允许重写历史结论；推翻旧决策时新增 ADR 并回链。
 - 数据库设计的唯一事实来源是 `sql/migrations/` 下的迁移脚本，文档与 DDL 冲突时以 DDL 为准并修正文档。
+- 入门文档用引用块写「一句话总结」，保证 GitHub 和文档站点都能正常渲染。
