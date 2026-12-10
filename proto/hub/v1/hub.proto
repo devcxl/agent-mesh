@@ -18,6 +18,11 @@ service HubControlService {
   rpc PushMessageBlocks(PushMessageBlocksRequest) returns (PushMessageBlocksResponse);
   rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse);
   rpc SubscribeSessionStream(SubscribeSessionStreamRequest) returns (stream SubscribeSessionStreamResponse);
+  // Worktree registration lets a device publish the local checkout that an
+  // agent-node process will execute against. It is the missing first-run step
+  // between "join the mesh" and "start a session".
+  rpc RegisterWorktree(RegisterWorktreeRequest) returns (RegisterWorktreeResponse);
+  rpc ListWorktrees(ListWorktreesRequest) returns (ListWorktreesResponse);
 }
 
 service VaultService {
@@ -488,6 +493,54 @@ message ListMessagesResponse {
   // request walks backward from the head.
   repeated SessionMessage messages = 1;
   string next_page_token = 2;
+}
+
+// Worktree is a device-local checkout registered with the Hub. The Hub only
+// stores identity/metadata; the path is never dereferenced by the Hub.
+message Worktree {
+  string id = 1;
+  string workspace_id = 2;
+  string device_id = 3;
+  string name = 4;
+  string local_path = 5;
+  string branch_name = 6;
+  string base_branch = 7;
+  string base_commit_sha = 8;
+  bool is_main = 9;
+  string status = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
+}
+
+message RegisterWorktreeRequest {
+  // Optional. When set, the existing worktree is updated in place; it must
+  // belong to the authenticated device and workspace.
+  string worktree_id = 1;
+  string name = 2;
+  string local_path = 3;
+  string branch_name = 4;
+  string base_branch = 5;
+  string base_commit_sha = 6;
+  bool is_main = 7;
+  string idempotency_key = 8;
+}
+
+message RegisterWorktreeResponse {
+  Worktree worktree = 1;
+  // True when a new row was inserted; false for an idempotent update/replay.
+  bool created = 2;
+}
+
+message ListWorktreesRequest {
+  // Optional device filter. Defaults to the authenticated device; a workspace
+  // reader without a device must supply one explicitly.
+  string device_id = 1;
+  // When false (default) only rows with status='active' are returned.
+  bool include_inactive = 2;
+}
+
+message ListWorktreesResponse {
+  repeated Worktree worktrees = 1;
 }
 
 message MessageBlock {

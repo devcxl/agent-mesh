@@ -340,7 +340,7 @@ sudo systemctl restart agent-node
 
 `node.env` 的关键项见 [deploy/node-install/node.env.example](../../deploy/node-install/node.env.example)：`AGENT_MESH_HUB_URL=http://10.66.0.1:7443`、`AGENT_MESH_TOKEN_FILE=/etc/agent-node/token`、三个必填 UUID、`AGENT_MESH_WORKTREE_DIR`、`AGENT_MESH_FALLBACK_URL`、A2A 与 AppContainer 开关。
 
-> `WORKSPACE_ID` / `SESSION_ID` / `WORKTREE_ID` 必须来自 Hub 中真实存在的记录（由 Desktop 或控制面创建会话/worktree 时生成），不能随意填占位 UUID；`WORKTREE_DIR` 必须是该 worktree 在本机的实际路径。
+> `WORKTREE_ID` 先通过 `agent-cli worktree register --name ... --path ... --branch ... --base-sha "$(git rev-parse HEAD)"` 注册取得（使用 `node join` 的设备 token）；`SESSION_ID` 来自 `StartTaskSession` 的返回值。两者都必须是 Hub 中真实存在的记录，不能随意填占位 UUID；`WORKTREE_DIR` 必须是该 worktree 在本机的实际路径，且与注册的 `--path` 一致。
 
 ### 4.5 **关键限制：Node 是一会话一进程**
 
@@ -353,6 +353,8 @@ sudo systemctl restart agent-node
 3. **一次性 CLI/容器**：由上层编排器为每个会话准备 worktree 与 token，执行一次 `agent-node` 并回收。
 
 **多会话调度缺口**：v0.0.1-beta 没有“常驻 Node 自动领取 Hub 会话”的实现；不要把 `agent-node.service` 当成多会话 daemon，也不要依赖 `Restart=on-failure` 自动接新会话（成功退出不会重启）。这是当前版本最重要的部署限制。
+
+工作树注册/查询已经可用（`agent-cli worktree register|list`）；从 `StartTaskSession` 到自动拉起同机 node 的单会话交接仍在 [#85](https://github.com/devcxl/agent-mesh/issues/85) 跟踪。在那之前，请把上面的手动参数或 Desktop 监督视为正式运行方式。
 
 ### 4.6 Windows / macOS 补充
 
@@ -467,7 +469,7 @@ journalctl -u agent-hub -n 50 --no-pager
 
 - **Node 一会话一进程**：没有多会话常驻调度，需外部 supervisor/每会话 unit；`agent-node.service` 仅为模板。
 - **Windows AppContainer**：`auto` 依赖系统能力；不可用时高风险工具 fail closed。`#42` 的真实桌面验证仍待完成。
-- **无签名/公证**：macOS `.app`、Windows `.exe` 均未签名；无 `.dmg`、无 Windows 安装器。
+- **无签名/公证**：macOS `.app`、Windows `.exe` 均未签名；无 `.dmg`、无 Windows 安装器。平台签名/公证由 [#87](https://github.com/devcxl/agent-mesh/issues/87) 跟踪。
 - **`#4` 手工视觉检查**：macOS/Windows 的 IME、拖拽、大 Diff、流式 Markdown、剪贴板截图仍需人工验证。
 - **A2A 端点**：默认关闭；开启即远程命令执行入口，必须只在 WireGuard 内网监听并保持短 TTL。
 - **KEK 重加密无 CLI**：轮换期间保留 previous KEK；不要删除旧密钥。
