@@ -18,6 +18,7 @@ func TestPublicHubControlAllowlist(t *testing.T) {
 	allowed := []string{
 		hubv1connect.HubControlServiceSubscribeSessionStreamProcedure,
 		hubv1connect.HubControlServiceListMessagesProcedure,
+		hubv1connect.HubControlServiceListSessionsProcedure,
 	}
 	for _, path := range allowed {
 		if !isPublicAllowedHubControlProcedure(path) {
@@ -49,6 +50,12 @@ func TestGuardPublicHubControlRejectsInternalRPCs(t *testing.T) {
 	guarded.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, hubv1connect.HubControlServiceListMessagesProcedure, nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("ListMessages status = %d, want 200", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	guarded.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, hubv1connect.HubControlServiceListSessionsProcedure, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ListSessions status = %d, want 200", rec.Code)
 	}
 }
 

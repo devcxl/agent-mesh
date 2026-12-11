@@ -514,7 +514,8 @@ func buildPublicTLSConfig(cfg DualPlaneConfig) (*tls.Config, *autocert.Manager, 
 func isPublicAllowedHubControlProcedure(path string) bool {
 	switch path {
 	case hubv1connect.HubControlServiceSubscribeSessionStreamProcedure,
-		hubv1connect.HubControlServiceListMessagesProcedure:
+		hubv1connect.HubControlServiceListMessagesProcedure,
+		hubv1connect.HubControlServiceListSessionsProcedure:
 		return true
 	default:
 		return false

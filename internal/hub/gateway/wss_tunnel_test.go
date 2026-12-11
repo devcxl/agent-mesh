@@ -579,6 +579,7 @@ func TestTunnelReadOnlyAllowsConnectReadProcedures(t *testing.T) {
 	for _, procedure := range []string{
 		hubv1connect.HubControlServiceSubscribeSessionStreamProcedure,
 		hubv1connect.HubControlServiceListMessagesProcedure,
+		hubv1connect.HubControlServiceListSessionsProcedure,
 	} {
 		if err := EvaluateTunnelAccess(TunnelAccessReadOnly, http.MethodPost, procedure); err != nil {
 			t.Fatalf("%s should be allowed for read_only devices: %v", procedure, err)

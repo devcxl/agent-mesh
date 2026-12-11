@@ -17,6 +17,9 @@ service HubControlService {
   rpc StreamChat(stream StreamChatRequest) returns (stream StreamChatResponse);
   rpc PushMessageBlocks(PushMessageBlocksRequest) returns (PushMessageBlocksResponse);
   rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse);
+  // ListSessions backs the Web/Desktop session browser and history view. It is
+  // read-only and safe for `read_only` devices.
+  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
   rpc SubscribeSessionStream(SubscribeSessionStreamRequest) returns (stream SubscribeSessionStreamResponse);
   // Worktree registration lets a device publish the local checkout that an
   // agent-node process will execute against. It is the missing first-run step
@@ -501,6 +504,53 @@ message ListMessagesResponse {
   // request walks backward from the head.
   repeated SessionMessage messages = 1;
   string next_page_token = 2;
+}
+
+message ListSessionsRequest {
+  // Required. Must match the authenticated X-Workspace-Id scope when that
+  // header is present; users must be workspace members and devices must hold a
+  // device_workspaces grant. RLS enforces the same boundary.
+  string workspace_id = 1;
+  // Optional exact filters. Empty/unspecified means "no filter".
+  string task_id = 2;
+  SessionStatus status = 3;
+  // Page size. Defaults to 50, values above 200 are clamped to 200.
+  int32 limit = 4;
+  // Zero-based row offset. Results are ordered by created_at DESC, id DESC so
+  // pages are deterministic for a stable window.
+  int32 offset = 5;
+}
+
+message ListSessionsResponse {
+  repeated SessionSummary sessions = 1;
+  // Number of sessions matching the filters, independent of limit/offset.
+  int64 total_count = 2;
+}
+
+// SessionSummary is the list projection of a session. It deliberately omits
+// prompts, messages and other content; clients fetch those through
+// ListMessages/SubscribeSessionStream.
+message SessionSummary {
+  string id = 1;
+  string workspace_id = 2;
+  string task_id = 3;
+  string parent_session_id = 4;
+  string device_id = 5;
+  string worktree_id = 6;
+  string agent_id = 7;
+  string title = 8;
+  SessionStatus status = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+  // Fixed-point USD strings with 6 decimal places (same convention as
+  // SessionSnapshot), not floating point.
+  string spent_usd = 12;
+  string max_budget_usd = 13;
+  string reserved_budget_usd = 14;
+  // Total messages in the session (all statuses).
+  int32 message_count = 15;
+  // Ancestor session ids for delegated sessions, root first.
+  repeated string call_chain = 16;
 }
 
 // Worktree is a device-local checkout registered with the Hub. The Hub only
