@@ -1,0 +1,84 @@
+name: Desktop real-UI Hub E2E
+
+# Runs the opt-in gate that drives the real MyGo desktop views (login form,
+# board, tags, approvals) through ui.NewTester against a real in-process Hub
+# backed by PostgreSQL. It exists because the faster unit/compile gates cannot
+# catch integration regressions such as the password field losing input while
+# the real app re-rendered it on every keystroke.
+
+on:
+  pull_request:
+    paths:
+      - 'cmd/agent-desktop/**'
+      - '.github/workflows/desktop-ui-e2e.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'cmd/agent-desktop/**'
+      - '.github/workflows/desktop-ui-e2e.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-ui-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOOSE_VERSION: v3.30.2
+  DATABASE_URL: postgres://agent_mesh:agent_mesh@127.0.0.1:5432/agent_mesh_ui_e2e?sslmode=disable
+
+jobs:
+  desktop-ui-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        # PostgreSQL 16 + pgvector: migrations create the vector extension and
+        # HNSW indexes the Hub services rely on.
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_USER: agent_mesh
+          POSTGRES_PASSWORD: agent_mesh
+          POSTGRES_DB: agent_mesh_ui_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agent_mesh -d agent_mesh_ui_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install desktop build/runtime dependencies
+        run: |
+          sudo apt-get update
+          # The tester is headless, but the desktop module's race build links
+          # cgo; Xvfb and GTK match a native desktop build environment.
+          sudo apt-get install -y --no-install-recommends \
+            xvfb \
+            libgtk-3-dev \
+            gcc
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: false
+
+      - name: Apply migrations
+        run: |
+          go install github.com/pressly/goose/v3/cmd/goose@${GOOSE_VERSION}
+          "$(go env GOPATH)/bin/goose" -dir sql/migrations postgres "$DATABASE_URL" up
+
+      - name: Drive real desktop UI against real Hub
+        working-directory: cmd/agent-desktop
+        env:
+          GOWORK: "off"
+          CGO_ENABLED: "1"
+          AGENT_MESH_DESKTOP_UI_E2E: "1"
+        run: xvfb-run -a go test -race ./internal/desktop/views/... -run UI -v

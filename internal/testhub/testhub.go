@@ -38,6 +38,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
 	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
 	"github.com/devcxl/agent-mesh/internal/hub/reaper"
+	"github.com/devcxl/agent-mesh/internal/hub/tagging"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 	"github.com/devcxl/agent-mesh/web"
@@ -196,6 +197,27 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		t.Fatalf("testhub: init board service: %v", err)
 	}
 
+	// Tag review (#20) and the task graph (#22) are public RPC surfaces the
+	// desktop exercises directly; wire the real Hub implementations so the
+	// in-process Hub matches cmd/agent-hub instead of answering Unimplemented.
+	depsSvc, err := orchestrator.NewDepsService(
+		appPool,
+		orchestrator.WithDepsEventPublisher(boardPublisher),
+	)
+	if err != nil {
+		t.Fatalf("testhub: init deps service: %v", err)
+	}
+	tagPolicyCache := tagging.NewPolicyCache(tagging.PolicyCacheConfig{})
+	tagAPI, err := tagging.NewAPI(tagging.APIConfig{
+		Pool:           appPool,
+		Publisher:      boardPublisher,
+		ScopeExtractor: auth.ScopeFromContext,
+		Policies:       tagPolicyCache,
+	})
+	if err != nil {
+		t.Fatalf("testhub: init tagging api: %v", err)
+	}
+
 	broker := gateway.NewBroker(gateway.BrokerConfig{})
 	flusher, err := gateway.NewFlusher(gateway.FlusherConfig{
 		Pool:   appPool,
@@ -256,6 +278,8 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 			ApprovalService:            approvalSvc,
 			NotificationChannelService: approvalSvc,
 			TaskBoardService:           boardSvc,
+			TaggingService:             tagAPI,
+			TaskGraphService:           orchestrator.NewTaskGraphHandler(depsSvc),
 			GatewayServer:              gwServer,
 			WebFS:                      web.Assets,
 			Interceptors:               []connect.Interceptor{authInterceptor},
