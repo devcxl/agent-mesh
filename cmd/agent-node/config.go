@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/devcxl/agent-mesh/internal/node/a2a"
 	"github.com/devcxl/agent-mesh/internal/node/sandbox"
 	"github.com/devcxl/agent-mesh/internal/node/toolhost/mcp"
 	"github.com/devcxl/agent-mesh/internal/node/wgclient"
@@ -69,11 +71,15 @@ type Config struct {
 	FallbackFailoverThreshold int
 
 	// Opt-in inbound A2A delegation endpoint (#21). Empty A2AListen disables it.
-	// A2ATicketKey is the shared HS256 key the Hub signs Delegation Tickets with;
-	// A2ARoot is the node-local root for bare repos/worktrees.
-	A2AListen    string
-	A2ARoot      string
-	A2ATicketKey string
+	// A2ATicketEd25519* configure EdDSA verification (preferred);
+	// A2ATicketKey is the legacy HS256 shared key. A2ARoot is the node-local
+	// root for bare repos/worktrees.
+	A2AListen                  string
+	A2ARoot                    string
+	A2ATicketKey               string
+	A2ATicketEd25519PublicKeys string
+	A2ATicketEd25519PublicKey  string
+	A2ATicketEd25519KeyID      string
 
 	// WindowsAppContainer selects the Windows sandbox launch posture (#42):
 	// auto (default) uses AppContainer when available, require refuses launch
@@ -120,9 +126,12 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 		FallbackRecoveryInterval:  envDuration("AGENT_MESH_FALLBACK_RECOVERY_INTERVAL", 30*time.Second),
 		FallbackFailoverThreshold: envInt("AGENT_MESH_FALLBACK_FAILOVER_THRESHOLD", 2),
 
-		A2AListen:    envOr("AGENT_MESH_A2A_LISTEN", ""),
-		A2ARoot:      envOr("AGENT_MESH_A2A_ROOT", ""),
-		A2ATicketKey: envOr("AGENT_MESH_A2A_TICKET_KEY", ""),
+		A2AListen:                  envOr("AGENT_MESH_A2A_LISTEN", ""),
+		A2ARoot:                    envOr("AGENT_MESH_A2A_ROOT", ""),
+		A2ATicketKey:               envOr("AGENT_MESH_A2A_TICKET_KEY", ""),
+		A2ATicketEd25519PublicKeys: envOr("AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEYS", ""),
+		A2ATicketEd25519PublicKey:  envOr("AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEY", ""),
+		A2ATicketEd25519KeyID:      envOr("AGENT_MESH_A2A_TICKET_ED25519_KEY_ID", ""),
 
 		WindowsAppContainerFallback: envBool("AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK", false),
 	}
@@ -164,7 +173,10 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	fs.IntVar(&cfg.FallbackFailoverThreshold, "fallback-failover-threshold", cfg.FallbackFailoverThreshold, "Consecutive unhealthy samples before failing over")
 	fs.StringVar(&cfg.A2AListen, "a2a-listen", cfg.A2AListen, "Opt-in inbound A2A delegation listen address host:port (empty disables; WG plane only)")
 	fs.StringVar(&cfg.A2ARoot, "a2a-root", cfg.A2ARoot, "Node-local root for A2A bare repos/worktrees (default: <state-dir>/a2a)")
-	fs.StringVar(&cfg.A2ATicketKey, "a2a-ticket-key", cfg.A2ATicketKey, "Shared HS256 key for Hub-issued Delegation Tickets (prefer AGENT_MESH_A2A_TICKET_KEY)")
+	fs.StringVar(&cfg.A2ATicketKey, "a2a-ticket-key", cfg.A2ATicketKey, "Legacy shared HS256 key for Hub-issued Delegation Tickets (deprecated; prefer AGENT_MESH_A2A_TICKET_KEY)")
+	fs.StringVar(&cfg.A2ATicketEd25519PublicKeys, "a2a-ticket-ed25519-public-keys", cfg.A2ATicketEd25519PublicKeys, "Comma-separated kid=base64 Ed25519 public keys for Delegation Tickets")
+	fs.StringVar(&cfg.A2ATicketEd25519PublicKey, "a2a-ticket-ed25519-public-key", cfg.A2ATicketEd25519PublicKey, "Single base64 Ed25519 public key for Delegation Tickets")
+	fs.StringVar(&cfg.A2ATicketEd25519KeyID, "a2a-ticket-ed25519-key-id", cfg.A2ATicketEd25519KeyID, "Key id for --a2a-ticket-ed25519-public-key")
 	fs.StringVar(&appContainerModeRaw, "windows-appcontainer", appContainerModeRaw, "Windows AppContainer launch posture: auto|require|off (default auto)")
 	fs.BoolVar(&cfg.WindowsAppContainerFallback, "windows-appcontainer-fallback", cfg.WindowsAppContainerFallback, "Allow non-high-risk tools to fall back to the Job Object runner when AppContainer is unavailable")
 	if err := fs.Parse(args); err != nil {
@@ -248,7 +260,8 @@ func (c *Config) Validate() error {
 }
 
 // validateA2A enforces the opt-in contract: an empty listen address leaves the
-// inbound A2A endpoint inert, and enabling it requires the shared ticket key.
+// inbound A2A endpoint inert, and enabling it requires ticket verification
+// material — Ed25519 public keys (preferred) or the legacy HS256 shared key.
 func (c *Config) validateA2A() error {
 	addr := strings.TrimSpace(c.A2AListen)
 	if addr == "" {
@@ -258,10 +271,45 @@ func (c *Config) validateA2A() error {
 	if err != nil || strings.TrimSpace(port) == "" || strings.TrimSpace(host) == "" {
 		return fmt.Errorf("agent-node: a2a listen address must be host:port, got %q", addr)
 	}
-	if len(c.A2ATicketKey) < minA2ATicketKeyLen {
-		return fmt.Errorf("agent-node: A2A requires AGENT_MESH_A2A_TICKET_KEY of at least %d bytes", minA2ATicketKeyLen)
+	_, edEnabled, err := c.a2aEd25519VerificationKeys()
+	if err != nil {
+		return err
+	}
+	if !edEnabled && len(c.A2ATicketKey) < minA2ATicketKeyLen {
+		return fmt.Errorf("agent-node: A2A requires AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEYS (preferred) or AGENT_MESH_A2A_TICKET_KEY of at least %d bytes", minA2ATicketKeyLen)
 	}
 	return nil
+}
+
+// a2aEd25519VerificationKeys parses the configured Ed25519 verification keys.
+// The multi-key rotation form takes precedence over the single-key form; setting
+// both is ambiguous and fails closed. The bool reports whether Ed25519 is
+// configured at all (false = fall back to the legacy HS256 key).
+func (c *Config) a2aEd25519VerificationKeys() (map[string]ed25519.PublicKey, bool, error) {
+	multi := strings.TrimSpace(c.A2ATicketEd25519PublicKeys)
+	single := strings.TrimSpace(c.A2ATicketEd25519PublicKey)
+	if multi != "" && single != "" {
+		return nil, false, errors.New("agent-node: set only one of AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEYS or AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEY")
+	}
+	if multi != "" {
+		keys, err := a2a.ParseEd25519PublicKeys(multi)
+		if err != nil {
+			return nil, false, fmt.Errorf("agent-node: AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEYS: %w", err)
+		}
+		return keys, true, nil
+	}
+	if single != "" {
+		key, err := a2a.ParseEd25519PublicKey(single)
+		if err != nil {
+			return nil, false, fmt.Errorf("agent-node: AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEY: %w", err)
+		}
+		kid := strings.TrimSpace(c.A2ATicketEd25519KeyID)
+		if kid == "" {
+			kid = a2a.TicketEd25519DefaultKeyID
+		}
+		return map[string]ed25519.PublicKey{kid: key}, true, nil
+	}
+	return nil, false, nil
 }
 
 // minA2ATicketKeyLen mirrors the strength of the Hub JWT signing key: HS256 keys

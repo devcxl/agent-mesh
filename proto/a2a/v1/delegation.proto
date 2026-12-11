@@ -13,9 +13,14 @@ option go_package = "github.com/devcxl/agent-mesh/gen/proto/a2a/v1;a2av1";
 // Every node-facing RPC carries a short-lived Delegation Ticket JWT that the
 // receiving node must verify (signature, exp, issuer, audience) before acting.
 //
-// Tickets currently use symmetric HS256 with a shared Hub/node key
-// (AGENT_MESH_A2A_TICKET_KEY). Per-device asymmetric keys (Ed25519) are future
-// work and intentionally out of scope for this contract.
+// Tickets are signed with EdDSA (Ed25519) by default. The Hub signs with
+// AGENT_MESH_A2A_TICKET_ED25519_PRIVATE_KEY and nodes verify with public keys
+// selected by the JWT `kid` header (AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEYS or
+// AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEY). Because `kid` is part of the
+// header, Hub signing keys can be rotated by publishing both the old and new
+// public keys to nodes before switching the Hub key. Legacy deployments may
+// still use the deprecated symmetric HS256 shared key
+// (AGENT_MESH_A2A_TICKET_KEY); Ed25519 takes precedence when both are set.
 service DelegationService {
   // IssueTicket creates an agent_delegations row, atomically reserves budget on
   // the parent session via session_budget_reserve, and returns a short-lived

@@ -60,12 +60,9 @@ func startA2AListener(
 		return noop, errors.New("agent-node: inbound A2A requires AGENT_MESH_WORKSPACE_ID")
 	}
 
-	verifier, err := a2a.NewHMACVerifier(
-		[]byte(cfg.A2ATicketKey),
-		a2a.WithHMACVerifierIdentity(a2a.TicketIssuer, a2a.TicketAudience),
-	)
+	verifier, mode, err := buildA2ATicketVerifier(cfg, logger)
 	if err != nil {
-		return noop, fmt.Errorf("agent-node: init a2a verifier: %w", err)
+		return noop, err
 	}
 
 	// Heartbeats travel over the same (WG or fallback) transport as the rest of
@@ -105,6 +102,7 @@ func startA2AListener(
 		"addr", listener.Addr().String(),
 		"root", cfg.A2ARoot,
 		"path", path,
+		"ticket_verification", mode,
 		"note", "ticket-authorized command execution; keep this on the WireGuard plane only",
 	)
 
@@ -144,6 +142,36 @@ func startA2AListener(
 		return errors.Join(shutdownErr, closeErr, <-serveErr)
 	}
 	return shutdown, nil
+}
+
+// buildA2ATicketVerifier selects the inbound ticket verifier at startup:
+// Ed25519 when public keys are configured, otherwise the legacy HS256 shared
+// key (deprecated, logged). It returns a human-readable mode for audit logs.
+func buildA2ATicketVerifier(cfg *Config, logger *slog.Logger) (a2a.TicketVerifier, string, error) {
+	keys, edEnabled, err := cfg.a2aEd25519VerificationKeys()
+	if err != nil {
+		return nil, "", err
+	}
+	if edEnabled {
+		verifier, err := a2a.NewEd25519VerifierWithKeys(
+			keys,
+			a2a.WithEd25519VerifierIdentity(a2a.TicketIssuer, a2a.TicketAudience),
+		)
+		if err != nil {
+			return nil, "", fmt.Errorf("agent-node: init a2a ed25519 verifier: %w", err)
+		}
+		logger.Info("A2A ticket verification uses EdDSA (Ed25519)", "keys", len(keys))
+		return verifier, "ed25519", nil
+	}
+	verifier, err := a2a.NewHMACVerifier(
+		[]byte(cfg.A2ATicketKey),
+		a2a.WithHMACVerifierIdentity(a2a.TicketIssuer, a2a.TicketAudience),
+	)
+	if err != nil {
+		return nil, "", fmt.Errorf("agent-node: init a2a hmac verifier: %w", err)
+	}
+	logger.Warn("A2A ticket verification uses deprecated HS256 shared key; migrate to AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEYS")
+	return verifier, "hmac-hs256", nil
 }
 
 // validateA2AListenAddr restricts the inbound A2A listener to the WireGuard

@@ -538,19 +538,14 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	memoryEnqueue := newMemoryEnqueueHook(memoryWorker, logger)
 
-	// 5c. Wire A2A delegation (#21). Tickets are signed with a dedicated A2A key
-	// shared only with worker nodes, never the Hub's user-JWT signing key. When
-	// the key is absent, ticket issuance is disabled (fail closed) instead of
-	// silently deriving from the JWT key.
-	var ticketIssuer orchestrator.TicketIssuer
-	if cfg.A2ATicketKey == "" {
-		logger.Warn("A2A delegation ticket issuance disabled: AGENT_MESH_A2A_TICKET_KEY is not set")
-	} else {
-		hmacIssuer, err := orchestrator.NewHMACTicketIssuer([]byte(cfg.A2ATicketKey), "a2a-ticket-v1")
-		if err != nil {
-			return fmt.Errorf("init delegation ticket issuer: %w", err)
-		}
-		ticketIssuer = hmacIssuer
+	// 5c. Wire A2A delegation (#21). Tickets are signed with dedicated A2A
+	// signing material (Ed25519 preferred, legacy HS256 fallback) shared only
+	// with worker nodes, never the Hub's user-JWT signing key. When neither key
+	// is present, ticket issuance is disabled (fail closed) instead of silently
+	// deriving from the JWT key.
+	ticketIssuer, err := newA2ATicketIssuer(cfg, logger)
+	if err != nil {
+		return err
 	}
 	delegationSvc, err := orchestrator.NewDelegationService(
 		pool,

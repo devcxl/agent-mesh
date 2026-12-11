@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"strings"
 	"testing"
 )
@@ -56,6 +59,42 @@ func TestValidateServeA2ATicketKey(t *testing.T) {
 	base.A2ATicketKey = strings.Repeat("a", 32)
 	if err := base.ValidateServe(); err != nil {
 		t.Fatalf("valid A2A key rejected: %v", err)
+	}
+}
+
+func TestValidateServeA2AEd25519Key(t *testing.T) {
+	base := Config{
+		DatabaseURL:     "postgres://example.invalid/db",
+		JWTSigningKey:   strings.Repeat("k", 32),
+		StorageBackend:  "local",
+		MemoryExtractor: "deterministic",
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pub
+
+	base.A2ATicketEd25519PrivateKey = base64.StdEncoding.EncodeToString(priv)
+	if err := base.ValidateServe(); err != nil {
+		t.Fatalf("valid Ed25519 key rejected: %v", err)
+	}
+
+	for _, bad := range []string{
+		"not-base64",
+		base64.StdEncoding.EncodeToString(priv[:31]),
+	} {
+		base.A2ATicketEd25519PrivateKey = bad
+		if err := base.ValidateServe(); err == nil {
+			t.Fatalf("malformed Ed25519 key %q accepted", bad)
+		}
+	}
+
+	// Ed25519 wins at selection time even when the legacy key is also valid.
+	base.A2ATicketEd25519PrivateKey = base64.StdEncoding.EncodeToString(priv)
+	base.A2ATicketKey = strings.Repeat("a", 32)
+	if err := base.ValidateServe(); err != nil {
+		t.Fatalf("dual-key config rejected: %v", err)
 	}
 }
 
