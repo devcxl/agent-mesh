@@ -25,6 +25,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/approval"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/auth/oidcprovider"
 	"github.com/devcxl/agent-mesh/internal/hub/builtin"
 	"github.com/devcxl/agent-mesh/internal/hub/catalog"
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
@@ -374,7 +375,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	authOpts := make([]auth.ServiceOption, 0, 1)
 	if cfg.OIDC.Enabled() {
-		oidcVerifier, err := auth.NewOIDCProviderVerifier(ctx, cfg.OIDC)
+		oidcVerifier, err := oidcprovider.NewOIDCProviderVerifier(ctx, cfg.OIDC)
 		if err != nil {
 			return fmt.Errorf("init oidc verifier: %w", err)
 		}

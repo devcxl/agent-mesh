@@ -1,4 +1,4 @@
-package auth
+package oidcprovider
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"golang.org/x/oauth2"
 
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
 )
 
 // Environment variables understood by [LoadOIDCConfigFromEnv]. OIDC login is
@@ -38,7 +39,7 @@ const (
 // OIDCConfig holds the runtime configuration for [OIDCProviderVerifier].
 //
 // An empty config disables OIDC login and preserves the legacy
-// ErrOIDCNotConfigured behavior. A partially filled config is rejected by
+// auth.ErrOIDCNotConfigured behavior. A partially filled config is rejected by
 // [OIDCConfig.Validate] so a misconfigured Hub never starts with OIDC half-on.
 type OIDCConfig struct {
 	// Issuer is the provider's issuer URL, e.g. https://accounts.google.com.
@@ -229,7 +230,7 @@ type OIDCProviderVerifier struct {
 	oauth2   oauth2.Config
 }
 
-var _ OIDCVerifier = (*OIDCProviderVerifier)(nil)
+var _ auth.OIDCVerifier = (*OIDCProviderVerifier)(nil)
 
 // NewOIDCProviderVerifier discovers the provider (bounded by
 // OIDCConfig.DiscoveryTimeout) and builds a verifier. It fails closed on any
@@ -239,7 +240,7 @@ func NewOIDCProviderVerifier(ctx context.Context, cfg OIDCConfig) (*OIDCProvider
 		return nil, err
 	}
 	if !cfg.Enabled() {
-		return nil, fmt.Errorf("%w: %s and %s are required", ErrOIDCNotConfigured, EnvOIDCIssuer, EnvOIDCClientID)
+		return nil, fmt.Errorf("%w: %s and %s are required", auth.ErrOIDCNotConfigured, EnvOIDCIssuer, EnvOIDCClientID)
 	}
 	cfg = cfg.Normalize()
 	if ctx == nil {
@@ -250,7 +251,7 @@ func NewOIDCProviderVerifier(ctx context.Context, cfg OIDCConfig) (*OIDCProvider
 	defer cancel()
 	provider, err := oidc.NewProvider(discoveryCtx, cfg.Issuer)
 	if err != nil {
-		return nil, fmt.Errorf("%w: discover issuer %q: %v", ErrOIDCVerificationFailed, cfg.Issuer, err)
+		return nil, fmt.Errorf("%w: discover issuer %q: %v", auth.ErrOIDCVerificationFailed, cfg.Issuer, err)
 	}
 
 	return &OIDCProviderVerifier{
@@ -272,11 +273,11 @@ func (v *OIDCProviderVerifier) ProviderAlias() string {
 	return v.cfg.ProviderAlias
 }
 
-// Verify implements OIDCVerifier. It accepts exactly one credential: either a
+// Verify implements auth.OIDCVerifier. It accepts exactly one credential: either a
 // raw ID token or an authorization code to exchange at the token endpoint.
-func (v *OIDCProviderVerifier) Verify(ctx context.Context, req *authv1.LoginOIDCRequest) (*OIDCIdentity, error) {
+func (v *OIDCProviderVerifier) Verify(ctx context.Context, req *authv1.LoginOIDCRequest) (*auth.OIDCIdentity, error) {
 	if req == nil {
-		return nil, fmt.Errorf("%w: nil request", ErrOIDCVerificationFailed)
+		return nil, fmt.Errorf("%w: nil request", auth.ErrOIDCVerificationFailed)
 	}
 	if err := v.checkProvider(req.GetProvider()); err != nil {
 		return nil, err
@@ -286,9 +287,9 @@ func (v *OIDCProviderVerifier) Verify(ctx context.Context, req *authv1.LoginOIDC
 	code := strings.TrimSpace(req.GetAuthorizationCode())
 	switch {
 	case rawIDToken != "" && code != "":
-		return nil, fmt.Errorf("%w: provide either id_token or authorization_code, not both", ErrOIDCVerificationFailed)
+		return nil, fmt.Errorf("%w: provide either id_token or authorization_code, not both", auth.ErrOIDCVerificationFailed)
 	case rawIDToken == "" && code == "":
-		return nil, fmt.Errorf("%w: id_token or authorization_code is required", ErrOIDCVerificationFailed)
+		return nil, fmt.Errorf("%w: id_token or authorization_code is required", auth.ErrOIDCVerificationFailed)
 	case code != "":
 		exchanged, err := v.exchangeCode(ctx, req)
 		if err != nil {
@@ -304,7 +305,7 @@ func (v *OIDCProviderVerifier) Verify(ctx context.Context, req *authv1.LoginOIDC
 	if err != nil {
 		// go-oidc errors never contain the raw token; they describe the failed
 		// invariant (issuer, audience, expiry, signature, nonce).
-		return nil, fmt.Errorf("%w: id token rejected: %v", ErrOIDCVerificationFailed, err)
+		return nil, fmt.Errorf("%w: id token rejected: %v", auth.ErrOIDCVerificationFailed, err)
 	}
 	return v.identityFromToken(idToken)
 }
@@ -315,7 +316,7 @@ func (v *OIDCProviderVerifier) checkProvider(requested string) error {
 		return nil
 	}
 	if requested != v.cfg.ProviderAlias {
-		return fmt.Errorf("%w: unknown OIDC provider %q (expected %q)", ErrOIDCVerificationFailed, requested, v.cfg.ProviderAlias)
+		return fmt.Errorf("%w: unknown OIDC provider %q (expected %q)", auth.ErrOIDCVerificationFailed, requested, v.cfg.ProviderAlias)
 	}
 	return nil
 }
@@ -324,12 +325,12 @@ func (v *OIDCProviderVerifier) exchangeCode(ctx context.Context, req *authv1.Log
 	redirectURI := strings.TrimSpace(req.GetRedirectUri())
 	if v.cfg.RedirectURL != "" {
 		if redirectURI != "" && redirectURI != v.cfg.RedirectURL {
-			return "", fmt.Errorf("%w: redirect_uri does not match the configured %s", ErrOIDCVerificationFailed, EnvOIDCRedirectURL)
+			return "", fmt.Errorf("%w: redirect_uri does not match the configured %s", auth.ErrOIDCVerificationFailed, EnvOIDCRedirectURL)
 		}
 		redirectURI = v.cfg.RedirectURL
 	}
 	if redirectURI == "" {
-		return "", fmt.Errorf("%w: redirect_uri is required for authorization-code login (set %s)", ErrOIDCVerificationFailed, EnvOIDCRedirectURL)
+		return "", fmt.Errorf("%w: redirect_uri is required for authorization-code login (set %s)", auth.ErrOIDCVerificationFailed, EnvOIDCRedirectURL)
 	}
 
 	if ctx == nil {
@@ -342,19 +343,19 @@ func (v *OIDCProviderVerifier) exchangeCode(ctx context.Context, req *authv1.Log
 	oauthCfg.RedirectURL = redirectURI
 	token, err := oauthCfg.Exchange(exchangeCtx, req.GetAuthorizationCode())
 	if err != nil {
-		return "", fmt.Errorf("%w: authorization code exchange failed: %v", ErrOIDCVerificationFailed, err)
+		return "", fmt.Errorf("%w: authorization code exchange failed: %v", auth.ErrOIDCVerificationFailed, err)
 	}
 	rawIDToken, _ := token.Extra("id_token").(string)
 	if strings.TrimSpace(rawIDToken) == "" {
-		return "", fmt.Errorf("%w: token endpoint did not return an id_token", ErrOIDCVerificationFailed)
+		return "", fmt.Errorf("%w: token endpoint did not return an id_token", auth.ErrOIDCVerificationFailed)
 	}
 	return rawIDToken, nil
 }
 
-func (v *OIDCProviderVerifier) identityFromToken(idToken *oidc.IDToken) (*OIDCIdentity, error) {
+func (v *OIDCProviderVerifier) identityFromToken(idToken *oidc.IDToken) (*auth.OIDCIdentity, error) {
 	var claims oidcClaims
 	if err := idToken.Claims(&claims); err != nil {
-		return nil, fmt.Errorf("%w: decode claims: %v", ErrOIDCVerificationFailed, err)
+		return nil, fmt.Errorf("%w: decode claims: %v", auth.ErrOIDCVerificationFailed, err)
 	}
 
 	subject := strings.TrimSpace(idToken.Subject)
@@ -362,15 +363,15 @@ func (v *OIDCProviderVerifier) identityFromToken(idToken *oidc.IDToken) (*OIDCId
 		subject = strings.TrimSpace(claims.Subject)
 	}
 	if subject == "" {
-		return nil, fmt.Errorf("%w: id token subject is empty", ErrOIDCVerificationFailed)
+		return nil, fmt.Errorf("%w: id token subject is empty", auth.ErrOIDCVerificationFailed)
 	}
 
 	email := normalizeEmail(claims.Email)
 	if email == "" {
-		return nil, fmt.Errorf("%w: id token email claim is required", ErrOIDCVerificationFailed)
+		return nil, fmt.Errorf("%w: id token email claim is required", auth.ErrOIDCVerificationFailed)
 	}
 	if !bool(claims.EmailVerified) {
-		return nil, fmt.Errorf("%w: id token email is not verified", ErrOIDCVerificationFailed)
+		return nil, fmt.Errorf("%w: id token email is not verified", auth.ErrOIDCVerificationFailed)
 	}
 
 	displayName := strings.TrimSpace(claims.Name)
@@ -381,7 +382,7 @@ func (v *OIDCProviderVerifier) identityFromToken(idToken *oidc.IDToken) (*OIDCId
 		displayName = email
 	}
 
-	return &OIDCIdentity{
+	return &auth.OIDCIdentity{
 		Provider:      v.cfg.ProviderAlias,
 		Subject:       subject,
 		Email:         email,
@@ -428,4 +429,8 @@ func (b *flexBool) UnmarshalJSON(data []byte) error {
 		}
 	}
 	return fmt.Errorf("unsupported email_verified value %s", raw)
+}
+
+func normalizeEmail(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
 }

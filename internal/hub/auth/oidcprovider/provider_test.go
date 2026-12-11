@@ -1,4 +1,4 @@
-package auth_test
+package oidcprovider_test
 
 import (
 	"context"
@@ -23,6 +23,7 @@ import (
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/auth/oidcprovider"
 )
 
 // oidcTestProvider is a minimal, self-contained OIDC provider backed by an
@@ -68,8 +69,8 @@ func (p *oidcTestProvider) issuer() string {
 	return p.server.URL
 }
 
-func (p *oidcTestProvider) config() auth.OIDCConfig {
-	return auth.OIDCConfig{
+func (p *oidcTestProvider) config() oidcprovider.OIDCConfig {
+	return oidcprovider.OIDCConfig{
 		Issuer:       p.issuer(),
 		ClientID:     "client-123",
 		ClientSecret: "client-secret",
@@ -208,9 +209,9 @@ func signJWT(t *testing.T, key *rsa.PrivateKey, kid string, claims jwt.MapClaims
 	return signed
 }
 
-func newVerifier(t *testing.T, cfg auth.OIDCConfig) *auth.OIDCProviderVerifier {
+func newVerifier(t *testing.T, cfg oidcprovider.OIDCConfig) *oidcprovider.OIDCProviderVerifier {
 	t.Helper()
-	v, err := auth.NewOIDCProviderVerifier(context.Background(), cfg)
+	v, err := oidcprovider.NewOIDCProviderVerifier(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("NewOIDCProviderVerifier: %v", err)
 	}
@@ -494,10 +495,10 @@ func TestOIDCProviderVerifierCodeExchangeFailures(t *testing.T) {
 }
 
 func TestNewOIDCProviderVerifierRejectsMissingConfig(t *testing.T) {
-	if _, err := auth.NewOIDCProviderVerifier(context.Background(), auth.OIDCConfig{}); err == nil {
+	if _, err := oidcprovider.NewOIDCProviderVerifier(context.Background(), oidcprovider.OIDCConfig{}); err == nil {
 		t.Fatal("empty config must be rejected")
 	}
-	if _, err := auth.NewOIDCProviderVerifier(context.Background(), auth.OIDCConfig{Issuer: "https://issuer.example.com"}); err == nil {
+	if _, err := oidcprovider.NewOIDCProviderVerifier(context.Background(), oidcprovider.OIDCConfig{Issuer: "https://issuer.example.com"}); err == nil {
 		t.Fatal("missing client id must be rejected")
 	}
 }
@@ -506,7 +507,7 @@ func TestNewOIDCProviderVerifierDiscoveryFailure(t *testing.T) {
 	p := newOIDCTestProvider(t)
 	cfg := p.config()
 	cfg.Issuer = p.server.URL + "/does-not-exist"
-	if _, err := auth.NewOIDCProviderVerifier(context.Background(), cfg); err == nil {
+	if _, err := oidcprovider.NewOIDCProviderVerifier(context.Background(), cfg); err == nil {
 		t.Fatal("discovery against a non-provider endpoint must fail closed")
 	}
 }

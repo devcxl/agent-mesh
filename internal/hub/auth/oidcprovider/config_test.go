@@ -1,10 +1,10 @@
-package auth_test
+package oidcprovider_test
 
 import (
 	"strings"
 	"testing"
 
-	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/auth/oidcprovider"
 )
 
 func envGetter(env map[string]string) func(string) string {
@@ -12,7 +12,7 @@ func envGetter(env map[string]string) func(string) string {
 }
 
 func TestLoadOIDCConfigFromEnvDisabled(t *testing.T) {
-	cfg, err := auth.LoadOIDCConfigFromEnv(envGetter(nil))
+	cfg, err := oidcprovider.LoadOIDCConfigFromEnv(envGetter(nil))
 	if err != nil {
 		t.Fatalf("empty env must disable OIDC without error: %v", err)
 	}
@@ -22,12 +22,12 @@ func TestLoadOIDCConfigFromEnvDisabled(t *testing.T) {
 }
 
 func TestLoadOIDCConfigFromEnvFull(t *testing.T) {
-	cfg, err := auth.LoadOIDCConfigFromEnv(envGetter(map[string]string{
-		auth.EnvOIDCIssuer:       "https://id.example.com/realms/corp/",
-		auth.EnvOIDCClientID:     "agent-mesh",
-		auth.EnvOIDCClientSecret: "s3cr3t",
-		auth.EnvOIDCRedirectURL:  "https://hub.example.com/auth/oidc/callback",
-		auth.EnvOIDCScopes:       "openid, email profile",
+	cfg, err := oidcprovider.LoadOIDCConfigFromEnv(envGetter(map[string]string{
+		oidcprovider.EnvOIDCIssuer:       "https://id.example.com/realms/corp/",
+		oidcprovider.EnvOIDCClientID:     "agent-mesh",
+		oidcprovider.EnvOIDCClientSecret: "s3cr3t",
+		oidcprovider.EnvOIDCRedirectURL:  "https://hub.example.com/auth/oidc/callback",
+		oidcprovider.EnvOIDCScopes:       "openid, email profile",
 	}))
 	if err != nil {
 		t.Fatalf("full config rejected: %v", err)
@@ -53,14 +53,14 @@ func TestLoadOIDCConfigFromEnvFull(t *testing.T) {
 }
 
 func TestLoadOIDCConfigFromEnvOverrides(t *testing.T) {
-	cfg, err := auth.LoadOIDCConfigFromEnv(envGetter(map[string]string{
-		auth.EnvOIDCIssuer:           "https://accounts.google.com",
-		auth.EnvOIDCClientID:         "client.apps.googleusercontent.com",
-		auth.EnvOIDCAudience:         "api-audience",
-		auth.EnvOIDCProviderAlias:    "Google",
-		auth.EnvOIDCDisplayName:      "Google Workspace",
-		auth.EnvOIDCScopes:           "openid",
-		auth.EnvOIDCDiscoveryTimeout: "3s",
+	cfg, err := oidcprovider.LoadOIDCConfigFromEnv(envGetter(map[string]string{
+		oidcprovider.EnvOIDCIssuer:           "https://accounts.google.com",
+		oidcprovider.EnvOIDCClientID:         "client.apps.googleusercontent.com",
+		oidcprovider.EnvOIDCAudience:         "api-audience",
+		oidcprovider.EnvOIDCProviderAlias:    "Google",
+		oidcprovider.EnvOIDCDisplayName:      "Google Workspace",
+		oidcprovider.EnvOIDCScopes:           "openid",
+		oidcprovider.EnvOIDCDiscoveryTimeout: "3s",
 	}))
 	if err != nil {
 		t.Fatalf("override config rejected: %v", err)
@@ -83,75 +83,75 @@ func TestLoadOIDCConfigFromEnvFailClosedMatrix(t *testing.T) {
 	}{
 		{
 			name: "client secret without issuer and client id",
-			env:  map[string]string{auth.EnvOIDCClientSecret: "secret"},
+			env:  map[string]string{oidcprovider.EnvOIDCClientSecret: "secret"},
 		},
 		{
 			name: "issuer without client id",
-			env:  map[string]string{auth.EnvOIDCIssuer: "https://id.example.com"},
+			env:  map[string]string{oidcprovider.EnvOIDCIssuer: "https://id.example.com"},
 		},
 		{
 			name: "client id without issuer",
-			env:  map[string]string{auth.EnvOIDCClientID: "agent-mesh"},
+			env:  map[string]string{oidcprovider.EnvOIDCClientID: "agent-mesh"},
 		},
 		{
 			name: "redirect url without issuer and client id",
-			env:  map[string]string{auth.EnvOIDCRedirectURL: "https://hub.example.com/cb"},
+			env:  map[string]string{oidcprovider.EnvOIDCRedirectURL: "https://hub.example.com/cb"},
 		},
 		{
 			name: "scopes without issuer and client id",
-			env:  map[string]string{auth.EnvOIDCScopes: "openid"},
+			env:  map[string]string{oidcprovider.EnvOIDCScopes: "openid"},
 		},
 		{
 			name: "provider alias without issuer and client id",
-			env:  map[string]string{auth.EnvOIDCProviderAlias: "corp"},
+			env:  map[string]string{oidcprovider.EnvOIDCProviderAlias: "corp"},
 		},
 		{
 			name: "discovery timeout without issuer and client id",
-			env:  map[string]string{auth.EnvOIDCDiscoveryTimeout: "5s"},
+			env:  map[string]string{oidcprovider.EnvOIDCDiscoveryTimeout: "5s"},
 		},
 		{
 			name: "issuer is not absolute",
 			env: map[string]string{
-				auth.EnvOIDCIssuer:   "not-a-url",
-				auth.EnvOIDCClientID: "agent-mesh",
+				oidcprovider.EnvOIDCIssuer:   "not-a-url",
+				oidcprovider.EnvOIDCClientID: "agent-mesh",
 			},
 		},
 		{
 			name: "issuer uses an unsupported scheme",
 			env: map[string]string{
-				auth.EnvOIDCIssuer:   "ftp://id.example.com",
-				auth.EnvOIDCClientID: "agent-mesh",
+				oidcprovider.EnvOIDCIssuer:   "ftp://id.example.com",
+				oidcprovider.EnvOIDCClientID: "agent-mesh",
 			},
 		},
 		{
 			name: "redirect url is not absolute",
 			env: map[string]string{
-				auth.EnvOIDCIssuer:      "https://id.example.com",
-				auth.EnvOIDCClientID:    "agent-mesh",
-				auth.EnvOIDCRedirectURL: "/relative/callback",
+				oidcprovider.EnvOIDCIssuer:      "https://id.example.com",
+				oidcprovider.EnvOIDCClientID:    "agent-mesh",
+				oidcprovider.EnvOIDCRedirectURL: "/relative/callback",
 			},
 		},
 		{
 			name: "invalid discovery timeout",
 			env: map[string]string{
-				auth.EnvOIDCIssuer:           "https://id.example.com",
-				auth.EnvOIDCClientID:         "agent-mesh",
-				auth.EnvOIDCDiscoveryTimeout: "soon",
+				oidcprovider.EnvOIDCIssuer:           "https://id.example.com",
+				oidcprovider.EnvOIDCClientID:         "agent-mesh",
+				oidcprovider.EnvOIDCDiscoveryTimeout: "soon",
 			},
 		},
 		{
 			name: "zero discovery timeout",
 			env: map[string]string{
-				auth.EnvOIDCIssuer:           "https://id.example.com",
-				auth.EnvOIDCClientID:         "agent-mesh",
-				auth.EnvOIDCDiscoveryTimeout: "0s",
+				oidcprovider.EnvOIDCIssuer:           "https://id.example.com",
+				oidcprovider.EnvOIDCClientID:         "agent-mesh",
+				oidcprovider.EnvOIDCDiscoveryTimeout: "0s",
 			},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := auth.LoadOIDCConfigFromEnv(envGetter(tc.env))
+			cfg, err := oidcprovider.LoadOIDCConfigFromEnv(envGetter(tc.env))
 			if err == nil {
 				t.Fatalf("expected actionable error, got config %+v", cfg)
 			}
@@ -163,14 +163,14 @@ func TestLoadOIDCConfigFromEnvFailClosedMatrix(t *testing.T) {
 }
 
 func TestOIDCConfigValidate(t *testing.T) {
-	if err := (auth.OIDCConfig{}).Validate(); err != nil {
+	if err := (oidcprovider.OIDCConfig{}).Validate(); err != nil {
 		t.Fatalf("zero config must be valid (disabled): %v", err)
 	}
-	partial := auth.OIDCConfig{DiscoveryTimeout: 1}
+	partial := oidcprovider.OIDCConfig{DiscoveryTimeout: 1}
 	if err := partial.Validate(); err == nil {
 		t.Fatal("partial config must be rejected")
 	}
-	if err := (auth.OIDCConfig{Issuer: "https://id.example.com", ClientID: "c"}).Validate(); err != nil {
+	if err := (oidcprovider.OIDCConfig{Issuer: "https://id.example.com", ClientID: "c"}).Validate(); err != nil {
 		t.Fatalf("minimal config rejected: %v", err)
 	}
 }

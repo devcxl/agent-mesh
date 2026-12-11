@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/auth/oidcprovider"
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
 	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
 	"github.com/devcxl/agent-mesh/internal/hub/reaper"
@@ -95,7 +95,7 @@ type Config struct {
 
 	// OIDC (external identity provider) login configuration. A zero value
 	// disables OIDC; a partial configuration fails ValidateServe.
-	OIDC auth.OIDCConfig
+	OIDC oidcprovider.OIDCConfig
 
 	// oidcConfigErr carries a parse/validation failure from LoadConfigFromEnv so
 	// ValidateServe can fail closed with an actionable message.
@@ -104,7 +104,7 @@ type Config struct {
 
 // LoadConfigFromEnv populates Config from environment variables with safe defaults.
 func LoadConfigFromEnv() Config {
-	oidcCfg, oidcErr := auth.LoadOIDCConfigFromEnv(os.Getenv)
+	oidcCfg, oidcErr := oidcprovider.LoadOIDCConfigFromEnv(os.Getenv)
 	return Config{
 		DatabaseURL:                strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		JWTSigningKey:              strings.TrimSpace(os.Getenv("AGENT_MESH_JWT_SIGNING_KEY")),
