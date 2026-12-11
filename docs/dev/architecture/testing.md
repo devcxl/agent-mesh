@@ -82,9 +82,11 @@ the artifact under test is exactly what users get.
   rather than silently passing.
 
 CI entry point: `.github/workflows/desktop-release-smoke.yml`. It is
-`workflow_dispatch`-only because GitHub's `pull_request` `GITHUB_TOKEN` cannot
-read draft-release assets (verified: the download returns 404 before the smoke
-starts). Run it against a branch after a draft exists:
+`workflow_dispatch`-only: draft-release assets require a token with push
+access, and a read-only `GITHUB_TOKEN` gets 404 before the smoke starts
+(verified on PR #110). The job requests `contents: write` solely to download
+the draft, so it is deliberately not a `pull_request` gate. Run it against a
+branch after a draft exists:
 
 ```bash
 gh workflow run desktop-release-smoke.yml --ref <branch> -f release_tag=v0.0.1-beta.5

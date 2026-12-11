@@ -10,9 +10,11 @@ name: Desktop Release Smoke
 # for. Bump the default (or pass release_tag on dispatch) when a newer draft
 # should become the smoke target.
 #
-# Dispatch-only on purpose: GitHub's pull_request GITHUB_TOKEN cannot read
-# draft-release assets (the download returns 404), so a PR trigger would fail
-# before the smoke starts. Run this from a branch after publishing a draft:
+# Dispatch-only on purpose: draft-release assets require a token with push
+# access. A read-only GITHUB_TOKEN gets 404 (verified on PR #110), and the job
+# requests contents:write just to download the asset. Keeping this off
+# pull_request avoids granting write permissions to PR code. Run it from a
+# branch after a draft exists:
 #   gh workflow run desktop-release-smoke.yml --ref <branch> -f release_tag=v0.0.1-beta.5
 on:
   workflow_dispatch:
@@ -91,8 +93,9 @@ jobs:
             "SELECT default_version FROM pg_available_extensions WHERE name = 'vector'"
 
       # The script downloads agent-desktop and agent-hub from the draft release
-      # with the workflow token. Draft assets are repository-scoped, so a
-      # GITHUB_TOKEN with contents:read is sufficient for same-repository runs.
+      # with the workflow token. Draft assets need a token with push access:
+      # contents:read returns 404 for them (verified on PR #110), while
+      # contents:write sees the draft. Keep this job dispatch-only.
       - name: Run packaged desktop smoke
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

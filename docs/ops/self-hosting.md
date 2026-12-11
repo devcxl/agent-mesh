@@ -569,7 +569,7 @@ scripts/desktop-release-smoke.sh
 - 只覆盖 Linux/Xvfb。Windows/macOS 的安装包、签名、系统凭据库和真机窗口仍需人工验收；本冒烟也不替代 RLS/应用角色权限测试（那由 `tests/e2e/real` 覆盖）。
 - 脚本以数据库管理员角色启动 Hub，便于一次性建库/迁移；不要把它当成生产权限模型。
 
-CI 入口是 `.github/workflows/desktop-release-smoke.yml`，只支持 `workflow_dispatch`：PR 的 `GITHUB_TOKEN` 读不到 draft release 资产（实测下载返回 404）。出 draft 后在分支上手动触发：
+CI 入口是 `.github/workflows/desktop-release-smoke.yml`，只支持 `workflow_dispatch`：draft release 资产需要带 push 权限的 token，只读 `GITHUB_TOKEN` 会返回 404（PR #110 实测）；工作流仅为下载资产申请 `contents: write`，因此不挂在 PR 上。出 draft 后在分支上手动触发：
 
 ```bash
 gh workflow run desktop-release-smoke.yml --ref <branch> -f release_tag=v0.0.1-beta.5
