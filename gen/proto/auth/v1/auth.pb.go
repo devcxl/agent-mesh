@@ -1209,6 +1209,749 @@ func (x *LoginLocalResponse) GetUser() *User {
 	return nil
 }
 
+// PasskeyCredential is safe credential metadata. The public key and signature
+// counter are persisted server-side and never returned to clients.
+type PasskeyCredential struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Id     string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	UserId string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	// base64url (unpadded) WebAuthn credential ID.
+	CredentialId   string                 `protobuf:"bytes,3,opt,name=credential_id,json=credentialId,proto3" json:"credential_id,omitempty"`
+	Label          string                 `protobuf:"bytes,4,opt,name=label,proto3" json:"label,omitempty"`
+	Transports     []string               `protobuf:"bytes,5,rep,name=transports,proto3" json:"transports,omitempty"`
+	BackupEligible bool                   `protobuf:"varint,6,opt,name=backup_eligible,json=backupEligible,proto3" json:"backup_eligible,omitempty"`
+	BackupState    bool                   `protobuf:"varint,7,opt,name=backup_state,json=backupState,proto3" json:"backup_state,omitempty"`
+	CreatedAt      *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	LastUsedAt     *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=last_used_at,json=lastUsedAt,proto3" json:"last_used_at,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *PasskeyCredential) Reset() {
+	*x = PasskeyCredential{}
+	mi := &file_auth_v1_auth_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PasskeyCredential) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PasskeyCredential) ProtoMessage() {}
+
+func (x *PasskeyCredential) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PasskeyCredential.ProtoReflect.Descriptor instead.
+func (*PasskeyCredential) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *PasskeyCredential) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *PasskeyCredential) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *PasskeyCredential) GetCredentialId() string {
+	if x != nil {
+		return x.CredentialId
+	}
+	return ""
+}
+
+func (x *PasskeyCredential) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *PasskeyCredential) GetTransports() []string {
+	if x != nil {
+		return x.Transports
+	}
+	return nil
+}
+
+func (x *PasskeyCredential) GetBackupEligible() bool {
+	if x != nil {
+		return x.BackupEligible
+	}
+	return false
+}
+
+func (x *PasskeyCredential) GetBackupState() bool {
+	if x != nil {
+		return x.BackupState
+	}
+	return false
+}
+
+func (x *PasskeyCredential) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *PasskeyCredential) GetLastUsedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.LastUsedAt
+	}
+	return nil
+}
+
+type BeginPasskeyRegistrationRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Optional human-readable label; defaults to "Passkey".
+	Label         string `protobuf:"bytes,1,opt,name=label,proto3" json:"label,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BeginPasskeyRegistrationRequest) Reset() {
+	*x = BeginPasskeyRegistrationRequest{}
+	mi := &file_auth_v1_auth_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BeginPasskeyRegistrationRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BeginPasskeyRegistrationRequest) ProtoMessage() {}
+
+func (x *BeginPasskeyRegistrationRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BeginPasskeyRegistrationRequest.ProtoReflect.Descriptor instead.
+func (*BeginPasskeyRegistrationRequest) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *BeginPasskeyRegistrationRequest) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+type BeginPasskeyRegistrationResponse struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChallengeId string                 `protobuf:"bytes,1,opt,name=challenge_id,json=challengeId,proto3" json:"challenge_id,omitempty"`
+	// PublicKeyCredentialCreationOptions JSON for navigator.credentials.create.
+	OptionsJson   string `protobuf:"bytes,2,opt,name=options_json,json=optionsJson,proto3" json:"options_json,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BeginPasskeyRegistrationResponse) Reset() {
+	*x = BeginPasskeyRegistrationResponse{}
+	mi := &file_auth_v1_auth_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BeginPasskeyRegistrationResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BeginPasskeyRegistrationResponse) ProtoMessage() {}
+
+func (x *BeginPasskeyRegistrationResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BeginPasskeyRegistrationResponse.ProtoReflect.Descriptor instead.
+func (*BeginPasskeyRegistrationResponse) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *BeginPasskeyRegistrationResponse) GetChallengeId() string {
+	if x != nil {
+		return x.ChallengeId
+	}
+	return ""
+}
+
+func (x *BeginPasskeyRegistrationResponse) GetOptionsJson() string {
+	if x != nil {
+		return x.OptionsJson
+	}
+	return ""
+}
+
+type FinishPasskeyRegistrationRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChallengeId string                 `protobuf:"bytes,1,opt,name=challenge_id,json=challengeId,proto3" json:"challenge_id,omitempty"`
+	// PublicKeyCredential JSON returned by navigator.credentials.create.
+	CredentialJson string `protobuf:"bytes,2,opt,name=credential_json,json=credentialJson,proto3" json:"credential_json,omitempty"`
+	Label          string `protobuf:"bytes,3,opt,name=label,proto3" json:"label,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *FinishPasskeyRegistrationRequest) Reset() {
+	*x = FinishPasskeyRegistrationRequest{}
+	mi := &file_auth_v1_auth_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FinishPasskeyRegistrationRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FinishPasskeyRegistrationRequest) ProtoMessage() {}
+
+func (x *FinishPasskeyRegistrationRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FinishPasskeyRegistrationRequest.ProtoReflect.Descriptor instead.
+func (*FinishPasskeyRegistrationRequest) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *FinishPasskeyRegistrationRequest) GetChallengeId() string {
+	if x != nil {
+		return x.ChallengeId
+	}
+	return ""
+}
+
+func (x *FinishPasskeyRegistrationRequest) GetCredentialJson() string {
+	if x != nil {
+		return x.CredentialJson
+	}
+	return ""
+}
+
+func (x *FinishPasskeyRegistrationRequest) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+type FinishPasskeyRegistrationResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Credential    *PasskeyCredential     `protobuf:"bytes,1,opt,name=credential,proto3" json:"credential,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FinishPasskeyRegistrationResponse) Reset() {
+	*x = FinishPasskeyRegistrationResponse{}
+	mi := &file_auth_v1_auth_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FinishPasskeyRegistrationResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FinishPasskeyRegistrationResponse) ProtoMessage() {}
+
+func (x *FinishPasskeyRegistrationResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FinishPasskeyRegistrationResponse.ProtoReflect.Descriptor instead.
+func (*FinishPasskeyRegistrationResponse) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *FinishPasskeyRegistrationResponse) GetCredential() *PasskeyCredential {
+	if x != nil {
+		return x.Credential
+	}
+	return nil
+}
+
+type BeginPasskeyLoginRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Registered email address. Passkey login is addressed by account so the
+	// response can offer only that account's credentials.
+	Email             string `protobuf:"bytes,1,opt,name=email,proto3" json:"email,omitempty"`
+	DeviceId          string `protobuf:"bytes,2,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	DeviceFingerprint string `protobuf:"bytes,3,opt,name=device_fingerprint,json=deviceFingerprint,proto3" json:"device_fingerprint,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *BeginPasskeyLoginRequest) Reset() {
+	*x = BeginPasskeyLoginRequest{}
+	mi := &file_auth_v1_auth_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BeginPasskeyLoginRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BeginPasskeyLoginRequest) ProtoMessage() {}
+
+func (x *BeginPasskeyLoginRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BeginPasskeyLoginRequest.ProtoReflect.Descriptor instead.
+func (*BeginPasskeyLoginRequest) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *BeginPasskeyLoginRequest) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
+func (x *BeginPasskeyLoginRequest) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *BeginPasskeyLoginRequest) GetDeviceFingerprint() string {
+	if x != nil {
+		return x.DeviceFingerprint
+	}
+	return ""
+}
+
+type BeginPasskeyLoginResponse struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChallengeId string                 `protobuf:"bytes,1,opt,name=challenge_id,json=challengeId,proto3" json:"challenge_id,omitempty"`
+	// PublicKeyCredentialRequestOptions JSON for navigator.credentials.get.
+	OptionsJson   string `protobuf:"bytes,2,opt,name=options_json,json=optionsJson,proto3" json:"options_json,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BeginPasskeyLoginResponse) Reset() {
+	*x = BeginPasskeyLoginResponse{}
+	mi := &file_auth_v1_auth_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BeginPasskeyLoginResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BeginPasskeyLoginResponse) ProtoMessage() {}
+
+func (x *BeginPasskeyLoginResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BeginPasskeyLoginResponse.ProtoReflect.Descriptor instead.
+func (*BeginPasskeyLoginResponse) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *BeginPasskeyLoginResponse) GetChallengeId() string {
+	if x != nil {
+		return x.ChallengeId
+	}
+	return ""
+}
+
+func (x *BeginPasskeyLoginResponse) GetOptionsJson() string {
+	if x != nil {
+		return x.OptionsJson
+	}
+	return ""
+}
+
+type FinishPasskeyLoginRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChallengeId string                 `protobuf:"bytes,1,opt,name=challenge_id,json=challengeId,proto3" json:"challenge_id,omitempty"`
+	// PublicKeyCredential JSON returned by navigator.credentials.get.
+	CredentialJson    string `protobuf:"bytes,2,opt,name=credential_json,json=credentialJson,proto3" json:"credential_json,omitempty"`
+	DeviceId          string `protobuf:"bytes,3,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	DeviceFingerprint string `protobuf:"bytes,4,opt,name=device_fingerprint,json=deviceFingerprint,proto3" json:"device_fingerprint,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *FinishPasskeyLoginRequest) Reset() {
+	*x = FinishPasskeyLoginRequest{}
+	mi := &file_auth_v1_auth_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FinishPasskeyLoginRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FinishPasskeyLoginRequest) ProtoMessage() {}
+
+func (x *FinishPasskeyLoginRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FinishPasskeyLoginRequest.ProtoReflect.Descriptor instead.
+func (*FinishPasskeyLoginRequest) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *FinishPasskeyLoginRequest) GetChallengeId() string {
+	if x != nil {
+		return x.ChallengeId
+	}
+	return ""
+}
+
+func (x *FinishPasskeyLoginRequest) GetCredentialJson() string {
+	if x != nil {
+		return x.CredentialJson
+	}
+	return ""
+}
+
+func (x *FinishPasskeyLoginRequest) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *FinishPasskeyLoginRequest) GetDeviceFingerprint() string {
+	if x != nil {
+		return x.DeviceFingerprint
+	}
+	return ""
+}
+
+type FinishPasskeyLoginResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AccessToken   string                 `protobuf:"bytes,1,opt,name=access_token,json=accessToken,proto3" json:"access_token,omitempty"`
+	RefreshToken  string                 `protobuf:"bytes,2,opt,name=refresh_token,json=refreshToken,proto3" json:"refresh_token,omitempty"`
+	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	User          *User                  `protobuf:"bytes,4,opt,name=user,proto3" json:"user,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FinishPasskeyLoginResponse) Reset() {
+	*x = FinishPasskeyLoginResponse{}
+	mi := &file_auth_v1_auth_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FinishPasskeyLoginResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FinishPasskeyLoginResponse) ProtoMessage() {}
+
+func (x *FinishPasskeyLoginResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FinishPasskeyLoginResponse.ProtoReflect.Descriptor instead.
+func (*FinishPasskeyLoginResponse) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *FinishPasskeyLoginResponse) GetAccessToken() string {
+	if x != nil {
+		return x.AccessToken
+	}
+	return ""
+}
+
+func (x *FinishPasskeyLoginResponse) GetRefreshToken() string {
+	if x != nil {
+		return x.RefreshToken
+	}
+	return ""
+}
+
+func (x *FinishPasskeyLoginResponse) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+func (x *FinishPasskeyLoginResponse) GetUser() *User {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
+type ListPasskeysRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListPasskeysRequest) Reset() {
+	*x = ListPasskeysRequest{}
+	mi := &file_auth_v1_auth_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListPasskeysRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListPasskeysRequest) ProtoMessage() {}
+
+func (x *ListPasskeysRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListPasskeysRequest.ProtoReflect.Descriptor instead.
+func (*ListPasskeysRequest) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{16}
+}
+
+type ListPasskeysResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Credentials   []*PasskeyCredential   `protobuf:"bytes,1,rep,name=credentials,proto3" json:"credentials,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListPasskeysResponse) Reset() {
+	*x = ListPasskeysResponse{}
+	mi := &file_auth_v1_auth_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListPasskeysResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListPasskeysResponse) ProtoMessage() {}
+
+func (x *ListPasskeysResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListPasskeysResponse.ProtoReflect.Descriptor instead.
+func (*ListPasskeysResponse) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ListPasskeysResponse) GetCredentials() []*PasskeyCredential {
+	if x != nil {
+		return x.Credentials
+	}
+	return nil
+}
+
+type DeletePasskeyRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// passkey_credentials.id (UUID), not the WebAuthn credential ID.
+	PasskeyId      string `protobuf:"bytes,1,opt,name=passkey_id,json=passkeyId,proto3" json:"passkey_id,omitempty"`
+	IdempotencyKey string `protobuf:"bytes,2,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *DeletePasskeyRequest) Reset() {
+	*x = DeletePasskeyRequest{}
+	mi := &file_auth_v1_auth_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeletePasskeyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeletePasskeyRequest) ProtoMessage() {}
+
+func (x *DeletePasskeyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeletePasskeyRequest.ProtoReflect.Descriptor instead.
+func (*DeletePasskeyRequest) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *DeletePasskeyRequest) GetPasskeyId() string {
+	if x != nil {
+		return x.PasskeyId
+	}
+	return ""
+}
+
+func (x *DeletePasskeyRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type DeletePasskeyResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Deleted       bool                   `protobuf:"varint,1,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeletePasskeyResponse) Reset() {
+	*x = DeletePasskeyResponse{}
+	mi := &file_auth_v1_auth_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeletePasskeyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeletePasskeyResponse) ProtoMessage() {}
+
+func (x *DeletePasskeyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeletePasskeyResponse.ProtoReflect.Descriptor instead.
+func (*DeletePasskeyResponse) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *DeletePasskeyResponse) GetDeleted() bool {
+	if x != nil {
+		return x.Deleted
+	}
+	return false
+}
+
 type LoginOIDCRequest struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Provider          string                 `protobuf:"bytes,1,opt,name=provider,proto3" json:"provider,omitempty"`
@@ -1223,7 +1966,7 @@ type LoginOIDCRequest struct {
 
 func (x *LoginOIDCRequest) Reset() {
 	*x = LoginOIDCRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[7]
+	mi := &file_auth_v1_auth_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1235,7 +1978,7 @@ func (x *LoginOIDCRequest) String() string {
 func (*LoginOIDCRequest) ProtoMessage() {}
 
 func (x *LoginOIDCRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[7]
+	mi := &file_auth_v1_auth_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1248,7 +1991,7 @@ func (x *LoginOIDCRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoginOIDCRequest.ProtoReflect.Descriptor instead.
 func (*LoginOIDCRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{7}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *LoginOIDCRequest) GetProvider() string {
@@ -1305,7 +2048,7 @@ type LoginOIDCResponse struct {
 
 func (x *LoginOIDCResponse) Reset() {
 	*x = LoginOIDCResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[8]
+	mi := &file_auth_v1_auth_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1317,7 +2060,7 @@ func (x *LoginOIDCResponse) String() string {
 func (*LoginOIDCResponse) ProtoMessage() {}
 
 func (x *LoginOIDCResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[8]
+	mi := &file_auth_v1_auth_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1330,7 +2073,7 @@ func (x *LoginOIDCResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoginOIDCResponse.ProtoReflect.Descriptor instead.
 func (*LoginOIDCResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{8}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *LoginOIDCResponse) GetAccessToken() string {
@@ -1371,7 +2114,7 @@ type RefreshTokenRequest struct {
 
 func (x *RefreshTokenRequest) Reset() {
 	*x = RefreshTokenRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[9]
+	mi := &file_auth_v1_auth_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1383,7 +2126,7 @@ func (x *RefreshTokenRequest) String() string {
 func (*RefreshTokenRequest) ProtoMessage() {}
 
 func (x *RefreshTokenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[9]
+	mi := &file_auth_v1_auth_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1396,7 +2139,7 @@ func (x *RefreshTokenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshTokenRequest.ProtoReflect.Descriptor instead.
 func (*RefreshTokenRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{9}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *RefreshTokenRequest) GetRefreshToken() string {
@@ -1425,7 +2168,7 @@ type RefreshTokenResponse struct {
 
 func (x *RefreshTokenResponse) Reset() {
 	*x = RefreshTokenResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[10]
+	mi := &file_auth_v1_auth_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1437,7 +2180,7 @@ func (x *RefreshTokenResponse) String() string {
 func (*RefreshTokenResponse) ProtoMessage() {}
 
 func (x *RefreshTokenResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[10]
+	mi := &file_auth_v1_auth_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1450,7 +2193,7 @@ func (x *RefreshTokenResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshTokenResponse.ProtoReflect.Descriptor instead.
 func (*RefreshTokenResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{10}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *RefreshTokenResponse) GetAccessToken() string {
@@ -1491,7 +2234,7 @@ type LogoutRequest struct {
 
 func (x *LogoutRequest) Reset() {
 	*x = LogoutRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[11]
+	mi := &file_auth_v1_auth_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1503,7 +2246,7 @@ func (x *LogoutRequest) String() string {
 func (*LogoutRequest) ProtoMessage() {}
 
 func (x *LogoutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[11]
+	mi := &file_auth_v1_auth_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1516,7 +2259,7 @@ func (x *LogoutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogoutRequest.ProtoReflect.Descriptor instead.
 func (*LogoutRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{11}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *LogoutRequest) GetRefreshToken() string {
@@ -1543,7 +2286,7 @@ type LogoutResponse struct {
 
 func (x *LogoutResponse) Reset() {
 	*x = LogoutResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[12]
+	mi := &file_auth_v1_auth_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1555,7 +2298,7 @@ func (x *LogoutResponse) String() string {
 func (*LogoutResponse) ProtoMessage() {}
 
 func (x *LogoutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[12]
+	mi := &file_auth_v1_auth_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1568,7 +2311,7 @@ func (x *LogoutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogoutResponse.ProtoReflect.Descriptor instead.
 func (*LogoutResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{12}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *LogoutResponse) GetRevoked() bool {
@@ -1593,7 +2336,7 @@ type GetMeRequest struct {
 
 func (x *GetMeRequest) Reset() {
 	*x = GetMeRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[13]
+	mi := &file_auth_v1_auth_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1605,7 +2348,7 @@ func (x *GetMeRequest) String() string {
 func (*GetMeRequest) ProtoMessage() {}
 
 func (x *GetMeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[13]
+	mi := &file_auth_v1_auth_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1618,7 +2361,7 @@ func (x *GetMeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMeRequest.ProtoReflect.Descriptor instead.
 func (*GetMeRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{13}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{26}
 }
 
 type GetMeResponse struct {
@@ -1632,7 +2375,7 @@ type GetMeResponse struct {
 
 func (x *GetMeResponse) Reset() {
 	*x = GetMeResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[14]
+	mi := &file_auth_v1_auth_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1644,7 +2387,7 @@ func (x *GetMeResponse) String() string {
 func (*GetMeResponse) ProtoMessage() {}
 
 func (x *GetMeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[14]
+	mi := &file_auth_v1_auth_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1657,7 +2400,7 @@ func (x *GetMeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMeResponse.ProtoReflect.Descriptor instead.
 func (*GetMeResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{14}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *GetMeResponse) GetUser() *User {
@@ -1701,7 +2444,7 @@ type CreateWorkspaceRequest struct {
 
 func (x *CreateWorkspaceRequest) Reset() {
 	*x = CreateWorkspaceRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[15]
+	mi := &file_auth_v1_auth_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1713,7 +2456,7 @@ func (x *CreateWorkspaceRequest) String() string {
 func (*CreateWorkspaceRequest) ProtoMessage() {}
 
 func (x *CreateWorkspaceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[15]
+	mi := &file_auth_v1_auth_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1726,7 +2469,7 @@ func (x *CreateWorkspaceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateWorkspaceRequest.ProtoReflect.Descriptor instead.
 func (*CreateWorkspaceRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{15}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *CreateWorkspaceRequest) GetName() string {
@@ -1815,7 +2558,7 @@ type CreateWorkspaceResponse struct {
 
 func (x *CreateWorkspaceResponse) Reset() {
 	*x = CreateWorkspaceResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[16]
+	mi := &file_auth_v1_auth_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1827,7 +2570,7 @@ func (x *CreateWorkspaceResponse) String() string {
 func (*CreateWorkspaceResponse) ProtoMessage() {}
 
 func (x *CreateWorkspaceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[16]
+	mi := &file_auth_v1_auth_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1840,7 +2583,7 @@ func (x *CreateWorkspaceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateWorkspaceResponse.ProtoReflect.Descriptor instead.
 func (*CreateWorkspaceResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{16}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *CreateWorkspaceResponse) GetWorkspace() *Workspace {
@@ -1861,7 +2604,7 @@ type ListWorkspacesRequest struct {
 
 func (x *ListWorkspacesRequest) Reset() {
 	*x = ListWorkspacesRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[17]
+	mi := &file_auth_v1_auth_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1873,7 +2616,7 @@ func (x *ListWorkspacesRequest) String() string {
 func (*ListWorkspacesRequest) ProtoMessage() {}
 
 func (x *ListWorkspacesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[17]
+	mi := &file_auth_v1_auth_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1886,7 +2629,7 @@ func (x *ListWorkspacesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWorkspacesRequest.ProtoReflect.Descriptor instead.
 func (*ListWorkspacesRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{17}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ListWorkspacesRequest) GetIncludeArchived() bool {
@@ -1920,7 +2663,7 @@ type ListWorkspacesResponse struct {
 
 func (x *ListWorkspacesResponse) Reset() {
 	*x = ListWorkspacesResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[18]
+	mi := &file_auth_v1_auth_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1932,7 +2675,7 @@ func (x *ListWorkspacesResponse) String() string {
 func (*ListWorkspacesResponse) ProtoMessage() {}
 
 func (x *ListWorkspacesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[18]
+	mi := &file_auth_v1_auth_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1945,7 +2688,7 @@ func (x *ListWorkspacesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWorkspacesResponse.ProtoReflect.Descriptor instead.
 func (*ListWorkspacesResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{18}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ListWorkspacesResponse) GetWorkspaces() []*Workspace {
@@ -1976,7 +2719,7 @@ type ManageWorkspaceMemberRequest struct {
 
 func (x *ManageWorkspaceMemberRequest) Reset() {
 	*x = ManageWorkspaceMemberRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[19]
+	mi := &file_auth_v1_auth_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1988,7 +2731,7 @@ func (x *ManageWorkspaceMemberRequest) String() string {
 func (*ManageWorkspaceMemberRequest) ProtoMessage() {}
 
 func (x *ManageWorkspaceMemberRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[19]
+	mi := &file_auth_v1_auth_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2001,7 +2744,7 @@ func (x *ManageWorkspaceMemberRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManageWorkspaceMemberRequest.ProtoReflect.Descriptor instead.
 func (*ManageWorkspaceMemberRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{19}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ManageWorkspaceMemberRequest) GetWorkspaceId() string {
@@ -2056,7 +2799,7 @@ type ManageWorkspaceMemberResponse struct {
 
 func (x *ManageWorkspaceMemberResponse) Reset() {
 	*x = ManageWorkspaceMemberResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[20]
+	mi := &file_auth_v1_auth_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2068,7 +2811,7 @@ func (x *ManageWorkspaceMemberResponse) String() string {
 func (*ManageWorkspaceMemberResponse) ProtoMessage() {}
 
 func (x *ManageWorkspaceMemberResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[20]
+	mi := &file_auth_v1_auth_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2081,7 +2824,7 @@ func (x *ManageWorkspaceMemberResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManageWorkspaceMemberResponse.ProtoReflect.Descriptor instead.
 func (*ManageWorkspaceMemberResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{20}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ManageWorkspaceMemberResponse) GetMembership() *WorkspaceMembership {
@@ -2111,7 +2854,7 @@ type ManageDeviceWorkspaceRequest struct {
 
 func (x *ManageDeviceWorkspaceRequest) Reset() {
 	*x = ManageDeviceWorkspaceRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[21]
+	mi := &file_auth_v1_auth_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2123,7 +2866,7 @@ func (x *ManageDeviceWorkspaceRequest) String() string {
 func (*ManageDeviceWorkspaceRequest) ProtoMessage() {}
 
 func (x *ManageDeviceWorkspaceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[21]
+	mi := &file_auth_v1_auth_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2136,7 +2879,7 @@ func (x *ManageDeviceWorkspaceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManageDeviceWorkspaceRequest.ProtoReflect.Descriptor instead.
 func (*ManageDeviceWorkspaceRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{21}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *ManageDeviceWorkspaceRequest) GetWorkspaceId() string {
@@ -2184,7 +2927,7 @@ type ManageDeviceWorkspaceResponse struct {
 
 func (x *ManageDeviceWorkspaceResponse) Reset() {
 	*x = ManageDeviceWorkspaceResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[22]
+	mi := &file_auth_v1_auth_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2196,7 +2939,7 @@ func (x *ManageDeviceWorkspaceResponse) String() string {
 func (*ManageDeviceWorkspaceResponse) ProtoMessage() {}
 
 func (x *ManageDeviceWorkspaceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[22]
+	mi := &file_auth_v1_auth_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2209,7 +2952,7 @@ func (x *ManageDeviceWorkspaceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManageDeviceWorkspaceResponse.ProtoReflect.Descriptor instead.
 func (*ManageDeviceWorkspaceResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{22}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *ManageDeviceWorkspaceResponse) GetDeviceWorkspace() *DeviceWorkspace {
@@ -2245,7 +2988,7 @@ type CreateNotificationChannelRequest struct {
 
 func (x *CreateNotificationChannelRequest) Reset() {
 	*x = CreateNotificationChannelRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[23]
+	mi := &file_auth_v1_auth_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2257,7 +3000,7 @@ func (x *CreateNotificationChannelRequest) String() string {
 func (*CreateNotificationChannelRequest) ProtoMessage() {}
 
 func (x *CreateNotificationChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[23]
+	mi := &file_auth_v1_auth_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2270,7 +3013,7 @@ func (x *CreateNotificationChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateNotificationChannelRequest.ProtoReflect.Descriptor instead.
 func (*CreateNotificationChannelRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{23}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *CreateNotificationChannelRequest) GetWorkspaceId() string {
@@ -2345,7 +3088,7 @@ type CreateNotificationChannelResponse struct {
 
 func (x *CreateNotificationChannelResponse) Reset() {
 	*x = CreateNotificationChannelResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[24]
+	mi := &file_auth_v1_auth_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2357,7 +3100,7 @@ func (x *CreateNotificationChannelResponse) String() string {
 func (*CreateNotificationChannelResponse) ProtoMessage() {}
 
 func (x *CreateNotificationChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[24]
+	mi := &file_auth_v1_auth_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2370,7 +3113,7 @@ func (x *CreateNotificationChannelResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use CreateNotificationChannelResponse.ProtoReflect.Descriptor instead.
 func (*CreateNotificationChannelResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{24}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *CreateNotificationChannelResponse) GetChannel() *NotificationChannel {
@@ -2389,7 +3132,7 @@ type ListNotificationChannelsRequest struct {
 
 func (x *ListNotificationChannelsRequest) Reset() {
 	*x = ListNotificationChannelsRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[25]
+	mi := &file_auth_v1_auth_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2401,7 +3144,7 @@ func (x *ListNotificationChannelsRequest) String() string {
 func (*ListNotificationChannelsRequest) ProtoMessage() {}
 
 func (x *ListNotificationChannelsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[25]
+	mi := &file_auth_v1_auth_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2414,7 +3157,7 @@ func (x *ListNotificationChannelsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNotificationChannelsRequest.ProtoReflect.Descriptor instead.
 func (*ListNotificationChannelsRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{25}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ListNotificationChannelsRequest) GetWorkspaceId() string {
@@ -2433,7 +3176,7 @@ type ListNotificationChannelsResponse struct {
 
 func (x *ListNotificationChannelsResponse) Reset() {
 	*x = ListNotificationChannelsResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[26]
+	mi := &file_auth_v1_auth_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2445,7 +3188,7 @@ func (x *ListNotificationChannelsResponse) String() string {
 func (*ListNotificationChannelsResponse) ProtoMessage() {}
 
 func (x *ListNotificationChannelsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[26]
+	mi := &file_auth_v1_auth_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2458,7 +3201,7 @@ func (x *ListNotificationChannelsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNotificationChannelsResponse.ProtoReflect.Descriptor instead.
 func (*ListNotificationChannelsResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{26}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *ListNotificationChannelsResponse) GetChannels() []*NotificationChannel {
@@ -2478,7 +3221,7 @@ type DeleteNotificationChannelRequest struct {
 
 func (x *DeleteNotificationChannelRequest) Reset() {
 	*x = DeleteNotificationChannelRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[27]
+	mi := &file_auth_v1_auth_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2490,7 +3233,7 @@ func (x *DeleteNotificationChannelRequest) String() string {
 func (*DeleteNotificationChannelRequest) ProtoMessage() {}
 
 func (x *DeleteNotificationChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[27]
+	mi := &file_auth_v1_auth_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2503,7 +3246,7 @@ func (x *DeleteNotificationChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteNotificationChannelRequest.ProtoReflect.Descriptor instead.
 func (*DeleteNotificationChannelRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{27}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *DeleteNotificationChannelRequest) GetChannelId() string {
@@ -2529,7 +3272,7 @@ type DeleteNotificationChannelResponse struct {
 
 func (x *DeleteNotificationChannelResponse) Reset() {
 	*x = DeleteNotificationChannelResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[28]
+	mi := &file_auth_v1_auth_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2541,7 +3284,7 @@ func (x *DeleteNotificationChannelResponse) String() string {
 func (*DeleteNotificationChannelResponse) ProtoMessage() {}
 
 func (x *DeleteNotificationChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[28]
+	mi := &file_auth_v1_auth_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2554,7 +3297,7 @@ func (x *DeleteNotificationChannelResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use DeleteNotificationChannelResponse.ProtoReflect.Descriptor instead.
 func (*DeleteNotificationChannelResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{28}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *DeleteNotificationChannelResponse) GetDeleted() bool {
@@ -2575,7 +3318,7 @@ type TestNotificationChannelRequest struct {
 
 func (x *TestNotificationChannelRequest) Reset() {
 	*x = TestNotificationChannelRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[29]
+	mi := &file_auth_v1_auth_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2587,7 +3330,7 @@ func (x *TestNotificationChannelRequest) String() string {
 func (*TestNotificationChannelRequest) ProtoMessage() {}
 
 func (x *TestNotificationChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[29]
+	mi := &file_auth_v1_auth_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2600,7 +3343,7 @@ func (x *TestNotificationChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestNotificationChannelRequest.ProtoReflect.Descriptor instead.
 func (*TestNotificationChannelRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{29}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *TestNotificationChannelRequest) GetChannelId() string {
@@ -2635,7 +3378,7 @@ type TestNotificationChannelResponse struct {
 
 func (x *TestNotificationChannelResponse) Reset() {
 	*x = TestNotificationChannelResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[30]
+	mi := &file_auth_v1_auth_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2647,7 +3390,7 @@ func (x *TestNotificationChannelResponse) String() string {
 func (*TestNotificationChannelResponse) ProtoMessage() {}
 
 func (x *TestNotificationChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[30]
+	mi := &file_auth_v1_auth_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2660,7 +3403,7 @@ func (x *TestNotificationChannelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestNotificationChannelResponse.ProtoReflect.Descriptor instead.
 func (*TestNotificationChannelResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{30}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *TestNotificationChannelResponse) GetDelivered() bool {
@@ -2768,7 +3511,61 @@ const file_auth_v1_auth_proto_rawDesc = "" +
 	"\rrefresh_token\x18\x02 \x01(\tR\frefreshToken\x129\n" +
 	"\n" +
 	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12!\n" +
-	"\x04user\x18\x04 \x01(\v2\r.auth.v1.UserR\x04user\"\xe7\x01\n" +
+	"\x04user\x18\x04 \x01(\v2\r.auth.v1.UserR\x04user\"\xdc\x02\n" +
+	"\x11PasskeyCredential\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\x12#\n" +
+	"\rcredential_id\x18\x03 \x01(\tR\fcredentialId\x12\x14\n" +
+	"\x05label\x18\x04 \x01(\tR\x05label\x12\x1e\n" +
+	"\n" +
+	"transports\x18\x05 \x03(\tR\n" +
+	"transports\x12'\n" +
+	"\x0fbackup_eligible\x18\x06 \x01(\bR\x0ebackupEligible\x12!\n" +
+	"\fbackup_state\x18\a \x01(\bR\vbackupState\x129\n" +
+	"\n" +
+	"created_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12<\n" +
+	"\flast_used_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"lastUsedAt\"7\n" +
+	"\x1fBeginPasskeyRegistrationRequest\x12\x14\n" +
+	"\x05label\x18\x01 \x01(\tR\x05label\"h\n" +
+	" BeginPasskeyRegistrationResponse\x12!\n" +
+	"\fchallenge_id\x18\x01 \x01(\tR\vchallengeId\x12!\n" +
+	"\foptions_json\x18\x02 \x01(\tR\voptionsJson\"\x84\x01\n" +
+	" FinishPasskeyRegistrationRequest\x12!\n" +
+	"\fchallenge_id\x18\x01 \x01(\tR\vchallengeId\x12'\n" +
+	"\x0fcredential_json\x18\x02 \x01(\tR\x0ecredentialJson\x12\x14\n" +
+	"\x05label\x18\x03 \x01(\tR\x05label\"_\n" +
+	"!FinishPasskeyRegistrationResponse\x12:\n" +
+	"\n" +
+	"credential\x18\x01 \x01(\v2\x1a.auth.v1.PasskeyCredentialR\n" +
+	"credential\"|\n" +
+	"\x18BeginPasskeyLoginRequest\x12\x14\n" +
+	"\x05email\x18\x01 \x01(\tR\x05email\x12\x1b\n" +
+	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\x12-\n" +
+	"\x12device_fingerprint\x18\x03 \x01(\tR\x11deviceFingerprint\"a\n" +
+	"\x19BeginPasskeyLoginResponse\x12!\n" +
+	"\fchallenge_id\x18\x01 \x01(\tR\vchallengeId\x12!\n" +
+	"\foptions_json\x18\x02 \x01(\tR\voptionsJson\"\xb3\x01\n" +
+	"\x19FinishPasskeyLoginRequest\x12!\n" +
+	"\fchallenge_id\x18\x01 \x01(\tR\vchallengeId\x12'\n" +
+	"\x0fcredential_json\x18\x02 \x01(\tR\x0ecredentialJson\x12\x1b\n" +
+	"\tdevice_id\x18\x03 \x01(\tR\bdeviceId\x12-\n" +
+	"\x12device_fingerprint\x18\x04 \x01(\tR\x11deviceFingerprint\"\xc2\x01\n" +
+	"\x1aFinishPasskeyLoginResponse\x12!\n" +
+	"\faccess_token\x18\x01 \x01(\tR\vaccessToken\x12#\n" +
+	"\rrefresh_token\x18\x02 \x01(\tR\frefreshToken\x129\n" +
+	"\n" +
+	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12!\n" +
+	"\x04user\x18\x04 \x01(\v2\r.auth.v1.UserR\x04user\"\x15\n" +
+	"\x13ListPasskeysRequest\"T\n" +
+	"\x14ListPasskeysResponse\x12<\n" +
+	"\vcredentials\x18\x01 \x03(\v2\x1a.auth.v1.PasskeyCredentialR\vcredentials\"^\n" +
+	"\x14DeletePasskeyRequest\x12\x1d\n" +
+	"\n" +
+	"passkey_id\x18\x01 \x01(\tR\tpasskeyId\x12'\n" +
+	"\x0fidempotency_key\x18\x02 \x01(\tR\x0eidempotencyKey\"1\n" +
+	"\x15DeletePasskeyResponse\x12\x18\n" +
+	"\adeleted\x18\x01 \x01(\bR\adeleted\"\xe7\x01\n" +
 	"\x10LoginOIDCRequest\x12\x1a\n" +
 	"\bprovider\x18\x01 \x01(\tR\bprovider\x12\x19\n" +
 	"\bid_token\x18\x02 \x01(\tR\aidToken\x12-\n" +
@@ -2932,7 +3729,8 @@ const file_auth_v1_auth_proto_rawDesc = "" +
 	"\x1fNOTIFICATION_CHANNEL_TYPE_SLACK\x10\x06\x12$\n" +
 	" NOTIFICATION_CHANNEL_TYPE_FEISHU\x10\a\x12#\n" +
 	"\x1fNOTIFICATION_CHANNEL_TYPE_WECOM\x10\b\x12#\n" +
-	"\x1fNOTIFICATION_CHANNEL_TYPE_EMAIL\x10\t2\xd1\x05\n" +
+	"\x1fNOTIFICATION_CHANNEL_TYPE_EMAIL\x10\t2\x8e\n" +
+	"\n" +
 	"\vAuthService\x12E\n" +
 	"\n" +
 	"LoginLocal\x12\x1a.auth.v1.LoginLocalRequest\x1a\x1b.auth.v1.LoginLocalResponse\x12B\n" +
@@ -2943,7 +3741,13 @@ const file_auth_v1_auth_proto_rawDesc = "" +
 	"\x0fCreateWorkspace\x12\x1f.auth.v1.CreateWorkspaceRequest\x1a .auth.v1.CreateWorkspaceResponse\x12Q\n" +
 	"\x0eListWorkspaces\x12\x1e.auth.v1.ListWorkspacesRequest\x1a\x1f.auth.v1.ListWorkspacesResponse\x12f\n" +
 	"\x15ManageWorkspaceMember\x12%.auth.v1.ManageWorkspaceMemberRequest\x1a&.auth.v1.ManageWorkspaceMemberResponse\x12f\n" +
-	"\x15ManageDeviceWorkspace\x12%.auth.v1.ManageDeviceWorkspaceRequest\x1a&.auth.v1.ManageDeviceWorkspaceResponse2\xe3\x03\n" +
+	"\x15ManageDeviceWorkspace\x12%.auth.v1.ManageDeviceWorkspaceRequest\x1a&.auth.v1.ManageDeviceWorkspaceResponse\x12o\n" +
+	"\x18BeginPasskeyRegistration\x12(.auth.v1.BeginPasskeyRegistrationRequest\x1a).auth.v1.BeginPasskeyRegistrationResponse\x12r\n" +
+	"\x19FinishPasskeyRegistration\x12).auth.v1.FinishPasskeyRegistrationRequest\x1a*.auth.v1.FinishPasskeyRegistrationResponse\x12Z\n" +
+	"\x11BeginPasskeyLogin\x12!.auth.v1.BeginPasskeyLoginRequest\x1a\".auth.v1.BeginPasskeyLoginResponse\x12]\n" +
+	"\x12FinishPasskeyLogin\x12\".auth.v1.FinishPasskeyLoginRequest\x1a#.auth.v1.FinishPasskeyLoginResponse\x12K\n" +
+	"\fListPasskeys\x12\x1c.auth.v1.ListPasskeysRequest\x1a\x1d.auth.v1.ListPasskeysResponse\x12N\n" +
+	"\rDeletePasskey\x12\x1d.auth.v1.DeletePasskeyRequest\x1a\x1e.auth.v1.DeletePasskeyResponse2\xe3\x03\n" +
 	"\x1aNotificationChannelService\x12r\n" +
 	"\x19CreateNotificationChannel\x12).auth.v1.CreateNotificationChannelRequest\x1a*.auth.v1.CreateNotificationChannelResponse\x12o\n" +
 	"\x18ListNotificationChannels\x12(.auth.v1.ListNotificationChannelsRequest\x1a).auth.v1.ListNotificationChannelsResponse\x12r\n" +
@@ -2964,7 +3768,7 @@ func file_auth_v1_auth_proto_rawDescGZIP() []byte {
 }
 
 var file_auth_v1_auth_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_auth_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
+var file_auth_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
 var file_auth_v1_auth_proto_goTypes = []any{
 	(SystemRole)(0),                           // 0: auth.v1.SystemRole
 	(UserStatus)(0),                           // 1: auth.v1.UserStatus
@@ -2982,103 +3786,134 @@ var file_auth_v1_auth_proto_goTypes = []any{
 	(*NotificationChannel)(nil),               // 13: auth.v1.NotificationChannel
 	(*LoginLocalRequest)(nil),                 // 14: auth.v1.LoginLocalRequest
 	(*LoginLocalResponse)(nil),                // 15: auth.v1.LoginLocalResponse
-	(*LoginOIDCRequest)(nil),                  // 16: auth.v1.LoginOIDCRequest
-	(*LoginOIDCResponse)(nil),                 // 17: auth.v1.LoginOIDCResponse
-	(*RefreshTokenRequest)(nil),               // 18: auth.v1.RefreshTokenRequest
-	(*RefreshTokenResponse)(nil),              // 19: auth.v1.RefreshTokenResponse
-	(*LogoutRequest)(nil),                     // 20: auth.v1.LogoutRequest
-	(*LogoutResponse)(nil),                    // 21: auth.v1.LogoutResponse
-	(*GetMeRequest)(nil),                      // 22: auth.v1.GetMeRequest
-	(*GetMeResponse)(nil),                     // 23: auth.v1.GetMeResponse
-	(*CreateWorkspaceRequest)(nil),            // 24: auth.v1.CreateWorkspaceRequest
-	(*CreateWorkspaceResponse)(nil),           // 25: auth.v1.CreateWorkspaceResponse
-	(*ListWorkspacesRequest)(nil),             // 26: auth.v1.ListWorkspacesRequest
-	(*ListWorkspacesResponse)(nil),            // 27: auth.v1.ListWorkspacesResponse
-	(*ManageWorkspaceMemberRequest)(nil),      // 28: auth.v1.ManageWorkspaceMemberRequest
-	(*ManageWorkspaceMemberResponse)(nil),     // 29: auth.v1.ManageWorkspaceMemberResponse
-	(*ManageDeviceWorkspaceRequest)(nil),      // 30: auth.v1.ManageDeviceWorkspaceRequest
-	(*ManageDeviceWorkspaceResponse)(nil),     // 31: auth.v1.ManageDeviceWorkspaceResponse
-	(*CreateNotificationChannelRequest)(nil),  // 32: auth.v1.CreateNotificationChannelRequest
-	(*CreateNotificationChannelResponse)(nil), // 33: auth.v1.CreateNotificationChannelResponse
-	(*ListNotificationChannelsRequest)(nil),   // 34: auth.v1.ListNotificationChannelsRequest
-	(*ListNotificationChannelsResponse)(nil),  // 35: auth.v1.ListNotificationChannelsResponse
-	(*DeleteNotificationChannelRequest)(nil),  // 36: auth.v1.DeleteNotificationChannelRequest
-	(*DeleteNotificationChannelResponse)(nil), // 37: auth.v1.DeleteNotificationChannelResponse
-	(*TestNotificationChannelRequest)(nil),    // 38: auth.v1.TestNotificationChannelRequest
-	(*TestNotificationChannelResponse)(nil),   // 39: auth.v1.TestNotificationChannelResponse
-	(*timestamppb.Timestamp)(nil),             // 40: google.protobuf.Timestamp
+	(*PasskeyCredential)(nil),                 // 16: auth.v1.PasskeyCredential
+	(*BeginPasskeyRegistrationRequest)(nil),   // 17: auth.v1.BeginPasskeyRegistrationRequest
+	(*BeginPasskeyRegistrationResponse)(nil),  // 18: auth.v1.BeginPasskeyRegistrationResponse
+	(*FinishPasskeyRegistrationRequest)(nil),  // 19: auth.v1.FinishPasskeyRegistrationRequest
+	(*FinishPasskeyRegistrationResponse)(nil), // 20: auth.v1.FinishPasskeyRegistrationResponse
+	(*BeginPasskeyLoginRequest)(nil),          // 21: auth.v1.BeginPasskeyLoginRequest
+	(*BeginPasskeyLoginResponse)(nil),         // 22: auth.v1.BeginPasskeyLoginResponse
+	(*FinishPasskeyLoginRequest)(nil),         // 23: auth.v1.FinishPasskeyLoginRequest
+	(*FinishPasskeyLoginResponse)(nil),        // 24: auth.v1.FinishPasskeyLoginResponse
+	(*ListPasskeysRequest)(nil),               // 25: auth.v1.ListPasskeysRequest
+	(*ListPasskeysResponse)(nil),              // 26: auth.v1.ListPasskeysResponse
+	(*DeletePasskeyRequest)(nil),              // 27: auth.v1.DeletePasskeyRequest
+	(*DeletePasskeyResponse)(nil),             // 28: auth.v1.DeletePasskeyResponse
+	(*LoginOIDCRequest)(nil),                  // 29: auth.v1.LoginOIDCRequest
+	(*LoginOIDCResponse)(nil),                 // 30: auth.v1.LoginOIDCResponse
+	(*RefreshTokenRequest)(nil),               // 31: auth.v1.RefreshTokenRequest
+	(*RefreshTokenResponse)(nil),              // 32: auth.v1.RefreshTokenResponse
+	(*LogoutRequest)(nil),                     // 33: auth.v1.LogoutRequest
+	(*LogoutResponse)(nil),                    // 34: auth.v1.LogoutResponse
+	(*GetMeRequest)(nil),                      // 35: auth.v1.GetMeRequest
+	(*GetMeResponse)(nil),                     // 36: auth.v1.GetMeResponse
+	(*CreateWorkspaceRequest)(nil),            // 37: auth.v1.CreateWorkspaceRequest
+	(*CreateWorkspaceResponse)(nil),           // 38: auth.v1.CreateWorkspaceResponse
+	(*ListWorkspacesRequest)(nil),             // 39: auth.v1.ListWorkspacesRequest
+	(*ListWorkspacesResponse)(nil),            // 40: auth.v1.ListWorkspacesResponse
+	(*ManageWorkspaceMemberRequest)(nil),      // 41: auth.v1.ManageWorkspaceMemberRequest
+	(*ManageWorkspaceMemberResponse)(nil),     // 42: auth.v1.ManageWorkspaceMemberResponse
+	(*ManageDeviceWorkspaceRequest)(nil),      // 43: auth.v1.ManageDeviceWorkspaceRequest
+	(*ManageDeviceWorkspaceResponse)(nil),     // 44: auth.v1.ManageDeviceWorkspaceResponse
+	(*CreateNotificationChannelRequest)(nil),  // 45: auth.v1.CreateNotificationChannelRequest
+	(*CreateNotificationChannelResponse)(nil), // 46: auth.v1.CreateNotificationChannelResponse
+	(*ListNotificationChannelsRequest)(nil),   // 47: auth.v1.ListNotificationChannelsRequest
+	(*ListNotificationChannelsResponse)(nil),  // 48: auth.v1.ListNotificationChannelsResponse
+	(*DeleteNotificationChannelRequest)(nil),  // 49: auth.v1.DeleteNotificationChannelRequest
+	(*DeleteNotificationChannelResponse)(nil), // 50: auth.v1.DeleteNotificationChannelResponse
+	(*TestNotificationChannelRequest)(nil),    // 51: auth.v1.TestNotificationChannelRequest
+	(*TestNotificationChannelResponse)(nil),   // 52: auth.v1.TestNotificationChannelResponse
+	(*timestamppb.Timestamp)(nil),             // 53: google.protobuf.Timestamp
 }
 var file_auth_v1_auth_proto_depIdxs = []int32{
 	0,  // 0: auth.v1.User.system_role:type_name -> auth.v1.SystemRole
 	1,  // 1: auth.v1.User.status:type_name -> auth.v1.UserStatus
 	2,  // 2: auth.v1.User.auth_provider:type_name -> auth.v1.AuthProvider
-	40, // 3: auth.v1.User.created_at:type_name -> google.protobuf.Timestamp
-	40, // 4: auth.v1.User.updated_at:type_name -> google.protobuf.Timestamp
+	53, // 3: auth.v1.User.created_at:type_name -> google.protobuf.Timestamp
+	53, // 4: auth.v1.User.updated_at:type_name -> google.protobuf.Timestamp
 	5,  // 5: auth.v1.Workspace.status:type_name -> auth.v1.WorkspaceStatus
 	4,  // 6: auth.v1.Workspace.workspace_mode:type_name -> auth.v1.WorkspaceMode
-	40, // 7: auth.v1.Workspace.budget_period_start:type_name -> google.protobuf.Timestamp
-	40, // 8: auth.v1.Workspace.created_at:type_name -> google.protobuf.Timestamp
-	40, // 9: auth.v1.Workspace.updated_at:type_name -> google.protobuf.Timestamp
+	53, // 7: auth.v1.Workspace.budget_period_start:type_name -> google.protobuf.Timestamp
+	53, // 8: auth.v1.Workspace.created_at:type_name -> google.protobuf.Timestamp
+	53, // 9: auth.v1.Workspace.updated_at:type_name -> google.protobuf.Timestamp
 	3,  // 10: auth.v1.WorkspaceMembership.role:type_name -> auth.v1.WorkspaceRole
-	40, // 11: auth.v1.WorkspaceMembership.created_at:type_name -> google.protobuf.Timestamp
+	53, // 11: auth.v1.WorkspaceMembership.created_at:type_name -> google.protobuf.Timestamp
 	6,  // 12: auth.v1.DeviceWorkspace.access_mode:type_name -> auth.v1.DeviceAccessMode
-	40, // 13: auth.v1.DeviceWorkspace.created_at:type_name -> google.protobuf.Timestamp
+	53, // 13: auth.v1.DeviceWorkspace.created_at:type_name -> google.protobuf.Timestamp
 	8,  // 14: auth.v1.NotificationChannel.channel_type:type_name -> auth.v1.NotificationChannelType
-	40, // 15: auth.v1.NotificationChannel.created_at:type_name -> google.protobuf.Timestamp
-	40, // 16: auth.v1.NotificationChannel.updated_at:type_name -> google.protobuf.Timestamp
-	40, // 17: auth.v1.LoginLocalResponse.expires_at:type_name -> google.protobuf.Timestamp
+	53, // 15: auth.v1.NotificationChannel.created_at:type_name -> google.protobuf.Timestamp
+	53, // 16: auth.v1.NotificationChannel.updated_at:type_name -> google.protobuf.Timestamp
+	53, // 17: auth.v1.LoginLocalResponse.expires_at:type_name -> google.protobuf.Timestamp
 	9,  // 18: auth.v1.LoginLocalResponse.user:type_name -> auth.v1.User
-	40, // 19: auth.v1.LoginOIDCResponse.expires_at:type_name -> google.protobuf.Timestamp
-	9,  // 20: auth.v1.LoginOIDCResponse.user:type_name -> auth.v1.User
-	40, // 21: auth.v1.RefreshTokenResponse.expires_at:type_name -> google.protobuf.Timestamp
-	9,  // 22: auth.v1.RefreshTokenResponse.user:type_name -> auth.v1.User
-	40, // 23: auth.v1.LogoutResponse.revoked_at:type_name -> google.protobuf.Timestamp
-	9,  // 24: auth.v1.GetMeResponse.user:type_name -> auth.v1.User
-	11, // 25: auth.v1.GetMeResponse.memberships:type_name -> auth.v1.WorkspaceMembership
-	4,  // 26: auth.v1.CreateWorkspaceRequest.workspace_mode:type_name -> auth.v1.WorkspaceMode
-	10, // 27: auth.v1.CreateWorkspaceResponse.workspace:type_name -> auth.v1.Workspace
-	10, // 28: auth.v1.ListWorkspacesResponse.workspaces:type_name -> auth.v1.Workspace
-	3,  // 29: auth.v1.ManageWorkspaceMemberRequest.role:type_name -> auth.v1.WorkspaceRole
-	7,  // 30: auth.v1.ManageWorkspaceMemberRequest.action:type_name -> auth.v1.MembershipAction
-	11, // 31: auth.v1.ManageWorkspaceMemberResponse.membership:type_name -> auth.v1.WorkspaceMembership
-	6,  // 32: auth.v1.ManageDeviceWorkspaceRequest.access_mode:type_name -> auth.v1.DeviceAccessMode
-	7,  // 33: auth.v1.ManageDeviceWorkspaceRequest.action:type_name -> auth.v1.MembershipAction
-	12, // 34: auth.v1.ManageDeviceWorkspaceResponse.device_workspace:type_name -> auth.v1.DeviceWorkspace
-	8,  // 35: auth.v1.CreateNotificationChannelRequest.channel_type:type_name -> auth.v1.NotificationChannelType
-	13, // 36: auth.v1.CreateNotificationChannelResponse.channel:type_name -> auth.v1.NotificationChannel
-	13, // 37: auth.v1.ListNotificationChannelsResponse.channels:type_name -> auth.v1.NotificationChannel
-	40, // 38: auth.v1.TestNotificationChannelResponse.tested_at:type_name -> google.protobuf.Timestamp
-	14, // 39: auth.v1.AuthService.LoginLocal:input_type -> auth.v1.LoginLocalRequest
-	16, // 40: auth.v1.AuthService.LoginOIDC:input_type -> auth.v1.LoginOIDCRequest
-	18, // 41: auth.v1.AuthService.RefreshToken:input_type -> auth.v1.RefreshTokenRequest
-	20, // 42: auth.v1.AuthService.Logout:input_type -> auth.v1.LogoutRequest
-	22, // 43: auth.v1.AuthService.GetMe:input_type -> auth.v1.GetMeRequest
-	24, // 44: auth.v1.AuthService.CreateWorkspace:input_type -> auth.v1.CreateWorkspaceRequest
-	26, // 45: auth.v1.AuthService.ListWorkspaces:input_type -> auth.v1.ListWorkspacesRequest
-	28, // 46: auth.v1.AuthService.ManageWorkspaceMember:input_type -> auth.v1.ManageWorkspaceMemberRequest
-	30, // 47: auth.v1.AuthService.ManageDeviceWorkspace:input_type -> auth.v1.ManageDeviceWorkspaceRequest
-	32, // 48: auth.v1.NotificationChannelService.CreateNotificationChannel:input_type -> auth.v1.CreateNotificationChannelRequest
-	34, // 49: auth.v1.NotificationChannelService.ListNotificationChannels:input_type -> auth.v1.ListNotificationChannelsRequest
-	36, // 50: auth.v1.NotificationChannelService.DeleteNotificationChannel:input_type -> auth.v1.DeleteNotificationChannelRequest
-	38, // 51: auth.v1.NotificationChannelService.TestNotificationChannel:input_type -> auth.v1.TestNotificationChannelRequest
-	15, // 52: auth.v1.AuthService.LoginLocal:output_type -> auth.v1.LoginLocalResponse
-	17, // 53: auth.v1.AuthService.LoginOIDC:output_type -> auth.v1.LoginOIDCResponse
-	19, // 54: auth.v1.AuthService.RefreshToken:output_type -> auth.v1.RefreshTokenResponse
-	21, // 55: auth.v1.AuthService.Logout:output_type -> auth.v1.LogoutResponse
-	23, // 56: auth.v1.AuthService.GetMe:output_type -> auth.v1.GetMeResponse
-	25, // 57: auth.v1.AuthService.CreateWorkspace:output_type -> auth.v1.CreateWorkspaceResponse
-	27, // 58: auth.v1.AuthService.ListWorkspaces:output_type -> auth.v1.ListWorkspacesResponse
-	29, // 59: auth.v1.AuthService.ManageWorkspaceMember:output_type -> auth.v1.ManageWorkspaceMemberResponse
-	31, // 60: auth.v1.AuthService.ManageDeviceWorkspace:output_type -> auth.v1.ManageDeviceWorkspaceResponse
-	33, // 61: auth.v1.NotificationChannelService.CreateNotificationChannel:output_type -> auth.v1.CreateNotificationChannelResponse
-	35, // 62: auth.v1.NotificationChannelService.ListNotificationChannels:output_type -> auth.v1.ListNotificationChannelsResponse
-	37, // 63: auth.v1.NotificationChannelService.DeleteNotificationChannel:output_type -> auth.v1.DeleteNotificationChannelResponse
-	39, // 64: auth.v1.NotificationChannelService.TestNotificationChannel:output_type -> auth.v1.TestNotificationChannelResponse
-	52, // [52:65] is the sub-list for method output_type
-	39, // [39:52] is the sub-list for method input_type
-	39, // [39:39] is the sub-list for extension type_name
-	39, // [39:39] is the sub-list for extension extendee
-	0,  // [0:39] is the sub-list for field type_name
+	53, // 19: auth.v1.PasskeyCredential.created_at:type_name -> google.protobuf.Timestamp
+	53, // 20: auth.v1.PasskeyCredential.last_used_at:type_name -> google.protobuf.Timestamp
+	16, // 21: auth.v1.FinishPasskeyRegistrationResponse.credential:type_name -> auth.v1.PasskeyCredential
+	53, // 22: auth.v1.FinishPasskeyLoginResponse.expires_at:type_name -> google.protobuf.Timestamp
+	9,  // 23: auth.v1.FinishPasskeyLoginResponse.user:type_name -> auth.v1.User
+	16, // 24: auth.v1.ListPasskeysResponse.credentials:type_name -> auth.v1.PasskeyCredential
+	53, // 25: auth.v1.LoginOIDCResponse.expires_at:type_name -> google.protobuf.Timestamp
+	9,  // 26: auth.v1.LoginOIDCResponse.user:type_name -> auth.v1.User
+	53, // 27: auth.v1.RefreshTokenResponse.expires_at:type_name -> google.protobuf.Timestamp
+	9,  // 28: auth.v1.RefreshTokenResponse.user:type_name -> auth.v1.User
+	53, // 29: auth.v1.LogoutResponse.revoked_at:type_name -> google.protobuf.Timestamp
+	9,  // 30: auth.v1.GetMeResponse.user:type_name -> auth.v1.User
+	11, // 31: auth.v1.GetMeResponse.memberships:type_name -> auth.v1.WorkspaceMembership
+	4,  // 32: auth.v1.CreateWorkspaceRequest.workspace_mode:type_name -> auth.v1.WorkspaceMode
+	10, // 33: auth.v1.CreateWorkspaceResponse.workspace:type_name -> auth.v1.Workspace
+	10, // 34: auth.v1.ListWorkspacesResponse.workspaces:type_name -> auth.v1.Workspace
+	3,  // 35: auth.v1.ManageWorkspaceMemberRequest.role:type_name -> auth.v1.WorkspaceRole
+	7,  // 36: auth.v1.ManageWorkspaceMemberRequest.action:type_name -> auth.v1.MembershipAction
+	11, // 37: auth.v1.ManageWorkspaceMemberResponse.membership:type_name -> auth.v1.WorkspaceMembership
+	6,  // 38: auth.v1.ManageDeviceWorkspaceRequest.access_mode:type_name -> auth.v1.DeviceAccessMode
+	7,  // 39: auth.v1.ManageDeviceWorkspaceRequest.action:type_name -> auth.v1.MembershipAction
+	12, // 40: auth.v1.ManageDeviceWorkspaceResponse.device_workspace:type_name -> auth.v1.DeviceWorkspace
+	8,  // 41: auth.v1.CreateNotificationChannelRequest.channel_type:type_name -> auth.v1.NotificationChannelType
+	13, // 42: auth.v1.CreateNotificationChannelResponse.channel:type_name -> auth.v1.NotificationChannel
+	13, // 43: auth.v1.ListNotificationChannelsResponse.channels:type_name -> auth.v1.NotificationChannel
+	53, // 44: auth.v1.TestNotificationChannelResponse.tested_at:type_name -> google.protobuf.Timestamp
+	14, // 45: auth.v1.AuthService.LoginLocal:input_type -> auth.v1.LoginLocalRequest
+	29, // 46: auth.v1.AuthService.LoginOIDC:input_type -> auth.v1.LoginOIDCRequest
+	31, // 47: auth.v1.AuthService.RefreshToken:input_type -> auth.v1.RefreshTokenRequest
+	33, // 48: auth.v1.AuthService.Logout:input_type -> auth.v1.LogoutRequest
+	35, // 49: auth.v1.AuthService.GetMe:input_type -> auth.v1.GetMeRequest
+	37, // 50: auth.v1.AuthService.CreateWorkspace:input_type -> auth.v1.CreateWorkspaceRequest
+	39, // 51: auth.v1.AuthService.ListWorkspaces:input_type -> auth.v1.ListWorkspacesRequest
+	41, // 52: auth.v1.AuthService.ManageWorkspaceMember:input_type -> auth.v1.ManageWorkspaceMemberRequest
+	43, // 53: auth.v1.AuthService.ManageDeviceWorkspace:input_type -> auth.v1.ManageDeviceWorkspaceRequest
+	17, // 54: auth.v1.AuthService.BeginPasskeyRegistration:input_type -> auth.v1.BeginPasskeyRegistrationRequest
+	19, // 55: auth.v1.AuthService.FinishPasskeyRegistration:input_type -> auth.v1.FinishPasskeyRegistrationRequest
+	21, // 56: auth.v1.AuthService.BeginPasskeyLogin:input_type -> auth.v1.BeginPasskeyLoginRequest
+	23, // 57: auth.v1.AuthService.FinishPasskeyLogin:input_type -> auth.v1.FinishPasskeyLoginRequest
+	25, // 58: auth.v1.AuthService.ListPasskeys:input_type -> auth.v1.ListPasskeysRequest
+	27, // 59: auth.v1.AuthService.DeletePasskey:input_type -> auth.v1.DeletePasskeyRequest
+	45, // 60: auth.v1.NotificationChannelService.CreateNotificationChannel:input_type -> auth.v1.CreateNotificationChannelRequest
+	47, // 61: auth.v1.NotificationChannelService.ListNotificationChannels:input_type -> auth.v1.ListNotificationChannelsRequest
+	49, // 62: auth.v1.NotificationChannelService.DeleteNotificationChannel:input_type -> auth.v1.DeleteNotificationChannelRequest
+	51, // 63: auth.v1.NotificationChannelService.TestNotificationChannel:input_type -> auth.v1.TestNotificationChannelRequest
+	15, // 64: auth.v1.AuthService.LoginLocal:output_type -> auth.v1.LoginLocalResponse
+	30, // 65: auth.v1.AuthService.LoginOIDC:output_type -> auth.v1.LoginOIDCResponse
+	32, // 66: auth.v1.AuthService.RefreshToken:output_type -> auth.v1.RefreshTokenResponse
+	34, // 67: auth.v1.AuthService.Logout:output_type -> auth.v1.LogoutResponse
+	36, // 68: auth.v1.AuthService.GetMe:output_type -> auth.v1.GetMeResponse
+	38, // 69: auth.v1.AuthService.CreateWorkspace:output_type -> auth.v1.CreateWorkspaceResponse
+	40, // 70: auth.v1.AuthService.ListWorkspaces:output_type -> auth.v1.ListWorkspacesResponse
+	42, // 71: auth.v1.AuthService.ManageWorkspaceMember:output_type -> auth.v1.ManageWorkspaceMemberResponse
+	44, // 72: auth.v1.AuthService.ManageDeviceWorkspace:output_type -> auth.v1.ManageDeviceWorkspaceResponse
+	18, // 73: auth.v1.AuthService.BeginPasskeyRegistration:output_type -> auth.v1.BeginPasskeyRegistrationResponse
+	20, // 74: auth.v1.AuthService.FinishPasskeyRegistration:output_type -> auth.v1.FinishPasskeyRegistrationResponse
+	22, // 75: auth.v1.AuthService.BeginPasskeyLogin:output_type -> auth.v1.BeginPasskeyLoginResponse
+	24, // 76: auth.v1.AuthService.FinishPasskeyLogin:output_type -> auth.v1.FinishPasskeyLoginResponse
+	26, // 77: auth.v1.AuthService.ListPasskeys:output_type -> auth.v1.ListPasskeysResponse
+	28, // 78: auth.v1.AuthService.DeletePasskey:output_type -> auth.v1.DeletePasskeyResponse
+	46, // 79: auth.v1.NotificationChannelService.CreateNotificationChannel:output_type -> auth.v1.CreateNotificationChannelResponse
+	48, // 80: auth.v1.NotificationChannelService.ListNotificationChannels:output_type -> auth.v1.ListNotificationChannelsResponse
+	50, // 81: auth.v1.NotificationChannelService.DeleteNotificationChannel:output_type -> auth.v1.DeleteNotificationChannelResponse
+	52, // 82: auth.v1.NotificationChannelService.TestNotificationChannel:output_type -> auth.v1.TestNotificationChannelResponse
+	64, // [64:83] is the sub-list for method output_type
+	45, // [45:64] is the sub-list for method input_type
+	45, // [45:45] is the sub-list for extension type_name
+	45, // [45:45] is the sub-list for extension extendee
+	0,  // [0:45] is the sub-list for field type_name
 }
 
 func init() { file_auth_v1_auth_proto_init() }
@@ -3092,7 +3927,7 @@ func file_auth_v1_auth_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_auth_v1_auth_proto_rawDesc), len(file_auth_v1_auth_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   31,
+			NumMessages:   44,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

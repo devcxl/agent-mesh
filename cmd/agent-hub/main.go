@@ -378,7 +378,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("init jwt manager: %w", err)
 	}
-	authOpts := make([]auth.ServiceOption, 0, 1)
+	authOpts := make([]auth.ServiceOption, 0, 2)
 	if cfg.OIDC.Enabled() {
 		oidcVerifier, err := oidcprovider.NewOIDCProviderVerifier(ctx, cfg.OIDC)
 		if err != nil {
@@ -387,6 +387,9 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		authOpts = append(authOpts, auth.WithOIDCVerifier(oidcVerifier))
 		// Only non-secret identifiers are logged.
 		logger.Info("OIDC login enabled", "issuer", cfg.OIDC.Issuer, "provider_alias", oidcVerifier.ProviderAlias())
+	}
+	if passkeyOpt := passkeyServiceOption(cfg, pool, logger); passkeyOpt != nil {
+		authOpts = append(authOpts, passkeyOpt)
 	}
 	authSvc, err := auth.NewService(pool, jwtMgr, authOpts...)
 	if err != nil {

@@ -136,6 +136,30 @@ func (f *fakeAuth) ManageDeviceWorkspace(context.Context, *connect.Request[authv
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not used"))
 }
 
+func (f *fakeAuth) BeginPasskeyRegistration(context.Context, *connect.Request[authv1.BeginPasskeyRegistrationRequest]) (*connect.Response[authv1.BeginPasskeyRegistrationResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not used"))
+}
+
+func (f *fakeAuth) FinishPasskeyRegistration(context.Context, *connect.Request[authv1.FinishPasskeyRegistrationRequest]) (*connect.Response[authv1.FinishPasskeyRegistrationResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not used"))
+}
+
+func (f *fakeAuth) BeginPasskeyLogin(context.Context, *connect.Request[authv1.BeginPasskeyLoginRequest]) (*connect.Response[authv1.BeginPasskeyLoginResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not used"))
+}
+
+func (f *fakeAuth) FinishPasskeyLogin(context.Context, *connect.Request[authv1.FinishPasskeyLoginRequest]) (*connect.Response[authv1.FinishPasskeyLoginResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not used"))
+}
+
+func (f *fakeAuth) ListPasskeys(context.Context, *connect.Request[authv1.ListPasskeysRequest]) (*connect.Response[authv1.ListPasskeysResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not used"))
+}
+
+func (f *fakeAuth) DeletePasskey(context.Context, *connect.Request[authv1.DeletePasskeyRequest]) (*connect.Response[authv1.DeletePasskeyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not used"))
+}
+
 func newAuthServer(t *testing.T, svc *fakeAuth) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()

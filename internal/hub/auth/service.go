@@ -57,13 +57,27 @@ func WithServiceClock(now func() time.Time) ServiceOption {
 	}
 }
 
+// WithPasskey enables the passkey RPCs. rp must match the verifier's relying
+// party configuration. Passing a nil verifier or store keeps the feature
+// disabled and makes every passkey RPC fail with FailedPrecondition.
+func WithPasskey(verifier PasskeyVerifier, store PasskeyStore, rp PasskeyRelyingParty) ServiceOption {
+	return func(s *Service) {
+		s.passkeyVerifier = verifier
+		s.passkeyStore = store
+		s.passkeyRP = rp
+	}
+}
+
 // Service implements authv1connect.AuthServiceHandler.
 type Service struct {
-	pool         *pgxpool.Pool
-	jwt          *JWTManager
-	oidcVerifier OIDCVerifier
-	refreshTTL   time.Duration
-	now          func() time.Time
+	pool            *pgxpool.Pool
+	jwt             *JWTManager
+	oidcVerifier    OIDCVerifier
+	passkeyVerifier PasskeyVerifier
+	passkeyStore    PasskeyStore
+	passkeyRP       PasskeyRelyingParty
+	refreshTTL      time.Duration
+	now             func() time.Time
 }
 
 // NewService constructs an AuthService implementation.

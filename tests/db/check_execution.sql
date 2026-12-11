@@ -70,8 +70,8 @@ SELECT pg_temp.assert_true((SELECT count(*) FROM information_schema.columns
 SELECT pg_temp.assert_true(to_regclass('session_events') IS NULL AND to_regclass('message_cost_ledger') IS NULL,
  'schema: no extra event/ledger tables');
 SELECT pg_temp.assert_true((SELECT count(*) FROM pg_tables
- WHERE schemaname = current_schema() AND tablename NOT LIKE 'goose%') = 37,
- 'schema: core table count matches 00008 (37 tables)');
+ WHERE schemaname = current_schema() AND tablename NOT LIKE 'goose%') = 39,
+ 'schema: core table count matches 00013 (39 tables)');
 
 -- 2. Lease CAS: acquire only free/expired, renew only live holder+token
 SELECT acquired AS ok, reason FROM worktree_lease_acquire(

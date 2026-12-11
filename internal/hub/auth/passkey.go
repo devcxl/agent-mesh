@@ -1,8 +1,8 @@
-// Package auth implements authentication. The passkey types below are a
-// planned WebAuthn extension: no RPC currently wires them, and the proto
-// contract intentionally does not expose passkey login yet. They are retained
-// as a bounded, tested contract so the future implementation cannot introduce
-// an unbounded challenge cache or replayable ceremonies.
+// Package auth implements authentication. The passkey types below define the
+// WebAuthn ceremony contract shared by the RPC handlers (passkey_service.go),
+// the production verifier (passkey_webauthn.go) and the PostgreSQL-backed
+// stores (passkey_store.go). The in-memory challenge store is retained for
+// tests and local wiring; it stays bounded so it cannot grow without limit.
 package auth
 
 import (
@@ -24,6 +24,18 @@ var (
 	ErrPasskeyChallengeExpired = errors.New("auth: passkey challenge expired")
 	// ErrPasskeyVerificationFailed is returned when registration or assertion verification fails.
 	ErrPasskeyVerificationFailed = errors.New("auth: passkey verification failed")
+	// ErrPasskeyNotConfigured is returned when the Hub has no WebAuthn RP
+	// configuration. Passkey is optional, so RPCs fail with FailedPrecondition
+	// instead of failing Hub startup.
+	ErrPasskeyNotConfigured = errors.New("auth: passkey is not configured")
+	// ErrPasskeyCredentialNotFound is returned when a credential does not exist
+	// or does not belong to the acting user.
+	ErrPasskeyCredentialNotFound = errors.New("auth: passkey credential not found")
+	// ErrPasskeyCredentialExists is returned when a credential ID is already registered.
+	ErrPasskeyCredentialExists = errors.New("auth: passkey credential already registered")
+	// ErrPasskeySignCountRegression is returned when an assertion reports a
+	// non-zero signature counter that is not greater than the stored value.
+	ErrPasskeySignCountRegression = errors.New("auth: passkey signature counter regression")
 )
 
 // ChallengeKind distinguishes WebAuthn registration ceremonies from authentication ceremonies.
@@ -90,6 +102,8 @@ type RegistrationOptions struct {
 	User               PasskeyUser
 	ExcludeCredentials [][]byte
 	Timeout            time.Duration
+	// OptionsJSON is the PublicKeyCredentialCreationOptions JSON document.
+	OptionsJSON []byte
 }
 
 // RegistrationAttestation carries the client's WebAuthn attestation response.
@@ -100,6 +114,8 @@ type RegistrationAttestation struct {
 	AttestationObject []byte
 	Transports        []string
 	Label             string
+	// CredentialJSON is the raw PublicKeyCredential JSON from the browser.
+	CredentialJSON []byte
 }
 
 // AssertionOptions is returned to a client initiating passkey login.
@@ -110,6 +126,8 @@ type AssertionOptions struct {
 	AllowCredentials [][]byte
 	UserVerification string
 	Timeout          time.Duration
+	// OptionsJSON is the PublicKeyCredentialRequestOptions JSON document.
+	OptionsJSON []byte
 }
 
 // AssertionResponse carries the client's WebAuthn assertion response.
@@ -120,6 +138,29 @@ type AssertionResponse struct {
 	ClientDataJSON    []byte
 	AuthenticatorData []byte
 	Signature         []byte
+	// CredentialJSON is the raw PublicKeyCredential JSON from the browser.
+	CredentialJSON []byte
+}
+
+// PasskeyCredentialStore persists verified WebAuthn credentials. Every method
+// is scoped to a single user so callers cannot cross tenant boundaries.
+type PasskeyCredentialStore interface {
+	ListByUser(ctx context.Context, userID uuid.UUID) ([]PasskeyCredential, error)
+	Insert(ctx context.Context, cred PasskeyCredential) (PasskeyCredential, error)
+	GetByCredentialID(ctx context.Context, userID uuid.UUID, credentialID []byte) (PasskeyCredential, error)
+	DeleteForUser(ctx context.Context, userID, id uuid.UUID) (bool, error)
+	// RecordUse persists a verified assertion. expectedSignCount is the value
+	// read before verification; a mismatch fails the update so a concurrent
+	// ceremony cannot silently overwrite a newer counter.
+	RecordUse(ctx context.Context, userID, id uuid.UUID, expectedSignCount, newSignCount uint32, usedAt time.Time, backupState bool) error
+}
+
+// PasskeyStore combines challenge and credential persistence. The production
+// implementation is DBPasskeyStore; tests can use the in-memory challenge store
+// plus a fake credential store.
+type PasskeyStore interface {
+	PasskeyChallengeStore
+	PasskeyCredentialStore
 }
 
 // PasskeyChallengeStore manages single-use WebAuthn challenges with TTL expiry.
