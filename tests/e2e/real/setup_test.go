@@ -62,7 +62,7 @@ func (h *harness) seedModelAndAgent(workspaceID, modelURL string) (agentID, mode
 	}
 	_, err = h.adminPool.Exec(ctx, `
 		INSERT INTO models (id, provider_id, model_code, display_name, context_window, max_output_tokens, capabilities, pricing_per_1m)
-		VALUES ($1, $2, $3, 'Real E2E Model', 8192, 2048, '{"tools":false}'::jsonb, '{}'::jsonb)`,
+		VALUES ($1, $2, $3, 'Real E2E Model', 8192, 2048, '{"tools":true}'::jsonb, '{}'::jsonb)`,
 		modelID, providerID, "real-e2e-model-"+modelID[:8])
 	if err != nil {
 		h.t.Fatalf("seed model: %v", err)
@@ -78,9 +78,15 @@ func (h *harness) seedModelAndAgent(workspaceID, modelURL string) (agentID, mode
 }
 
 type hubProcess struct {
-	proc *managedProcess
-	addr string
+	proc       *managedProcess
+	addr       string
+	publicAddr string
 }
+
+// attachmentQuotaBytes is intentionally small so the attachment subtest can
+// prove quota reservation, release on tombstone, and rejection without
+// uploading megabytes. It applies to fixture uploads only.
+const attachmentQuotaBytes = 500
 
 func (h *harness) startHub() hubProcess {
 	h.t.Helper()
@@ -105,13 +111,17 @@ func (h *harness) startHub() hubProcess {
 		"AGENT_MESH_PUBLIC_ADDR":                publicAddr,
 		"AGENT_MESH_STORAGE_BACKEND":            "local",
 		"AGENT_MESH_STORAGE_LOCAL_DIR":          filepath.Join(h.tempDir, "objects"),
-		"AGENT_MESH_REAPER_INTERVAL":            "1h",
-		"AGENT_MESH_QUEUE_DISPATCH_INTERVAL":    "0",
-		"AGENT_MESH_MEMORY_EXTRACTOR":           "deterministic",
-		"AGENT_MESH_BLOCK_FLUSH_INTERVAL":       "100ms",
+		// Presigned local URLs must point at the real public listener so uploads
+		// travel over HTTP through the built Hub process.
+		"AGENT_MESH_STORAGE_LOCAL_BASE_URL":           "http://" + publicAddr,
+		"AGENT_MESH_ATTACHMENT_WORKSPACE_QUOTA_BYTES": "500",
+		"AGENT_MESH_REAPER_INTERVAL":                  "1h",
+		"AGENT_MESH_QUEUE_DISPATCH_INTERVAL":          "0",
+		"AGENT_MESH_MEMORY_EXTRACTOR":                 "deterministic",
+		"AGENT_MESH_BLOCK_FLUSH_INTERVAL":             "100ms",
 	})
 	proc := h.startProcess("agent-hub", env, "serve")
-	return hubProcess{proc: proc, addr: internalAddr}
+	return hubProcess{proc: proc, addr: internalAddr, publicAddr: publicAddr}
 }
 
 func (h *harness) createEnrollmentToken(cfgPath, hubURL string, owner cliConfigFile, workspaceID string) string {

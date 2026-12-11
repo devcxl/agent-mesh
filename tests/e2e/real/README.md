@@ -1,16 +1,30 @@
 # Real-binary E2E (opt-in)
 
 This suite proves that the **built** `agent-hub`, `agent-node`, and `agent-cli`
-can finish one task end to end. Unlike `tests/e2e/control_plane_test.go`, the
-Hub and Node are real child processes; the test does not link `internal/testhub`
-or call Node internals. The only local stub is the OpenAI-compatible model
-endpoint required by the task.
+serve user-visible features end to end. Unlike `tests/e2e/control_plane_test.go`,
+the Hub and Node are real child processes; the test does not link
+`internal/testhub` or call Node internals. The only local stub is an
+OpenAI-compatible model endpoint (plus its structured-output classifier mode).
 
 Tracked by [#86](https://github.com/devcxl/agent-mesh/issues/86) and the
 "P2 发布验收缺少真实执行链路" gap in
 [`docs/dev/architecture/project-gap-analysis.md`](../../../docs/dev/architecture/project-gap-analysis.md).
 
-## What runs
+## Coverage matrix
+
+| Feature | Real boundary driven | Assertions |
+| --- | --- | --- |
+| Login / enrollment / worktree / task / session / no-tool LLM turn | CLI bootstrap + login, enrollment token, `JoinMesh`, `RegisterWorktree`, TaskBoard + HubControl RPC, real Node | One assistant message, `completed` session, released lease, unchanged worktree, terminal-session restart rejected, Hub exits 0 |
+| Attachments (local backend) | `StorageService` RPC, HTTP `PUT/GET` on the Hub public listener, local object directory | Presigned URL host, uploaded bytes + SHA-256, `verified` state, download bytes, idempotent confirm, list filters/total, tombstone + replay, quota reservation/release/rejection |
+| Tagging policy + manual rerun | `TaggingService` RPC (`Upsert/Get/List` policy, `UpsertTag`, `ReclassifyTask`, `ListTagSuggestions`, `AcceptTagSuggestion`), TaskBoard RPC, live Hub tagging worker + classifier stub | Policy round-trip, durable queued run, idempotent replay reuses the run, classifier suggestion/confidence/run id, accepted classifier link visible on the task |
+| Checkpoint create / restore | `CheckpointService` + `HubControl` + `SessionFinish` RPC | Checkpoint message binding, list visibility, branch mutation to 3 messages, restore head + active branch back to 1, safety snapshot, terminal restore rejected |
+| Approval flow | Real Node tool loop, `ApprovalService` RPC, real write into the worktree | Pending `write_file` approval with batch/task binding, approved decision, Node resumes and exits 0, approved file bytes on disk, `tool_use` + `tool_result` + final assistant text persisted, approval no longer pending |
+
+Each subtest creates its own task/session (and Node processes where needed), so
+one slow or failing feature does not strand the shared Hub. The whole suite runs
+in roughly 40 seconds locally, dominated by the tagging worker's 30-second poll.
+
+## What the fixture does
 
 1. Creates a disposable PostgreSQL database on the server in `DATABASE_URL`
    (the role must be allowed to `CREATE DATABASE`), runs goose migrations from
@@ -19,24 +33,16 @@ Tracked by [#86](https://github.com/devcxl/agent-mesh/issues/86) and the
    [`docs/ops/self-hosting.md`](../../../docs/ops/self-hosting.md).
 2. Builds `agent-hub`, `agent-node`, and `agent-cli` from the current tree into
    a temporary directory with `go build`.
-3. Starts a local OpenAI-compatible HTTP stub that streams a deterministic
-   assistant reply and rejects requests without the expected user prompt.
-4. Starts the real Hub on ephemeral loopback ports with throwaway JWT/KEK keys
-   and the app role, then uses the real CLI to bootstrap the owner/workspace,
-   log in, issue an enrollment token, join a device, and register a temporary
-   Git worktree.
-5. Creates a task and session through the real TaskBoard RPC, pushes one user
-   message through the real HubControl RPC, and runs the real Node. The Node
-   acquires the worktree lease, calls the Hub LLM gateway, persists the reply,
-   finishes the session, and exits.
-6. Asserts that:
-   - the final assistant message is persisted exactly once;
-   - the session reaches `completed`;
-   - the worktree lease is released;
-   - the temporary Git worktree is unchanged (no tool ran);
-   - starting the Node again on the completed session fails without adding a
-     message or block;
-   - the Hub exits `0` on `SIGINT`.
+3. Starts a local OpenAI-compatible HTTP stub. The stub routes by request shape:
+   deterministic text for the no-tool prompt, a `write_file` tool call for the
+   approval prompt, final text after a tool result, and structured
+   `{"suggestions":[...]}` JSON for the non-streaming classifier request.
+4. Starts the real Hub on ephemeral loopback ports with throwaway JWT/KEK keys,
+   local object storage, and the app role; then uses the real CLI to bootstrap
+   the owner/workspace, log in, issue an enrollment token, join a device, and
+   register a temporary Git worktree.
+5. Runs the feature subtests against those real processes and one shared
+   fixture.
 
 ## Run it
 
@@ -69,7 +75,7 @@ and pull requests labeled `e2e-real`. The default CI workflow is unchanged.
 The test never prints JWTs, enrollment/session tokens, owner passwords, or the
 Vault KEK. Log tails are redacted before they are printed or copied.
 
-## Test-only Hub switches
+## Fixture Hub switches
 
 The real Node runs on loopback, so it cannot own the `10.66.x` WireGuard address
 that device JWTs are normally bound to. The test sets:
@@ -80,6 +86,11 @@ that device JWTs are normally bound to. The test sets:
   reachable Hub.**
 - `AGENT_MESH_WG_ENABLED` remains false, so the Hub does not touch WireGuard,
   nftables, or conntrack during enrollment.
+- `AGENT_MESH_STORAGE_BACKEND=local` with a temp `AGENT_MESH_STORAGE_LOCAL_DIR`
+  and `AGENT_MESH_STORAGE_LOCAL_BASE_URL` pointing at the Hub's public
+  loopback listener. Uploads/downloads therefore cross a real HTTP boundary.
+- `AGENT_MESH_ATTACHMENT_WORKSPACE_QUOTA_BYTES=500` keeps the quota assertions
+  small enough for fixtures while still exercising reservation and release.
 
 The Node's control-plane transport enables cleartext HTTP/2 (h2c) so bidi
 `StreamChat` works over the Hub's unencrypted internal plane.
@@ -92,4 +103,8 @@ The Node's control-plane transport enables cleartext HTTP/2 (h2c) so bidi
   covers a retry after the session is already `completed`; mid-turn crash
   recovery is tracked separately.
 - macOS/Windows desktop interaction and packaged Desktop artifacts.
-- Approval/UI flows; the prompt is no-tool and completes in one LLM round.
+- Rejected/modified approval decisions, tool denial after approval, and the
+  notification/web-push fan-out. The approval test covers the approve-and-resume
+  path plus the Hub-side batch lifecycle.
+- S3/R2/MinIO object storage, attachment multipart/large-file limits, and
+  storage GC convergence.
