@@ -302,6 +302,24 @@ a {
   color: var(--muted);
 }
 
+/* Temporary locale switcher; the shell redesign owns its final placement. */
+.locale-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.9rem;
+}
+
+.locale-select {
+  width: auto;
+  min-height: 2.2rem;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.82rem;
+}
+
+.tool-name {
+  margin: 0.15rem 0 0.6rem;
+}
+
 .brand {
   display: inline-flex;
   align-items: center;

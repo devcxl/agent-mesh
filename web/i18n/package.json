@@ -1,0 +1,6 @@
+{
+  "name": "agent-mesh-web-i18n",
+  "private": true,
+  "type": "module",
+  "description": "Locale catalogs for the Agent Mesh web light client. This package.json only marks the directory as ESM so `node --test web/i18n/catalog_test.mjs` can import the catalogs; the browser loads them as native ES modules and the Go embed lists files explicitly."
+}

@@ -1,6 +1,14 @@
-/* Agent Mesh light-client service worker: app-shell cache, offline fallback, Web Push. */
+/* Agent Mesh light-client service worker: app-shell cache, offline fallback, Web Push.
+ *
+ * Registered as a module worker (see web/pwa.js) so notification fallback copy
+ * comes from the same i18n catalogs as the page instead of duplicated strings.
+ * The service worker has no localStorage, so its locale follows
+ * navigator.languages; the page's explicit choice still drives the app shell.
+ */
 
-const CACHE = "agentmesh-shell-v2";
+import { t } from "./i18n/index.js";
+
+const CACHE = "agentmesh-shell-v3";
 const SHELL = [
   "./",
   "./index.html",
@@ -14,6 +22,9 @@ const SHELL = [
   "./pwa.js",
   "./session.js",
   "./sse.js",
+  "./i18n/index.js",
+  "./i18n/en.js",
+  "./i18n/zh-CN.js",
   "./manifest.webmanifest",
   "./config.json",
   "./icon.svg",
@@ -118,8 +129,8 @@ self.addEventListener("push", (event) => {
     }
   }
 
-  const title = payload.title || "Agent Mesh";
-  const body = payload.summary || payload.body || "A workspace event needs attention.";
+  const title = payload.title || t("sw.notification.title");
+  const body = payload.summary || payload.body || t("sw.notification.body");
   const deepLink = payload.deep_link || payload.url || "./";
   const tag = payload.approval_batch_id || payload.approval_id || payload.event_type || "agentmesh";
 

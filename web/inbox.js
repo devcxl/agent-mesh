@@ -3,6 +3,7 @@
 
 import { describeError, newIdempotencyKey, rpc } from "./api.js";
 import { clear, el, formatTime, isUUID, prettyJSON, relativeTime, shortID } from "./dom.js";
+import { t } from "./i18n/index.js";
 
 const LIST_PATH = "/hub.v1.ApprovalService/ListPendingApprovals";
 const RESOLVE_PATH = "/hub.v1.ApprovalService/ResolveApproval";
@@ -45,6 +46,15 @@ export class InboxView {
     }
   }
 
+  // refresh re-renders the loaded approvals and the dialog chrome in the
+  // current locale without another network round trip.
+  refresh() {
+    this.render();
+    if (this.refs.submit && !this.refs.submit.disabled) {
+      this.refs.submit.textContent = t("approval.modify.apply");
+    }
+  }
+
   async load(workspaceId, options = {}) {
     this.workspaceId = workspaceId || "";
     const seq = ++this.loadSeq;
@@ -67,10 +77,14 @@ export class InboxView {
     if (!this.refs.list) return;
     clear(this.refs.list);
     this.refs.list.appendChild(
-      el("div", { class: "state-card" }, [
-        el("p", { class: "state-title", text: "Loading approvals…" }),
-        el("p", { class: "muted", text: "Checking every workspace you can access." }),
-      ]),
+      el(
+        "div",
+        { class: "state-card", attrs: { "data-testid": "inbox-loading" } },
+        [
+          el("p", { class: "state-title", text: t("inbox.loading.title") }),
+          el("p", { class: "muted", text: t("inbox.loading.body") }),
+        ],
+      ),
     );
   }
 
@@ -80,15 +94,19 @@ export class InboxView {
     const retry = el("button", {
       class: "button button-secondary",
       type: "button",
-      text: "Retry",
+      text: t("common.retry"),
       onClick: () => this.load(this.workspaceId),
     });
     this.refs.list.appendChild(
-      el("div", { class: "state-card state-error" }, [
-        el("p", { class: "state-title", text: "Approvals are unavailable" }),
-        el("p", { class: "muted", text: describeError(err) }),
-        retry,
-      ]),
+      el(
+        "div",
+        { class: "state-card state-error", attrs: { "data-testid": "inbox-error" } },
+        [
+          el("p", { class: "state-title", text: t("inbox.error.title") }),
+          el("p", { class: "muted", text: describeError(err) }),
+          retry,
+        ],
+      ),
     );
     this.updateCount();
   }
@@ -100,15 +118,19 @@ export class InboxView {
 
     if (this.approvals.length === 0) {
       this.refs.list.appendChild(
-        el("div", { class: "state-card" }, [
-          el("p", { class: "state-title", text: "Inbox clear" }),
-          el("p", {
-            class: "muted",
-            text: this.workspaceId
-              ? "No approvals are waiting in this workspace."
-              : "No approvals are waiting across your workspaces.",
-          }),
-        ]),
+        el(
+          "div",
+          { class: "state-card", attrs: { "data-testid": "inbox-empty" } },
+          [
+            el("p", { class: "state-title", text: t("inbox.empty.title") }),
+            el("p", {
+              class: "muted",
+              text: this.workspaceId
+                ? t("inbox.empty.workspace")
+                : t("inbox.empty.all"),
+            }),
+          ],
+        ),
       );
       return;
     }
@@ -127,33 +149,45 @@ export class InboxView {
       class: "approval-card",
       dataset: { approvalId: approval.id || "" },
       tabIndex: -1,
-      attrs: { "aria-labelledby": `approval-title-${approval.id || "unknown"}` },
+      attrs: {
+        "aria-labelledby": `approval-title-${approval.id || "unknown"}`,
+        "data-testid": "approval-card",
+      },
     });
 
     const title = el("h3", {
       id: `approval-title-${approval.id || "unknown"}`,
-      text: approval.toolName || approval.tool_name || "Tool request",
+      text: approval.toolName || approval.tool_name || t("inbox.card.toolFallback"),
     });
-    const risk = approval.riskReason || approval.risk_reason || "Review required";
+    const risk = approval.riskReason || approval.risk_reason || t("inbox.card.riskFallback");
     card.appendChild(
       el("div", { class: "card-head" }, [
         el("div", { class: "card-title" }, [
           title,
           el("span", { class: "badge badge-warn", text: risk }),
         ]),
-        el("span", { class: "badge badge-pending", text: "Pending" }),
+        el("span", {
+          class: "badge badge-pending",
+          text: t("approval.status.pending"),
+          attrs: { "data-testid": "approval-status", "data-status": "pending" },
+        }),
       ]),
     );
 
     const expires = approval.expiresAt || approval.expires_at;
     card.appendChild(
       el("dl", { class: "meta-grid" }, [
-        metaItem("Workspace", this.workspaceLabel(workspaceId) || shortID(workspaceId)),
-        metaItem("Session", shortID(approval.sessionId || approval.session_id)),
-        metaItem("Device", shortID(approval.requestedByDeviceId || approval.requested_by_device_id)),
+        metaItem(t("inbox.meta.workspace"), this.workspaceLabel(workspaceId) || shortID(workspaceId)),
+        metaItem(t("inbox.meta.session"), shortID(approval.sessionId || approval.session_id)),
         metaItem(
-          "Expires",
-          expires ? `${formatTime(expires)} (${relativeTime(expires)})` : "No expiry",
+          t("inbox.meta.device"),
+          shortID(approval.requestedByDeviceId || approval.requested_by_device_id),
+        ),
+        metaItem(
+          t("inbox.meta.expires"),
+          expires
+            ? `${formatTime(expires)} (${relativeTime(expires)})`
+            : t("inbox.meta.noExpiry"),
         ),
       ]),
     );
@@ -161,33 +195,36 @@ export class InboxView {
     const argsText = prettyJSON(args);
     card.appendChild(
       el("details", { class: "args-block", open: true }, [
-        el("summary", { text: "Redacted arguments" }),
+        el("summary", { text: t("inbox.args.summary") }),
         el("pre", { class: "code", text: argsText || "{}" }),
       ]),
     );
 
     if (workspaceId && !isUUID(workspaceId)) {
       card.appendChild(
-        el("p", { class: "inline-error", text: "This approval has an invalid workspace id." }),
+        el("p", { class: "inline-error", text: t("inbox.invalidWorkspace") }),
       );
     }
 
     const approve = el("button", {
       class: "button button-primary",
       type: "button",
-      text: "Approve",
+      text: t("inbox.button.approve"),
+      attrs: { "data-testid": "approval-approve" },
       onClick: () => this.resolve(approval, "APPROVAL_DECISION_APPROVED"),
     });
     const modify = el("button", {
       class: "button button-secondary",
       type: "button",
-      text: "Modify & approve",
+      text: t("inbox.button.modify"),
+      attrs: { "data-testid": "approval-modify" },
       onClick: () => this.openDialog(approval),
     });
     const reject = el("button", {
       class: "button button-danger",
       type: "button",
-      text: "Reject",
+      text: t("inbox.button.reject"),
+      attrs: { "data-testid": "approval-reject" },
       onClick: () => this.resolve(approval, "APPROVAL_DECISION_REJECTED"),
     });
     for (const button of [approve, modify, reject]) {
@@ -216,7 +253,7 @@ export class InboxView {
     );
     const workspaceId = approval.workspaceId || approval.workspace_id || "";
     if (!workspaceId) {
-      this.showToast("Cannot resolve approval without a workspace id.", "error");
+      this.showToast(t("inbox.toast.noWorkspace"), "error");
       return false;
     }
 
@@ -236,7 +273,13 @@ export class InboxView {
       );
       this.approvals = this.approvals.filter((item) => item.id !== approval.id);
       this.render();
-      this.showToast(decision === "APPROVAL_DECISION_REJECTED" ? "Approval rejected." : "Approval resolved.");
+      this.showToast(
+        t(
+          decision === "APPROVAL_DECISION_REJECTED"
+            ? "inbox.toast.rejected"
+            : "inbox.toast.resolved",
+        ),
+      );
       this.onResolved(approval);
       this.load(this.workspaceId, { silent: true });
       return true;
@@ -259,7 +302,8 @@ export class InboxView {
     if (!this.refs.dialog || !this.refs.form) return;
     this.dialogApproval = approval;
     if (this.refs.tool) {
-      this.refs.tool.textContent = approval.toolName || approval.tool_name || "Tool request";
+      this.refs.tool.textContent =
+        approval.toolName || approval.tool_name || t("inbox.card.toolFallback");
     }
     if (this.refs.arguments) {
       this.refs.arguments.value = prettyJSON(
@@ -270,7 +314,7 @@ export class InboxView {
     this.setDialogError("");
     if (this.refs.submit) {
       this.refs.submit.disabled = false;
-      this.refs.submit.textContent = "Apply changes";
+      this.refs.submit.textContent = t("approval.modify.apply");
     }
     if (typeof this.refs.dialog.showModal === "function") this.refs.dialog.showModal();
     else this.refs.dialog.setAttribute("open", "");
@@ -297,17 +341,17 @@ export class InboxView {
     try {
       parsed = JSON.parse(this.refs.arguments.value);
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("Arguments must be a JSON object.");
+        throw new Error(t("inbox.error.argumentsObject"));
       }
     } catch (err) {
-      this.setDialogError(`Invalid JSON: ${err.message}`);
+      this.setDialogError(t("inbox.error.invalidJson", { message: err.message }));
       return;
     }
 
     this.setDialogError("");
     if (this.refs.submit) {
       this.refs.submit.disabled = true;
-      this.refs.submit.textContent = "Applying…";
+      this.refs.submit.textContent = t("approval.modify.applying");
     }
     const note = (this.refs.note?.value || "").trim();
     const ok = await this.resolve(
@@ -322,7 +366,7 @@ export class InboxView {
     }
     if (this.refs.submit) {
       this.refs.submit.disabled = false;
-      this.refs.submit.textContent = "Apply changes";
+      this.refs.submit.textContent = t("approval.modify.apply");
     }
   }
 

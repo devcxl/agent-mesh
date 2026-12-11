@@ -2,7 +2,29 @@
 // genuine Hub the Go harness started: localStorage tokens are the real ones the
 // login form stored, and hubRPC posts Connect-JSON to the same origin the app
 // uses. Nothing is stubbed.
-import { expect } from "@playwright/test";
+//
+// The suite must not depend on user-visible copy: selecting an element goes
+// through its stable `data-testid`, and every page boots with the English
+// locale pinned so tests are independent of the host browser language.
+import { test as base, expect } from "@playwright/test";
+
+export { expect };
+
+// test extends the built-in page fixture: before any app script runs, pin the
+// locale in localStorage. Individual specs can register a later addInitScript
+// to override it (later scripts win), which is how the zh-CN test works.
+export const test = base.extend({
+  page: async ({ page }, use) => {
+    await page.addInitScript(() => {
+      try {
+        window.localStorage.setItem("agentmesh.locale", "en");
+      } catch {
+        // Storage may be unavailable on opaque origins; the app falls back to en.
+      }
+    });
+    await use(page);
+  },
+});
 
 export const OWNER_EMAIL = requiredEnv("OWNER_EMAIL");
 export const OWNER_PASSWORD = requiredEnv("OWNER_PASSWORD");
@@ -26,12 +48,12 @@ export function uniqueTitle(prefix) {
 // login fills the real password form and waits for the app shell.
 export async function login(page) {
   await page.goto("/");
-  await expect(page.locator("#login-view")).toBeVisible();
-  await page.fill("#login-email", OWNER_EMAIL);
-  await page.fill("#login-password", OWNER_PASSWORD);
-  await page.click("#login-submit");
-  await expect(page.locator("#app-view")).toBeVisible();
-  await expect(page.locator("#login-view")).toBeHidden();
+  await expect(page.getByTestId("login-view")).toBeVisible();
+  await page.getByTestId("login-email").fill(OWNER_EMAIL);
+  await page.getByTestId("login-password").fill(OWNER_PASSWORD);
+  await page.getByTestId("login-submit").click();
+  await expect(page.getByTestId("app-view")).toBeVisible();
+  await expect(page.getByTestId("login-view")).toBeHidden();
   await waitForWorkspaces(page);
 }
 
@@ -39,7 +61,7 @@ export async function login(page) {
 // (the "All workspaces" placeholder is always option 0).
 export async function waitForWorkspaces(page) {
   await expect
-    .poll(async () => page.locator("#workspace-select option").count(), {
+    .poll(async () => page.locator('[data-testid="workspace-select"] option').count(), {
       message: "workspaces should load from the real Hub",
     })
     .toBeGreaterThan(1);
@@ -48,19 +70,19 @@ export async function waitForWorkspaces(page) {
 // openBoard signs in and opens the Board tab, then waits for real columns.
 export async function openBoard(page) {
   await login(page);
-  await page.click("#tab-board");
-  await expect(page.locator("#view-board")).toBeVisible();
-  await expect(page.locator(".board-column")).toHaveCount(5);
+  await page.getByTestId("tab-board").click();
+  await expect(page.getByTestId("view-board")).toBeVisible();
+  await expect(page.locator('[data-testid="board-column"]')).toHaveCount(5);
 }
 
 // reloadBoard reloads the page (persisting auth from localStorage) and returns
 // to the Board tab.
 export async function reloadBoard(page) {
   await page.reload();
-  await expect(page.locator("#app-view")).toBeVisible();
+  await expect(page.getByTestId("app-view")).toBeVisible();
   await waitForWorkspaces(page);
-  await page.click("#tab-board");
-  await expect(page.locator(".board-column")).toHaveCount(5);
+  await page.getByTestId("tab-board").click();
+  await expect(page.locator('[data-testid="board-column"]')).toHaveCount(5);
 }
 
 // hubRPC posts Connect-JSON to the real Hub using the token the login form
@@ -132,14 +154,18 @@ export async function moveTask(page, { taskId, targetColumnId }) {
   });
 }
 
+// columnLocator keys off the server-provided column name, which is data (not
+// localized copy) and stays stable across locale changes.
 export function columnLocator(page, name) {
   return page.locator(`section.board-column[aria-label="${name}"]`);
 }
 
 export function taskCard(page, title) {
-  return page.locator(".task-card", { hasText: title });
+  return page.locator('[data-testid="task-card"]', { hasText: title });
 }
 
 export async function expectTaskInColumn(page, columnName, title) {
-  await expect(columnLocator(page, columnName).locator(".task-card", { hasText: title })).toBeVisible();
+  await expect(
+    columnLocator(page, columnName).locator('[data-testid="task-card"]', { hasText: title }),
+  ).toBeVisible();
 }

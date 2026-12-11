@@ -2,6 +2,7 @@
 
 import { describeError, getAccessToken, rpc } from "./api.js";
 import { clear, el, formatTime, humanizeEnum, shortID } from "./dom.js";
+import { t, tn } from "./i18n/index.js";
 import { BoardStream } from "./sse.js";
 
 const GET_BOARD_PATH = "/task.v1.TaskBoardService/GetBoard";
@@ -44,6 +45,16 @@ export class BoardView {
     if (this.refs.meta) clear(this.refs.meta);
     if (this.refs.columns) clear(this.refs.columns);
     if (this.refs.detail) clear(this.refs.detail);
+  }
+
+  // refresh re-renders already-loaded data in the current locale without
+  // another network round trip.
+  refresh() {
+    if (!this.workspaceId) {
+      this.renderEmpty(t("board.selectWorkspace"), "board-state");
+      return;
+    }
+    this.render();
   }
 
   startStream() {
@@ -90,7 +101,7 @@ export class BoardView {
       this.board = null;
       this.columns = [];
       this.tasks = [];
-      this.renderEmpty("Select a workspace to view its board.");
+      this.renderEmpty(t("board.selectWorkspace"), "board-state");
       return;
     }
 
@@ -133,15 +144,19 @@ export class BoardView {
   }
 
   renderLoading() {
-    this.renderEmpty("Loading board…");
+    this.renderEmpty(t("board.loading"), "board-loading");
   }
 
-  renderEmpty(message) {
+  renderEmpty(message, testId = "board-state") {
     if (this.refs.meta) clear(this.refs.meta);
     if (this.refs.columns) {
       clear(this.refs.columns);
       this.refs.columns.appendChild(
-        el("div", { class: "state-card" }, [el("p", { class: "muted", text: message })]),
+        el(
+          "div",
+          { class: "state-card", attrs: { "data-testid": testId } },
+          [el("p", { class: "muted", text: message })],
+        ),
       );
     }
     if (this.refs.detail) clear(this.refs.detail);
@@ -153,16 +168,20 @@ export class BoardView {
     if (this.refs.columns) {
       clear(this.refs.columns);
       this.refs.columns.appendChild(
-        el("div", { class: "state-card state-error" }, [
-          el("p", { class: "state-title", text: "Board unavailable" }),
-          el("p", { class: "muted", text: describeError(err) }),
-          el("button", {
-            class: "button button-secondary",
-            type: "button",
-            text: "Retry",
-            onClick: () => this.load(this.workspaceId),
-          }),
-        ]),
+        el(
+          "div",
+          { class: "state-card state-error", attrs: { "data-testid": "board-error" } },
+          [
+            el("p", { class: "state-title", text: t("board.error.title") }),
+            el("p", { class: "muted", text: describeError(err) }),
+            el("button", {
+              class: "button button-secondary",
+              type: "button",
+              text: t("common.retry"),
+              onClick: () => this.load(this.workspaceId),
+            }),
+          ],
+        ),
       );
     }
     if (this.refs.detail) clear(this.refs.detail);
@@ -176,10 +195,14 @@ export class BoardView {
 
     if (!this.board) {
       this.refs.columns.appendChild(
-        el("div", { class: "state-card" }, [
-          el("p", { class: "state-title", text: "No board" }),
-          el("p", { class: "muted", text: "This workspace has no board yet." }),
-        ]),
+        el(
+          "div",
+          { class: "state-card", attrs: { "data-testid": "board-empty" } },
+          [
+            el("p", { class: "state-title", text: t("board.empty.title") }),
+            el("p", { class: "muted", text: t("board.empty.body") }),
+          ],
+        ),
       );
       this.renderTaskDetail();
       return;
@@ -188,12 +211,26 @@ export class BoardView {
     this.refs.meta.appendChild(
       el("div", { class: "board-title" }, [
         el("div", {}, [
-          el("h2", { text: this.board.name || "Board" }),
-          el("p", { class: "muted", text: this.board.description || "Read-only snapshot" }),
+          el("h2", {
+            attrs: { "data-testid": "board-title" },
+            text: this.board.name || t("board.titleFallback"),
+          }),
+          el("p", {
+            class: "muted",
+            text: this.board.description || t("board.descriptionFallback"),
+          }),
         ]),
         el("div", { class: "board-counts" }, [
-          el("span", { class: "stat", text: `${this.tasks.length} tasks` }),
-          el("span", { class: "stat", text: `${this.columns.length} columns` }),
+          el("span", {
+            class: "stat",
+            attrs: { "data-testid": "board-task-count" },
+            text: tn("board.stats.tasks", this.tasks.length),
+          }),
+          el("span", {
+            class: "stat",
+            attrs: { "data-testid": "board-column-count" },
+            text: tn("board.stats.columns", this.columns.length),
+          }),
         ]),
       ]),
     );
@@ -222,7 +259,7 @@ export class BoardView {
 
     const list = el("div", { class: "task-list" });
     if (tasks.length === 0) {
-      list.appendChild(el("p", { class: "column-empty", text: "No tasks" }));
+      list.appendChild(el("p", { class: "column-empty", text: t("board.column.empty") }));
     } else {
       for (const task of tasks) list.appendChild(this.taskCard(task));
     }
@@ -232,30 +269,38 @@ export class BoardView {
       {
         class: "board-column",
         dataset: { category: String(column.category || "") },
-        attrs: { "aria-label": column.name || "Column" },
+        attrs: {
+          "aria-label": column.name || t("board.column.aria"),
+          "data-testid": "board-column",
+        },
       },
       [header, list],
     );
   }
 
   taskCard(task) {
-    const priority = humanizeEnum(task.priority, "TASK_PRIORITY_") || "No priority";
+    const priority = humanizeEnum(task.priority, "TASK_PRIORITY_") || t("board.priority.none");
     const selected = task.id === this.selectedTaskId;
     const card = el("button", {
       class: "task-card",
       type: "button",
       dataset: { taskId: task.id || "" },
-      attrs: { "aria-pressed": selected ? "true" : "false" },
+      attrs: { "aria-pressed": selected ? "true" : "false", "data-testid": "task-card" },
       onClick: () => this.selectTask(task.id, { reveal: true }),
     });
     if (selected) card.classList.add("is-selected");
 
-    card.appendChild(el("span", { class: "task-title", text: task.title || "Untitled task" }));
+    card.appendChild(
+      el("span", { class: "task-title", text: task.title || t("board.detail.titleFallback") }),
+    );
     const badges = el("span", { class: "task-badges" }, [
-      el("span", { class: `badge priority-${priority.toLowerCase().replace(/\s+/g, "-")}`, text: priority }),
+      el("span", {
+        class: `badge priority-${priority.toLowerCase().replace(/\s+/g, "-")}`,
+        text: priority,
+      }),
     ]);
     if (task.activeSessionId || task.active_session_id) {
-      badges.appendChild(el("span", { class: "badge badge-live", text: "Live" }));
+      badges.appendChild(el("span", { class: "badge badge-live", text: t("board.badge.live") }));
     }
     const tags = Array.isArray(task.tags) ? task.tags : [];
     for (const tag of tags.slice(0, 3)) {
@@ -313,12 +358,9 @@ export class BoardView {
 
     if (!this.selectedTaskId) {
       container.appendChild(
-        el("div", { class: "detail-hint" }, [
-          el("p", { class: "state-title", text: "Select a task" }),
-          el("p", {
-            class: "muted",
-            text: "Task details and activity appear here. The board is read-only in the light client.",
-          }),
+        el("div", { class: "detail-hint", attrs: { "data-testid": "task-empty" } }, [
+          el("p", { class: "state-title", text: t("board.detail.hint.title") }),
+          el("p", { class: "muted", text: t("board.detail.hint.body") }),
         ]),
       );
       return;
@@ -326,21 +368,29 @@ export class BoardView {
 
     const task = this.tasks.find((item) => item.id === this.selectedTaskId);
     if (!task) {
-      container.appendChild(el("p", { class: "muted", text: "Task no longer on the board." }));
+      container.appendChild(
+        el("p", { class: "muted", text: t("board.detail.missing") }),
+      );
       return;
     }
 
     const column = this.columns.find((item) => item.id === (task.columnId || task.column_id));
     const header = el("div", { class: "detail-head" }, [
       el("div", {}, [
-        el("p", { class: "eyebrow", text: column?.name || "Task" }),
-        el("h2", { text: task.title || "Untitled task" }),
+        el("p", {
+          class: "eyebrow",
+          text: column?.name || t("board.detail.columnFallback"),
+        }),
+        el("h2", { text: task.title || t("board.detail.titleFallback") }),
       ]),
       el("button", {
         class: "icon-button",
         type: "button",
-        text: "Close",
-        attrs: { "aria-label": "Close task details" },
+        text: t("common.close"),
+        attrs: {
+          "aria-label": t("board.detail.closeAria"),
+          "data-testid": "task-detail-close",
+        },
         onClick: () => {
           this.selectedTaskId = "";
           this.events = [];
@@ -353,11 +403,13 @@ export class BoardView {
     const badges = el("div", { class: "badge-row" }, [
       el("span", {
         class: "badge",
-        text: humanizeEnum(task.priority, "TASK_PRIORITY_") || "No priority",
+        text: humanizeEnum(task.priority, "TASK_PRIORITY_") || t("board.priority.none"),
       }),
     ]);
     if (task.activeSessionId || task.active_session_id) {
-      badges.appendChild(el("span", { class: "badge badge-live", text: "Active session" }));
+      badges.appendChild(
+        el("span", { class: "badge badge-live", text: t("board.detail.activeSession") }),
+      );
     }
     container.appendChild(badges);
 
@@ -367,12 +419,18 @@ export class BoardView {
 
     container.appendChild(
       el("dl", { class: "meta-grid" }, [
-        metaItem("Task", shortID(task.id, 13)),
-        metaItem("Created", formatTime(task.createdAt || task.created_at)),
-        metaItem("Updated", formatTime(task.updatedAt || task.updated_at)),
-        metaItem("Assignee", shortID(task.assigneeAgentId || task.assignee_agent_id)),
-        metaItem("Worktree", shortID(task.worktreeId || task.worktree_id)),
-        metaItem("Device", shortID(task.preferredDeviceId || task.preferred_device_id)),
+        metaItem(t("board.meta.task"), shortID(task.id, 13)),
+        metaItem(t("board.meta.created"), formatTime(task.createdAt || task.created_at)),
+        metaItem(t("board.meta.updated"), formatTime(task.updatedAt || task.updated_at)),
+        metaItem(
+          t("board.meta.assignee"),
+          shortID(task.assigneeAgentId || task.assignee_agent_id),
+        ),
+        metaItem(t("board.meta.worktree"), shortID(task.worktreeId || task.worktree_id)),
+        metaItem(
+          t("board.meta.device"),
+          shortID(task.preferredDeviceId || task.preferred_device_id),
+        ),
       ]),
     );
 
@@ -383,16 +441,23 @@ export class BoardView {
           el("button", {
             class: "button button-primary",
             type: "button",
-            text: "Watch live session",
+            text: t("board.watchSession"),
+            attrs: { "data-testid": "task-watch-session" },
             onClick: () => this.onOpenSession(activeSessionId, this.workspaceId),
           }),
         ]),
       );
     }
 
-    container.appendChild(el("h3", { class: "section-title", text: "Activity" }));
+    container.appendChild(
+      el("h3", {
+        class: "section-title",
+        text: t("board.activity"),
+        attrs: { "data-testid": "task-activity" },
+      }),
+    );
     if (this.eventsLoading) {
-      container.appendChild(el("p", { class: "muted", text: "Loading events…" }));
+      container.appendChild(el("p", { class: "muted", text: t("board.activity.loading") }));
       return;
     }
     if (this.eventsError) {
@@ -402,7 +467,7 @@ export class BoardView {
           el("button", {
             class: "button button-secondary",
             type: "button",
-            text: "Retry",
+            text: t("common.retry"),
             onClick: () => this.loadEvents(task.id),
           }),
         ]),
@@ -410,7 +475,7 @@ export class BoardView {
       return;
     }
     if (this.events.length === 0) {
-      container.appendChild(el("p", { class: "muted", text: "No recorded activity." }));
+      container.appendChild(el("p", { class: "muted", text: t("board.activity.empty") }));
       return;
     }
     container.appendChild(this.eventList(task));
@@ -420,26 +485,33 @@ export class BoardView {
     const list = el("ol", { class: "event-list" });
     for (const event of this.events) {
       const payload = event.payloadJson || event.payload_json || "";
-      const item = el("li", { class: "event-item" }, [
+      const item = el("li", {
+        class: "event-item",
+        attrs: { "data-testid": "task-event" },
+      }, [
         el("div", { class: "event-head" }, [
           el("span", {
             class: "event-type",
-            text: humanizeEnum(event.eventType, "TASK_EVENT_TYPE_") || "Event",
+            text: humanizeEnum(event.eventType, "TASK_EVENT_TYPE_") || t("board.event.typeFallback"),
           }),
           el("time", { class: "muted", text: formatTime(event.createdAt || event.created_at) }),
         ]),
       ]);
-      const actor = humanizeEnum(event.actorType, "ACTOR_TYPE_") || "Actor";
+      const actor = humanizeEnum(event.actorType, "ACTOR_TYPE_") || t("board.event.actorFallback");
       item.appendChild(
         el("p", {
           class: "muted",
-          text: `${actor}${event.actorAgentId ? ` · agent ${shortID(event.actorAgentId)}` : ""}`,
+          text: `${actor}${
+            event.actorAgentId
+              ? t("board.event.agentSuffix", { id: shortID(event.actorAgentId) })
+              : ""
+          }`,
         }),
       );
       if (payload && payload !== "{}") {
         item.appendChild(
           el("details", { class: "event-payload" }, [
-            el("summary", { text: "Payload" }),
+            el("summary", { text: t("common.payload") }),
             el("pre", { class: "code", text: prettyPayload(payload) }),
           ]),
         );

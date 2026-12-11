@@ -64,6 +64,12 @@ jobs:
           cache: npm
           cache-dependency-path: web/e2e-real/package-lock.json
 
+      # Catalog integrity and locale-resolution unit tests. Pure Node, no
+      # browser: runs before the expensive real-Hub suite so key drift fails
+      # fast.
+      - name: Run i18n catalog tests
+        run: node --test web/i18n/catalog_test.mjs
+
       - name: Install Playwright dependencies
         working-directory: web/e2e-real
         run: npm ci

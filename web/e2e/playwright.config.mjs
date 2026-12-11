@@ -22,6 +22,9 @@ export default defineConfig({
   outputDir: "test-results",
   use: {
     baseURL,
+    // Deterministic navigator.language for the service worker's notification
+    // fallback copy (the worker has no localStorage).
+    locale: "en-US",
     serviceWorkers: "allow",
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
