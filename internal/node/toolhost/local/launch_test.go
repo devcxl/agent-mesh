@@ -109,8 +109,8 @@ func TestRegistryFailsClosedWhenAppContainerUnavailable(t *testing.T) {
 	defer reg.Close()
 
 	args := json.RawMessage(`{"command":"echo hi"}`)
-	if _, err := reg.Execute(context.Background(), "bash", args); !errors.Is(err, ErrApprovalRequired) {
-		t.Fatalf("expected ErrApprovalRequired, got %v", err)
+	if _, err := reg.Execute(context.Background(), "bash", args); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("a blocked launch must be denied without an approval prompt, got %v", err)
 	}
 	if _, err := reg.Execute(WithApproved(context.Background()), "bash", args); !errors.Is(err, ErrPolicyDenied) {
 		t.Fatalf("approved but unisolatable high-risk tool must be denied, got %v", err)

@@ -13,6 +13,14 @@ import (
 
 type bashTool struct{}
 
+const (
+	// defaultBashTimeout bounds a shell command when the caller omits a timeout.
+	defaultBashTimeout = 120 * time.Second
+	// maxBashTimeout caps caller-supplied timeouts so a child process can never
+	// outlive the execution deadline indefinitely.
+	maxBashTimeout = 600 * time.Second
+)
+
 func (t *bashTool) Name() string { return "bash" }
 func (t *bashTool) Description() string {
 	return "Execute a shell command inside the OS zero-egress sandbox."
@@ -40,13 +48,22 @@ func (t *bashTool) Execute(ctx context.Context, env ExecEnv, rawArgs json.RawMes
 	if cfg.WorktreeDir == "" {
 		cfg.WorktreeDir = env.WorktreeDir
 	}
-	if args.TimeoutSeconds > 0 {
-		cfg.Timeout = time.Duration(args.TimeoutSeconds) * time.Second
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = defaultBashTimeout
 	}
+	if args.TimeoutSeconds > 0 {
+		timeout = time.Duration(args.TimeoutSeconds) * time.Second
+	}
+	if timeout > maxBashTimeout {
+		timeout = maxBashTimeout
+	}
+	cfg.Timeout = timeout
 
+	shell, shellArgs := shellInvocation(args.Command)
 	spec := sandbox.CommandSpec{
-		Command: "sh",
-		Args:    []string{"-c", args.Command},
+		Command: shell,
+		Args:    shellArgs,
 	}
 	policy := sandbox.LaunchPolicy{
 		ToolName:             t.Name(),

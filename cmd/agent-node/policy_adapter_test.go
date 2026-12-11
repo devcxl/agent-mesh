@@ -25,7 +25,7 @@ func newBashPolicyAdapter(t *testing.T, security sandbox.HostSecurity) *policyAd
 	return &policyAdapter{engine: engine, security: security}
 }
 
-func TestPolicyAdapterRequiresApprovalWhenAppContainerMissing(t *testing.T) {
+func TestPolicyAdapterDeniesBlockedLaunchWithoutApproval(t *testing.T) {
 	adapter := newBashPolicyAdapter(t, sandbox.HostSecurity{
 		Capabilities:     sandbox.WindowsCapabilities{Platform: true, JobObjects: true, AppContainer: false},
 		AppContainerMode: sandbox.AppContainerAuto,
@@ -34,8 +34,8 @@ func TestPolicyAdapterRequiresApprovalWhenAppContainerMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dec.Kind != runtime.PolicyRequireApproval {
-		t.Fatalf("expected require_approval, got %+v", dec)
+	if dec.Kind != runtime.PolicyDeny {
+		t.Fatalf("a blocked launch must be denied before approval, got %+v", dec)
 	}
 	if dec.Rule != "windows-appcontainer" {
 		t.Fatalf("unexpected rule %q", dec.Rule)

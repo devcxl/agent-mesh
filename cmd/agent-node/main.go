@@ -53,6 +53,11 @@ func main() {
 			return
 		}
 	}
+	// Native Windows SCM mode. Only --run-service takes this path; normal console
+	// runs never require the Service Control Manager.
+	if handled, code := maybeRunWindowsService(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	os.Exit(run(ctx, os.Args[1:], os.Stderr))
