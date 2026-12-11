@@ -443,6 +443,8 @@ journalctl -u agent-hub -n 50 --no-pager
 
 **存储**：`local` 用 `AGENT_MESH_STORAGE_LOCAL_DIR`；S3/R2/MinIO 用 `AGENT_MESH_S3_*` 与 `AGENT_MESH_S3_FORCE_PATH_STYLE`，并按 [ADR-0006](../adr/0006-object-storage-direct-transfer.md) 使用预签名直传。
 
+**附件与多模态上限**：LLM 转发按**单附件 20 MiB、单轮合计 40 MiB** 限制，仅支持 `image/png|jpeg|gif|webp` 与 `application/pdf`；上传配额另由 `AGENT_MESH_ATTACHMENT_WORKSPACE_QUOTA_BYTES` 控制，两者独立。Anthropic 与 Gemini 原生支持图片/PDF；OpenAI 兼容供应商默认只支持图片，PDF 输入需在模型 `capabilities` 中声明 `{"file_input":true}`（并确认上游实现 Chat Completions `file`/`file_data`）。流式 usage 与 reasoning 模型分别通过其中 `{"stream_options":true}`、`{"max_completion_tokens":true}` 开启，默认关闭以兼容基础代理。
+
 **观测**：OTel 变量见 [observability.md](observability.md)。未配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 或设置 `OTEL_SDK_DISABLED=true` 时自动 no-op，不影响启动。
 
 **备份/DR**：[pgbackrest.conf](../../deploy/backup/pgbackrest.conf)、[wal-g.env.example](../../deploy/backup/wal-g.env.example)、[restore-drill.sh](../../deploy/backup/restore-drill.sh)；完整步骤见 [dr-runbook.md](dr-runbook.md) 与 [backup-secrets.md](backup-secrets.md)。
