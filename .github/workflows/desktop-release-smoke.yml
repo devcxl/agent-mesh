@@ -9,6 +9,11 @@ name: Desktop Release Smoke
 # The beta.5 draft release is the fixed artifact this workflow was introduced
 # for. Bump the default (or pass release_tag on dispatch) when a newer draft
 # should become the smoke target.
+#
+# Dispatch-only on purpose: GitHub's pull_request GITHUB_TOKEN cannot read
+# draft-release assets (the download returns 404), so a PR trigger would fail
+# before the smoke starts. Run this from a branch after publishing a draft:
+#   gh workflow run desktop-release-smoke.yml --ref <branch> -f release_tag=v0.0.1-beta.5
 on:
   workflow_dispatch:
     inputs:
@@ -17,17 +22,6 @@ on:
         required: false
         default: v0.0.1-beta.5
         type: string
-  pull_request:
-    paths:
-      - "cmd/agent-desktop/**"
-      - "cmd/agent-hub/**"
-      - "internal/hub/auth/**"
-      - "sql/migrations/**"
-      - "scripts/desktop-release-smoke.sh"
-      - "scripts/lib/desktop-release-smoke.sh"
-      - "scripts/release-build.sh"
-      - ".github/workflows/desktop-release-smoke.yml"
-      - ".github/workflows/release.yml"
 
 permissions:
   contents: read

@@ -81,7 +81,14 @@ the artifact under test is exactly what users get.
   color; a theme change fails closed (reported as “login screen still visible”)
   rather than silently passing.
 
-CI entry point: `.github/workflows/desktop-release-smoke.yml`
-(`workflow_dispatch` and PRs touching desktop/release scripts). It runs on
-`ubuntu-latest` with the pgvector service, Xvfb, xdotool, GTK runtime and Go,
-then uploads the artifact directory.
+CI entry point: `.github/workflows/desktop-release-smoke.yml`. It is
+`workflow_dispatch`-only because GitHub's `pull_request` `GITHUB_TOKEN` cannot
+read draft-release assets (verified: the download returns 404 before the smoke
+starts). Run it against a branch after a draft exists:
+
+```bash
+gh workflow run desktop-release-smoke.yml --ref <branch> -f release_tag=v0.0.1-beta.5
+```
+
+The job runs on `ubuntu-latest` with the pgvector service, Xvfb, xdotool, GTK
+runtime and Go, then uploads the artifact directory.
