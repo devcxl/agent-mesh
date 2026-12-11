@@ -10,6 +10,7 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
@@ -65,7 +66,7 @@ func (s *Shell) diffState(block sessions.Block) *editor.DiffState {
 func (s *Shell) sessionView(c *ui.Context, st app.State) {
 	session := s.currentSession(st)
 	if session.SessionID == "" {
-		emptyPanel(c, "从看板卡片或深链接 agentmesh://workspace/<id>/session/<id> 打开会话。")
+		emptyPanel(c, i18n.T("session.empty"))
 		return
 	}
 	ui.Column(c).Grow(1).FillHeight().Gap(8).Children(func() {
@@ -87,28 +88,28 @@ func (s *Shell) sessionHeader(c *ui.Context, st app.State, session app.SessionSt
 	pending := pendingApprovalsFor(st, session.SessionID)
 	ui.Column(c).FillWidth().Gap(6).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "会话 "+session.SessionID).FontSize(14).Bold()
+			ui.Text(c, i18n.T("session.header", session.SessionID)).FontSize(14).Bold()
 			ui.Badge(c, sessionStatusLabel(session.Status)).FontSize(10)
 			if session.Streaming {
-				ui.Badge(c, "流式").FontSize(10).TextColor(t.Success)
+				ui.Badge(c, i18n.T("session.streaming")).FontSize(10).TextColor(t.Success)
 			}
 			if session.Unread {
-				ui.Badge(c, "未读").FontSize(10).TextColor(t.Warning)
+				ui.Badge(c, i18n.T("session.unread")).FontSize(10).TextColor(t.Warning)
 			}
 			if session.Reconnecting {
-				ui.Badge(c, fmt.Sprintf("重连中（第 %d 次）", session.RetryAttempts)).FontSize(10).TextColor(t.Warning)
+				ui.Badge(c, i18n.T("session.reconnecting", session.RetryAttempts)).FontSize(10).TextColor(t.Warning)
 			}
 			ui.Box(c).Grow(1)
 			ui.Text(c, sourceLabel(session.Source)).FontSize(11).TextColor(t.TextMuted)
 			if session.Source == app.SourceCache && !session.LoadedAt.IsZero() {
-				ui.Text(c, "· 缓存于 "+session.LoadedAt.Format("15:04:05")).FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, i18n.T("common.cachedAt", i18n.FormatTimeOfDay(session.LoadedAt))).FontSize(11).TextColor(t.TextMuted)
 			}
 			ui.Text(c, "Last-Event-ID "+cursorLabel(session.LastEventID)).FontSize(11).TextColor(t.TextMuted)
 		})
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-			follow := "暂停跟随"
+			follow := i18n.T("session.follow.pause")
 			if !session.FollowEnd {
-				follow = "跟随末尾"
+				follow = i18n.T("session.follow.resume")
 			}
 			ui.Button(c, follow).OnClick(func() {
 				if s.Actions != nil {
@@ -119,13 +120,13 @@ func (s *Shell) sessionHeader(c *ui.Context, st app.State, session app.SessionSt
 					}
 				}
 			})
-			ui.Button(c, "刷新会话").OnClick(func() {
+			ui.Button(c, i18n.T("session.refresh")).OnClick(func() {
 				if s.Actions != nil {
 					s.Actions.RefreshSession()
 				}
 			})
 			if session.Reconnecting {
-				ui.PrimaryButton(c, "重新连接").OnClick(func() {
+				ui.PrimaryButton(c, i18n.T("session.reconnect")).OnClick(func() {
 					if s.Actions != nil {
 						s.Actions.ReconnectSession()
 					}
@@ -133,7 +134,7 @@ func (s *Shell) sessionHeader(c *ui.Context, st app.State, session app.SessionSt
 			}
 			if len(pending) > 0 {
 				first := pending[0].ID
-				ui.PrimaryButton(c, fmt.Sprintf("查看审批 (%d)", len(pending))).OnClick(func() {
+				ui.PrimaryButton(c, i18n.T("session.pendingApprovals", len(pending))).OnClick(func() {
 					if s.Actions != nil {
 						s.Actions.SelectApproval(first)
 					}
@@ -143,7 +144,7 @@ func (s *Shell) sessionHeader(c *ui.Context, st app.State, session app.SessionSt
 				ui.Text(c, "head "+shortID(session.HeadMessageID)).FontSize(10).TextColor(t.TextMuted)
 			}
 			if session.Summary != "" {
-				ui.Text(c, "摘要："+session.Summary).FontSize(10).TextColor(t.TextMuted).Wrap()
+				ui.Text(c, i18n.T("session.summary", session.Summary)).FontSize(10).TextColor(t.TextMuted).Wrap()
 			}
 			if label := budgetLabel(session); label != "" {
 				ui.Text(c, label).FontSize(10).TextColor(t.TextMuted)
@@ -157,14 +158,14 @@ func (s *Shell) checkpointBar(c *ui.Context, st app.State, session app.SessionSt
 	t := c.Theme()
 	readOnly := st.SessionReadOnly()
 	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-		ui.Text(c, "检查点").FontSize(10).TextColor(t.TextMuted)
-		ui.PrimaryButton(c, "选择检查点").Disabled(readOnly).OnClick(func() {
+		ui.Text(c, i18n.T("session.checkpoints")).FontSize(10).TextColor(t.TextMuted)
+		ui.PrimaryButton(c, i18n.T("session.checkpoint.pick")).Disabled(readOnly).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.OpenCheckpointPicker()
 			}
 		})
-		ui.TextInput(c, &s.checkpointInput).Placeholder("或输入 checkpoint ID").Width(300).Disabled(readOnly)
-		ui.Button(c, "按 ID 恢复").Disabled(readOnly).OnClick(func() {
+		ui.TextInput(c, &s.checkpointInput).Placeholder(i18n.T("session.checkpoint.inputPlaceholder")).Width(300).Disabled(readOnly)
+		ui.Button(c, i18n.T("session.checkpoint.restoreByID")).Disabled(readOnly).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.RequestRestoreCheckpoint(s.checkpointInput)
 			}
@@ -175,7 +176,7 @@ func (s *Shell) checkpointBar(c *ui.Context, st app.State, session app.SessionSt
 			if label == "" {
 				label = shortID(ref.ID)
 			}
-			ui.Button(c, "↺ "+label).Disabled(readOnly).OnClick(func() {
+			ui.Button(c, i18n.T("session.checkpoint.restoreChip", label)).Disabled(readOnly).OnClick(func() {
 				if s.Actions != nil {
 					s.Actions.SelectCheckpointForRestore(ref)
 				}
@@ -191,22 +192,22 @@ func (s *Shell) restoreDialog(c *ui.Context, st app.State, session app.SessionSt
 		return
 	}
 	t := c.Theme()
-	title := "恢复检查点？"
-	body := fmt.Sprintf("将把会话的对话分支重置到检查点 %s。本地工作区文件不会被修改；工作树恢复尚未接线（见后续任务）。此操作不可撤销。", checkpointDisplayName(dialog))
-	button := "继续"
+	title := i18n.T("session.restore.warnTitle")
+	body := i18n.T("session.restore.warnBody", checkpointDisplayName(dialog))
+	button := i18n.T("session.restore.continue")
 	if dialog.Step >= app.RestoreStepConfirm {
-		title = "最终确认：不可撤销"
-		body = fmt.Sprintf("确认把会话 %s 的对话分支恢复到检查点 %s？本地工作区文件保持不变。", shortID(session.SessionID), checkpointDisplayName(dialog))
-		button = "确认恢复"
+		title = i18n.T("session.restore.confirmTitle")
+		body = i18n.T("session.restore.confirmBody", shortID(session.SessionID), checkpointDisplayName(dialog))
+		button = i18n.T("session.restore.confirm")
 	}
 	if meta := checkpointMetaLine(dialog.Selected); meta != "" {
 		body += " " + meta
 	}
 	if dialog.FencingToken > 0 {
-		body += fmt.Sprintf(" fencing token：%d。", dialog.FencingToken)
+		body += i18n.T("session.restore.fencing", dialog.FencingToken)
 	}
 	if dialog.SafetySnapshot {
-		body += " 恢复前会先创建安全快照。"
+		body += i18n.T("session.restore.safety")
 	}
 	ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(t.Surface).Border(1, t.Danger).Children(func() {
 		ui.Column(c).Gap(6).Children(func() {
@@ -221,7 +222,7 @@ func (s *Shell) restoreDialog(c *ui.Context, st app.State, session app.SessionSt
 						s.Actions.ConfirmRestoreCheckpoint()
 					}
 				})
-				ui.Button(c, "取消").OnClick(func() {
+				ui.Button(c, i18n.T("common.cancel")).OnClick(func() {
 					if s.Actions != nil {
 						s.Actions.CancelRestoreCheckpoint()
 					}
@@ -253,19 +254,19 @@ func (s *Shell) checkpointPicker(c *ui.Context, st app.State, session app.Sessio
 	ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(t.Surface).Border(1, t.Accent).Children(func() {
 		ui.Column(c).Gap(8).Children(func() {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "选择检查点").FontSize(12).Bold()
-				ui.Button(c, "刷新列表").Disabled(readOnly || session.CheckpointsLoading).OnClick(func() {
+				ui.Text(c, i18n.T("session.checkpoint.pick")).FontSize(12).Bold()
+				ui.Button(c, i18n.T("session.checkpoint.refresh")).Disabled(readOnly || session.CheckpointsLoading).OnClick(func() {
 					if s.Actions != nil {
 						s.Actions.RefreshCheckpoints()
 					}
 				})
 				if session.CheckpointsLoading {
-					ui.Badge(c, "加载中…").FontSize(10).TextColor(t.TextMuted)
+					ui.Badge(c, i18n.T("session.checkpoint.loading")).FontSize(10).TextColor(t.TextMuted)
 				} else if !session.CheckpointsLoadedAt.IsZero() {
-					ui.Text(c, "· 已加载 "+session.CheckpointsLoadedAt.Format("15:04:05")).FontSize(10).TextColor(t.TextMuted)
+					ui.Text(c, i18n.T("session.checkpoint.loaded", i18n.FormatTimeOfDay(session.CheckpointsLoadedAt))).FontSize(10).TextColor(t.TextMuted)
 				}
 				ui.Box(c).Grow(1)
-				ui.Button(c, "关闭").OnClick(func() {
+				ui.Button(c, i18n.T("common.close")).OnClick(func() {
 					if s.Actions != nil {
 						s.Actions.CancelRestoreCheckpoint()
 					}
@@ -278,7 +279,7 @@ func (s *Shell) checkpointPicker(c *ui.Context, st app.State, session app.Sessio
 				ui.Text(c, dialog.Error).FontSize(10).TextColor(t.Danger).Wrap()
 			}
 			if len(refs) == 0 {
-				ui.Text(c, "该会话暂无检查点。可在下方直接输入 checkpoint ID。").FontSize(10).TextColor(t.TextMuted).Wrap()
+				ui.Text(c, i18n.T("session.checkpoint.empty")).FontSize(10).TextColor(t.TextMuted).Wrap()
 			} else {
 				ui.Box(c).FillWidth().Height(200).Radius(6).Border(1, t.Border).Children(func() {
 					ui.List(c, list, len(refs), func(i int) {
@@ -287,9 +288,9 @@ func (s *Shell) checkpointPicker(c *ui.Context, st app.State, session app.Sessio
 				})
 			}
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Text(c, "或手动输入 ID").FontSize(10).TextColor(t.TextMuted)
-				ui.TextInput(c, &s.checkpointInput).Placeholder("checkpoint ID").Width(320).Disabled(readOnly)
-				ui.Button(c, "使用此 ID").Disabled(readOnly).OnClick(func() {
+				ui.Text(c, i18n.T("session.checkpoint.manual")).FontSize(10).TextColor(t.TextMuted)
+				ui.TextInput(c, &s.checkpointInput).Placeholder(i18n.T("session.checkpoint.idPlaceholder")).Width(320).Disabled(readOnly)
+				ui.Button(c, i18n.T("session.checkpoint.useID")).Disabled(readOnly).OnClick(func() {
 					if s.Actions != nil {
 						s.Actions.RequestRestoreCheckpoint(s.checkpointInput)
 					}
@@ -304,7 +305,7 @@ func (s *Shell) checkpointRow(c *ui.Context, st app.State, ref app.CheckpointRef
 	readOnly := st.SessionReadOnly()
 	label := ref.Label
 	if label == "" {
-		label = "检查点 " + shortID(ref.ID)
+		label = i18n.T("session.checkpoint.fallback", shortID(ref.ID))
 	}
 	box := ui.Box(c).Key("checkpoint-"+ref.ID).FillWidth().Padding(8).Radius(6).
 		Background(t.Background).Border(1, t.Border)
@@ -319,23 +320,23 @@ func (s *Shell) checkpointRow(c *ui.Context, st app.State, ref app.CheckpointRef
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 			ui.Text(c, label).FontSize(11).Bold()
 			if ref.IsSafetySnapshot {
-				ui.Badge(c, "安全快照").FontSize(9).TextColor(t.Warning)
+				ui.Badge(c, i18n.T("session.checkpoint.safetyBadge")).FontSize(9).TextColor(t.Warning)
 			}
 			if ref.FromApproval {
-				ui.Badge(c, "待审批").FontSize(9).TextColor(t.Accent)
+				ui.Badge(c, i18n.T("session.checkpoint.fromApproval")).FontSize(9).TextColor(t.Accent)
 			}
 			if ref.GitBranchName != "" {
 				ui.Badge(c, ref.GitBranchName).FontSize(9)
 			}
 			if ref.GitTreeSHA != "" {
-				ui.Text(c, "tree "+shortID(ref.GitTreeSHA)).FontSize(9).TextColor(t.TextMuted)
+				ui.Text(c, i18n.T("session.checkpoint.tree", shortID(ref.GitTreeSHA))).FontSize(9).TextColor(t.TextMuted)
 			}
 			ui.Box(c).Grow(1)
 			if !ref.CreatedAt.IsZero() {
-				ui.Text(c, ref.CreatedAt.Local().Format("01-02 15:04:05")).FontSize(9).TextColor(t.TextMuted)
+				ui.Text(c, i18n.FormatShortDateTimeSeconds(ref.CreatedAt.Local())).FontSize(9).TextColor(t.TextMuted)
 			}
 			if !readOnly {
-				ui.Button(c, "恢复此检查点").OnClick(func() {
+				ui.Button(c, i18n.T("session.checkpoint.restore")).OnClick(func() {
 					if s.Actions != nil {
 						s.Actions.SelectCheckpointForRestore(ref)
 					}
@@ -360,24 +361,24 @@ func checkpointMetaLine(ref app.CheckpointRef) string {
 	}
 	parts := make([]string, 0, 3)
 	if ref.GitBranchName != "" {
-		parts = append(parts, "分支 "+ref.GitBranchName)
+		parts = append(parts, i18n.T("session.checkpoint.branch", ref.GitBranchName))
 	}
 	if ref.GitTreeSHA != "" {
-		parts = append(parts, "tree "+shortID(ref.GitTreeSHA))
+		parts = append(parts, i18n.T("session.checkpoint.tree", shortID(ref.GitTreeSHA)))
 	}
 	if !ref.CreatedAt.IsZero() {
-		parts = append(parts, "创建于 "+ref.CreatedAt.Local().Format("2006-01-02 15:04:05"))
+		parts = append(parts, i18n.T("session.checkpoint.createdAt", i18n.FormatDateTime(ref.CreatedAt.Local())))
 	}
 	if len(parts) == 0 {
 		return ""
 	}
-	return strings.Join(parts, "，") + "。"
+	return i18n.JoinSentence(parts)
 }
 
 func (s *Shell) sessionBlocks(c *ui.Context, st app.State, session app.SessionState) {
 	t := c.Theme()
 	if len(session.Blocks) == 0 {
-		emptyPanel(c, "暂无消息。等待 Hub 推送会话快照或流式块。")
+		emptyPanel(c, i18n.T("session.emptyMessages"))
 		return
 	}
 	first := firstBlockPerMessage(session.Blocks)
@@ -436,9 +437,9 @@ func (s *Shell) thinkingBlock(c *ui.Context, block sessions.Block) {
 		text = block.Thinking.Text
 	}
 	key := block.MessageID + ":" + fmt.Sprint(block.SeqIndex)
-	label := "思考过程"
+	label := i18n.T("session.thinking")
 	if block.Thinking != nil && block.Thinking.Signature != "" {
-		label += " · 签名已保留"
+		label += i18n.T("session.thinking.signature")
 	}
 	ui.Collapsible(c, label, s.thinkingState(key), func() {
 		ui.Box(c).Padding(6, 8).Radius(6).Background(c.Theme().Surface).Children(func() {
@@ -452,7 +453,7 @@ func (s *Shell) toolUseBlock(c *ui.Context, st app.State, block sessions.Block) 
 	ui.Box(c).FillWidth().Padding(6, 8).Radius(6).Background(t.Surface).Border(1, t.Border).Children(func() {
 		ui.Column(c).Gap(4).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				label := "工具调用"
+				label := i18n.T("session.toolUse")
 				if block.ToolName != "" {
 					label += " · " + block.ToolName
 				}
@@ -480,12 +481,12 @@ func (s *Shell) toolResultBlock(c *ui.Context, st app.State, block sessions.Bloc
 	ui.Box(c).FillWidth().Padding(6, 8).Radius(6).Background(t.Background).Border(1, t.Border).Children(func() {
 		ui.Column(c).Gap(4).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "工具结果").FontSize(11).Bold()
+				ui.Text(c, i18n.T("session.toolResult")).FontSize(11).Bold()
 				ui.Box(c).Grow(1)
 				s.blockStatus(c, block)
 			})
 			if diff := s.diffState(block); diff != nil {
-				ui.Text(c, "变更 Diff").FontSize(10).TextColor(t.TextMuted)
+				ui.Text(c, i18n.T("session.diff")).FontSize(10).TextColor(t.TextMuted)
 				ui.Box(c).FillWidth().Height(260).Radius(6).Border(1, t.Border).Children(func() {
 					editor.DiffView(c, diff).Grow(1).FillWidth()
 				})
@@ -500,7 +501,7 @@ func (s *Shell) toolResultBlock(c *ui.Context, st app.State, block sessions.Bloc
 func (s *Shell) attachmentBlock(c *ui.Context, block sessions.Block) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "📎 附件").FontSize(11).Bold()
+		ui.Text(c, i18n.T("session.attachment")).FontSize(11).Bold()
 		id := block.AttachmentID
 		if id == "" {
 			id = shortID(block.ID)
@@ -513,10 +514,10 @@ func (s *Shell) attachmentBlock(c *ui.Context, block sessions.Block) {
 }
 
 func (s *Shell) blockStatus(c *ui.Context, block sessions.Block) {
-	label := "流式"
+	label := i18n.T("session.block.streaming")
 	color := c.Theme().Warning
 	if block.Status == sessions.BlockCompleted {
-		label = "完成"
+		label = i18n.T("session.block.completed")
 		color = c.Theme().Success
 	}
 	ui.Badge(c, label).FontSize(9).TextColor(color)
@@ -528,8 +529,8 @@ func (s *Shell) approvalJump(c *ui.Context, st app.State, block sessions.Block) 
 	}
 	id := block.ApprovalID
 	ui.Row(c).Gap(6).Children(func() {
-		ui.Text(c, "需要审批").FontSize(10).TextColor(c.Theme().Warning)
-		ui.Button(c, "审批 "+shortID(id)).OnClick(func() {
+		ui.Text(c, i18n.T("session.approvalNeeded")).FontSize(10).TextColor(c.Theme().Warning)
+		ui.Button(c, i18n.T("session.approvalButton", shortID(id))).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.SelectApproval(id)
 			}
@@ -546,15 +547,15 @@ func budgetLabel(session app.SessionState) string {
 	if spent == "" && max == "" && reserved == "" {
 		return ""
 	}
-	label := "预算"
+	label := i18n.T("session.budget")
 	if spent != "" {
-		label += " 已用 $" + spent
+		label += i18n.T("session.budget.spent", spent)
 	}
 	if max != "" {
-		label += " / $" + max
+		label += i18n.T("session.budget.max", max)
 	}
 	if reserved != "" {
-		label += "（预留 $" + reserved + "）"
+		label += i18n.T("session.budget.reserved", reserved)
 	}
 	return label
 }
@@ -588,13 +589,13 @@ func firstBlockPerMessage(blocks []sessions.Block) map[int]bool {
 func roleLabel(role string) string {
 	switch strings.ToLower(strings.TrimPrefix(role, "MESSAGE_ROLE_")) {
 	case "user":
-		return "用户"
+		return i18n.T("session.role.user")
 	case "assistant":
-		return "助手"
+		return i18n.T("session.role.assistant")
 	case "tool":
-		return "工具"
+		return i18n.T("session.role.tool")
 	case "system":
-		return "系统"
+		return i18n.T("session.role.system")
 	default:
 		return role
 	}
@@ -602,7 +603,7 @@ func roleLabel(role string) string {
 
 func cursorLabel(cursor string) string {
 	if strings.TrimSpace(cursor) == "" {
-		return "（无缓存游标）"
+		return i18n.T("session.noCursor")
 	}
 	return cursor
 }

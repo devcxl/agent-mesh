@@ -328,6 +328,6 @@ func TestTagPermissionDeniedRendersFriendlyNotice(t *testing.T) {
 	a.AcceptTagSuggestion(hubclient.TagSuggestion{TaskID: "t1", TagID: "tag-1"})
 	waitFor(t, "notice", func() bool {
 		n := a.State().Tags.Notice
-		return n == "应用建议失败：工作空间策略拒绝该操作"
+		return n == "Applying the suggestion failed: The workspace policy rejected this action"
 	})
 }

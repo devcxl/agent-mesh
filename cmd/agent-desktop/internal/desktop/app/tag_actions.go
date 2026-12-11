@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
 // RefreshTagsAsync reloads the suggestion inbox and the vocabulary. The two
@@ -23,7 +24,7 @@ func (a *App) RefreshTagsAsync() {
 	includeArchived := a.state.Tags.IncludeArchived
 	a.mu.Unlock()
 	if offline {
-		a.update(func(s *State) { s.Tags.Err = "离线：标签为只读，无法刷新" })
+		a.update(func(s *State) { s.Tags.Err = i18n.T("tags.notice.offline") })
 		return
 	}
 	a.update(func(s *State) { s.Tags.Loading = true })
@@ -107,7 +108,7 @@ func (a *App) AcceptTagSuggestion(suggestion hubclient.TagSuggestion) {
 	readOnly := a.state.TagsReadOnly()
 	a.mu.Unlock()
 	if workspaceID == "" || readOnly {
-		a.update(func(s *State) { s.Tags.Notice = "只读：无法应用标签建议" })
+		a.update(func(s *State) { s.Tags.Notice = i18n.T("tags.notice.readOnlyApply") })
 		return
 	}
 	key := newIdempotencyKey()
@@ -116,13 +117,13 @@ func (a *App) AcceptTagSuggestion(suggestion hubclient.TagSuggestion) {
 		defer cancel()
 		res, err := a.tagging.AcceptTagSuggestion(ctx, workspaceID, suggestion.TaskID, suggestion.ClassifierRunID, suggestion.TagID, suggestion.ProposedName, key)
 		if err != nil {
-			a.update(func(s *State) { s.Tags.Notice = "应用建议失败：" + describeActionError(err) })
+			a.update(func(s *State) { s.Tags.Notice = i18n.T("tags.notice.applyFailed", describeActionError(err)) })
 			a.logger.Warn("accept tag suggestion failed", "task", suggestion.TaskID, "err", err)
 			return
 		}
 		a.update(func(s *State) {
 			s.Tags.Suggestions = removeSuggestion(s.Tags.Suggestions, suggestion)
-			s.Tags.Notice = "已应用标签「" + firstNonEmpty(res.TagName, suggestion.DisplayName()) + "」"
+			s.Tags.Notice = i18n.T("tags.notice.applied", firstNonEmpty(res.TagName, suggestion.DisplayName()))
 		})
 		if res.TagCreated {
 			a.refreshTagsQuiet()
@@ -143,11 +144,11 @@ func (a *App) DismissTagSuggestion(suggestion hubclient.TagSuggestion) {
 	readOnly := a.state.TagsReadOnly()
 	a.mu.Unlock()
 	if workspaceID == "" || readOnly {
-		a.update(func(s *State) { s.Tags.Notice = "只读：无法忽略标签建议" })
+		a.update(func(s *State) { s.Tags.Notice = i18n.T("tags.notice.readOnlyDismiss") })
 		return
 	}
 	if !suggestion.CanDismiss() {
-		a.update(func(s *State) { s.Tags.Notice = "该建议缺少标签或拟新增名称，无法忽略" })
+		a.update(func(s *State) { s.Tags.Notice = i18n.T("tags.notice.missingName") })
 		return
 	}
 	key := newIdempotencyKey()
@@ -156,15 +157,15 @@ func (a *App) DismissTagSuggestion(suggestion hubclient.TagSuggestion) {
 		defer cancel()
 		res, err := a.tagging.DismissTagSuggestion(ctx, workspaceID, suggestion.TaskID, suggestion.TagID, suggestion.ProposedName, suggestion.ClassifierRunID, "", key)
 		if err != nil {
-			a.update(func(s *State) { s.Tags.Notice = "忽略建议失败：" + describeActionError(err) })
+			a.update(func(s *State) { s.Tags.Notice = i18n.T("tags.notice.dismissFailed", describeActionError(err)) })
 			return
 		}
 		a.update(func(s *State) {
 			s.Tags.Suggestions = removeSuggestion(s.Tags.Suggestions, suggestion)
 			if res.ClassifierLinkRemoved {
-				s.Tags.Notice = "已忽略建议并移除分类器标签"
+				s.Tags.Notice = i18n.T("tags.notice.dismissedRemoved")
 			} else {
-				s.Tags.Notice = "已忽略建议"
+				s.Tags.Notice = i18n.T("tags.notice.dismissed")
 			}
 		})
 		a.RefreshBoard()
@@ -192,12 +193,12 @@ func (a *App) UpsertTag(tagID, name, description, color, parentTagID string) {
 	readOnly := a.state.TagsReadOnly()
 	a.mu.Unlock()
 	if workspaceID == "" || readOnly {
-		a.update(func(s *State) { s.Tags.Notice = "只读：无法修改标签库" })
+		a.update(func(s *State) { s.Tags.Notice = i18n.T("tags.notice.readOnlyVocabulary") })
 		return
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
-		a.update(func(s *State) { s.Tags.Notice = "标签名称不能为空" })
+		a.update(func(s *State) { s.Tags.Notice = i18n.T("tags.notice.nameRequired") })
 		return
 	}
 	in := hubclient.UpsertTagInput{
@@ -214,16 +215,16 @@ func (a *App) UpsertTag(tagID, name, description, color, parentTagID string) {
 		defer cancel()
 		res, err := a.tagging.UpsertTag(ctx, in)
 		if err != nil {
-			a.update(func(s *State) { s.Tags.Notice = "保存标签失败：" + describeActionError(err) })
+			a.update(func(s *State) { s.Tags.Notice = i18n.T("tags.notice.saveFailed", describeActionError(err)) })
 			return
 		}
 		a.update(func(s *State) {
 			s.Tags.Vocabulary = upsertTag(s.Tags.Vocabulary, res.Tag)
 			s.Tags.Selected = res.Tag.ID
 			if res.Created {
-				s.Tags.Notice = "已创建标签「" + res.Tag.Name + "」"
+				s.Tags.Notice = i18n.T("tags.notice.created", res.Tag.Name)
 			} else {
-				s.Tags.Notice = "已更新标签「" + res.Tag.Name + "」"
+				s.Tags.Notice = i18n.T("tags.notice.updated", res.Tag.Name)
 			}
 		})
 		a.RefreshBoard()
@@ -240,7 +241,7 @@ func (a *App) ArchiveTag(tagID string, archive bool) {
 	readOnly := a.state.TagsReadOnly()
 	a.mu.Unlock()
 	if workspaceID == "" || readOnly {
-		a.update(func(s *State) { s.Tags.Notice = "只读：无法归档标签" })
+		a.update(func(s *State) { s.Tags.Notice = i18n.T("tags.notice.readOnlyArchive") })
 		return
 	}
 	key := newIdempotencyKey()
@@ -249,7 +250,7 @@ func (a *App) ArchiveTag(tagID string, archive bool) {
 		defer cancel()
 		tag, err := a.tagging.ArchiveTag(ctx, workspaceID, tagID, archive, key)
 		if err != nil {
-			a.update(func(s *State) { s.Tags.Notice = "归档标签失败：" + describeActionError(err) })
+			a.update(func(s *State) { s.Tags.Notice = i18n.T("tags.notice.archiveFailed", describeActionError(err)) })
 			return
 		}
 		a.update(func(s *State) {
@@ -259,9 +260,9 @@ func (a *App) ArchiveTag(tagID string, archive bool) {
 				s.Tags.Vocabulary = removeTag(s.Tags.Vocabulary, tag.ID)
 			}
 			if archive {
-				s.Tags.Notice = "标签已归档"
+				s.Tags.Notice = i18n.T("tags.notice.archived")
 			} else {
-				s.Tags.Notice = "标签已恢复"
+				s.Tags.Notice = i18n.T("tags.notice.restored")
 			}
 		})
 		a.RefreshBoard()
@@ -274,10 +275,10 @@ func describeActionError(err error) string {
 		return ""
 	}
 	if hubclient.IsPermissionDenied(err) {
-		return "工作空间策略拒绝该操作"
+		return i18n.T("error.policy")
 	}
 	if hubclient.IsOfflineError(err) {
-		return "网络不可用，请稍后重试"
+		return i18n.T("error.network")
 	}
 	return hubclient.DescribeError(err)
 }

@@ -254,7 +254,10 @@ type NodeState struct {
 // State is a snapshot of the application state. Callers may read it but must
 // not mutate it; App replaces slices instead of editing them in place.
 type State struct {
-	Phase            Phase
+	Phase Phase
+	// Locale is the active UI locale ("zh-CN" or "en"). A later Settings
+	// screen can show it; rendering itself reads the i18n package.
+	Locale           string
 	HubURL           string
 	UserName         string
 	Workspaces       []Workspace

@@ -80,7 +80,7 @@ func TestResolveApprovalOptimisticRemoveAndRollback(t *testing.T) {
 	a.ResolveApprovalAsync("a1", "approved", "", "")
 	waitFor(t, "rollback", func() bool {
 		st := a.State()
-		return len(st.Approvals.Items) == 1 && strings.Contains(st.Approvals.Notice, "回滚")
+		return len(st.Approvals.Items) == 1 && strings.Contains(st.Approvals.Notice, "rolled back")
 	})
 	if a.State().PendingApprovals != 1 {
 		t.Fatalf("pending = %d", a.State().PendingApprovals)
@@ -98,7 +98,7 @@ func TestResolveApprovalOptimisticRemoveAndRollback(t *testing.T) {
 	if calls < 2 || approvalID != "a1" || decision != "approved" || key == "" {
 		t.Fatalf("calls=%d id=%q decision=%q key=%q", calls, approvalID, decision, key)
 	}
-	if a.State().Approvals.Notice != "已批准" {
+	if a.State().Approvals.Notice != "Approved" {
 		t.Fatalf("notice = %q", a.State().Approvals.Notice)
 	}
 }
@@ -116,7 +116,7 @@ func TestResolveApprovalValidatesModifiedArguments(t *testing.T) {
 	if calls, _, _, _ := actions.snapshot(); calls != 0 {
 		t.Fatal("invalid JSON must not reach the Hub")
 	}
-	if !strings.Contains(a.State().Approvals.Notice, "参数无效") {
+	if !strings.Contains(a.State().Approvals.Notice, "Invalid modified arguments") {
 		t.Fatalf("notice = %q", a.State().Approvals.Notice)
 	}
 
@@ -145,7 +145,7 @@ func TestResolveApprovalOfflineIsReadOnly(t *testing.T) {
 	if calls, _, _, _ := actions.snapshot(); calls != 0 {
 		t.Fatal("offline must not call the Hub")
 	}
-	if !strings.Contains(a.State().Approvals.Notice, "离线只读") {
+	if !strings.Contains(a.State().Approvals.Notice, "Offline read-only") {
 		t.Fatalf("notice = %q", a.State().Approvals.Notice)
 	}
 	if len(a.State().Approvals.Items) != 1 {
@@ -161,7 +161,7 @@ func TestResolveRejectedNeedsReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.ResolveApprovalAsync("a1", "rejected", "", "")
-	if !strings.Contains(a.State().Approvals.Notice, "理由") {
+	if !strings.Contains(a.State().Approvals.Notice, "reason") {
 		t.Fatalf("notice = %q", a.State().Approvals.Notice)
 	}
 	a.ResolveApprovalAsync("a1", "rejected", "", "unsafe command")

@@ -190,7 +190,7 @@ func TestAddAndRemoveDependency(t *testing.T) {
 	before := board.callCount()
 	a.AddDependency("t1", "d2")
 	waitFor(t, "dependency added", func() bool { added := graph.added(); return len(added) == 1 && added[0] == "d2" })
-	waitFor(t, "notice", func() bool { return a.State().TaskGraph.Notice == "已添加依赖" })
+	waitFor(t, "notice", func() bool { return a.State().TaskGraph.Notice == "Dependency added" })
 	waitFor(t, "board refreshed", func() bool { return board.callCount() > before })
 
 	a.RemoveDependency("t1", "d1")
@@ -209,7 +209,7 @@ func TestDecomposeTaskValidatesTitles(t *testing.T) {
 	}
 	a.DecomposeTask("t1", []hubclient.SubtaskInput{{Title: "Split A"}, {Title: "Split B", DependsOnIndexes: []int32{0}}})
 	waitFor(t, "decomposed", func() bool { return len(graph.decomposed().Subtasks) == 2 })
-	waitFor(t, "notice", func() bool { return a.State().TaskGraph.Notice == "已创建 1 个子任务" })
+	waitFor(t, "notice", func() bool { return a.State().TaskGraph.Notice == "Created 1 subtasks" })
 }
 
 func TestRejectReviewRequiresNote(t *testing.T) {
@@ -246,7 +246,7 @@ func TestResubmitReview(t *testing.T) {
 	a := newTagApp(&fakeTagging{}, graph, &fakeBoardActions{})
 	a.ResubmitReview("t1")
 	waitFor(t, "resubmitted", func() bool { return graph.resubmitCount() == 1 })
-	waitFor(t, "notice", func() bool { return a.State().TaskGraph.Notice == "已重新提交审核" })
+	waitFor(t, "notice", func() bool { return a.State().TaskGraph.Notice == "Resubmitted for review" })
 }
 
 func TestRequestStartOverrideOpensDialogWithToken(t *testing.T) {
@@ -286,5 +286,7 @@ func TestGraphWritePermissionDeniedNotice(t *testing.T) {
 	a.SelectTask("t1")
 	waitFor(t, "graph loaded", func() bool { return a.State().TaskGraph.Graph.TaskID == "t1" })
 	a.AddDependency("t1", "d2")
-	waitFor(t, "notice", func() bool { return a.State().TaskGraph.Notice == "操作失败：工作空间策略拒绝该操作" })
+	waitFor(t, "notice", func() bool {
+		return a.State().TaskGraph.Notice == "Operation failed: The workspace policy rejected this action"
+	})
 }

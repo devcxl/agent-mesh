@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
 )
 
@@ -109,11 +110,11 @@ func (a *App) OpenCheckpointPicker() {
 	opened := false
 	a.update(func(s *State) {
 		if s.SessionReadOnly() {
-			s.Session.Err = "离线只读：无法恢复检查点"
+			s.Session.Err = i18n.T("session.notice.offlineRestore")
 			return
 		}
 		if s.Session.SessionID == "" {
-			s.Session.Err = "没有可恢复的会话"
+			s.Session.Err = i18n.T("session.notice.noSession")
 			return
 		}
 		s.Session.Restore = &RestoreDialog{
@@ -143,11 +144,11 @@ func (a *App) RefreshCheckpoints() {
 		return
 	}
 	if api == nil {
-		a.update(func(s *State) { s.Session.CheckpointsErr = "未配置 checkpoint 服务" })
+		a.update(func(s *State) { s.Session.CheckpointsErr = i18n.T("session.notice.checkpointService") })
 		return
 	}
 	if offline {
-		a.update(func(s *State) { s.Session.CheckpointsErr = "离线只读：无法刷新检查点" })
+		a.update(func(s *State) { s.Session.CheckpointsErr = i18n.T("session.notice.offlineRefresh") })
 		return
 	}
 
@@ -165,7 +166,7 @@ func (a *App) RefreshCheckpoints() {
 					return
 				}
 				s.Session.CheckpointsLoading = false
-				s.Session.CheckpointsErr = "刷新检查点失败：" + hubclient.DescribeError(err)
+				s.Session.CheckpointsErr = i18n.T("session.notice.refreshFailed", hubclient.DescribeError(err))
 			})
 			a.logger.Warn("list checkpoints failed", "session", sessionID, "err", err)
 			return
@@ -190,16 +191,16 @@ func (a *App) RefreshCheckpoints() {
 func (a *App) SelectCheckpointForRestore(ref CheckpointRef) {
 	ref.ID = strings.TrimSpace(ref.ID)
 	if ref.ID == "" {
-		a.update(func(s *State) { s.Session.Err = "请选择一个检查点" })
+		a.update(func(s *State) { s.Session.Err = i18n.T("session.notice.pickFirst") })
 		return
 	}
 	a.update(func(s *State) {
 		if s.SessionReadOnly() {
-			s.Session.Err = "离线只读：无法恢复检查点"
+			s.Session.Err = i18n.T("session.notice.offlineRestore")
 			return
 		}
 		if s.Session.SessionID == "" {
-			s.Session.Err = "没有可恢复的会话"
+			s.Session.Err = i18n.T("session.notice.noSession")
 			return
 		}
 		s.Session.Restore = &RestoreDialog{
@@ -220,16 +221,16 @@ func (a *App) SelectCheckpointForRestore(ref CheckpointRef) {
 func (a *App) RequestRestoreCheckpoint(checkpointID string) {
 	checkpointID = strings.TrimSpace(checkpointID)
 	if checkpointID == "" {
-		a.update(func(s *State) { s.Session.Err = "请输入 checkpoint ID" })
+		a.update(func(s *State) { s.Session.Err = i18n.T("session.notice.inputID") })
 		return
 	}
 	a.update(func(s *State) {
 		if s.SessionReadOnly() {
-			s.Session.Err = "离线只读：无法恢复检查点"
+			s.Session.Err = i18n.T("session.notice.offlineRestore")
 			return
 		}
 		if s.Session.SessionID == "" {
-			s.Session.Err = "没有可恢复的会话"
+			s.Session.Err = i18n.T("session.notice.noSession")
 			return
 		}
 		selected := CheckpointRef{ID: checkpointID}
@@ -262,11 +263,11 @@ func (a *App) ConfirmRestoreCheckpoint() {
 			return
 		}
 		if s.Session.Restore.Step == RestoreStepPick || s.Session.Restore.CheckpointID == "" {
-			s.Session.Restore.Error = "请先选择一个检查点"
+			s.Session.Restore.Error = i18n.T("session.notice.pickFirst")
 			return
 		}
 		if s.SessionRestoreBlocked() {
-			s.Session.Restore.Error = "离线只读：无法恢复检查点"
+			s.Session.Restore.Error = i18n.T("session.notice.offlineRestore")
 			return
 		}
 		if s.Session.Restore.Step < RestoreStepConfirm {
@@ -309,11 +310,11 @@ func (a *App) restoreCheckpoint(dialog RestoreDialog) {
 	a.mu.Unlock()
 
 	if api == nil {
-		a.update(func(s *State) { s.Session.Err = "未配置 checkpoint 服务" })
+		a.update(func(s *State) { s.Session.Err = i18n.T("session.notice.checkpointService") })
 		return
 	}
 	if !online {
-		a.update(func(s *State) { s.Session.Err = "离线只读：无法恢复检查点" })
+		a.update(func(s *State) { s.Session.Err = i18n.T("session.notice.offlineRestore") })
 		return
 	}
 	key := newIdempotencyKey()
@@ -324,7 +325,7 @@ func (a *App) restoreCheckpoint(dialog RestoreDialog) {
 		if err != nil {
 			a.update(func(s *State) {
 				if s.Session.SessionID == sessionID {
-					s.Session.Err = "恢复检查点失败：" + hubclient.DescribeError(err)
+					s.Session.Err = i18n.T("session.notice.restoreFailed", hubclient.DescribeError(err))
 				}
 			})
 			a.logger.Warn("restore checkpoint failed", "session", sessionID, "checkpoint", dialog.CheckpointID, "err", err)
@@ -341,7 +342,7 @@ func (a *App) restoreCheckpoint(dialog RestoreDialog) {
 			if res.SummaryRestored {
 				s.Session.Summary = res.RestoredSummary
 			}
-			s.Banner = "已恢复对话分支到检查点 " + dialog.CheckpointID + "（本地工作区未变更）"
+			s.Banner = i18n.T("session.notice.restored", dialog.CheckpointID)
 		})
 		// A restore rewrites the branch head; drop the old transcript and
 		// resubscribe with no cursor so the Hub sends a fresh snapshot.
@@ -541,7 +542,7 @@ func checkpointRefsFromList(cps []hubclient.Checkpoint) []CheckpointRef {
 func checkpointRefFromHub(cp hubclient.Checkpoint) CheckpointRef {
 	label := strings.TrimSpace(cp.Label)
 	if label == "" {
-		label = "检查点 " + shortCheckpointID(cp.ID)
+		label = i18n.T("session.checkpoint.fallback", shortCheckpointID(cp.ID))
 	}
 	return CheckpointRef{
 		ID:               cp.ID,

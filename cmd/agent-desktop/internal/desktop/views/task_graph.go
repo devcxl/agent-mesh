@@ -8,6 +8,7 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 )
 
@@ -28,16 +29,16 @@ func (s *Shell) detailGraph(c *ui.Context, st app.State, board app.BoardState, c
 	t := c.Theme()
 	ui.Divider(c)
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "依赖图").FontSize(10).TextColor(t.TextMuted).Bold()
+		ui.Text(c, i18n.T("graph.title")).FontSize(10).TextColor(t.TextMuted).Bold()
 		if graph.Graph.TaskID != "" {
 			if graph.Graph.Blocked() {
-				ui.Text(c, "受依赖阻塞").FontSize(9).TextColor(t.Warning)
+				ui.Text(c, i18n.T("graph.blocked")).FontSize(9).TextColor(t.Warning)
 			} else {
-				ui.Text(c, "可启动").FontSize(9).TextColor(t.Success)
+				ui.Text(c, i18n.T("graph.ready")).FontSize(9).TextColor(t.Success)
 			}
 		}
 		ui.Box(c).Grow(1)
-		ui.Button(c, "刷新图").OnClick(func() {
+		ui.Button(c, i18n.T("graph.refresh")).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.RefreshTaskGraph(card.ID)
 			}
@@ -46,7 +47,7 @@ func (s *Shell) detailGraph(c *ui.Context, st app.State, board app.BoardState, c
 	if graph.Loading {
 		ui.Row(c).Gap(6).Children(func() {
 			ui.Spinner(c)
-			ui.Text(c, "加载依赖图…").FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("graph.loading")).FontSize(10).TextColor(t.TextMuted)
 		})
 	}
 	if graph.Err != "" {
@@ -56,7 +57,7 @@ func (s *Shell) detailGraph(c *ui.Context, st app.State, board app.BoardState, c
 		ui.Text(c, graph.Notice).FontSize(10).TextColor(noticeColor(graph.Notice, t)).Wrap()
 	}
 	if graph.Graph.TaskID == "" && !graph.Loading {
-		ui.Text(c, "依赖信息不可用。").FontSize(10).TextColor(t.TextMuted)
+		ui.Text(c, i18n.T("graph.unavailable")).FontSize(10).TextColor(t.TextMuted)
 		return
 	}
 	g := graph.Graph
@@ -71,9 +72,9 @@ func (s *Shell) detailGraph(c *ui.Context, st app.State, board app.BoardState, c
 
 func (s *Shell) detailDependencies(c *ui.Context, board app.BoardState, g hubclient.TaskGraph, card *kanban.Card, readOnly bool) {
 	t := c.Theme()
-	ui.Text(c, fmt.Sprintf("依赖（%d）", len(g.Dependencies))).FontSize(10).TextColor(t.TextMuted)
+	ui.Text(c, i18n.T("graph.dependencies", len(g.Dependencies))).FontSize(10).TextColor(t.TextMuted)
 	if len(g.Dependencies) == 0 {
-		ui.Text(c, "无前置依赖。").FontSize(10).TextColor(t.TextMuted)
+		ui.Text(c, i18n.T("graph.noDependencies")).FontSize(10).TextColor(t.TextMuted)
 	}
 	for _, dep := range g.Dependencies {
 		id := dep.TaskID
@@ -88,9 +89,9 @@ func (s *Shell) detailDependencies(c *ui.Context, board app.BoardState, g hubcli
 				}
 			})
 			if dep.Archived {
-				ui.Text(c, "已归档").FontSize(9).TextColor(t.Warning)
+				ui.Text(c, i18n.T("graph.archived")).FontSize(9).TextColor(t.Warning)
 			}
-			ui.Button(c, "移除依赖「"+label+"」").Disabled(readOnly).OnClick(func() {
+			ui.Button(c, i18n.T("graph.remove", label)).Disabled(readOnly).OnClick(func() {
 				if s.Actions != nil {
 					s.Actions.RemoveDependency(card.ID, id)
 				}
@@ -104,7 +105,7 @@ func (s *Shell) detailDependencies(c *ui.Context, board app.BoardState, g hubcli
 	if len(candidates) == 0 {
 		return
 	}
-	ui.Text(c, "添加依赖").FontSize(10).TextColor(t.TextMuted)
+	ui.Text(c, i18n.T("graph.add")).FontSize(10).TextColor(t.TextMuted)
 	ui.Row(c).Gap(4).Wrap().Children(func() {
 		for _, candidate := range candidates {
 			id := candidate.ID
@@ -112,7 +113,7 @@ func (s *Shell) detailDependencies(c *ui.Context, board app.BoardState, g hubcli
 			if label == "" {
 				label = shortID(id)
 			}
-			ui.Button(c, "＋ "+label).OnClick(func() {
+			ui.Button(c, i18n.T("graph.addCandidate", label)).OnClick(func() {
 				if s.Actions != nil {
 					s.Actions.AddDependency(card.ID, id)
 				}
@@ -126,7 +127,7 @@ func (s *Shell) detailDependents(c *ui.Context, g hubclient.TaskGraph) {
 		return
 	}
 	t := c.Theme()
-	ui.Text(c, fmt.Sprintf("被依赖（%d）", len(g.Dependents))).FontSize(10).TextColor(t.TextMuted)
+	ui.Text(c, i18n.T("graph.dependents", len(g.Dependents))).FontSize(10).TextColor(t.TextMuted)
 	for _, dep := range g.Dependents {
 		id := dep.TaskID
 		label := dep.Title
@@ -172,10 +173,10 @@ func dependencyCandidates(board app.BoardState, g hubclient.TaskGraph, taskID st
 func (s *Shell) detailSubtasks(c *ui.Context, g hubclient.TaskGraph, card *kanban.Card, readOnly bool) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, fmt.Sprintf("子任务（%d）", len(g.Subtasks))).FontSize(10).TextColor(t.TextMuted)
+		ui.Text(c, i18n.T("graph.subtasks", len(g.Subtasks))).FontSize(10).TextColor(t.TextMuted)
 		ui.Box(c).Grow(1)
 		if !readOnly {
-			ui.Button(c, "拆分任务").OnClick(func() { s.decomposeOpen = !s.decomposeOpen })
+			ui.Button(c, i18n.T("graph.decompose")).OnClick(func() { s.decomposeOpen = !s.decomposeOpen })
 		}
 	})
 	for _, sub := range g.Subtasks {
@@ -199,11 +200,11 @@ func (s *Shell) decomposeForm(c *ui.Context, card *kanban.Card) {
 	t := c.Theme()
 	ui.Box(c).FillWidth().Padding(8).Radius(6).Background(t.Background).Border(1, t.Border).Children(func() {
 		ui.Column(c).Gap(6).Children(func() {
-			ui.Text(c, "拆分子任务").FontSize(11).Bold()
-			ui.Text(c, "每行一个子任务，格式：标题 | 依赖序号（如 1,2，指前面的行）").FontSize(9).TextColor(t.TextMuted).Wrap()
+			ui.Text(c, i18n.T("graph.decompose.title")).FontSize(11).Bold()
+			ui.Text(c, i18n.T("graph.decompose.help")).FontSize(9).TextColor(t.TextMuted).Wrap()
 			ui.TextArea(c, &s.decomposeText).Height(90).FillWidth()
 			ui.Row(c).Gap(8).Children(func() {
-				create := ui.PrimaryButton(c, "创建子任务").Disabled(strings.TrimSpace(s.decomposeText) == "")
+				create := ui.PrimaryButton(c, i18n.T("graph.decompose.create")).Disabled(strings.TrimSpace(s.decomposeText) == "")
 				create.OnClick(func() {
 					if s.Actions == nil {
 						return
@@ -216,7 +217,7 @@ func (s *Shell) decomposeForm(c *ui.Context, card *kanban.Card) {
 					s.decomposeOpen = false
 					s.decomposeText = ""
 				})
-				ui.Button(c, "取消").OnClick(func() {
+				ui.Button(c, i18n.T("common.cancel")).OnClick(func() {
 					s.decomposeOpen = false
 					s.decomposeText = ""
 				})
@@ -229,7 +230,7 @@ func (s *Shell) detailBlockedStart(c *ui.Context, g hubclient.TaskGraph, card *k
 	t := c.Theme()
 	ui.Box(c).FillWidth().Padding(8).Radius(6).Background(t.Surface).Border(1, t.Warning).Children(func() {
 		ui.Column(c).Gap(4).Children(func() {
-			ui.Text(c, "启动被阻塞").FontSize(11).Bold().TextColor(t.Warning)
+			ui.Text(c, i18n.T("graph.blockedStart.title")).FontSize(11).Bold().TextColor(t.Warning)
 			if g.StartReason != "" {
 				ui.Text(c, g.StartReason).FontSize(10).TextColor(t.TextMuted).Wrap()
 			}
@@ -238,11 +239,11 @@ func (s *Shell) detailBlockedStart(c *ui.Context, g hubclient.TaskGraph, card *k
 				if label == "" {
 					label = shortID(dep.TaskID)
 				}
-				ui.Text(c, "未完成：· "+label).FontSize(10).TextColor(t.Warning)
+				ui.Text(c, i18n.T("graph.blockedStart.unfinished", label)).FontSize(10).TextColor(t.Warning)
 			}
-			ui.Text(c, "覆盖原因（可选，会写入审计）").FontSize(9).TextColor(t.TextMuted)
-			ui.TextInput(c, &s.overrideNote).Placeholder("已知风险，仍要启动").Width(300)
-			override := ui.PrimaryButton(c, "忽略依赖并启动").Disabled(readOnly)
+			ui.Text(c, i18n.T("graph.blockedStart.reason")).FontSize(9).TextColor(t.TextMuted)
+			ui.TextInput(c, &s.overrideNote).Placeholder(i18n.T("graph.blockedStart.placeholder")).Width(300)
+			override := ui.PrimaryButton(c, i18n.T("graph.blockedStart.submit")).Disabled(readOnly)
 			override.OnClick(func() {
 				if s.Actions != nil {
 					s.Actions.RequestStartOverride(card.ID, s.overrideNote)
@@ -254,20 +255,20 @@ func (s *Shell) detailBlockedStart(c *ui.Context, g hubclient.TaskGraph, card *k
 
 func (s *Shell) detailReview(c *ui.Context, card *kanban.Card, readOnly bool) {
 	t := c.Theme()
-	ui.Text(c, "审核").FontSize(10).TextColor(t.TextMuted).Bold()
+	ui.Text(c, i18n.T("graph.review")).FontSize(10).TextColor(t.TextMuted).Bold()
 	if card.ReviewNote != "" {
-		ui.Text(c, "当前审阅备注："+card.ReviewNote).FontSize(10).TextColor(t.Warning).Wrap()
+		ui.Text(c, i18n.T("graph.review.current", card.ReviewNote)).FontSize(10).TextColor(t.Warning).Wrap()
 	}
-	ui.Text(c, "拒绝原因（会写回任务并注入下次会话）").FontSize(9).TextColor(t.TextMuted)
+	ui.Text(c, i18n.T("graph.review.reasonLabel")).FontSize(9).TextColor(t.TextMuted)
 	ui.TextArea(c, &s.reviewNote).Height(60).FillWidth()
 	ui.Row(c).Gap(6).Children(func() {
-		reject := ui.Button(c, "拒绝审核").Disabled(readOnly || strings.TrimSpace(s.reviewNote) == "")
+		reject := ui.Button(c, i18n.T("graph.review.reject")).Disabled(readOnly || strings.TrimSpace(s.reviewNote) == "")
 		reject.OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.RejectReview(card.ID, s.reviewNote)
 			}
 		})
-		ui.Button(c, "重新提交审核").Disabled(readOnly).OnClick(func() {
+		ui.Button(c, i18n.T("graph.review.resubmit")).Disabled(readOnly).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.ResubmitReview(card.ID)
 			}

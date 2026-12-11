@@ -8,6 +8,7 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 )
 
@@ -31,7 +32,7 @@ func (s *Shell) boardCard(c *ui.Context, board app.BoardState, col *kanban.Colum
 		ui.Row(c).FillWidth().Gap(6).Children(func() {
 			ui.Text(c, card.Title).FontSize(12).Wrap().Grow(1)
 			if card.ActiveSessionID != "" {
-				ui.Text(c, "● 会话").FontSize(9).TextColor(t.Success)
+				ui.Text(c, i18n.T("board.card.activeSession")).FontSize(9).TextColor(t.Success)
 			}
 		})
 		if p := priorityText(card.Priority); p != "" {
@@ -46,13 +47,13 @@ func (s *Shell) boardCard(c *ui.Context, board app.BoardState, col *kanban.Colum
 		}
 		meta := make([]string, 0, 3)
 		if card.ParentTaskID != "" {
-			meta = append(meta, "↳ 子任务")
+			meta = append(meta, i18n.T("board.card.parent"))
 		}
 		if card.ReviewNote != "" {
-			meta = append(meta, "⚠ 待修改")
+			meta = append(meta, i18n.T("board.card.review"))
 		}
 		if card.PreferredDeviceID != "" {
-			meta = append(meta, "设备 "+shortID(card.PreferredDeviceID))
+			meta = append(meta, i18n.T("board.card.device", shortID(card.PreferredDeviceID)))
 		}
 		if len(meta) > 0 {
 			ui.Text(c, strings.Join(meta, " · ")).FontSize(9).TextColor(t.TextMuted).MarginTop(2)
@@ -89,7 +90,10 @@ func tagChip(c *ui.Context, tag hubclient.TaskTag) {
 // approval and graph notices share one string field on the wire; rendering a
 // failed write in green was misleading.
 func noticeColor(text string, t *ui.Theme) ui.Color {
-	for _, marker := range []string{"失败", "无效", "只读", "无法", "错误", "不可用", "已回滚", "拒绝该操作"} {
+	for _, marker := range []string{
+		"失败", "无效", "只读", "无法", "错误", "不可用", "已回滚", "拒绝该操作",
+		"failed", "invalid", "read-only", "cannot", "error", "unavailable", "rolled back", "rejected",
+	} {
 		if strings.Contains(text, marker) {
 			return t.Danger
 		}

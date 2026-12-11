@@ -10,6 +10,7 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/approvals"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
@@ -230,6 +231,7 @@ func New(opts Options) *App {
 		inbox:              &approvals.State{},
 		state: State{
 			Phase:  phase,
+			Locale: i18n.Current(),
 			HubURL: strings.TrimSpace(opts.HubURL),
 			Tab:    TabBoard,
 			Board:  BoardState{Source: SourceNone, Kanban: kanban.New()},
@@ -279,6 +281,16 @@ func (a *App) Configure(hubURL string, opts Options) error {
 // SetStartupError surfaces a configuration error on the login/setup screen.
 func (a *App) SetStartupError(msg string) {
 	a.update(func(s *State) { s.LastError = msg })
+}
+
+// SetLocale activates locale for this process and publishes it in State so a
+// settings screen can reflect the choice and trigger a redraw.
+func (a *App) SetLocale(locale string) error {
+	if err := i18n.SetLocale(locale); err != nil {
+		return err
+	}
+	a.update(func(s *State) { s.Locale = i18n.Current() })
+	return nil
 }
 
 // SetNotify replaces the redraw hook (used after the window exists).
@@ -395,7 +407,7 @@ func (a *App) Restore(ctx context.Context) error {
 	refreshFailed := false
 	if _, err := a.auth.RefreshNow(ctx); err != nil {
 		if isUnauthenticated(err) {
-			a.clearSession("登录已过期，请重新登录")
+			a.clearSession(i18n.T("session.notice.loginExpired"))
 			return err
 		}
 		refreshFailed = true
@@ -404,7 +416,7 @@ func (a *App) Restore(ctx context.Context) error {
 	workspaces, err := a.auth.ListWorkspaces(ctx)
 	if err != nil {
 		if isUnauthenticated(err) && !refreshFailed {
-			a.clearSession("登录已过期，请重新登录")
+			a.clearSession(i18n.T("session.notice.loginExpired"))
 			return err
 		}
 		a.setOffline(err)

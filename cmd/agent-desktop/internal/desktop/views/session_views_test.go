@@ -44,15 +44,15 @@ func TestSessionViewRendersBlocks(t *testing.T) {
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
 	for _, want := range []string{
-		"会话 s1", "流式", "Last-Event-ID 9:abc", "Streaming",
-		"思考过程", "签名已保留", "工具调用", "工具结果", "变更 Diff",
-		"需要审批", "查看审批 (1)", "检查点", "选择检查点", "按 ID 恢复",
+		"Session s1", "Streaming", "Last-Event-ID 9:abc",
+		"Thinking", "signature preserved", "Tool call", "Tool result", "Changes diff",
+		"Approval required", "View approvals (1)", "Checkpoints", "Choose checkpoint", "Restore by ID",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("missing session text %q; texts=%v", want, tt.Texts())
 		}
 	}
-	if err := tt.Click("查看审批 (1)"); err != nil {
+	if err := tt.Click("View approvals (1)"); err != nil {
 		t.Fatalf("click approval jump: %v", err)
 	}
 	if actions.selectedApproval != "a1" {
@@ -68,7 +68,7 @@ func TestSessionFollowControls(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: actions}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("暂停跟随"); err != nil {
+	if err := tt.Click("Pause following"); err != nil {
 		t.Fatalf("click follow toggle: %v", err)
 	}
 	if actions.followEnd == nil || *actions.followEnd {
@@ -77,13 +77,13 @@ func TestSessionFollowControls(t *testing.T) {
 
 	st.Session.FollowEnd = false
 	tt.Frame()
-	if err := tt.Click("跟随末尾"); err != nil {
+	if err := tt.Click("Follow tail"); err != nil {
 		t.Fatalf("click follow resume: %v", err)
 	}
 	if actions.followEnd == nil || !*actions.followEnd {
 		t.Fatalf("follow end = %v", actions.followEnd)
 	}
-	if err := tt.Click("刷新会话"); err != nil {
+	if err := tt.Click("Refresh session"); err != nil {
 		t.Fatalf("click refresh: %v", err)
 	}
 	if actions.sessionRefreshed != 1 {
@@ -100,13 +100,13 @@ func TestCheckpointRestoreDoubleConfirmation(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: actions}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if !tt.HasText("不可撤销") || !tt.HasText("fencing token：7") {
+	if !tt.HasText("irreversible") || !tt.HasText("Fencing token: 7") {
 		t.Fatalf("warning missing: %v", tt.Texts())
 	}
-	if !tt.HasText("本地工作区文件不会被修改") {
+	if !tt.HasText("Local workspace files are not modified") {
 		t.Fatalf("conversation-only restore scope missing: %v", tt.Texts())
 	}
-	if err := tt.Click("继续"); err != nil {
+	if err := tt.Click("Continue"); err != nil {
 		t.Fatalf("click continue: %v", err)
 	}
 	if actions.restoreConfirms != 1 {
@@ -115,10 +115,10 @@ func TestCheckpointRestoreDoubleConfirmation(t *testing.T) {
 
 	st.Session.Restore.Step = app.RestoreStepConfirm
 	tt.Frame()
-	if !tt.HasText("最终确认") {
+	if !tt.HasText("Final confirmation") {
 		t.Fatalf("final confirmation missing: %v", tt.Texts())
 	}
-	if err := tt.Click("确认恢复"); err != nil {
+	if err := tt.Click("Confirm restore"); err != nil {
 		t.Fatalf("click confirm: %v", err)
 	}
 	if actions.restoreConfirms != 2 {
@@ -151,20 +151,20 @@ func TestModifiedApproveValidation(t *testing.T) {
 	shell.approvalDraft = &approvalDraft{Mode: "modify", ID: "a1", Args: "[1,2]"}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if !tt.HasText("JSON 无效") {
+	if !tt.HasText("Invalid JSON") {
 		t.Fatalf("invalid JSON not reported: %v", tt.Texts())
 	}
-	_ = tt.Click("提交修改并批准")
+	_ = tt.Click("Submit changes and approve")
 	if len(actions.resolved) != 0 {
 		t.Fatalf("invalid JSON must not submit: %+v", actions.resolved)
 	}
 
 	shell.approvalDraft.Args = `{"path":"b"}`
 	tt.Frame()
-	if !tt.HasText("JSON 对象有效") {
+	if !tt.HasText("Valid JSON object") {
 		t.Fatalf("valid JSON not reported: %v", tt.Texts())
 	}
-	if err := tt.Click("提交修改并批准"); err != nil {
+	if err := tt.Click("Submit changes and approve"); err != nil {
 		t.Fatalf("click submit: %v", err)
 	}
 	if len(actions.resolved) != 1 {
@@ -183,24 +183,24 @@ func TestApprovalApproveAndRejectActions(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: actions}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("批准"); err != nil {
+	if err := tt.Click("Approve"); err != nil {
 		t.Fatalf("click approve: %v", err)
 	}
 	if len(actions.resolved) != 1 || actions.resolved[0].Decision != "approved" {
 		t.Fatalf("resolved = %+v", actions.resolved)
 	}
-	if err := tt.Click("拒绝"); err != nil {
+	if err := tt.Click("Reject"); err != nil {
 		t.Fatalf("click reject: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("确认拒绝") {
+	if !tt.HasText("Confirm rejection") {
 		t.Fatalf("reject dialog missing: %v", tt.Texts())
 	}
-	_ = tt.Click("确认拒绝")
+	_ = tt.Click("Confirm rejection")
 	if len(actions.resolved) != 1 {
 		t.Fatal("empty reason must not submit")
 	}
-	if err := tt.Click("刷新审批"); err != nil {
+	if err := tt.Click("Refresh approvals"); err != nil {
 		t.Fatalf("click refresh: %v", err)
 	}
 	if actions.approvalRefreshed != 1 {
@@ -216,10 +216,10 @@ func TestApprovalArgumentsRedacted(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: actions}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if !tt.HasText("参数（已脱敏 1 处）") {
+	if !tt.HasText("Arguments (redacted in 1 places)") {
 		t.Fatalf("redaction label missing: %v", tt.Texts())
 	}
-	if err := tt.Click("参数（已脱敏 1 处）"); err != nil {
+	if err := tt.Click("Arguments (redacted in 1 places)"); err != nil {
 		t.Fatalf("expand arguments: %v", err)
 	}
 	tt.Frame()
@@ -236,13 +236,13 @@ func TestApprovalOfflineIsReadOnly(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if _, ok := tt.Find("修改后批准"); ok {
+	if _, ok := tt.Find("Approve with changes"); ok {
 		t.Fatal("offline approvals must not offer decisions")
 	}
-	if _, ok := tt.Find("批准"); ok {
+	if _, ok := tt.Find("Approve"); ok {
 		t.Fatalf("offline approvals must not offer decisions: %v", tt.Texts())
 	}
-	if !tt.HasText("只读") {
+	if !tt.HasText("Read-only") {
 		t.Fatalf("read-only hint missing: %v", tt.Texts())
 	}
 }
@@ -263,15 +263,15 @@ func TestCheckpointPickerRendersListAndSelects(t *testing.T) {
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
 	for _, want := range []string{
-		"选择检查点", "刷新列表", "after fix", "feat/checkpoints",
-		"安全快照", "检查点 cp-1", "tree tree2abc", "或手动输入 ID", "使用此 ID",
+		"Choose checkpoint", "Refresh list", "after fix", "feat/checkpoints",
+		"Safety snapshot", "Checkpoint cp-1", "tree tree2abc", "Or enter an ID manually", "Use this ID",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("missing picker text %q; texts=%v", want, tt.Texts())
 		}
 	}
 
-	if err := tt.Click("刷新列表"); err != nil {
+	if err := tt.Click("Refresh list"); err != nil {
 		t.Fatalf("click refresh: %v", err)
 	}
 	if actions.checkpointRefresh != 1 {
@@ -303,7 +303,7 @@ func TestCheckpointPickerShowsLoadError(t *testing.T) {
 	if !tt.HasText("刷新检查点失败：连接失败") {
 		t.Fatalf("picker error missing: %v", tt.Texts())
 	}
-	if !tt.HasText("该会话暂无检查点") {
+	if !tt.HasText("This session has no checkpoints") {
 		t.Fatalf("empty actionable hint missing: %v", tt.Texts())
 	}
 }

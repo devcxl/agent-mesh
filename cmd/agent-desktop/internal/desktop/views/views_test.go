@@ -8,6 +8,7 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 )
 
@@ -259,22 +260,22 @@ func TestNodePanelRendersReportedStatus(t *testing.T) {
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
 	for _, want := range []string{
-		"本地节点：在线",
-		"桌面端托管",
-		"版本 v9.9.9",
-		"协议 v1",
-		"WG 握手 2026-12-09T10:00:00Z",
-		"租约会话 s1",
+		"Local node: online",
+		"Managed by desktop",
+		"Version v9.9.9",
+		"Protocol v1",
+		"WG handshake 2026-12-09T10:00:00Z",
+		"Lease session s1",
 		"Fencing 7",
-		"运行 1h 1m",
-		"自动启动：运行中",
+		"Uptime 1h 1m",
+		"Autostart: Running",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("missing node panel text %q", want)
 		}
 	}
-	if tt.HasText("未上报") {
-		t.Errorf("node panel must not show 未上报 when status is reported")
+	if tt.HasText("Unreported") {
+		t.Errorf("node panel must not show a placeholder when status is reported")
 	}
 }
 
@@ -291,11 +292,11 @@ func TestNodePanelOfflineAndUnknownHandshake(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if !tt.HasText("WG 握手 未建立") {
+	if !tt.HasText("WG handshake not established") {
 		t.Errorf("expected honest unknown handshake label: %v", tt.Texts())
 	}
-	if tt.HasText("未上报") {
-		t.Errorf("must not render legacy 未上报 placeholder")
+	if tt.HasText("Unreported") {
+		t.Errorf("must not render a legacy placeholder")
 	}
 }
 
@@ -304,7 +305,7 @@ func TestLoginViewRenders(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
 	tt := ui.NewTester(shell.View, 1200, 800)
 	tt.Frame()
-	if !tt.HasText("Agent Mesh") || !tt.HasText("登录") || !tt.HasText("登录到 Hub") {
+	if !tt.HasText("Agent Mesh") || !tt.HasText("Sign in") || !tt.HasText("Sign in to Hub") {
 		t.Fatalf("login view text missing: %v", tt.Texts())
 	}
 }
@@ -314,7 +315,7 @@ func TestShellBoardAndTabsRender(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	for _, want := range []string{"看板", "Main Space", "Delivery", "Ready", "Fix login", "本地节点：在线"} {
+	for _, want := range []string{"Board", "Main Space", "Delivery", "Ready", "Fix login", "Local node: online"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing text %q", want)
 		}
@@ -322,17 +323,17 @@ func TestShellBoardAndTabsRender(t *testing.T) {
 
 	st.Tab = app.TabApprovals
 	tt.Frame()
-	if !tt.HasText("审批收件箱") || !tt.HasText("git push") {
+	if !tt.HasText("Approval inbox") || !tt.HasText("git push") {
 		t.Errorf("approvals panel text missing: %v", tt.Texts())
 	}
-	if !tt.HasText("1 待处理") {
+	if !tt.HasText("1 pending") {
 		t.Errorf("approval count missing")
 	}
 
 	st.Tab = app.TabSessions
 	st.Session = app.SessionState{SessionID: "s1", LastEventID: "9:abc", Source: app.SourceCache}
 	tt.Frame()
-	for _, want := range []string{"会话 s1", "Last-Event-ID 9:abc"} {
+	for _, want := range []string{"Session s1", "Last-Event-ID 9:abc"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing session text %q", want)
 		}
@@ -347,7 +348,7 @@ func TestOfflineBannerRenders(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if !tt.HasText("离线只读模式") || !tt.HasText("缓存") {
+	if !tt.HasText("Offline read-only mode") || !tt.HasText("Cache") {
 		t.Fatalf("offline banner missing: %v", tt.Texts())
 	}
 }
@@ -358,12 +359,12 @@ func TestBoardRendersCardsTagsAndWIP(t *testing.T) {
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
 	for _, want := range []string{
-		"2/2",         // WIP badge at limit
-		"bug",         // tag chip
-		"↳ 子任务",       // parent badge
-		"⚠ 待修改",       // review note warning
-		"● 会话",        // active session dot
-		"设备 device-a", // preferred device hint
+		"2/2",             // WIP badge at limit
+		"bug",             // tag chip
+		"↳ Subtask",       // parent badge
+		"⚠ Needs changes", // review note warning
+		"● Session",       // active session dot
+		"Device device-a", // preferred device hint
 		"Ship desktop",
 	} {
 		if !tt.HasText(want) {
@@ -384,7 +385,7 @@ func TestBoardFilterAndRefreshActions(t *testing.T) {
 	if len(actions.tagToggles) != 1 || actions.tagToggles[0] != "tag-1" {
 		t.Fatalf("tag toggles = %v", actions.tagToggles)
 	}
-	if err := tt.Click("未打标"); err != nil {
+	if err := tt.Click("Unlabeled"); err != nil {
 		t.Fatalf("click unlabeled: %v", err)
 	}
 	if actions.unlabeled != 1 {
@@ -418,8 +419,8 @@ func TestBoardDetailDrawer(t *testing.T) {
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
 	for _, want := range []string{
-		"Reset the token flow", "审阅备注", "needs tests", "子任务（1）",
-		"事件", "移动", "使用 Agent 运行", "打开会话", "归档", "移动到",
+		"Reset the token flow", "Review note", "needs tests", "Subtasks (1)",
+		"Events", "Moved", "Run with Agent", "Open session", "Archive", "Move to",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("missing detail text %q; texts=%v", want, tt.Texts())
@@ -428,7 +429,7 @@ func TestBoardDetailDrawer(t *testing.T) {
 
 	st.Board.Kanban.Select("t2")
 	tt.Frame()
-	if !tt.HasText("父任务") || !tt.HasText("Fix login") {
+	if !tt.HasText("Parent") || !tt.HasText("Fix login") {
 		t.Fatalf("child detail missing parent link: %v", tt.Texts())
 	}
 }
@@ -443,10 +444,10 @@ func TestBoardConfirmDialogRendersAndConfirms(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: actions}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if !tt.HasText("超出 WIP 上限") || !tt.HasText("2/2") {
+	if !tt.HasText("WIP limit exceeded") || !tt.HasText("2/2") {
 		t.Fatalf("confirm dialog missing: %v", tt.Texts())
 	}
-	if err := tt.Click("强制移动"); err != nil {
+	if err := tt.Click("Force move"); err != nil {
 		t.Fatalf("click confirm: %v", err)
 	}
 	if actions.confirmCalls != 1 {
@@ -462,10 +463,10 @@ func TestBoardReadOnlyHidesWrites(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if tt.HasText("使用 Agent 运行") || tt.HasText("新建任务") {
+	if tt.HasText("Run with Agent") || tt.HasText("New task") {
 		t.Fatal("read-only board must not offer writes")
 	}
-	if !tt.HasText("只读") {
+	if !tt.HasText("Read-only") {
 		t.Fatalf("read-only hint missing: %v", tt.Texts())
 	}
 }
@@ -502,7 +503,7 @@ func TestApprovalTaskJumpSwitchesToBoard(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: actions}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("· 任务 Fix login"); err != nil {
+	if err := tt.Click("· Task Fix login"); err != nil {
 		t.Fatalf("click task jump: %v", err)
 	}
 	if actions.selected != "t1" {
@@ -522,7 +523,7 @@ func TestStartOverrideDialogHasTitleAndBody(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	for _, want := range []string{"存在未完成依赖", "Fix login", "known risk", "忽略依赖并启动"} {
+	for _, want := range []string{"Unfinished dependencies", "Fix login", "known risk", "Ignore dependencies and start"} {
 		if !tt.HasText(want) {
 			t.Errorf("override dialog missing %q: %v", want, tt.Texts())
 		}
@@ -545,12 +546,39 @@ func TestHubSetupViewRendersWithoutExiting(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: actions}
 	tt := ui.NewTester(shell.View, 1200, 800)
 	tt.Frame()
-	for _, want := range []string{"配置 Hub 地址", "Hub URL", "保存并继续"} {
+	for _, want := range []string{"Configure Hub URL", "Hub URL", "Save and continue"} {
 		if !tt.HasText(want) {
 			t.Errorf("setup view missing %q: %v", want, tt.Texts())
 		}
 	}
-	if err := tt.Click("保存并继续"); err != nil {
+	if err := tt.Click("Save and continue"); err != nil {
 		t.Fatalf("click save: %v", err)
+	}
+}
+
+// TestLocaleSwitchChangesLabels proves a representative label follows the
+// active locale without changing view code or state.
+func TestLocaleSwitchChangesLabels(t *testing.T) {
+	st := app.State{Phase: app.PhaseLoggedOut}
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1200, 800)
+	tt.Frame()
+	if !tt.HasText("Sign in to Hub") {
+		t.Fatalf("English login title missing: %v", tt.Texts())
+	}
+	t.Cleanup(func() { _ = i18n.SetLocale(i18n.En) })
+	if err := i18n.SetLocale(i18n.ZhCN); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("登录到 Hub") || tt.HasText("Sign in to Hub") {
+		t.Fatalf("Chinese login title not rendered after switch: %v", tt.Texts())
+	}
+	if err := i18n.SetLocale(i18n.En); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("Sign in to Hub") {
+		t.Fatalf("English title not restored: %v", tt.Texts())
 	}
 }

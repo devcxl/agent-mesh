@@ -6,6 +6,7 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/approvals"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
 // OpenApproval focuses the approval panel and selects one item. It is used by
@@ -96,33 +97,33 @@ func (a *App) ResolveApprovalAsync(approvalID, decision, modifiedArgumentsJSON, 
 	approvalID = strings.TrimSpace(approvalID)
 	dec, err := approvals.ParseDecision(decision)
 	if err != nil {
-		a.update(func(s *State) { s.Approvals.Notice = "无效的审批决定" })
+		a.update(func(s *State) { s.Approvals.Notice = i18n.T("approval.notice.invalidDecision") })
 		return
 	}
 	normalizedArgs := ""
 	if dec == approvals.ModifiedApproved {
 		normalizedArgs, err = approvals.ValidateModifiedArguments(modifiedArgumentsJSON)
 		if err != nil {
-			a.update(func(s *State) { s.Approvals.Notice = "修改后的参数无效：" + err.Error() })
+			a.update(func(s *State) { s.Approvals.Notice = i18n.T("approval.notice.invalidArgs", err.Error()) })
 			return
 		}
 	}
 	note = strings.TrimSpace(note)
 	if dec == approvals.Rejected && note == "" {
-		a.update(func(s *State) { s.Approvals.Notice = "拒绝审批需要填写理由" })
+		a.update(func(s *State) { s.Approvals.Notice = i18n.T("approval.notice.reasonRequired") })
 		return
 	}
 
 	a.mu.Lock()
 	if a.state.ApprovalReadOnly() {
-		a.state.Approvals.Notice = "离线只读：无法处理审批"
+		a.state.Approvals.Notice = i18n.T("approval.notice.offline")
 		a.state.UpdatedAt = a.now()
 		a.mu.Unlock()
 		a.publish()
 		return
 	}
 	if a.approvalActions == nil {
-		a.state.Approvals.Notice = "未配置审批服务"
+		a.state.Approvals.Notice = i18n.T("approval.notice.noService")
 		a.state.UpdatedAt = a.now()
 		a.mu.Unlock()
 		a.publish()
@@ -134,7 +135,7 @@ func (a *App) ResolveApprovalAsync(approvalID, decision, modifiedArgumentsJSON, 
 	}
 	item, ok := a.inbox.Item(approvalID)
 	if !ok {
-		a.state.Approvals.Notice = "审批已不在收件箱中"
+		a.state.Approvals.Notice = i18n.T("approval.notice.gone")
 		a.state.UpdatedAt = a.now()
 		a.mu.Unlock()
 		a.publish()
@@ -161,7 +162,7 @@ func (a *App) ResolveApprovalAsync(approvalID, decision, modifiedArgumentsJSON, 
 		if err != nil {
 			if a.inbox != nil {
 				a.inbox.Rollback(removal)
-				a.inbox.Notice = "处理审批失败，已回滚：" + hubclient.DescribeError(err)
+				a.inbox.Notice = i18n.T("approval.notice.rollback", hubclient.DescribeError(err))
 			}
 			a.mirrorApprovalsLocked()
 			a.state.UpdatedAt = a.now()
@@ -187,15 +188,15 @@ func (a *App) ResolveApprovalAsync(approvalID, decision, modifiedArgumentsJSON, 
 
 func approvalNotice(dec approvals.Decision, res hubclient.ResolveApprovalResult) string {
 	if !res.WonCAS {
-		return "审批已由其他设备处理"
+		return i18n.T("approval.notice.otherDevice")
 	}
 	switch dec {
 	case approvals.ModifiedApproved:
-		return "已修改并批准"
+		return i18n.T("approval.notice.modifiedApproved")
 	case approvals.Rejected:
-		return "已拒绝"
+		return i18n.T("approval.notice.rejected")
 	default:
-		return "已批准"
+		return i18n.T("approval.notice.approved")
 	}
 }
 
@@ -243,7 +244,7 @@ func (a *App) mirrorSessionApprovalsLocked() {
 		seen[item.CheckpointID] = true
 		label := item.ToolName
 		if label == "" {
-			label = "待审批检查点"
+			label = i18n.T("approval.checkpoint.pending")
 		}
 		refs = append(refs, CheckpointRef{ID: item.CheckpointID, Label: label, FromApproval: true})
 	}

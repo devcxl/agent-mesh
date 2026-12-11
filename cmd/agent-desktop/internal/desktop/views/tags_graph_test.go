@@ -32,9 +32,9 @@ func TestTagsTabRendersInboxAndVocabulary(t *testing.T) {
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
 	for _, want := range []string{
-		"建议收件箱", "标签库", "Fix login", "bug", "0.900", "stack trace",
-		"应用「bug」", "忽略「bug」", "应用「release」", "忽略「release」", "新标签",
-		"defects", "归档「bug」", "恢复「old」", "显示已归档",
+		"Suggestion inbox", "Tag library", "Fix login", "bug", "0.900", "stack trace",
+		"Apply \"bug\"", "Dismiss \"bug\"", "Apply \"release\"", "Dismiss \"release\"", "Proposed tag",
+		"defects", "Archive \"bug\"", "Restore \"old\"", "Show archived",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("missing tag text %q; texts=%v", want, tt.Texts())
@@ -48,19 +48,19 @@ func TestTagSuggestionAcceptAndDismiss(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: actions}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("应用「bug」"); err != nil {
+	if err := tt.Click("Apply \"bug\""); err != nil {
 		t.Fatalf("click apply: %v", err)
 	}
 	if len(actions.accepted) != 1 || actions.accepted[0].TagID != "tag-1" || actions.accepted[0].RunID != "run-1" {
 		t.Fatalf("accept = %+v", actions.accepted)
 	}
-	if err := tt.Click("忽略「bug」"); err != nil {
+	if err := tt.Click("Dismiss \"bug\""); err != nil {
 		t.Fatalf("click dismiss: %v", err)
 	}
 	if len(actions.dismissed) != 1 || actions.dismissed[0].TagID != "tag-1" {
 		t.Fatalf("dismiss = %+v", actions.dismissed)
 	}
-	if err := tt.Click("忽略「release」"); err != nil {
+	if err := tt.Click("Dismiss \"release\""); err != nil {
 		t.Fatalf("click proposed dismiss: %v", err)
 	}
 	if len(actions.dismissed) != 2 || actions.dismissed[1].Proposed != "release" || actions.dismissed[1].TagID != "" {
@@ -74,19 +74,19 @@ func TestTagVocabularyArchiveAndToggle(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: actions}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("归档「bug」"); err != nil {
+	if err := tt.Click("Archive \"bug\""); err != nil {
 		t.Fatalf("click archive: %v", err)
 	}
 	if len(actions.archives) != 1 || actions.archives[0].ID != "tag-1" || !actions.archives[0].Archive {
 		t.Fatalf("archive = %+v", actions.archives)
 	}
-	if err := tt.Click("恢复「old」"); err != nil {
+	if err := tt.Click("Restore \"old\""); err != nil {
 		t.Fatalf("click restore: %v", err)
 	}
 	if len(actions.archives) != 2 || actions.archives[1].Archive {
 		t.Fatalf("restore = %+v", actions.archives)
 	}
-	if err := tt.Click("显示已归档"); err != nil {
+	if err := tt.Click("Show archived"); err != nil {
 		t.Fatalf("toggle archived: %v", err)
 	}
 	if actions.archivedToggle != 1 {
@@ -104,7 +104,7 @@ func TestTagVocabularyCreateUsesDraft(t *testing.T) {
 	shell.tagParentID = "tag-1"
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("保存标签"); err != nil {
+	if err := tt.Click("Save tag"); err != nil {
 		t.Fatalf("click save: %v", err)
 	}
 	if len(actions.upserts) != 1 {
@@ -122,10 +122,10 @@ func TestTagsReadOnlyHidesWrites(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	if tt.HasText("新建标签") || tt.HasText("归档「bug」") || tt.HasText("保存标签") {
+	if tt.HasText("New tag") || tt.HasText("Archive \"bug\"") || tt.HasText("Save tag") {
 		t.Fatal("read-only tags must not offer writes")
 	}
-	if !tt.HasText("只读") {
+	if !tt.HasText("Read-only") {
 		t.Fatalf("read-only hint missing: %v", tt.Texts())
 	}
 }
@@ -156,10 +156,10 @@ func TestTaskGraphDrawerRenders(t *testing.T) {
 	tt := ui.NewTester(shell.View, 1600, 2200)
 	tt.Frame()
 	for _, want := range []string{
-		"依赖图", "受依赖阻塞", "依赖（1）", "Dep one", "移除依赖「Dep one」",
-		"添加依赖", "＋ Old work", "被依赖（1）", "子任务（1）", "Sub one",
-		"拆分任务", "启动被阻塞", "未完成：· Dep one", "忽略依赖并启动",
-		"拒绝审核", "重新提交审核", "依赖未完成",
+		"Dependency graph", "Blocked by dependencies", "Dependencies (1)", "Dep one", "Remove dependency \"Dep one\"",
+		"Add dependency", "＋ Old work", "Dependents (1)", "Subtasks (1)", "Sub one",
+		"Split task", "Start blocked", "Unfinished: · Dep one", "Ignore dependencies and start",
+		"Reject review", "Resubmit for review", "Dependencies unfinished",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("missing graph text %q; texts=%v", want, tt.Texts())
@@ -179,7 +179,7 @@ func TestDependencyAddAndRemove(t *testing.T) {
 	if len(actions.addedDeps) != 1 || actions.addedDeps[0] != [2]string{"t1", "t3"} {
 		t.Fatalf("added = %+v", actions.addedDeps)
 	}
-	if err := tt.Click("移除依赖「Dep one」"); err != nil {
+	if err := tt.Click("Remove dependency \"Dep one\""); err != nil {
 		t.Fatalf("click remove dependency: %v", err)
 	}
 	if len(actions.removedDeps) != 1 || actions.removedDeps[0] != [2]string{"t1", "d1"} {
@@ -194,11 +194,11 @@ func TestReviewRejectAndResubmit(t *testing.T) {
 	shell.reviewNote = "add tests"
 	tt := ui.NewTester(shell.View, 1600, 2200)
 	tt.Frame()
-	clickAt(t, tt, "拒绝审核")
+	clickAt(t, tt, "Reject review")
 	if len(actions.rejected) != 1 || actions.rejected[0].Note != "add tests" || actions.rejected[0].TaskID != "t1" {
 		t.Fatalf("rejected = %+v", actions.rejected)
 	}
-	clickAt(t, tt, "重新提交审核")
+	clickAt(t, tt, "Resubmit for review")
 	if len(actions.resubmitted) == 0 {
 		t.Fatal("resubmit not dispatched")
 	}
@@ -214,7 +214,7 @@ func TestStartOverrideDialogUsesNote(t *testing.T) {
 	shell.overrideNote = "known risk"
 	tt := ui.NewTester(shell.View, 1600, 2200)
 	tt.Frame()
-	clickAt(t, tt, "忽略依赖并启动")
+	clickAt(t, tt, "Ignore dependencies and start")
 	if len(actions.startOverrides) != 1 || actions.startOverrides[0] != [2]string{"t1", "known risk"} {
 		t.Fatalf("override = %+v", actions.startOverrides)
 	}
@@ -228,10 +228,10 @@ func TestDecomposeDraftParsesDependencies(t *testing.T) {
 	shell.decomposeText = "First\nSecond | 1"
 	tt := ui.NewTester(shell.View, 1600, 2200)
 	tt.Frame()
-	if !tt.HasText("拆分子任务") {
+	if !tt.HasText("Split into subtasks") {
 		t.Fatalf("decompose form missing: %v", tt.Texts())
 	}
-	clickAt(t, tt, "创建子任务")
+	clickAt(t, tt, "Create subtasks")
 	if len(actions.decomposed) != 1 {
 		t.Fatalf("decomposed = %+v", actions.decomposed)
 	}

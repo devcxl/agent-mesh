@@ -81,4 +81,5 @@ jobs:
           GOWORK: "off"
           CGO_ENABLED: "1"
           AGENT_MESH_DESKTOP_UI_E2E: "1"
+          AGENT_MESH_LANG: "en"
         run: xvfb-run -a go test -race ./internal/desktop/views/... -run UI -v

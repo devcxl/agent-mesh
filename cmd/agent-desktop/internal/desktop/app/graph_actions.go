@@ -2,11 +2,11 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
 // RefreshTaskGraphAsync reloads the dependency/review snapshot for taskID.
@@ -78,11 +78,11 @@ func (a *App) AddDependency(taskID, dependsOnTaskID string) {
 		}
 		switch {
 		case len(added) > 0:
-			return graph, "已添加依赖", nil
+			return graph, i18n.T("graph.notice.added"), nil
 		case len(skipped) > 0:
-			return graph, "依赖已存在，未重复添加", nil
+			return graph, i18n.T("graph.notice.exists"), nil
 		default:
-			return graph, "依赖未变化", nil
+			return graph, i18n.T("graph.notice.unchanged"), nil
 		}
 	})
 }
@@ -94,7 +94,7 @@ func (a *App) RemoveDependency(taskID, dependsOnTaskID string) {
 		if err != nil {
 			return hubclient.TaskGraph{}, "", err
 		}
-		return graph, "已移除依赖", nil
+		return graph, i18n.T("graph.notice.removed"), nil
 	})
 }
 
@@ -102,12 +102,12 @@ func (a *App) RemoveDependency(taskID, dependsOnTaskID string) {
 // intra-batch dependencies).
 func (a *App) DecomposeTask(taskID string, specs []hubclient.SubtaskInput) {
 	if len(specs) == 0 {
-		a.update(func(s *State) { s.TaskGraph.Notice = "请至少填写一个子任务标题" })
+		a.update(func(s *State) { s.TaskGraph.Notice = i18n.T("graph.notice.needSubtask") })
 		return
 	}
 	for _, spec := range specs {
 		if strings.TrimSpace(spec.Title) == "" {
-			a.update(func(s *State) { s.TaskGraph.Notice = "子任务标题不能为空" })
+			a.update(func(s *State) { s.TaskGraph.Notice = i18n.T("graph.notice.emptySubtask") })
 			return
 		}
 	}
@@ -121,7 +121,7 @@ func (a *App) DecomposeTask(taskID string, specs []hubclient.SubtaskInput) {
 		if err != nil {
 			return hubclient.TaskGraph{}, "", err
 		}
-		return graph, fmt.Sprintf("已创建 %d 个子任务", len(created)), nil
+		return graph, i18n.T("graph.notice.created", len(created)), nil
 	})
 }
 
@@ -135,11 +135,11 @@ func (a *App) RejectReview(taskID, note string) {
 	readOnly := a.state.TaskGraphReadOnly()
 	a.mu.Unlock()
 	if readOnly {
-		a.update(func(s *State) { s.TaskGraph.Notice = "离线只读：无法提交审核" })
+		a.update(func(s *State) { s.TaskGraph.Notice = i18n.T("graph.notice.offlineReview") })
 		return
 	}
 	if note == "" {
-		a.update(func(s *State) { s.TaskGraph.Notice = "拒绝审核需要填写原因" })
+		a.update(func(s *State) { s.TaskGraph.Notice = i18n.T("graph.notice.reasonRequired") })
 		return
 	}
 	workspaceID := a.currentWorkspace()
@@ -151,14 +151,14 @@ func (a *App) RejectReview(taskID, note string) {
 		if err != nil {
 			a.update(func(s *State) {
 				s.TaskGraph.Loading = false
-				s.TaskGraph.Notice = "提交审核拒绝失败：" + describeActionError(err)
+				s.TaskGraph.Notice = i18n.T("graph.notice.rejectFailed", describeActionError(err))
 			})
 			return
 		}
 		a.update(func(s *State) {
 			s.TaskGraph.Loading = false
 			s.TaskGraph.ReviewNote = ""
-			s.TaskGraph.Notice = "已拒绝并发送返工提示"
+			s.TaskGraph.Notice = i18n.T("graph.notice.rejected")
 			if res.Task.ID == "" {
 				return
 			}
@@ -179,7 +179,7 @@ func (a *App) ResubmitReview(taskID string) {
 	readOnly := a.state.TaskGraphReadOnly()
 	a.mu.Unlock()
 	if readOnly {
-		a.update(func(s *State) { s.TaskGraph.Notice = "离线只读：无法提交审核" })
+		a.update(func(s *State) { s.TaskGraph.Notice = i18n.T("graph.notice.offlineReview") })
 		return
 	}
 	workspaceID := a.currentWorkspace()
@@ -188,11 +188,11 @@ func (a *App) ResubmitReview(taskID string) {
 		defer cancel()
 		task, err := a.taskGraph.ResubmitReview(ctx, workspaceID, taskID, newIdempotencyKey())
 		if err != nil {
-			a.update(func(s *State) { s.TaskGraph.Notice = "重新提交失败：" + describeActionError(err) })
+			a.update(func(s *State) { s.TaskGraph.Notice = i18n.T("graph.notice.resubmitFailed", describeActionError(err)) })
 			return
 		}
 		a.update(func(s *State) {
-			s.TaskGraph.Notice = "已重新提交审核"
+			s.TaskGraph.Notice = i18n.T("graph.notice.resubmitted")
 			if task.ID == "" {
 				return
 			}
@@ -249,7 +249,7 @@ func (a *App) mutateGraph(taskID string, fn func(ctx context.Context, workspaceI
 		return
 	}
 	if readOnly {
-		a.update(func(s *State) { s.TaskGraph.Notice = "离线只读：无法修改依赖" })
+		a.update(func(s *State) { s.TaskGraph.Notice = i18n.T("graph.notice.offlineDeps") })
 		return
 	}
 	go func() {
@@ -259,7 +259,7 @@ func (a *App) mutateGraph(taskID string, fn func(ctx context.Context, workspaceI
 		if err != nil {
 			a.update(func(s *State) {
 				s.TaskGraph.Loading = false
-				s.TaskGraph.Notice = "操作失败：" + describeActionError(err)
+				s.TaskGraph.Notice = i18n.T("graph.notice.opFailed", describeActionError(err))
 			})
 			a.logger.Warn("task graph write failed", "task", taskID, "err", err)
 			return
