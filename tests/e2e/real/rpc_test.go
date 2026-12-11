@@ -11,13 +11,18 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
+	taggingv1connect "github.com/devcxl/agent-mesh/gen/proto/tagging/v1/taggingv1connect"
 	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/task/v1/taskv1connect"
 )
 
 type rpcClients struct {
-	board taskv1connect.TaskBoardServiceClient
-	hub   hubv1connect.HubControlServiceClient
+	board       taskv1connect.TaskBoardServiceClient
+	hub         hubv1connect.HubControlServiceClient
+	storage     hubv1connect.StorageServiceClient
+	approvals   hubv1connect.ApprovalServiceClient
+	checkpoints hubv1connect.CheckpointServiceClient
+	tagging     taggingv1connect.TaggingServiceClient
 }
 
 type bearerHeaders struct {
@@ -50,8 +55,12 @@ func newClients(hubURL, token, workspaceID string) rpcClients {
 	httpClient := &http.Client{Timeout: 60 * time.Second}
 	opts := []connect.ClientOption{connect.WithInterceptors(bearerHeaders{token: token, workspaceID: workspaceID})}
 	return rpcClients{
-		board: taskv1connect.NewTaskBoardServiceClient(httpClient, hubURL, opts...),
-		hub:   hubv1connect.NewHubControlServiceClient(httpClient, hubURL, opts...),
+		board:       taskv1connect.NewTaskBoardServiceClient(httpClient, hubURL, opts...),
+		hub:         hubv1connect.NewHubControlServiceClient(httpClient, hubURL, opts...),
+		storage:     hubv1connect.NewStorageServiceClient(httpClient, hubURL, opts...),
+		approvals:   hubv1connect.NewApprovalServiceClient(httpClient, hubURL, opts...),
+		checkpoints: hubv1connect.NewCheckpointServiceClient(httpClient, hubURL, opts...),
+		tagging:     taggingv1connect.NewTaggingServiceClient(httpClient, hubURL, opts...),
 	}
 }
 
@@ -70,23 +79,36 @@ func firstColumnID(t *testing.T, clients rpcClients, workspaceID string) string 
 
 func pushUserPrompt(t *testing.T, client hubv1connect.HubControlServiceClient, sessionID string) {
 	t.Helper()
+	pushMessageText(t, client, sessionID, realE2EPrompt)
+}
+
+// pushMessageText pushes one complete user message and returns its id.
+func pushMessageText(t *testing.T, client hubv1connect.HubControlServiceClient, sessionID, text string) string {
+	t.Helper()
+	return pushMessageBlock(t, client, sessionID, text, hubv1.MessageRole_MESSAGE_ROLE_USER)
+}
+
+func pushMessageBlock(t *testing.T, client hubv1connect.HubControlServiceClient, sessionID, text string, role hubv1.MessageRole) string {
+	t.Helper()
+	messageID := uuid.NewString()
 	resp, err := client.PushMessageBlocks(context.Background(), connect.NewRequest(&hubv1.PushMessageBlocksRequest{
 		SessionId:      sessionID,
-		IdempotencyKey: "real-e2e-user-" + uuid.NewString(),
+		IdempotencyKey: "real-e2e-message-" + messageID,
 		Blocks: []*hubv1.MessageBlockInput{{
-			MessageId:     uuid.NewString(),
+			MessageId:     messageID,
 			SeqIndex:      0,
 			BlockType:     hubv1.BlockType_BLOCK_TYPE_TEXT,
-			Content:       realE2EPrompt,
+			Content:       text,
 			IsFinal:       true,
-			MessageRole:   hubv1.MessageRole_MESSAGE_ROLE_USER,
+			MessageRole:   role,
 			MessageStatus: hubv1.MessageStatus_MESSAGE_STATUS_COMPLETED,
 		}},
 	}))
 	if err != nil {
-		t.Fatalf("PushMessageBlocks(user prompt): %v", err)
+		t.Fatalf("PushMessageBlocks: %v", err)
 	}
 	if resp.Msg.GetAcceptedCount() == 0 {
-		t.Fatal("PushMessageBlocks(user prompt) accepted no blocks")
+		t.Fatal("PushMessageBlocks accepted no blocks")
 	}
+	return messageID
 }
