@@ -8,7 +8,7 @@
 
 import { t } from "./i18n/index.js";
 
-const CACHE = "agentmesh-shell-v3";
+const CACHE = "agentmesh-shell-v5";
 const SHELL = [
   "./",
   "./index.html",
@@ -16,12 +16,24 @@ const SHELL = [
   "./app.js",
   "./api.js",
   "./board.js",
+  "./chrome.js",
+  "./commands.js",
   "./deeplink.js",
   "./dom.js",
   "./inbox.js",
+  "./mesh.js",
+  "./palette.js",
   "./pwa.js",
   "./session.js",
+  "./session-format.js",
+  "./session-history.js",
+  "./sessions.js",
+  "./settings.js",
   "./sse.js",
+  "./task-inspector.js",
+  "./theme-init.js",
+  "./theme.js",
+  "./views.js",
   "./i18n/index.js",
   "./i18n/en.js",
   "./i18n/zh-CN.js",

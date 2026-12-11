@@ -229,17 +229,24 @@ func seedPendingApproval(t *testing.T, pool *pgxpool.Pool, workspaceID, agentID 
 	); err != nil {
 		t.Fatalf("seed approval session: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, role) VALUES ($1, $2, 'assistant')`,
+	if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, role, status) VALUES ($1, $2, 'assistant', 'completed')`,
 		messageID, sessionID,
 	); err != nil {
 		t.Fatalf("seed approval message: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO message_blocks (id, message_id, seq_index, block_type)
-		VALUES ($1, $2, 0, 'tool_use')`,
+		INSERT INTO message_blocks (id, message_id, seq_index, block_type, content)
+		VALUES ($1, $2, 0, 'tool_use', 'bash')`,
 		blockID, messageID,
 	); err != nil {
 		t.Fatalf("seed approval message block: %v", err)
+	}
+	// Point the session head at the message so ListMessages and the SSE
+	// snapshot return the branch the browser renders.
+	if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id = $2 WHERE id = $1`,
+		sessionID, messageID,
+	); err != nil {
+		t.Fatalf("seed approval session head: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO tool_approvals (

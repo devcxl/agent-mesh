@@ -6,6 +6,8 @@ import { APPROVAL_TOOL_NAME, expect, login, test } from "./helpers.mjs";
 
 test("approval inbox lists and resolves a real pending approval", async ({ page }) => {
   await login(page);
+  await page.getByTestId("tab-inbox").click();
+  await expect(page.getByTestId("view-inbox")).toBeVisible();
 
   const card = page
     .locator('[data-testid="approval-card"]', { hasText: APPROVAL_TOOL_NAME })

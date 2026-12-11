@@ -6,13 +6,40 @@ import {
   formatRelativeTime,
   t,
 } from "./i18n/index.js";
+
+const SVG_TAGS = new Set([
+  "svg",
+  "use",
+  "g",
+  "path",
+  "circle",
+  "rect",
+  "line",
+  "polyline",
+  "polygon",
+  "symbol",
+  "defs",
+  "title",
+]);
+
 export function el(tag, props = {}, children = []) {
-  const node = document.createElement(tag);
+  // document.createElement() does not apply the HTML parser's foreign-content
+  // rules, so dynamically created SVG tags would stay in the HTML namespace and
+  // never render. Use createElementNS for the handful of SVG tags we build.
+  const node = SVG_TAGS.has(tag)
+    ? document.createElementNS("http://www.w3.org/2000/svg", tag)
+    : document.createElement(tag);
+  // SVG elements expose read-only animated properties (width, className, …),
+  // so property assignment must be replaced by setAttribute for them.
+  const isSVG = node.namespaceURI === "http://www.w3.org/2000/svg";
   for (const [key, value] of Object.entries(props || {})) {
     if (value === undefined || value === null || value === false) continue;
-    if (key === "class") node.className = String(value);
-    else if (key === "text") node.textContent = String(value);
-    else if (key === "dataset") {
+    if (key === "class") {
+      if (isSVG) node.setAttribute("class", String(value));
+      else node.className = String(value);
+    } else if (key === "text") {
+      node.textContent = String(value);
+    } else if (key === "dataset") {
       for (const [dataKey, dataValue] of Object.entries(value)) {
         if (dataValue !== undefined && dataValue !== null) {
           node.dataset[dataKey] = String(dataValue);
@@ -26,6 +53,8 @@ export function el(tag, props = {}, children = []) {
       }
     } else if (key.startsWith("on") && typeof value === "function") {
       node.addEventListener(key.slice(2).toLowerCase(), value);
+    } else if (isSVG) {
+      node.setAttribute(key, String(value));
     } else if (key in node) {
       node[key] = value;
     } else {

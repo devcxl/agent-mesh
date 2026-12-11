@@ -18,6 +18,10 @@ import zhCN from "./zh-CN.js";
 export const SUPPORTED_LOCALES = ["zh-CN", "en"];
 export const DEFAULT_LOCALE = "en";
 export const LOCALE_STORAGE_KEY = "agentmesh.locale";
+// LOCALE_PREF_KEY stores the *choice* rather than the resolved locale, so
+// "system" can keep following the browser without pinning a language.
+export const LOCALE_PREF_KEY = "agentmesh.locale.pref";
+export const SYSTEM_LOCALE = "system";
 
 const CATALOGS = { "zh-CN": zhCN, en };
 
@@ -70,27 +74,66 @@ function readStoredLocale(storage) {
   }
 }
 
-/**
- * resolveLocale picks the locale to boot with. Every input is injectable so the
- * function is testable outside a browser.
- */
-export function resolveLocale(options = {}) {
-  const storage = options.storage !== undefined ? options.storage : safeStorage();
-  const stored = normalizeLocale(readStoredLocale(storage));
-  if (stored) return stored;
+function readStoredPref(storage) {
+  try {
+    if (!storage || typeof storage.getItem !== "function") return "";
+    const value = String(storage.getItem(LOCALE_PREF_KEY) || "").trim();
+    if (value === SYSTEM_LOCALE) return SYSTEM_LOCALE;
+    return normalizeLocale(value);
+  } catch {
+    return "";
+  }
+}
 
-  const languages =
-    options.languages !== undefined ? options.languages : readNavigatorLanguages();
+function writeStoredPref(storage, value) {
+  try {
+    if (!storage || typeof storage.setItem !== "function") return;
+    if (value) storage.setItem(LOCALE_PREF_KEY, value);
+    else storage.removeItem(LOCALE_PREF_KEY);
+  } catch {
+    // Storage can be disabled (private mode); the in-memory choice still works.
+  }
+}
+
+function localeFromLanguages(languages, language) {
   const list = Array.isArray(languages) ? languages : [languages];
   for (const candidate of list) {
     const normalized = normalizeLocale(candidate);
     if (normalized) return normalized;
   }
-
-  if (options.language !== undefined) {
-    const normalized = normalizeLocale(options.language);
+  if (language !== undefined) {
+    const normalized = normalizeLocale(language);
     if (normalized) return normalized;
   }
+  return "";
+}
+
+/**
+ * resolveLocale picks the locale to boot with. A stored explicit choice wins;
+ * an explicit "system" preference follows the browser; the legacy locale key is
+ * still honoured for older clients. Every input is injectable so the function
+ * is testable outside a browser.
+ */
+export function resolveLocale(options = {}) {
+  const storage = options.storage !== undefined ? options.storage : safeStorage();
+  const pref = readStoredPref(storage);
+  if (pref === SYSTEM_LOCALE) {
+    const fromBrowser = localeFromLanguages(
+      options.languages !== undefined ? options.languages : readNavigatorLanguages(),
+      options.language,
+    );
+    return fromBrowser || DEFAULT_LOCALE;
+  }
+  if (pref) return pref;
+
+  const stored = normalizeLocale(readStoredLocale(storage));
+  if (stored) return stored;
+
+  const fromBrowser = localeFromLanguages(
+    options.languages !== undefined ? options.languages : readNavigatorLanguages(),
+    options.language,
+  );
+  if (fromBrowser) return fromBrowser;
   return DEFAULT_LOCALE;
 }
 
@@ -308,11 +351,21 @@ function persistLocale(locale) {
   }
 }
 
-export function setLocale(locale) {
-  const next = normalizeLocale(locale) || DEFAULT_LOCALE;
+function persistLocalePref(value) {
+  writeStoredPref(safeStorage(), value);
+}
+
+/** getLocaleChoice returns "system" or an explicit supported locale. */
+export function getLocaleChoice() {
+  const pref = readStoredPref(safeStorage());
+  if (pref === SYSTEM_LOCALE) return SYSTEM_LOCALE;
+  if (pref) return pref;
+  return currentLocale;
+}
+
+function applyLocale(next) {
   const changed = next !== currentLocale;
   currentLocale = next;
-  persistLocale(next);
   applyStaticTranslations();
   if (changed) {
     for (const listener of [...listeners]) {
@@ -324,6 +377,31 @@ export function setLocale(locale) {
     }
   }
   return currentLocale;
+}
+
+export function setLocale(locale) {
+  const next = normalizeLocale(locale) || DEFAULT_LOCALE;
+  persistLocale(next);
+  persistLocalePref(next);
+  return applyLocale(next);
+}
+
+/**
+ * setLocaleChoice accepts "system" or a supported locale. "system" resolves the
+ * browser language now and re-resolves whenever the browser language changes.
+ */
+export function setLocaleChoice(choice) {
+  if (String(choice || "").toLowerCase() === SYSTEM_LOCALE) {
+    persistLocalePref(SYSTEM_LOCALE);
+    try {
+      safeStorage()?.removeItem(LOCALE_STORAGE_KEY);
+    } catch {
+      // Ignore storage failures.
+    }
+    const resolved = resolveLocale({ storage: null });
+    return applyLocale(resolved);
+  }
+  return setLocale(choice);
 }
 
 /** onLocaleChange subscribes to locale changes and returns an unsubscribe fn. */
@@ -338,6 +416,14 @@ function bootstrap() {
   bootstrapped = true;
   currentLocale = resolveLocale();
   if (typeof document === "undefined") return;
+  // When the user follows the browser ("system"), a browser-language change
+  // should re-localize without a reload.
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("languagechange", () => {
+      if (getLocaleChoice() !== SYSTEM_LOCALE) return;
+      applyLocale(resolveLocale({ storage: null }));
+    });
+  }
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", applyStaticTranslations, { once: true });
     return;
