@@ -37,6 +37,10 @@
 
 本轮 beta.4 门禁（新库 goose v13、`agent_mesh_app` NOSUPERUSER NOBYPASSRLS）复核：根模块 620 个顶层用例通过、1 个 opt-in 跳过；Desktop 198 个通过；Web Push 浏览器 E2E 14 个通过；真实二进制 E2E 1 个通过。仍未闭环的人工作业：#4 五项目视检查、#84 工作树恢复、#85 单会话派发、#87 平台签名、#88 出站 Trace。
 
+## beta.5 补丁（2026-12-11）
+
+`v0.0.1-beta.5` 是桌面端补丁版本，仅包含登录表单修复：#106 `948f23e` 让 `syncLoginPassword` 按阶段决定是否清空密码缓冲，登录页在 `PhaseLoggedOut`/`PhaseLoading` 输入时不再被每次重渲染清空；只有认证成功或已认证会话结束（登出/初始化）才丢弃密码。随后合入的文档提交不影响 tag 指向。Hub、Node、CLI 的功能代码与 beta.4 相同，仅版本号更新，Hub 部署无需变更。
+
 ## 架构与运行时缺口
 
 ### P1 回复交付与终态脱节
