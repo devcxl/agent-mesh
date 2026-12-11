@@ -22,7 +22,7 @@
 | RPC 与流式通信 | `connectrpc.com/connect`（Protobuf） | ConnectRPC 是一套同时兼容 gRPC 与普通 HTTP/JSON 的 RPC 框架。一套 `.proto` 同时支撑节点间 gRPC（WireGuard 内网双向流）与浏览器/移动端 HTTPS/JSON/SSE |
 | 桌面 UI | `github.com/egoist/mygo`（native UI `ui` 包） | 纯 Go、无 cgo（cgo 指 Go 调用 C 代码的机制）、GPU 原生渲染；内置虚拟化列表、拖拽、代码编辑器/Diff、Markdown、托盘/通知/深链接；单二进制打包三平台 |
 | WireGuard（Hub） | **系统 `wg` CLI / UAPI** + 内核 `wg0`（未引入 `wgctrl-go`） | Hub 数据面交给 Linux 内核：零拷贝、不吃 Go GC（垃圾回收）；进程通过宿主机 `wg` 命令增删 Peer，不依赖 Go WireGuard 库 |
-| WireGuard（Node） | **操作系统 WireGuard 接口**（`wg-quick`，外部管理）；进程内 `--wg-enabled` 仍是占位 netstack | 生产路径由系统 TUN 承载，宿主机程序可直接访问 `10.66.0.x`；纯 Go `wireguard-go` + `gvisor/tcpip` 是**规划项**，尚未落地 |
+| WireGuard（Node） | **系统 `wg-quick` 网卡**（默认）+ **`wireguard-go` + gVisor `tcpip` 用户态隧道**（`--wg-enabled`） | 默认路径由系统 TUN 承载，宿主机程序可直接访问 `10.66.0.x`；容器 / 无 root / 无 TUN 环境用 `--wg-enabled`，wireguard-go 完成 Noise 握手与加解密、gVisor netstack 终止 TCP，MTU 固定 1280，首次握手失败即 fail closed，不回退宿主网络 |
 | 防火墙 ACL | **系统 `nft` CLI**（未引入 `google/nftables`） | Hub 默认拒绝 + 按 `acl_role` 动态下发 FORWARD 规则；以文本命令方式调用，避免额外 Go 依赖 |
 | 对象存储 | **标准库 `net/http` + 手写 SigV4**（未引入 `aws-sdk-go-v2`） | 统一对接 S3 / Cloudflare R2 / MinIO，签发 Presigned URL；只用 stdlib 控制依赖面 |
 | Git 操作 | **系统 `git`**（`os/exec.CommandContext`） | 显式调用宿主机 git，规避 Go 库对 worktree / sparse-checkout / `write-tree` 支持不完整的问题 |
@@ -31,9 +31,11 @@
 | 并发与生命周期 | `context.Context` + `sync`/`WaitGroup`（未直接引入 `errgroup`） | 用标准库管理 Sub-Agent 扇出、超时取消、信号停机与跨节点取消传播；`golang.org/x/sync` 仅作为间接依赖存在 |
 | 可观测性 | `log/slog` + OpenTelemetry | 结构化日志 + 全链路 Trace（用户提问 → 主 Agent → 内网 RPC → 子 Agent → 工具）。OpenTelemetry（OTel）是可观测性数据的统一标准 |
 
-> 依赖以根 `go.mod` 为准：当前直接依赖只有 ConnectRPC、pgx、pgvector、JWT、uuid、
-> OTel、`golang.org/x/crypto`、`golang.org/x/time`、protobuf 与 `mvdan.cc/sh/v3`。
-> 表中标注“系统 CLI / 标准库”的组件**没有**对应 Go 依赖；标注“规划项”的请勿按已实现使用。
+> 依赖以根 `go.mod` 为准：当前直接依赖包括 ConnectRPC、pgx、pgvector、JWT、uuid、
+> OTel、go-winio（Windows Named Pipe / 原生服务）、`golang.org/x/crypto`/`sys`/`time`、
+> `golang.zx2c4.com/wireguard`（wireguard-go，Node 用户态隧道）、
+> `gvisor.dev/gvisor`（用户态 netstack）、protobuf 与 `mvdan.cc/sh/v3`。
+> 表中标注“系统 CLI / 标准库”的组件**没有**对应 Go 依赖；仍标注“规划 / 占位”的请勿按已实现使用。
 
 ## 2. 关键依赖说明
 

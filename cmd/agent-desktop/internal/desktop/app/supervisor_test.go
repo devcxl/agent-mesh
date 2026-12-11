@@ -364,3 +364,87 @@ func TestSupervisorStopsOwnedChildOnShutdown(t *testing.T) {
 		t.Fatal("owned process must be cleared after stop")
 	}
 }
+
+func TestRestartNodeRecoversFromGaveUp(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	launch := autostartConfig()
+	launch.MaxAttempts = 1
+	a := newSupervisorApp(node, runner, clock, launch)
+
+	a.pollNode(context.Background())
+	a.handleNodeExit(nodeExit{pid: runner.last().Pid(), err: errors.New("crash")})
+	if st := a.State(); st.Node.SupervisorPhase != supervisorGaveUp {
+		t.Fatalf("phase = %q, want gave-up before restart", st.Node.SupervisorPhase)
+	}
+
+	a.RestartNode()
+
+	if runner.started() != 2 {
+		t.Fatalf("started = %d, want a manual restart to launch a new child", runner.started())
+	}
+	st := a.State()
+	if !st.Node.Supervised || st.Node.SupervisorPhase != supervisorStarting {
+		t.Fatalf("node = %+v, want starting+supervised after restart", st.Node)
+	}
+	if st.Node.Attempts != 1 {
+		t.Fatalf("attempts = %d, want the retry budget reset then a single attempt", st.Node.Attempts)
+	}
+	if st.Node.LastError != "" {
+		t.Fatalf("last error = %q, want cleared after restart", st.Node.LastError)
+	}
+}
+
+func TestRestartNodeRecoversFromCleanExit(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	a := newSupervisorApp(node, runner, clock, autostartConfig())
+
+	a.pollNode(context.Background())
+	a.handleNodeExit(nodeExit{pid: runner.last().Pid(), err: nil})
+	if st := a.State(); st.Node.SupervisorPhase != supervisorExited {
+		t.Fatalf("phase = %q, want exited", st.Node.SupervisorPhase)
+	}
+
+	a.RestartNode()
+
+	if runner.started() != 2 {
+		t.Fatalf("started = %d, want restart after clean exit", runner.started())
+	}
+	if st := a.State(); st.Node.SupervisorPhase != supervisorStarting {
+		t.Fatalf("phase = %q, want starting", st.Node.SupervisorPhase)
+	}
+}
+
+func TestRestartNodeNoOpWhileChildRunning(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	a := newSupervisorApp(node, runner, clock, autostartConfig())
+
+	a.pollNode(context.Background())
+	if runner.started() != 1 {
+		t.Fatalf("started = %d, want 1", runner.started())
+	}
+	a.RestartNode()
+	if runner.started() != 1 {
+		t.Fatalf("started = %d, want no second child while one is running", runner.started())
+	}
+}
+
+func TestRestartNodeNoOpWhenAutostartDisabled(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	launch := autostartConfig()
+	launch.Enabled = false
+	a := newSupervisorApp(node, runner, clock, launch)
+
+	a.pollNode(context.Background())
+	a.RestartNode()
+	if runner.started() != 0 {
+		t.Fatalf("started = %d, want 0 when autostart is disabled", runner.started())
+	}
+}

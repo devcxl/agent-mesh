@@ -1,5 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Single-session template (v0.0.1-beta).
+
+  agent-node runs one session per process and exits when the turn finishes, so
+  this plist is NOT a multi-session daemon. Replace every placeholder UUID and
+  path (worktree, token) before loading it; use one labelled agent per session.
+
+  Paths use the Apple Silicon Homebrew prefix /opt/homebrew. On an Intel Mac
+  replace /opt/homebrew with /usr/local, or point them at the prefix you
+  installed agent-node into.
+-->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -7,13 +18,13 @@
 
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/agent-node</string>
+    <string>/opt/homebrew/bin/agent-node</string>
     <string>--token-file</string>
-    <string>/usr/local/etc/agent-node/token</string>
+    <string>/opt/homebrew/etc/agent-node/token</string>
     <string>--state-dir</string>
-    <string>/usr/local/var/agent-node</string>
+    <string>/opt/homebrew/var/agent-node</string>
     <string>--socket</string>
-    <string>/usr/local/var/run/agent-node.sock</string>
+    <string>/opt/homebrew/var/run/agent-node.sock</string>
   </array>
 
   <key>EnvironmentVariables</key>
@@ -44,9 +55,9 @@
   <integer>5</integer>
 
   <key>StandardOutPath</key>
-  <string>/usr/local/var/log/agent-node.log</string>
+  <string>/opt/homebrew/var/log/agent-node.log</string>
   <key>StandardErrorPath</key>
-  <string>/usr/local/var/log/agent-node.err.log</string>
+  <string>/opt/homebrew/var/log/agent-node.err.log</string>
 
   <key>ProcessType</key>
   <string>Interactive</string>

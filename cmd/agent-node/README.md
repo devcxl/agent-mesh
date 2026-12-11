@@ -24,9 +24,41 @@ pipe configured by `AGENT_MESH_NODE_SOCKET`:
   `debug.ReadBuildInfo`.
 - `uptime_seconds` is computed from process start when the response is written.
 - `wg_handshake_at` (RFC3339) is sampled every 10s from
-  `wg show <iface> latest-handshakes` only when `--wg-enabled` is set. Nodes
-  that cannot observe a WireGuard handshake omit the field; it is never filled
-  with a synthetic timestamp.
+  `wg show <iface> latest-handshakes`. Nodes that cannot observe a WireGuard
+  handshake omit the field; it is never filled with a synthetic timestamp. In
+  userspace mode (`--wg-enabled`) there is no OS interface for `wg show`, so
+  this field stays empty — a known limitation, not a tunnel failure.
+
+## WireGuard transport
+
+`--wg-enabled` runs a real in-process dataplane: `wireguard-go` performs the
+Noise handshake and encryption, and a gVisor netstack terminates TCP. The node
+then needs no root, kernel TUN device or OS WireGuard interface, and every Hub
+RPC (including streams) goes through the tunnel.
+
+Required material (flag or env), all fail-closed when missing or invalid:
+
+| Flag | Env | Meaning |
+| --- | --- | --- |
+| `--wg-enabled` | — (`AGENT_MESH_WG_ENABLED` is not read) | Enable the userspace tunnel |
+| `--wg-private-key` | `AGENT_MESH_WG_PRIVATE_KEY` | This node's WireGuard private key (base64) |
+| `--wg-hub-public-key` | `AGENT_MESH_WG_HUB_PUBLIC_KEY` | Hub WireGuard public key (base64) |
+| `--wg-hub-endpoint` | `AGENT_MESH_WG_HUB_ENDPOINT` | Hub endpoint `host:port` (UDP 443) |
+| `--wg-assigned-ip` | `AGENT_MESH_WG_ASSIGNED_IP` | Assigned mesh IPv4 (e.g. `10.66.0.2`) |
+| `--wg-mesh-cidr` | `AGENT_MESH_WG_MESH_CIDR` | Default `10.66.0.0/16` |
+| `--wg-interface` | `AGENT_MESH_WG_INTERFACE` | Diagnostic name only; no OS interface is created |
+
+Behaviour:
+
+- MTU is fixed at 1280 and only the mesh CIDR is routed through the tunnel.
+- Startup is fail-closed: a missing or invalid key, or no first handshake within
+  15s, aborts the node. It never silently falls back to the host network.
+- A hostname `--wg-hub-endpoint` is re-resolved every 30s and the live peer
+  endpoint is updated in place when the address changes.
+- No key material is logged; wireguard-go device logging is silenced.
+
+Without `--wg-enabled` the node uses the host OS WireGuard interface managed by
+`wg-quick` (the default production path).
 
 ## Hub RPCs used
 

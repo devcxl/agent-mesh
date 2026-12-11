@@ -325,6 +325,7 @@ PersistentKeepalive = 25
 - **Hub 地址重解析**：`hubEndpoint` 是域名时，每 30 秒在宿主机解析一次（仅用于解析；隧道包仍走用户态设备），解析结果变化会立即改写 live peer endpoint，无需重启。
 - 私钥与 PSK 不写入日志；wireguard-go 的设备日志已静音。
 - 用户态设备不会出现在 `wg show` / `ip link` 中，诊断请查看 `agent-node` 启动错误与 `journalctl -u agent-node`。
+- 已知限制：`/v1/status` 的 `wg_handshake_at` 通过 `wg show <iface> latest-handshakes` 采样；用户态模式没有系统网卡，因此该字段在该模式下**始终为空**，不代表隧道失败。隧道是否可用看 Hub RPC 是否成功、以及启动时首次握手是否通过。
 
 内网平面仍是**明文 h2c**，两种方式都必须用 `http://10.66.0.1:7443`；`https://10.66.0.1:7443` 会握手失败。
 
@@ -401,7 +402,7 @@ sudo systemctl restart agent-node
   - **Wintun / 回退**：需要 Wintun 才能用 443/UDP 直连；没有 Wintun 时仍可通过 `-FallbackURL https://hub.example.com` 走 443/TCP（不需要高权限）。直连需要创建适配器时要提权；不要仅为 Wintun 就把整个 Node 跑成 LocalSystem，否则模型驱动的工具会继承本机管理员权限。
   - **服务账号与沙箱的取舍**：LocalService 是低权限账号，若它无权创建 AppContainer profile，`auto` 模式下高风险工具会 fail closed（`bash` 也属于高风险）。此时可显式设置 `AGENT_MESH_WINDOWS_APPCONTAINER=off` 改用 Job Object + 人工审批，或改用具备所需权限的专用账号；不要为此回退到 LocalSystem。
   - **仍需人工**：写入设备 token、安装 Wintun、首次 `sc.exe start`（或安装时加 `-StartService`）、自定义账号的“作为服务登录”授权，以及真机验收（[#4]）。AppContainer `auto|require|off` 与 `AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK=true` 语义不变：高风险工具在隔离不可用时 **fail closed**，且不会先弹审批再必拒。
-- **macOS**：`agent-node_0.0.1-beta_darwin_arm64`（或 amd64）+ `com.agentmesh.node.plist`，放入 `~/Library/LaunchAgents` 或 `/Library/LaunchDaemons` 并 `launchctl load`。plist 内的 `AGENT_MESH_HUB_URL` 必须是 `http://10.66.0.1:7443`，并填入三个 UUID、token 路径与 worktree 路径。
+- **macOS**：`agent-node_0.0.1-beta_darwin_arm64`（或 amd64）+ `com.agentmesh.node.plist`，放入 `~/Library/LaunchAgents` 或 `/Library/LaunchDaemons` 并 `launchctl load`。plist 是**单会话模板**（`agent-node` 一进程一会话，跑完即退出），加载前必须把占位 UUID、token 路径与 worktree 路径全部替换；不要把它当多会话 daemon。文件内路径按 Apple Silicon 的 Homebrew 前缀 `/opt/homebrew` 编写，Intel Mac 请改成 `/usr/local`（或你实际安装的前缀）。plist 内的 `AGENT_MESH_HUB_URL` 必须是 `http://10.66.0.1:7443`。
 
 ## 5. Desktop
 
@@ -504,6 +505,7 @@ npx playwright test
 | `wg show wg0` 无 peer / 节点握手失败 | Hub 未设置 `AGENT_MESH_HUB_WG_*`，443/UDP 被防火墙拦截，或 Node 未 join | 检查 `--wg-enabled`、公钥/Endpoint；放行 443/UDP；重新 join |
 | `--wg-enabled` 启动报 `wireguard handshake failed` | UDP 443 不可达、Hub 公钥不匹配、assigned IP 冲突或 PrivateKey 不是本次 join 的节点密钥 | 按报错检查 `AGENT_MESH_WG_HUB_ENDPOINT`/`_HUB_PUBLIC_KEY`/`_ASSIGNED_IP`；`nc -u -v <hub> 443` 验证 UDP；确认 Hub 侧 peer 公钥与 `--wg-private-key` 对应 |
 | 用户态隧道启动后 `wg show` / `ip link` 看不到设备 | `--wg-enabled` 使用进程内 wireguard-go + gVisor，不创建系统网卡 | 属正常现象；排查看 `journalctl -u agent-node` 与启动错误，不要依赖 `wg show` |
+| 用户态隧道下 `/v1/status` 的 `wg_handshake_at` 为空 | 该字段通过 `wg show <iface> latest-handshakes` 采样，而用户态设备没有系统网卡，命令取不到值 | 已知限制，不是隧道故障；以 Hub RPC 是否正常与启动时首次握手是否通过为准 |
 | Node 显示 `queued`/`offline` | Node 进程已退出（一会话一进程）或租约未续 | 为每个会话启动新进程；检查 `journalctl -u agent-node` 的 lease 错误 |
 | `missing access token` / `invalid or expired access token` | CLI 未登录、token 过期、设备被 revoke | `agent-cli login`；重新 `node join` 并更新 token 文件 |
 | `sha256sum` 校验失败 | 下载不完整或被篡改 | 删除重下；核对 `SHA256SUMS` 与 Release 页面 |

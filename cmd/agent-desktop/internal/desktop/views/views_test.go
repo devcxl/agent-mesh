@@ -58,6 +58,7 @@ type fakeActions struct {
 	rejected       []reviewReject
 	resubmitted    []string
 	startOverrides [][2]string
+	nodeRestarts   int
 }
 
 type resolvedApproval struct {
@@ -154,6 +155,7 @@ func (f *fakeActions) ResolveApproval(id, decision, modifiedArgumentsJSON, note 
 }
 func (f *fakeActions) ToggleApprovalSessionFilter() { f.filterToggles++ }
 func (f *fakeActions) ClearApprovalFilter()         { f.clearFilters++ }
+func (f *fakeActions) RestartNode()                 { f.nodeRestarts++ }
 
 func (f *fakeActions) RefreshTags() { f.refreshTags++ }
 func (f *fakeActions) AcceptTagSuggestion(taskID, runID, tagID, proposedName string) {

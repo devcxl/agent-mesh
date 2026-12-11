@@ -415,6 +415,7 @@ func (s *shellActions) ResolveApproval(id, decision, modifiedArgs, note string) 
 }
 func (s *shellActions) ToggleApprovalSessionFilter() { s.app.ToggleApprovalSessionFilter() }
 func (s *shellActions) ClearApprovalFilter()         { s.app.ClearApprovalFilter() }
+func (s *shellActions) RestartNode()                 { s.app.RestartNode() }
 
 type cacheAdapter struct{ store *cache.Store }
 

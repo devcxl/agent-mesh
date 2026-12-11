@@ -169,26 +169,25 @@ func (a *App) authFailureIsTransient() bool {
 // not already healthy. It is only called after a failed health probe, so it
 // never starts a second node next to a running one.
 func (a *App) maybeStartNode(ctx context.Context) {
-	a.mu.Lock()
-	launch := a.nodeLaunch
-	runner := a.nodeRunner
-	proc := a.nodeRun.proc
-	gaveUp := a.nodeRun.gaveUp
-	authFailed := a.nodeRun.authFailed
-	nextRetry := a.nodeRun.nextRetry
-	a.mu.Unlock()
-
 	if ctx.Err() != nil {
 		return
 	}
-	if !launch.Enabled || runner == nil || proc != nil || gaveUp || authFailed {
-		return
-	}
-	if !nextRetry.IsZero() && a.now().Before(nextRetry) {
-		return
-	}
 
 	a.mu.Lock()
+	launch := a.nodeLaunch
+	runner := a.nodeRunner
+	if !launch.Enabled || runner == nil || a.nodeRun.proc != nil || a.nodeRun.starting ||
+		a.nodeRun.gaveUp || a.nodeRun.authFailed {
+		a.mu.Unlock()
+		return
+	}
+	if !a.nodeRun.nextRetry.IsZero() && a.now().Before(a.nodeRun.nextRetry) {
+		a.mu.Unlock()
+		return
+	}
+	// Reserve the start slot under the lock so an overlapping poll or a manual
+	// restart cannot spawn a second child before proc is set.
+	a.nodeRun.starting = true
 	a.nodeRun.attempts++
 	attempt := a.nodeRun.attempts
 	a.nodeRun.nextRetry = time.Time{}
@@ -197,6 +196,9 @@ func (a *App) maybeStartNode(ctx context.Context) {
 	a.logger.Info("starting agent-node", "path", launch.Path, "attempt", attempt, "max_attempts", launch.MaxAttempts)
 	child, err := runner.Start(ctx, launch.Path, append([]string(nil), launch.Args...), append([]string(nil), launch.Env...))
 	if err != nil {
+		a.mu.Lock()
+		a.nodeRun.starting = false
+		a.mu.Unlock()
 		a.scheduleRestart(attempt, fmt.Errorf("start agent-node: %w", err), "")
 		return
 	}
@@ -204,6 +206,7 @@ func (a *App) maybeStartNode(ctx context.Context) {
 	pid := child.Pid()
 	a.mu.Lock()
 	a.nodeRun.proc = child
+	a.nodeRun.starting = false
 	a.nodeRun.startedAt = a.now()
 	a.nodeRun.phase = supervisorStarting
 	a.nodeRun.lastError = ""
@@ -222,6 +225,44 @@ func (a *App) maybeStartNode(ctx context.Context) {
 	a.applyNode(next)
 
 	go a.waitNode(ctx, child, pid, exitWait)
+}
+
+// RestartNode is the manual recovery action for a supervisor that has stopped
+// on its own (gave-up, a clean exit, or a token failure). It clears the stop
+// latch and reuses the normal start path, so the single-instance, autostart and
+// backoff rules still apply. It is a no-op when autostart is disabled or a
+// child is already running. Autostart-disabled deployments observe an external
+// node, so they cannot restart one.
+func (a *App) RestartNode() {
+	a.mu.Lock()
+	launch := a.nodeLaunch
+	root := a.rootCtx
+	phase := a.state.Node.SupervisorPhase
+	stopped := phase == supervisorGaveUp || phase == supervisorExited || phase == supervisorAuthFailed
+	if a.nodeRun.proc != nil || a.nodeRun.starting || !stopped || !launch.Enabled || a.nodeRunner == nil {
+		a.mu.Unlock()
+		return
+	}
+	a.nodeRun.gaveUp = false
+	a.nodeRun.authFailed = false
+	a.nodeRun.attempts = 0
+	a.nodeRun.nextRetry = time.Time{}
+	a.nodeRun.phase = ""
+	a.nodeRun.lastError = ""
+	a.mu.Unlock()
+
+	if root == nil {
+		root = context.Background()
+	}
+	a.logger.Info("manual agent-node restart requested")
+	a.update(func(s *State) {
+		s.Node.Supervised = false
+		s.Node.SupervisorPhase = ""
+		s.Node.AutostartEnabled = launch.Enabled
+		s.Node.Attempts = 0
+		s.Node.LastError = ""
+	})
+	a.maybeStartNode(root)
 }
 
 func (a *App) waitNode(ctx context.Context, proc NodeProcess, pid int, exitWait chan struct{}) {
@@ -244,6 +285,7 @@ func (a *App) handleNodeExit(exit nodeExit) {
 	a.mu.Lock()
 	proc := a.nodeRun.proc
 	a.nodeRun.proc = nil
+	a.nodeRun.starting = false
 	a.nodeExitWait = nil
 	launch := a.nodeLaunch
 	authFailed := a.nodeRun.authFailed
@@ -302,6 +344,7 @@ func nodeStderrTail(proc NodeProcess) string {
 func (a *App) scheduleRestart(attempt int, cause error, tail string) {
 	a.mu.Lock()
 	a.nodeRun.proc = nil
+	a.nodeRun.starting = false
 	a.nodeExitWait = nil
 	if attempt >= a.nodeLaunch.MaxAttempts {
 		a.nodeRun.gaveUp = true

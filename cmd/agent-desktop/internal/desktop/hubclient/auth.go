@@ -88,25 +88,40 @@ func (c *Client) Me(ctx context.Context) (*authv1.GetMeResponse, error) {
 	})
 }
 
-// ListWorkspaces lists the workspaces the signed-in user can read.
+// ListWorkspaces lists every workspace the signed-in user can read. It follows
+// next_page_token until the Hub reports no more pages instead of silently
+// truncating at the first 100 entries.
 func (c *Client) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
 	if err := c.ensureFresh(ctx, false); err != nil {
 		return nil, err
 	}
-	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[authv1.ListWorkspacesResponse], error) {
-		return c.auth.ListWorkspaces(ctx, c.withAuth(connect.NewRequest(&authv1.ListWorkspacesRequest{PageSize: 100})))
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Workspace, 0, len(resp.GetWorkspaces()))
-	for _, ws := range resp.GetWorkspaces() {
-		out = append(out, Workspace{
-			ID:          ws.GetId(),
-			Name:        ws.GetName(),
-			Description: ws.GetDescription(),
-			Role:        ws.GetWorkspaceMode().String(),
+	var out []Workspace
+	pageToken := ""
+	for {
+		pageTokenReq := pageToken
+		resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[authv1.ListWorkspacesResponse], error) {
+			return c.auth.ListWorkspaces(ctx, c.withAuth(connect.NewRequest(&authv1.ListWorkspacesRequest{
+				PageSize:  100,
+				PageToken: pageTokenReq,
+			})))
 		})
+		if err != nil {
+			return nil, err
+		}
+		for _, ws := range resp.GetWorkspaces() {
+			out = append(out, Workspace{
+				ID:          ws.GetId(),
+				Name:        ws.GetName(),
+				Description: ws.GetDescription(),
+				Role:        ws.GetWorkspaceMode().String(),
+			})
+		}
+		next := resp.GetNextPageToken()
+		// An unchanged token would loop forever; treat it as the last page.
+		if next == "" || next == pageToken {
+			break
+		}
+		pageToken = next
 	}
 	return out, nil
 }
