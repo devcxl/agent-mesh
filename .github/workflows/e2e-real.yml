@@ -1,0 +1,87 @@
+name: Real Binary E2E
+
+# Opt-in proof that the built agent-hub, agent-node, and agent-cli complete a
+# real task against PostgreSQL/pgvector and a local OpenAI-compatible stub.
+# Normal CI stays fast: this workflow only runs on dispatch, nightly, or a PR
+# labeled "e2e-real".
+on:
+  workflow_dispatch:
+  schedule:
+    # Nightly at 04:23 UTC (off the top of the hour to avoid runner spikes).
+    - cron: "23 4 * * *"
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-real-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PGHOST: 127.0.0.1
+  PGPORT: "5432"
+  PGUSER: agent_mesh
+  PGPASSWORD: agent_mesh
+  PGDATABASE: agent_mesh_e2e
+  DATABASE_URL: postgres://agent_mesh:agent_mesh@127.0.0.1:5432/agent_mesh_e2e?sslmode=disable
+  AGENT_MESH_REAL_E2E: "1"
+
+jobs:
+  e2e-real:
+    # The job id is the branch-protection status check context; do not add a
+    # top-level name: here.
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'e2e-real')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        # PostgreSQL 16 + pgvector, matching the main CI service image.
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_USER: agent_mesh
+          POSTGRES_PASSWORD: agent_mesh
+          POSTGRES_DB: agent_mesh_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agent_mesh -d agent_mesh_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify PostgreSQL and pgvector
+        run: |
+          pg_isready -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE"
+          psql -X -Atqc "SELECT default_version FROM pg_available_extensions WHERE name = 'vector'"
+
+      # The test itself creates a fresh database, runs goose migrations to the
+      # current version, provisions the NOSUPERUSER NOBYPASSRLS app role, builds
+      # the three binaries, and cleans up every process/database/temp dir.
+      - name: Run real-binary E2E with race detector
+        env:
+          AGENT_MESH_REAL_E2E_ARTIFACTS: ${{ runner.temp }}/real-e2e-artifacts
+        run: |
+          go test -race -count=1 ./tests/e2e/real/... -v -timeout 20m
+
+      - name: Upload hub/node logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-e2e-artifacts
+          path: ${{ runner.temp }}/real-e2e-artifacts
+          if-no-files-found: ignore
+          retention-days: 7

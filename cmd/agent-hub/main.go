@@ -392,7 +392,12 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("init auth service: %w", err)
 	}
-	authInterceptor, err := auth.NewConnectInterceptor(pool, jwtMgr)
+	if cfg.AllowLoopbackDeviceAuth {
+		logger.Warn("loopback device authentication enabled; this bypasses WireGuard peer-IP binding and must not be used on a reachable Hub")
+	}
+	authInterceptor, err := auth.NewConnectInterceptor(pool, jwtMgr, auth.InterceptorConfig{
+		AllowLoopbackDeviceAuth: cfg.AllowLoopbackDeviceAuth,
+	})
 	if err != nil {
 		return fmt.Errorf("init auth interceptor: %w", err)
 	}
@@ -605,11 +610,12 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		nil,
 		jwtMgr,
 		wgrelay.Config{
-			HubPublicKey:  cfg.HubWGPublicKey,
-			HubEndpoint:   cfg.HubWGEndpoint,
-			HubJoinURL:    cfg.HubJoinURL,
-			InterfaceName: cfg.WGInterfaceName,
-			UAPISocketDir: cfg.WGUAPISocketDir,
+			HubPublicKey:      cfg.HubWGPublicKey,
+			HubEndpoint:       cfg.HubWGEndpoint,
+			HubJoinURL:        cfg.HubJoinURL,
+			InterfaceName:     cfg.WGInterfaceName,
+			UAPISocketDir:     cfg.WGUAPISocketDir,
+			DisableKernelSync: !cfg.WGEnabled,
 			ActorExtractor: func(ctx context.Context) (*uuid.UUID, *uuid.UUID) {
 				p, ok := auth.PrincipalFromContext(ctx)
 				if !ok {

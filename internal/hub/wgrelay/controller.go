@@ -94,6 +94,12 @@ type Config struct {
 	PeerStaleAfter time.Duration
 	ACLConfig      ACLConfig
 	ActorExtractor ActorExtractor
+	// DisableKernelSync turns off WireGuard/nftables/conntrack mutation and
+	// handshake polling. It is set when the Hub runs with WG disabled (for
+	// example on a public-plane-only or unprivileged deployment): enrollment
+	// still persists devices and issues tokens, but the OS dataplane is managed
+	// elsewhere or not at all.
+	DisableKernelSync bool
 }
 
 func (c Config) withDefaults() Config {
@@ -689,16 +695,21 @@ func (c *Controller) RevokeDevice(
 
 	// Post-commit kernel reconciliation. Every step is idempotent, so a retry after a partial
 	// failure converges instead of relying on the (already committed) transaction to roll back.
-	if wgPubKey != nil && *wgPubKey != "" {
-		if err := c.wg.RemovePeer(ctx, *wgPubKey); err != nil {
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("remove wg peer: %w", err))
+	// A Hub with the kernel dataplane disabled only clears the database row.
+	if !c.cfg.DisableKernelSync {
+		if wgPubKey != nil && *wgPubKey != "" {
+			if err := c.wg.RemovePeer(ctx, *wgPubKey); err != nil {
+				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("remove wg peer: %w", err))
+			}
+		}
+		if wgIP != nil && wgIP.IsValid() {
+			if err := c.conntrack.FlushPeerFlows(ctx, wgIP.Addr()); err != nil {
+				// Keep wg_ip so a retry can flush again before the address is reused.
+				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("flush conntrack flows: %w", err))
+			}
 		}
 	}
 	if wgIP != nil && wgIP.IsValid() {
-		if err := c.conntrack.FlushPeerFlows(ctx, wgIP.Addr()); err != nil {
-			// Keep wg_ip so a retry can flush again before the address is reused.
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("flush conntrack flows: %w", err))
-		}
 		if err := db.WithSystemTx(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
 			// chk_devices_wg_config requires wg_ip and wg_public_key to be cleared together.
 			_, err := tx.Exec(ctx, `UPDATE devices SET wg_ip = NULL, wg_public_key = NULL WHERE id = $1 AND status = 'revoked'`, deviceID)
@@ -771,6 +782,9 @@ func (c *Controller) ReplayPeers(ctx context.Context) error {
 
 // RefreshHandshakes polls WireGuard peer handshake timestamps and persists updates to PostgreSQL.
 func (c *Controller) RefreshHandshakes(ctx context.Context) error {
+	if c.cfg.DisableKernelSync {
+		return nil
+	}
 	handshakes, err := c.wg.ListHandshakes(ctx)
 	if err != nil {
 		return fmt.Errorf("wgrelay: list handshakes: %w", err)
@@ -846,6 +860,9 @@ func (c *Controller) reconcile(ctx context.Context) error {
 }
 
 func (c *Controller) reconcileLocked(ctx context.Context) error {
+	if c.cfg.DisableKernelSync {
+		return nil
+	}
 	if c.pool == nil {
 		return db.ErrNilPool
 	}

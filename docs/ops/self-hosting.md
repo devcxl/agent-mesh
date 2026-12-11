@@ -584,6 +584,22 @@ npx playwright test
 
 不覆盖：到 FCM/autopush 的真实加密推送与 VAPID JWT 签名（由 Hub 的 Go `httptest` 覆盖），也不会保存或使用 VAPID 私钥。
 
+### 6.5 真实二进制 E2E（opt-in）
+
+`tests/e2e/real/` 用构建后的 `agent-hub`、`agent-node`、`agent-cli` 在一次性 PostgreSQL/pgvector 数据库和本地 OpenAI-compatible 模型替身上完成一条真实任务，验证最终回复、会话终态、租约释放与 Node 重启不重复落库。它默认不运行，避免拖慢/波动日常 CI：
+
+```sh
+# 已有一次性数据库（角色需能 CREATE DATABASE）
+AGENT_MESH_REAL_E2E=1 DATABASE_URL='postgres://agent_mesh:agent_mesh@127.0.0.1:5432/agent_mesh_e2e?sslmode=disable' go test -race -count=1 ./tests/e2e/real/... -v -timeout 20m
+
+# 或由脚本启动一次性 pgvector 容器
+scripts/real-e2e-local.sh
+```
+
+CI 入口为 `.github/workflows/e2e-real.yml`：仅 `workflow_dispatch`、夜间计划或 PR 标记 `e2e-real` 时运行。失败日志写入 `AGENT_MESH_REAL_E2E_ARTIFACTS` 并作为 artifact 上传。细节与未覆盖范围见 [tests/e2e/real/README.md](../../tests/e2e/real/README.md)。
+
+测试专用的 `AGENT_MESH_ALLOW_LOOPBACK_DEVICE_AUTH=1` 只用于 loopback 上的真实进程冒烟；它会跳过设备 JWT 的 WireGuard 源 IP 绑定（仍校验 token 状态/版本与工作区授权），**不得在可达的 Hub 上启用**。同一次冒烟还要求 Hub 以 `AGENT_MESH_WG_ENABLED=0` 运行，此时 enrollment 只写数据库，不调用 `wg`/`nft`/`conntrack`。
+
 ## 7. 故障排查
 
 | 现象 | 可能原因 | 处理 |

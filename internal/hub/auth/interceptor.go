@@ -104,6 +104,11 @@ type InterceptorConfig struct {
 	// PeerIPExtractor optionally extracts the peer IP (e.g. in tests or behind a trusted TLS terminator).
 	// By default, only req.Peer().Addr is parsed.
 	PeerIPExtractor func(headers http.Header, peerAddr string) (netip.Addr, bool)
+	// AllowLoopbackDeviceAuth permits device tokens over loopback without a
+	// matching WireGuard IP. It exists only for local/E2E harnesses where the
+	// real Node cannot own 10.66.x. Default false; token status, token version,
+	// device revocation, and workspace grants are still enforced.
+	AllowLoopbackDeviceAuth bool
 }
 
 // ConnectInterceptor validates Bearer Access JWTs and WireGuard Device JWTs for ConnectRPC handlers.
@@ -112,6 +117,8 @@ type ConnectInterceptor struct {
 	jwt       *JWTManager
 	allowlist map[string]struct{}
 	peerIP    func(headers http.Header, peerAddr string) (netip.Addr, bool)
+	// allowLoopbackDeviceAuth mirrors InterceptorConfig.AllowLoopbackDeviceAuth.
+	allowLoopbackDeviceAuth bool
 }
 
 // NewConnectInterceptor constructs a ConnectInterceptor backed by pool and jwt.
@@ -128,6 +135,7 @@ func NewConnectInterceptor(pool *pgxpool.Pool, jwt *JWTManager, cfg ...Intercept
 		allowlist[k] = struct{}{}
 	}
 	peerIP := defaultPeerIPExtractor
+	allowLoopbackDeviceAuth := false
 	if len(cfg) > 0 {
 		for _, proc := range cfg[0].ExtraAllowlistedProcedures {
 			if proc != "" {
@@ -137,13 +145,15 @@ func NewConnectInterceptor(pool *pgxpool.Pool, jwt *JWTManager, cfg ...Intercept
 		if cfg[0].PeerIPExtractor != nil {
 			peerIP = cfg[0].PeerIPExtractor
 		}
+		allowLoopbackDeviceAuth = cfg[0].AllowLoopbackDeviceAuth
 	}
 
 	return &ConnectInterceptor{
-		pool:      pool,
-		jwt:       jwt,
-		allowlist: allowlist,
-		peerIP:    peerIP,
+		pool:                    pool,
+		jwt:                     jwt,
+		allowlist:               allowlist,
+		peerIP:                  peerIP,
+		allowLoopbackDeviceAuth: allowLoopbackDeviceAuth,
 	}, nil
 }
 
@@ -326,7 +336,10 @@ func (i *ConnectInterceptor) authenticateDeviceToken(
 	wsID *uuid.UUID,
 ) (Principal, error) {
 	remoteIP, ok := i.peerIP(headers, peerAddr)
-	if !ok || !isValidWireGuardClientIP(remoteIP) {
+	if !ok {
+		return Principal{}, connect.NewError(connect.CodeUnauthenticated, errors.New("device authentication requires WireGuard mesh peer IP"))
+	}
+	if preflight, _ := devicePeerAccepted(remoteIP, nil, i.allowLoopbackDeviceAuth); !preflight {
 		return Principal{}, connect.NewError(connect.CodeUnauthenticated, errors.New("device authentication requires WireGuard mesh peer IP"))
 	}
 
@@ -361,7 +374,7 @@ func (i *ConnectInterceptor) authenticateDeviceToken(
 			authErr = connect.NewError(connect.CodeUnauthenticated, errors.New("device token version revoked"))
 			return nil
 		}
-		if wgIP == nil || wgIP.Addr() != remoteIP {
+		if _, verified := devicePeerAccepted(remoteIP, wgIP, i.allowLoopbackDeviceAuth); !verified {
 			authErr = connect.NewError(connect.CodeUnauthenticated, errors.New("peer IP does not match registered WireGuard IP"))
 			return nil
 		}
@@ -464,6 +477,20 @@ func defaultPeerIPExtractor(_ http.Header, peerAddr string) (netip.Addr, bool) {
 		}
 	}
 	return netip.Addr{}, false
+}
+
+// devicePeerAccepted is the device-token peer-IP policy. preflight rejects
+// addresses that can never belong to a mesh client before any DB lookup;
+// verified additionally requires the registered wg_ip when one is known.
+// allowLoopback is the explicitly opt-in E2E/test bypass.
+func devicePeerAccepted(remoteIP netip.Addr, wgIP *netip.Prefix, allowLoopback bool) (preflight, verified bool) {
+	if allowLoopback && remoteIP.IsLoopback() {
+		return true, true
+	}
+	if !isValidWireGuardClientIP(remoteIP) {
+		return false, false
+	}
+	return true, wgIP != nil && wgIP.Addr() == remoteIP
 }
 
 func isValidWireGuardClientIP(ip netip.Addr) bool {

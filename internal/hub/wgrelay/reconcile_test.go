@@ -65,3 +65,16 @@ func TestRefreshACLWithoutPoolFailsClosed(t *testing.T) {
 		t.Fatalf("expected ErrNilPool, got %v", err)
 	}
 }
+
+func TestKernelSyncDisabledSkipsReconcileAndHandshakes(t *testing.T) {
+	ctrl := NewController(nil, NewMemoryWireGuardManager(), &MemoryNFTablesApplier{}, &MemoryConntrackFlusher{}, &stubTokenIssuer{}, Config{
+		DisableKernelSync: true,
+	})
+	ctx := context.Background()
+	if err := ctrl.RefreshACL(ctx); err != nil {
+		t.Fatalf("RefreshACL with kernel sync disabled: %v", err)
+	}
+	if err := ctrl.RefreshHandshakes(ctx); err != nil {
+		t.Fatalf("RefreshHandshakes with kernel sync disabled: %v", err)
+	}
+}
