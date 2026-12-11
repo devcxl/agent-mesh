@@ -72,6 +72,37 @@ A notification channel may still carry its own Vault secret for a dedicated
 key; when it does not, the Hub-managed key is used. The browser client
 deliberately never handles the private key.
 
+## Browser E2E (Web Push / service worker)
+
+`web/e2e/` is a self-contained Playwright project (its own `package.json`, no
+build step for the app) that runs the real `sw.js` in Chromium. A tiny localhost
+static server provides a secure context, and every Hub HTTP/SSE endpoint is
+mocked, so the suite uses no network, no external push service, and no VAPID
+private key.
+
+```sh
+cd web/e2e
+npm ci
+npx playwright install --with-deps chromium
+npx playwright test
+```
+
+Covered: service-worker registration/activation and page control, notification
+permission, synthetic push delivery through CDP
+`ServiceWorker.deliverPushMessage`, notification title/body/tag/deep-link
+mapping, `notificationclick` focus/navigate/openWindow behavior (including the
+`/workspace/<id>/...` prefix), and `pushsubscriptionchange` re-subscribe
+orchestration.
+
+Not covered: encryption to a real push service or VAPID JWT signing — those run
+in the Hub's Go `httptest` suite. The E2E server serves a fixed dummy P-256
+public key and never holds a matching private key. CI runs the suite via
+`.github/workflows/web-push-e2e.yml` when `web/**` changes.
+
+A small `self.__agentMeshSW` seam in `sw.js` exposes the click/rotation handlers
+because Chromium cannot construct a `NotificationEvent` inside a service
+worker; the seam carries no data or secrets.
+
 ## Transport notes
 
 - Browser `EventSource` cannot attach a `Bearer` header, which the Hub's HTTP
