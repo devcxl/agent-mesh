@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -12,12 +11,10 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
-	enrollmentv1 "github.com/devcxl/agent-mesh/gen/proto/enrollment/v1"
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/runtime"
-	"github.com/devcxl/agent-mesh/internal/node/wgclient"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -60,38 +57,7 @@ func newHTTPClient(cfg *Config) (*http.Client, func(), error) {
 	if !cfg.WGEnabled {
 		return &http.Client{Timeout: 60 * time.Second}, func() {}, nil
 	}
-	if cfg.WGPrivateKey == "" || cfg.WGHubPublicKey == "" || cfg.WGHubEndpoint == "" || cfg.WGAssignedIP == "" {
-		return nil, nil, errors.New("agent-node: wg-enabled requires private key, hub public key, endpoint and assigned IP")
-	}
-	kp := wgclient.KeyPair{PrivateKey: cfg.WGPrivateKey}
-	pub, err := wgclient.PublicKeyFromPrivate(cfg.WGPrivateKey)
-	if err != nil {
-		return nil, nil, fmt.Errorf("agent-node: derive wireguard public key: %w", err)
-	}
-	kp.PublicKey = pub
-	client := wgclient.NewClient(wgclient.Config{
-		Mode:          wgclient.ModeNetstack,
-		InterfaceName: cfg.WGInterfaceName,
-		KeyPair:       &kp,
-		Transport:     &wgclient.MemoryTransportApplier{},
-	})
-	resp := &enrollmentv1.JoinMeshResponse{
-		AssignedIp:   cfg.WGAssignedIP,
-		MeshCidr:     cfg.WGMeshCIDR,
-		HubPublicKey: cfg.WGHubPublicKey,
-		HubEndpoint:  cfg.WGHubEndpoint,
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := client.StartWithEnrollment(ctx, kp, resp); err != nil {
-		return nil, nil, fmt.Errorf("agent-node: start wireguard dataplane: %w", err)
-	}
-	hc, err := client.HTTPClient(60 * time.Second)
-	if err != nil {
-		_ = client.Close()
-		return nil, nil, err
-	}
-	return hc, func() { _ = client.Close() }, nil
+	return newWireGuardHTTPClient(cfg)
 }
 
 // ---- lease adapter ---------------------------------------------------------

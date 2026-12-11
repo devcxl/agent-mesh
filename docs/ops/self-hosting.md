@@ -277,9 +277,16 @@ chmod 600 join.json   # 含 sessionToken，按密钥对待
 
 > `agent-cli node join` 的普通输出只打印摘要；**必须加 `--json`** 才能拿到 `sessionToken`。该令牌是设备 JWT（`typ=device`），过期或设备被 revoke 后需重新 join。
 
-### 4.3 Node 的 WireGuard 与 443/TCP 回退
+### 4.3 Node 的 WireGuard 数据面与 443/TCP 回退
 
-Node 的生产数据面是**操作系统 WireGuard 接口**（不是 agent-node 的 `--wg-enabled`）。用 `join.json` 写 `/etc/wireguard/wg0.conf`：
+Node 有两条互斥的数据面路径：
+
+1. **宿主机 OS WireGuard（默认推荐）**：由宿主机 `wg-quick@wg0` 维护内核 WireGuard 网卡，`agent-node` 不建隧道（不传 `--wg-enabled`），直接用 `AGENT_MESH_HUB_URL=http://10.66.0.1:7443`。宿主机上其他程序也能直接访问 `10.66.0.x`。
+2. **进程内用户态隧道（`--wg-enabled`）**：适用于容器、无 root、无 TUN 设备或无法安装系统 WireGuard 的环境。`agent-node` 用 `wireguard-go` 完成 Noise 握手与加解密，用 `gVisor netstack` 终止 TCP，Hub 的全部 ConnectRPC（含流式与会话/回退探测）都从该隧道发出，**不会回退到宿主网络**。
+
+#### 方式一：宿主机 OS WireGuard
+
+用 `join.json` 写 `/etc/wireguard/wg0.conf`：
 
 ```ini
 [Interface]
@@ -294,9 +301,34 @@ AllowedIPs = 10.66.0.0/16
 PersistentKeepalive = 25
 ```
 
-`wg-quick up wg0` 后，Node 用 `AGENT_MESH_HUB_URL=http://10.66.0.1:7443` 访问内网平面。内网平面是**明文 h2c**，必须用 `http://`；`https://10.66.0.1:7443` 会握手失败。
+`wg-quick up wg0` 后，Node 用 `AGENT_MESH_HUB_URL=http://10.66.0.1:7443` 访问内网平面。
 
-弱网/ UDP 被封锁时设置 `AGENT_MESH_FALLBACK_URL=https://hub.example.com`：Node 探测直连健康度，连续失败后自动切到 Hub 公网 443/TCP 的 `/v1/node/tunnel` WSS 隧道；恢复后切回。需要出站 443/TCP 与有效证书。
+#### 方式二：进程内用户态隧道（`--wg-enabled`）
+
+所需材料来自 `join.json` 与上文生成的节点私钥：
+
+| flag | 环境变量 | 值 |
+|---|---|---|
+| `--wg-enabled` | 无（必须显式传 flag；`agent-node` 不读取 `AGENT_MESH_WG_ENABLED`） | 开启用户态隧道 |
+| `--wg-private-key` | `AGENT_MESH_WG_PRIVATE_KEY` | `node.key` 内容（base64，永不离开节点） |
+| `--wg-hub-public-key` | `AGENT_MESH_WG_HUB_PUBLIC_KEY` | `join.json` 的 `hubPublicKey` |
+| `--wg-hub-endpoint` | `AGENT_MESH_WG_HUB_ENDPOINT` | `join.json` 的 `hubEndpoint`（`host:port`，UDP 443） |
+| `--wg-assigned-ip` | `AGENT_MESH_WG_ASSIGNED_IP` | `join.json` 的 `assignedIp`（如 `10.66.0.2`） |
+| `--wg-mesh-cidr` | `AGENT_MESH_WG_MESH_CIDR` | 默认 `10.66.0.0/16`，与 Hub 一致 |
+| `--wg-interface` | `AGENT_MESH_WG_INTERFACE` | 仅用于日志/诊断的接口名（用户态设备没有系统网卡） |
+
+用户态隧道的行为与要求：
+
+- **无需 root / TUN / 系统 WireGuard**；只需能出站访问 Hub 的 UDP 443。
+- **MTU 固定 1280**，`PersistentKeepalive = 25` 秒；只路由 `10.66.0.0/16`，不劫持公网流量。
+- **fail closed**：缺少任一材料、密钥非法、或 `15s` 内未完成首次握手时，进程直接报错退出，不会静默改走宿主网络。错误信息会提示检查 UDP 443、Hub 公钥与 assigned IP。
+- **Hub 地址重解析**：`hubEndpoint` 是域名时，每 30 秒在宿主机解析一次（仅用于解析；隧道包仍走用户态设备），解析结果变化会立即改写 live peer endpoint，无需重启。
+- 私钥与 PSK 不写入日志；wireguard-go 的设备日志已静音。
+- 用户态设备不会出现在 `wg show` / `ip link` 中，诊断请查看 `agent-node` 启动错误与 `journalctl -u agent-node`。
+
+内网平面仍是**明文 h2c**，两种方式都必须用 `http://10.66.0.1:7443`；`https://10.66.0.1:7443` 会握手失败。
+
+弱网 / UDP 被封锁时设置 `AGENT_MESH_FALLBACK_URL=https://hub.example.com`：Node 探测直连健康度，连续失败后自动切到 Hub 公网 443/TCP 的 `/v1/node/tunnel` WSS 隧道；恢复后切回。需要出站 443/TCP 与有效证书。
 
 ### 4.4 安装 Node 二进制与配置
 
@@ -459,7 +491,9 @@ npx playwright test
 | Hub 启动报 `permission denied for table ...`（SQLSTATE `42501`） | `DATABASE_URL` 用了迁移角色或应用角色缺表权限 | 用 `agent_mesh_app` 连接；重跑 §3.2 的 GRANT（每次迁移后） |
 | RLS 策略报 `stack depth limit exceeded`（`54001`） | 迁移 00009 未在 `BYPASSRLS`/超级用户角色下执行，或 RLS helper 函数属主不是 `agent_mesh` | 用 `agent_mesh` 依次执行 `ALTER FUNCTION app_can_read_workspace(uuid) OWNER TO agent_mesh;`，以及 `app_can_write_workspace` / `app_is_workspace_admin` 的同样语句。注意：`SECURITY DEFINER` 只改变执行身份，**不会**改变函数属主，无法让函数获得 `BYPASSRLS`；或按指南重建库 |
 | ACME 申请失败 / 443 被占用 | 反向代理、Cloudflare 代理、或旧进程占用 443 | 释放 443/TCP；关闭 TLS 终止代理；确认 DNS 直达 |
-| `wg show wg0` 无 peer / 节点握手失败 | Hub 未设置 `AGENT_MESH_HUB_WG_*`，443/UDP 被防火墙拦截，或 Node 未 join | 检查 `AGENT_MESH_WG_ENABLED=true`、公钥/Endpoint；放行 443/UDP；重新 join |
+| `wg show wg0` 无 peer / 节点握手失败 | Hub 未设置 `AGENT_MESH_HUB_WG_*`，443/UDP 被防火墙拦截，或 Node 未 join | 检查 `--wg-enabled`、公钥/Endpoint；放行 443/UDP；重新 join |
+| `--wg-enabled` 启动报 `wireguard handshake failed` | UDP 443 不可达、Hub 公钥不匹配、assigned IP 冲突或 PrivateKey 不是本次 join 的节点密钥 | 按报错检查 `AGENT_MESH_WG_HUB_ENDPOINT`/`_HUB_PUBLIC_KEY`/`_ASSIGNED_IP`；`nc -u -v <hub> 443` 验证 UDP；确认 Hub 侧 peer 公钥与 `--wg-private-key` 对应 |
+| 用户态隧道启动后 `wg show` / `ip link` 看不到设备 | `--wg-enabled` 使用进程内 wireguard-go + gVisor，不创建系统网卡 | 属正常现象；排查看 `journalctl -u agent-node` 与启动错误，不要依赖 `wg show` |
 | Node 显示 `queued`/`offline` | Node 进程已退出（一会话一进程）或租约未续 | 为每个会话启动新进程；检查 `journalctl -u agent-node` 的 lease 错误 |
 | `missing access token` / `invalid or expired access token` | CLI 未登录、token 过期、设备被 revoke | `agent-cli login`；重新 `node join` 并更新 token 文件 |
 | `sha256sum` 校验失败 | 下载不完整或被篡改 | 删除重下；核对 `SHA256SUMS` 与 Release 页面 |
