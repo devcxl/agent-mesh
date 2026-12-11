@@ -61,6 +61,14 @@ type fakeActions struct {
 	startOverrides [][2]string
 	nodeRestarts   int
 
+	updatedTasks    []taskEdit
+	tagAdds         [][2]string
+	tagRemoves      [][2]string
+	policyInputs    []hubclient.TaggingPolicyInput
+	policyRefreshes int
+	reclassified    []string
+	checkpointNew   []string
+
 	localePref     string
 	themePref      string
 	notifications  *bool
@@ -106,6 +114,10 @@ type reviewReject struct {
 	Note   string
 }
 
+type taskEdit struct {
+	TaskID, Title, Description, Priority, Due, ReviewNote string
+}
+
 func (f *fakeActions) ConfigureHub(string) string { return "" }
 func (f *fakeActions) Login(string, string)       {}
 func (f *fakeActions) Logout()                    {}
@@ -149,7 +161,17 @@ func (f *fakeActions) LoadMoreTaskEvents()          {}
 func (f *fakeActions) CreateTask(columnID, title, description, priority string) {
 	f.createColumn, f.createTitle = columnID, title
 }
-func (f *fakeActions) OpenSession(id string) { f.sessionID = id }
+func (f *fakeActions) UpdateTask(taskID, title, description, priority, dueDate, reviewNote string) {
+	f.updatedTasks = append(f.updatedTasks, taskEdit{TaskID: taskID, Title: title, Description: description, Priority: priority, Due: dueDate, ReviewNote: reviewNote})
+}
+func (f *fakeActions) AddTaskTag(taskID, tagID string) {
+	f.tagAdds = append(f.tagAdds, [2]string{taskID, tagID})
+}
+func (f *fakeActions) RemoveTaskTag(taskID, tagID string) {
+	f.tagRemoves = append(f.tagRemoves, [2]string{taskID, tagID})
+}
+func (f *fakeActions) ReclassifyTask(taskID string) { f.reclassified = append(f.reclassified, taskID) }
+func (f *fakeActions) OpenSession(id string)        { f.sessionID = id }
 
 func (f *fakeActions) RefreshSession()   { f.sessionRefreshed++ }
 func (f *fakeActions) ReconnectSession() { f.sessionReconnected++ }
@@ -166,6 +188,9 @@ func (f *fakeActions) OpenCheckpointPicker() {
 }
 func (f *fakeActions) RefreshCheckpoints() {
 	f.checkpointRefresh++
+}
+func (f *fakeActions) CreateCheckpoint(label string) {
+	f.checkpointNew = append(f.checkpointNew, label)
 }
 func (f *fakeActions) SelectCheckpointForRestore(ref app.CheckpointRef) {
 	f.checkpointSelected = append(f.checkpointSelected, ref)
@@ -201,6 +226,10 @@ func (f *fakeActions) UpsertTag(tagID, name, description, color, parentTagID str
 }
 func (f *fakeActions) ArchiveTag(tagID string, archive bool) {
 	f.archives = append(f.archives, tagArchive{ID: tagID, Archive: archive})
+}
+func (f *fakeActions) RefreshTaggingPolicy() { f.policyRefreshes++ }
+func (f *fakeActions) SaveTaggingPolicy(in hubclient.TaggingPolicyInput) {
+	f.policyInputs = append(f.policyInputs, in)
 }
 func (f *fakeActions) RefreshTaskGraph(taskID string) { f.graphRefresh = taskID }
 func (f *fakeActions) AddDependency(taskID, dependsOnTaskID string) {

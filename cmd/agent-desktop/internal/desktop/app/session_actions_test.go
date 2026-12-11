@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -89,6 +91,13 @@ type fakeCheckpoints struct {
 		workspace, session string
 	}
 	listErr error
+
+	createCalls int
+	create      hubclient.Checkpoint
+	createErr   error
+	createArgs  struct {
+		workspace, session, message, worktree, label, key string
+	}
 }
 
 func (f *fakeCheckpoints) ListCheckpoints(_ context.Context, workspaceID, sessionID, _ string, _ bool, _ int32, _ string) (hubclient.ListCheckpointsResult, error) {
@@ -100,6 +109,32 @@ func (f *fakeCheckpoints) ListCheckpoints(_ context.Context, workspaceID, sessio
 		return hubclient.ListCheckpointsResult{}, f.listErr
 	}
 	return f.list, nil
+}
+
+func (f *fakeCheckpoints) CreateCheckpoint(_ context.Context, in hubclient.CreateCheckpointInput) (hubclient.Checkpoint, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.createCalls++
+	f.createArgs.workspace = in.WorkspaceID
+	f.createArgs.session = in.SessionID
+	f.createArgs.message = in.MessageID
+	f.createArgs.worktree = in.WorktreeID
+	f.createArgs.label = in.Label
+	f.createArgs.key = in.IdempotencyKey
+	if f.createErr != nil {
+		return hubclient.Checkpoint{}, f.createErr
+	}
+	if f.create.ID != "" {
+		return f.create, nil
+	}
+	return hubclient.Checkpoint{ID: "cp-new", SessionID: in.SessionID, MessageID: in.MessageID, WorktreeID: in.WorktreeID, Label: in.Label}, nil
+}
+
+func (f *fakeCheckpoints) createSnapshot() (int, string, string, string, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a := f.createArgs
+	return f.createCalls, a.workspace, a.session, a.message, a.worktree
 }
 
 func (f *fakeCheckpoints) listSnapshot() (int, string, string) {
@@ -420,5 +455,91 @@ func TestSessionStateFromPreservesBudgetFields(t *testing.T) {
 	}
 	if st.ReservedBudgetUSD != "0.75" {
 		t.Fatalf("ReservedBudgetUSD = %q, want 0.75", st.ReservedBudgetUSD)
+	}
+}
+
+func TestCreateCheckpointUsesHeadAndWorktree(t *testing.T) {
+	checkpoints := &fakeCheckpoints{create: hubclient.Checkpoint{
+		ID: "cp-new", SessionID: "s1", MessageID: "m-head", WorktreeID: "wt-1", Label: "before refactor",
+	}}
+	streams := &fakeStreams{}
+	a := New(Options{
+		Auth:        &fakeAuth{workspaces: []hubclient.Workspace{{ID: "ws-1"}}},
+		Board:       &fakeBoard{},
+		Approvals:   &fakeApprovals{},
+		Streams:     streams,
+		Checkpoints: checkpoints,
+		Cache:       newFakeCache(),
+		Now:         func() time.Time { return time.Unix(1000, 0) },
+		Logger:      slog.New(slog.DiscardHandler),
+	})
+	a.Start(context.Background())
+	defer a.Stop()
+	if err := a.Login(context.Background(), "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	a.FocusSession("s1")
+	a.update(func(s *State) {
+		s.Session.HeadMessageID = "m-head"
+		s.Session.WorktreeID = "wt-1"
+	})
+
+	a.CreateCheckpoint("before refactor")
+	waitFor(t, "create checkpoint rpc", func() bool {
+		calls, _, _, _, _ := checkpoints.createSnapshot()
+		return calls == 1
+	})
+	calls, workspace, session, message, worktree := checkpoints.createSnapshot()
+	if calls != 1 || workspace != "ws-1" || session != "s1" || message != "m-head" || worktree != "wt-1" {
+		t.Fatalf("create args = %d/%q/%q/%q/%q", calls, workspace, session, message, worktree)
+	}
+	checkpoints.mu.Lock()
+	label := checkpoints.createArgs.label
+	key := checkpoints.createArgs.key
+	checkpoints.mu.Unlock()
+	if label != "before refactor" || key == "" {
+		t.Fatalf("label=%q key=%q", label, key)
+	}
+	waitFor(t, "banner", func() bool { return strings.Contains(a.State().Banner, "before refactor") })
+	waitFor(t, "checkpoint list", func() bool {
+		for _, ref := range a.State().Session.Checkpoints {
+			if ref.ID == "cp-new" && ref.Label == "before refactor" {
+				return true
+			}
+		}
+		return false
+	})
+	if a.State().Session.CheckpointCreating {
+		t.Fatal("checkpoint creation should have finished")
+	}
+}
+
+func TestCreateCheckpointRejectsMissingHeadOrOffline(t *testing.T) {
+	checkpoints := &fakeCheckpoints{}
+	a := New(Options{
+		Auth: &fakeAuth{workspaces: []hubclient.Workspace{{ID: "ws-1"}}}, Board: &fakeBoard{},
+		Approvals: &fakeApprovals{}, Streams: &fakeStreams{}, Checkpoints: checkpoints, Cache: newFakeCache(),
+	})
+	a.Start(context.Background())
+	defer a.Stop()
+	if err := a.Login(context.Background(), "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	a.FocusSession("s1")
+	a.CreateCheckpoint("no head")
+	if calls, _, _, _, _ := checkpoints.createSnapshot(); calls != 0 {
+		t.Fatal("missing head must not create a checkpoint")
+	}
+	if a.State().Session.Err == "" {
+		t.Fatal("missing head should explain itself")
+	}
+
+	a.update(func(s *State) {
+		s.Session.HeadMessageID = "m-head"
+		s.Offline = true
+	})
+	a.CreateCheckpoint("offline")
+	if calls, _, _, _, _ := checkpoints.createSnapshot(); calls != 0 {
+		t.Fatal("offline must not create a checkpoint")
 	}
 }

@@ -377,6 +377,49 @@ type ListCheckpointsResult struct {
 	NextPageToken string
 }
 
+// CreateCheckpointInput carries the minimal fields a manual desktop checkpoint
+// captures: the session's head message, its worktree identity and a label.
+type CreateCheckpointInput struct {
+	WorkspaceID    string
+	SessionID      string
+	MessageID      string
+	WorktreeID     string
+	Label          string
+	GitHeadSHA     string
+	GitBranchName  string
+	AgentStateJSON string
+	IdempotencyKey string
+}
+
+// CreateCheckpoint snapshots a conversation branch. It does not touch worktree
+// files; worktree restore remains a separate, unwired concern.
+func (c *Client) CreateCheckpoint(ctx context.Context, in CreateCheckpointInput) (Checkpoint, error) {
+	if strings.TrimSpace(in.WorkspaceID) == "" || strings.TrimSpace(in.SessionID) == "" || strings.TrimSpace(in.MessageID) == "" {
+		return Checkpoint{}, errors.New("hubclient: workspace, session and message ids are required")
+	}
+	if err := c.ensureFresh(ctx, false); err != nil {
+		return Checkpoint{}, err
+	}
+	req := &hubv1.CreateCheckpointRequest{
+		WorkspaceId:    in.WorkspaceID,
+		SessionId:      in.SessionID,
+		MessageId:      in.MessageID,
+		WorktreeId:     strings.TrimSpace(in.WorktreeID),
+		Label:          strings.TrimSpace(in.Label),
+		GitHeadSha:     strings.TrimSpace(in.GitHeadSHA),
+		GitBranchName:  strings.TrimSpace(in.GitBranchName),
+		AgentStateJson: strings.TrimSpace(in.AgentStateJSON),
+		IdempotencyKey: in.IdempotencyKey,
+	}
+	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[hubv1.CreateCheckpointResponse], error) {
+		return c.checkpoint.CreateCheckpoint(ctx, c.withAuth(connect.NewRequest(req)))
+	})
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	return checkpointFromProto(resp.GetCheckpoint()), nil
+}
+
 // RestoreCheckpointResult is the outcome of RestoreCheckpoint.
 type RestoreCheckpointResult struct {
 	Checkpoint              Checkpoint

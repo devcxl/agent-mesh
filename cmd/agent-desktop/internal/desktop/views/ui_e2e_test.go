@@ -20,6 +20,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,7 +78,13 @@ func (a *liveActions) LoadMoreTaskEvents()          { a.app.LoadMoreTaskEvents()
 func (a *liveActions) CreateTask(columnID, title, description, priority string) {
 	a.app.QuickCreateTask(columnID, title, description, priority)
 }
-func (a *liveActions) OpenSession(id string) { a.app.FocusSession(id) }
+func (a *liveActions) UpdateTask(taskID, title, description, priority, dueDate, reviewNote string) {
+	a.app.UpdateTask(taskID, title, description, priority, dueDate, reviewNote)
+}
+func (a *liveActions) AddTaskTag(taskID, tagID string)    { a.app.AddTaskTag(taskID, tagID) }
+func (a *liveActions) RemoveTaskTag(taskID, tagID string) { a.app.RemoveTaskTag(taskID, tagID) }
+func (a *liveActions) ReclassifyTask(taskID string)       { a.app.ReclassifyTask(taskID) }
+func (a *liveActions) OpenSession(id string)              { a.app.FocusSession(id) }
 
 func (a *liveActions) RefreshTags() { a.app.RefreshTagsAsync() }
 func (a *liveActions) AcceptTagSuggestion(taskID, classifierRunID, tagID, proposedName string) {
@@ -102,6 +109,10 @@ func (a *liveActions) UpsertTag(tagID, name, description, color, parentTagID str
 	a.app.UpsertTag(tagID, name, description, color, parentTagID)
 }
 func (a *liveActions) ArchiveTag(tagID string, archive bool) { a.app.ArchiveTag(tagID, archive) }
+func (a *liveActions) RefreshTaggingPolicy()                 { a.app.RefreshTaggingPolicy() }
+func (a *liveActions) SaveTaggingPolicy(in hubclient.TaggingPolicyInput) {
+	a.app.SaveTaggingPolicy(in)
+}
 
 func (a *liveActions) RefreshTaskGraph(taskID string) { a.app.RefreshTaskGraphAsync(taskID) }
 func (a *liveActions) AddDependency(taskID, dependsOnTaskID string) {
@@ -119,13 +130,14 @@ func (a *liveActions) RequestStartOverride(taskID, note string) {
 	a.app.RequestStartOverride(taskID, note)
 }
 
-func (a *liveActions) RefreshSession()          { a.app.RefreshSession() }
-func (a *liveActions) ReconnectSession()        { a.app.ReconnectSession() }
-func (a *liveActions) SetFollowEnd(follow bool) { a.app.SetFollowEnd(follow) }
-func (a *liveActions) ScrollSessionToEnd()      { a.app.ScrollSessionToEnd() }
-func (a *liveActions) MarkSessionRead()         { a.app.MarkSessionRead() }
-func (a *liveActions) OpenCheckpointPicker()    { a.app.OpenCheckpointPicker() }
-func (a *liveActions) RefreshCheckpoints()      { a.app.RefreshCheckpoints() }
+func (a *liveActions) RefreshSession()               { a.app.RefreshSession() }
+func (a *liveActions) ReconnectSession()             { a.app.ReconnectSession() }
+func (a *liveActions) SetFollowEnd(follow bool)      { a.app.SetFollowEnd(follow) }
+func (a *liveActions) ScrollSessionToEnd()           { a.app.ScrollSessionToEnd() }
+func (a *liveActions) MarkSessionRead()              { a.app.MarkSessionRead() }
+func (a *liveActions) OpenCheckpointPicker()         { a.app.OpenCheckpointPicker() }
+func (a *liveActions) RefreshCheckpoints()           { a.app.RefreshCheckpoints() }
+func (a *liveActions) CreateCheckpoint(label string) { a.app.CreateCheckpoint(label) }
 func (a *liveActions) SelectCheckpointForRestore(ref app.CheckpointRef) {
 	a.app.SelectCheckpointForRestore(ref)
 }
@@ -635,5 +647,359 @@ func TestUIE2ELoginFailureKeepsPassword(t *testing.T) {
 	info, ok := f.tt.AccessByRole(ui.RoleTextField, "Password")
 	if !ok || !info.Password {
 		t.Fatalf("password field missing or not masked after failure: %+v", info)
+	}
+}
+
+// replaceField focuses a labeled text field, selects its current value and
+// replaces it in one input event, so tests can rewrite prefilled edit forms.
+func replaceField(t *testing.T, tt *ui.Tester, field, text string) {
+	t.Helper()
+	clickField(t, tt, field)
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type(text)
+	tt.Frame()
+}
+
+// clickRole clicks an accessible control by role and name. Visible "×" buttons
+// carry their full intent in the accessibility label, not the label text.
+func clickRole(t *testing.T, tt *ui.Tester, role ui.Role, name string) {
+	t.Helper()
+	info, ok := tt.AccessByRole(role, name)
+	if !ok {
+		t.Fatalf("control %q not rendered; accessible=%v", name, accessibleNames(tt))
+	}
+	tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	tt.Frame()
+}
+
+// seedTaggingModelID reads the model the test Hub bound to its seeded agent, so
+// the desktop policy save can round-trip a real model reference.
+func seedTaggingModelID(t *testing.T, f *uiFixture) uuid.UUID {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var modelID uuid.UUID
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT model_id FROM agents WHERE id = $1`, f.hub.AgentID).Scan(&modelID)
+	}); err != nil {
+		t.Fatalf("read seeded agent model: %v", err)
+	}
+	return modelID
+}
+
+// seedUICheckpointSession inserts a real session with a head message and a real
+// worktree row. The transcript stream reads it back through the Hub's SSE
+// snapshot; CreateCheckpoint then references the same message and worktree.
+func seedUICheckpointSession(t *testing.T, f *uiFixture) (sessionID, messageID, worktreeID uuid.UUID) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	deviceID := uuid.New()
+	sessionID, messageID, worktreeID = uuid.New(), uuid.New(), uuid.New()
+	now := time.Now().UTC()
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO devices (id, device_fingerprint, name, device_type, acl_role)
+			VALUES ($1, $2, 'E2E checkpoint device', 'desktop', 'owner_device')`,
+			deviceID, "ui-e2e-cp-"+deviceID.String()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO worktrees (id, workspace_id, device_id, name, local_path, branch_name, base_branch, base_commit_sha)
+			VALUES ($1, $2, $3, 'e2e-cp-worktree', $4, 'main', 'main', '0000000000000000000000000000000000000000')`,
+			worktreeID, f.hub.Bootstrap.WorkspaceID, deviceID, "/tmp/e2e-cp-"+worktreeID.String()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO sessions (
+				id, workspace_id, worktree_id, agent_id, title, max_budget_usd, spent_usd,
+				reserved_budget_usd, status, session_depth, call_chain, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, 'E2E Checkpoint Session', 5.000000, 0.000000, 0.000000, 'active', 0, '{}', $5, $5)`,
+			sessionID, f.hub.Bootstrap.WorkspaceID, worktreeID, f.hub.AgentID, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO messages (id, session_id, role, status, created_at)
+			VALUES ($1, $2, 'user', 'completed', $3)`, messageID, sessionID, now); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id = $2 WHERE id = $1`, sessionID, messageID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed checkpoint session: %v", err)
+	}
+	return sessionID, messageID, worktreeID
+}
+
+func fetchBoardTask(t *testing.T, f *uiFixture, workspaceID, taskID string) (hubclient.BoardTask, bool) {
+	t.Helper()
+	board, err := f.client.FetchBoard(context.Background(), workspaceID)
+	if err != nil {
+		return hubclient.BoardTask{}, false
+	}
+	for _, task := range board.Tasks {
+		if task.ID == taskID {
+			return task, true
+		}
+	}
+	return hubclient.BoardTask{}, false
+}
+
+func queuedClassificationRuns(t *testing.T, f *uiFixture, taskID string) int {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var n int
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT count(*) FROM tag_classification_runs
+			WHERE task_id = $1 AND status = 'queued'`, taskID).Scan(&n)
+	}); err != nil {
+		t.Fatalf("count classification runs: %v", err)
+	}
+	return n
+}
+
+// TestUIE2EDailyLoopEditsTagsPolicyCheckpoint drives the four remaining daily
+// loop features through the real views against the real Hub:
+//   - task editing (title + priority) from the detail drawer,
+//   - adding and removing a manual tag from the vocabulary picker,
+//   - saving the classifier policy and forcing a reclassification,
+//   - creating a conversation checkpoint in a seeded session.
+func TestUIE2EDailyLoopEditsTagsPolicyCheckpoint(t *testing.T) {
+	f := newUIFixture(t)
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+	workspaceID := f.hub.Bootstrap.WorkspaceID.String()
+	ctx := context.Background()
+
+	// Real RPC seed: a task to edit and a vocabulary tag to link manually.
+	board, err := f.client.FetchBoard(ctx, workspaceID)
+	if err != nil {
+		t.Fatalf("FetchBoard: %v", err)
+	}
+	if len(board.Columns) == 0 {
+		t.Fatal("seeded board has no columns")
+	}
+	const originalTitle = "UI edit target"
+	created, err := f.client.CreateTask(ctx, hubclient.CreateTaskInput{
+		WorkspaceID: workspaceID, ColumnID: board.Columns[0].ID,
+		Title: originalTitle, Description: "draft description", Priority: "P2",
+		IdempotencyKey: uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("seed task: %v", err)
+	}
+	const tagName = "ui-manual-tag"
+	tagResult, err := f.client.UpsertTag(ctx, hubclient.UpsertTagInput{
+		WorkspaceID: workspaceID, Name: tagName, Color: "#e5484d", IdempotencyKey: uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("seed tag: %v", err)
+	}
+	modelID := seedTaggingModelID(t, f)
+	seededPolicy, err := f.client.UpsertTaggingPolicy(ctx, hubclient.TaggingPolicyInput{
+		WorkspaceID: workspaceID, Enabled: true, ClassifyOnCreate: true, ClassifyOnUpdate: true,
+		AllowNewTagSuggestions: true, AutoApply: false, MinConfidence: "0.600", MaxTags: 5,
+		ModelID: modelID.String(), ClassifierKind: "llm_structured", Strategy: "json_multi_label",
+		IdempotencyKey: uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("seed tagging policy: %v", err)
+	}
+	checkpointSessionID, checkpointMessageID, checkpointWorktreeID := seedUICheckpointSession(t, f)
+
+	f.app.RefreshBoard()
+	frameUntil(t, f.tt, 20*time.Second, "seed task on the board", func() bool {
+		_, ok := fetchBoardTask(t, f, workspaceID, created.ID)
+		return ok && f.app.State().Board.Kanban.Card(created.ID) != nil
+	})
+
+	// Open the detail drawer. SelectTask also loads the vocabulary and policy
+	// the manual tag picker and reclassify gate depend on.
+	if err := f.tt.Click(originalTitle); err != nil {
+		t.Fatalf("open task detail: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "detail selected", func() bool {
+		return f.app.State().Board.Kanban.Selected == created.ID
+	})
+	frameUntil(t, f.tt, 20*time.Second, "tag context loaded", func() bool {
+		st := f.app.State()
+		hasTag := false
+		for _, tag := range st.Tags.Vocabulary {
+			if tag.ID == tagResult.Tag.ID {
+				hasTag = true
+			}
+		}
+		return hasTag && st.Tags.Policy.Exists && st.PolicyReady()
+	})
+
+	// 1. Edit title and priority through the real form.
+	if err := f.tt.Click("Edit task"); err != nil {
+		t.Fatalf("open edit form: %v", err)
+	}
+	f.tt.Frame()
+	const editedTitle = "UI edited task"
+	replaceField(t, f.tt, "Title", editedTitle)
+	if err := f.tt.Click("Priority P1"); err != nil {
+		t.Fatalf("choose priority: %v", err)
+	}
+	if err := f.tt.Click("Save changes"); err != nil {
+		t.Fatalf("save task edit: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "task edited on the Hub", func() bool {
+		task, ok := fetchBoardTask(t, f, workspaceID, created.ID)
+		return ok && task.Title == editedTitle && task.Priority == "TASK_PRIORITY_P1"
+	})
+	frameUntil(t, f.tt, 20*time.Second, "edited title rendered", func() bool {
+		card := f.app.State().Board.Kanban.Card(created.ID)
+		return card != nil && card.Title == editedTitle && card.Priority == "TASK_PRIORITY_P1"
+	})
+	if !f.tt.HasText(editedTitle) {
+		t.Fatalf("edited title missing from the UI; texts=%v", f.tt.Texts())
+	}
+
+	// 2. Add the manual tag from the picker and remove it again.
+	if err := f.tt.Click("＋ " + tagName); err != nil {
+		t.Fatalf("add manual tag: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "manual tag on the Hub", func() bool {
+		task, ok := fetchBoardTask(t, f, workspaceID, created.ID)
+		if !ok {
+			return false
+		}
+		for _, tag := range task.Tags {
+			if tag.Name == tagName && tag.Source == "TAG_SOURCE_USER" {
+				return true
+			}
+		}
+		return false
+	})
+	frameUntil(t, f.tt, 20*time.Second, "manual tag rendered", func() bool {
+		card := f.app.State().Board.Kanban.Card(created.ID)
+		if card == nil {
+			return false
+		}
+		for _, tag := range card.Tags {
+			if tag.Name == tagName {
+				return true
+			}
+		}
+		return false
+	})
+	clickRole(t, f.tt, ui.RoleButton, `Remove tag "`+tagName+`"`)
+	frameUntil(t, f.tt, 20*time.Second, "manual tag removed on the Hub", func() bool {
+		task, ok := fetchBoardTask(t, f, workspaceID, created.ID)
+		if !ok {
+			return false
+		}
+		for _, tag := range task.Tags {
+			if tag.Name == tagName {
+				return false
+			}
+		}
+		return true
+	})
+	frameUntil(t, f.tt, 20*time.Second, "manual tag removed from the card", func() bool {
+		card := f.app.State().Board.Kanban.Card(created.ID)
+		if card == nil {
+			return false
+		}
+		for _, tag := range card.Tags {
+			if tag.Name == tagName {
+				return false
+			}
+		}
+		return true
+	})
+
+	// 3. Force a reclassification with the real policy.
+	if err := f.tt.Click("Reclassify"); err != nil {
+		t.Fatalf("reclassify task: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "reclassification queued", func() bool {
+		return strings.Contains(f.app.State().TaskGraph.Notice, "queued")
+	})
+	if got := queuedClassificationRuns(t, f, created.ID); got == 0 {
+		t.Fatal("reclassify did not enqueue a classification run")
+	}
+	if notice := f.app.State().TaskGraph.Notice; !f.tt.HasText(notice) {
+		t.Fatalf("reclassify feedback %q missing; texts=%v", notice, f.tt.Texts())
+	}
+
+	// 4. Save the policy from the Tags view.
+	f.tt.Key(ui.Cmd, ui.KeyK)
+	f.tt.Frame()
+	if err := f.tt.Click("Go to Tags"); err != nil {
+		t.Fatalf("navigate to tags: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "policy loaded in tags", func() bool {
+		st := f.app.State()
+		return st.Tab == app.TabTags && st.Tags.Policy.Exists
+	})
+	if !f.tt.HasText("Classification policy") {
+		t.Fatalf("policy panel missing; texts=%v", f.tt.Texts())
+	}
+	if err := f.tt.Click("Auto-apply: Off"); err != nil {
+		t.Fatalf("toggle auto-apply: %v", err)
+	}
+	if err := f.tt.Click("Save policy"); err != nil {
+		t.Fatalf("save policy: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "policy saved on the Hub", func() bool {
+		policy, err := f.client.GetTaggingPolicy(ctx, workspaceID)
+		return err == nil && policy.AutoApply && policy.Version > seededPolicy.Policy.Version
+	})
+	frameUntil(t, f.tt, 20*time.Second, "policy saved feedback", func() bool {
+		return strings.Contains(f.app.State().Tags.Policy.Notice, "saved")
+	})
+
+	// 5. Create a checkpoint in the seeded session using its head message and
+	// worktree. Worktree file restore stays out of scope (#84).
+	if err := f.tt.Click("Sessions"); err != nil {
+		t.Fatalf("open sessions: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "checkpoint session listed", func() bool {
+		for _, item := range f.app.State().Sessions.Items {
+			if item.ID == checkpointSessionID.String() {
+				return true
+			}
+		}
+		return false
+	})
+	if err := f.tt.Click("E2E Checkpoint Session"); err != nil {
+		t.Fatalf("open checkpoint session: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "session head loaded", func() bool {
+		st := f.app.State()
+		return st.Session.SessionID == checkpointSessionID.String() && st.Session.HeadMessageID != ""
+	})
+	const checkpointLabel = "before e2e"
+	typeInto(t, f.tt, "Checkpoint label", checkpointLabel)
+	if err := f.tt.Click("Create checkpoint"); err != nil {
+		t.Fatalf("create checkpoint: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "checkpoint on the Hub", func() bool {
+		var messageID, worktreeID uuid.UUID
+		if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+				SELECT message_id, worktree_id FROM checkpoints
+				WHERE session_id = $1 AND label = $2`, checkpointSessionID, checkpointLabel).Scan(&messageID, &worktreeID)
+		}); err != nil {
+			return false
+		}
+		return messageID == checkpointMessageID && worktreeID == checkpointWorktreeID
+	})
+	frameUntil(t, f.tt, 20*time.Second, "checkpoint listed in the session view", func() bool {
+		for _, ref := range f.app.State().Session.Checkpoints {
+			if ref.Label == checkpointLabel {
+				return true
+			}
+		}
+		return false
+	})
+	if !f.tt.HasText(checkpointLabel) {
+		t.Fatalf("created checkpoint %q missing from the UI; texts=%v", checkpointLabel, f.tt.Texts())
 	}
 }

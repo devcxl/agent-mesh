@@ -320,7 +320,12 @@ func (a *App) setOffline(err error) {
 func (a *App) clearOffline() {
 	a.update(func(s *State) {
 		s.Offline = false
-		s.Banner = ""
+		// Preserve an action error/notice: a successful refresh must not make
+		// a failed write look like it succeeded. Only the offline banner is
+		// tied to this transition.
+		if s.Banner == i18n.T("offline.banner") {
+			s.Banner = ""
+		}
 	})
 }
 

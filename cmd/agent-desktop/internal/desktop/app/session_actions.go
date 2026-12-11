@@ -35,6 +35,23 @@ func (a *App) FocusSession(sessionID string) {
 	}
 
 	a.mu.Lock()
+	worktreeID := ""
+	for _, item := range a.state.Sessions.Items {
+		if item.ID == sessionID {
+			worktreeID = item.WorktreeID
+			break
+		}
+	}
+	if worktreeID == "" {
+		// Sessions opened from a board card are not necessarily in the browser
+		// page; the card carries the worktree the session runs against.
+		for _, card := range a.state.Board.Kanban.Cards {
+			if card.ActiveSessionID == sessionID {
+				worktreeID = card.WorktreeID
+				break
+			}
+		}
+	}
 	if a.session == nil {
 		a.session = &sessions.Store{}
 	}
@@ -48,6 +65,7 @@ func (a *App) FocusSession(sessionID string) {
 	a.state.Session.Source = SourceNone
 	a.state.Session.FollowEnd = true
 	a.state.Session.SessionID = sessionID
+	a.state.Session.WorktreeID = worktreeID
 	a.state.Session.LastEventID = cursor
 	a.state.Tab = TabSessions
 	a.mirrorSessionApprovalsLocked()
@@ -371,6 +389,7 @@ func (a *App) reloadSessionFromSnapshot(sessionID string) {
 	a.state.Session.FollowEnd = prev.FollowEnd
 	a.state.Session.HeadMessageID = prev.HeadMessageID
 	a.state.Session.Summary = prev.Summary
+	a.state.Session.WorktreeID = prev.WorktreeID
 	a.state.Session.Restore = nil
 	a.state.UpdatedAt = a.now()
 	a.mu.Unlock()
@@ -497,6 +516,7 @@ func sessionStateFrom(model sessions.State, prev SessionState) SessionState {
 	return SessionState{
 		SessionID:           model.SessionID,
 		WorkspaceID:         model.WorkspaceID,
+		WorktreeID:          prev.WorktreeID,
 		Status:              model.Status,
 		HeadMessageID:       model.HeadMessageID,
 		Summary:             model.Summary,
@@ -520,6 +540,7 @@ func sessionStateFrom(model sessions.State, prev SessionState) SessionState {
 		CheckpointsLoading:  prev.CheckpointsLoading,
 		CheckpointsErr:      prev.CheckpointsErr,
 		CheckpointsLoadedAt: prev.CheckpointsLoadedAt,
+		CheckpointCreating:  prev.CheckpointCreating,
 		Restore:             prev.Restore,
 		LoadedAt:            prev.LoadedAt,
 	}
@@ -592,4 +613,93 @@ func pendingApprovalItems(items []hubclient.Approval) []hubclient.Approval {
 		}
 	}
 	return out
+}
+
+// CreateCheckpoint snapshots the focused session's conversation branch at its
+// current head. It captures the worktree identity when the session browser
+// knows it, but never restores worktree files (that remains issue #84).
+func (a *App) CreateCheckpoint(label string) {
+	a.mu.Lock()
+	workspaceID := a.state.CurrentWorkspace
+	sessionID := a.state.Session.SessionID
+	headMessageID := a.state.Session.HeadMessageID
+	worktreeID := a.state.Session.WorktreeID
+	api := a.checkpoints
+	offline := a.state.Offline
+	a.mu.Unlock()
+
+	if api == nil {
+		a.update(func(s *State) { s.Session.Err = i18n.T("session.notice.checkpointService") })
+		return
+	}
+	if offline {
+		a.update(func(s *State) { s.Session.Err = i18n.T("session.notice.offlineCreate") })
+		return
+	}
+	if sessionID == "" {
+		a.update(func(s *State) { s.Session.Err = i18n.T("session.notice.noSession") })
+		return
+	}
+	if headMessageID == "" {
+		a.update(func(s *State) { s.Session.Err = i18n.T("session.notice.noHead") })
+		return
+	}
+	label = strings.TrimSpace(label)
+	if label == "" {
+		label = i18n.T("session.checkpoint.defaultLabel")
+	}
+	a.update(func(s *State) {
+		s.Session.CheckpointCreating = true
+		s.Session.Err = ""
+	})
+	key := newIdempotencyKey()
+	go func() {
+		ctx, cancel := a.actionContext(45 * time.Second)
+		defer cancel()
+		cp, err := api.CreateCheckpoint(ctx, hubclient.CreateCheckpointInput{
+			WorkspaceID:    workspaceID,
+			SessionID:      sessionID,
+			MessageID:      headMessageID,
+			WorktreeID:     worktreeID,
+			Label:          label,
+			IdempotencyKey: key,
+		})
+		if err != nil {
+			a.update(func(s *State) {
+				if s.Session.SessionID == sessionID {
+					s.Session.CheckpointCreating = false
+					s.Session.Err = i18n.T("session.notice.createFailed", hubclient.DescribeError(err))
+				}
+			})
+			a.logger.Warn("create checkpoint failed", "session", sessionID, "err", err)
+			return
+		}
+		display := cp.Label
+		if display == "" {
+			display = shortCheckpointID(cp.ID)
+		}
+		a.update(func(s *State) {
+			if s.Session.SessionID != sessionID {
+				return
+			}
+			s.Session.CheckpointCreating = false
+			s.Session.Err = ""
+			s.Banner = i18n.T("session.checkpoint.created", display)
+			ref := checkpointRefFrom(cp)
+			s.Session.CheckpointList = mergeCheckpointRefs([]CheckpointRef{ref}, s.Session.CheckpointList)
+			s.Session.Checkpoints = mergeCheckpointRefs([]CheckpointRef{ref}, s.Session.Checkpoints)
+		})
+		a.RefreshCheckpoints()
+	}()
+}
+
+func checkpointRefFrom(cp hubclient.Checkpoint) CheckpointRef {
+	return CheckpointRef{
+		ID:               cp.ID,
+		Label:            cp.Label,
+		CreatedAt:        cp.CreatedAt,
+		GitBranchName:    cp.GitBranchName,
+		GitTreeSHA:       cp.GitTreeSHA,
+		IsSafetySnapshot: cp.IsSafetySnapshot,
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 )
@@ -24,22 +25,15 @@ func (s *Shell) boardDetail(c *ui.Context, st app.State, board app.BoardState, c
 		})
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Gap(6).Children(func() {
+				if s.editTaskID == card.ID {
+					s.detailEditForm(c, card, readOnly)
+				}
 				s.detailMeta(c, board, card)
 				if card.Description != "" {
 					ui.Text(c, i18n.T("board.detail.description")).FontSize(10).TextColor(t.TextMuted)
 					ui.Text(c, card.Description).FontSize(11).Wrap()
 				}
-				if len(card.Tags) > 0 {
-					ui.Text(c, i18n.T("board.detail.tags")).FontSize(10).TextColor(t.TextMuted)
-					ui.Row(c).Gap(4).Children(func() {
-						for _, tag := range card.Tags {
-							tagChip(c, tag)
-							if tag.Source != "" && !strings.Contains(tag.Source, "UNSPECIFIED") {
-								ui.Text(c, strings.TrimPrefix(tag.Source, "TAG_SOURCE_")).FontSize(8).TextColor(t.TextMuted)
-							}
-						}
-					})
-				}
+				s.detailTags(c, st, card, readOnly)
 				s.detailRelations(c, board, card)
 				s.detailGraph(c, st, board, card, readOnly)
 				if card.ReviewNote != "" {
@@ -82,6 +76,9 @@ func (s *Shell) detailMeta(c *ui.Context, board app.BoardState, card *kanban.Car
 	}
 	if card.ActiveSessionID != "" {
 		rows = append(rows, [2]string{i18n.T("board.detail.activeSession"), shortID(card.ActiveSessionID)})
+	}
+	if !card.DueAt.IsZero() {
+		rows = append(rows, [2]string{i18n.T("board.detail.due"), card.DueAt.Local().Format("2006-01-02")})
 	}
 	if !card.UpdatedAt.IsZero() {
 		rows = append(rows, [2]string{i18n.T("board.detail.updated"), i18n.FormatShortDateTime(card.UpdatedAt.Local())})
@@ -177,6 +174,30 @@ func (s *Shell) detailActions(c *ui.Context, st app.State, board app.BoardState,
 	blocked := st.TaskGraph.TaskID == card.ID && st.TaskGraph.Graph.TaskID != "" && st.TaskGraph.Graph.Blocked()
 	ui.Divider(c)
 	ui.Row(c).Gap(6).Wrap().Children(func() {
+		ui.Button(c, i18n.T("board.detail.edit")).OnClick(func() {
+			if s.editTaskID == card.ID {
+				s.editTaskID = ""
+				return
+			}
+			s.editTaskID = card.ID
+			s.editTitle = card.Title
+			s.editDescription = card.Description
+			s.editPriority = priorityText(card.Priority)
+			if s.editPriority == "" {
+				s.editPriority = "P2"
+			}
+			s.editDue = ""
+			if !card.DueAt.IsZero() {
+				s.editDue = card.DueAt.Local().Format("2006-01-02")
+			}
+			s.editReviewNote = card.ReviewNote
+		})
+		reclassify := ui.Button(c, i18n.T("tags.policy.reclassify")).Disabled(!st.PolicyReady())
+		reclassify.OnClick(func() {
+			if s.Actions != nil {
+				s.Actions.ReclassifyTask(card.ID)
+			}
+		})
 		runLabel := i18n.T("board.detail.run")
 		if blocked {
 			runLabel = i18n.T("board.detail.blocked")
@@ -265,4 +286,145 @@ func eventLabel(raw string) string {
 	default:
 		return strings.TrimPrefix(raw, "TASK_EVENT_TYPE_")
 	}
+}
+
+// detailTags renders the manual tag editor below the read-only fields. Current
+// links keep the classifier/user source badge; the picker only offers tags that
+// are not archived and not already linked.
+func (s *Shell) detailTags(c *ui.Context, st app.State, card *kanban.Card, readOnly bool) {
+	t := c.Theme()
+	ui.Text(c, i18n.T("board.detail.tags")).FontSize(10).TextColor(t.TextMuted)
+	if len(card.Tags) == 0 {
+		ui.Text(c, i18n.T("board.detail.noTags")).FontSize(10).TextColor(t.TextMuted)
+	}
+	ui.Row(c).Gap(4).Wrap().Children(func() {
+		for _, tag := range card.Tags {
+			tag := tag
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				tagChip(c, tag)
+				if tag.Source != "" && !strings.Contains(tag.Source, "UNSPECIFIED") {
+					source := strings.TrimPrefix(tag.Source, "TAG_SOURCE_")
+					ui.Text(c, source).FontSize(8).TextColor(t.TextMuted)
+				}
+				if tagArchivedIn(st.Tags.Vocabulary, tag.ID) {
+					ui.Text(c, i18n.T("board.detail.archivedTag")).FontSize(8).TextColor(t.Warning)
+				}
+				if !readOnly {
+					ui.Button(c, "×").OnClick(func() {
+						if s.Actions != nil {
+							s.Actions.RemoveTaskTag(card.ID, tag.ID)
+						}
+					}).Label(i18n.T("board.detail.removeTag", tag.Name))
+				}
+			})
+		}
+	})
+	if readOnly {
+		return
+	}
+	available := availableTaskTags(st.Tags.Vocabulary, card.Tags)
+	ui.Text(c, i18n.T("board.detail.addTag")).FontSize(10).TextColor(t.TextMuted)
+	if len(available) == 0 {
+		ui.Text(c, i18n.T("board.detail.addTagEmpty")).FontSize(10).TextColor(t.TextMuted)
+	} else {
+		ui.Row(c).Gap(4).Wrap().Children(func() {
+			for _, tag := range available {
+				tag := tag
+				label := i18n.T("board.detail.addTagOption", tag.Name)
+				button := ui.Button(c, label)
+				if parsed, ok := parseTagColor(tag.Color); ok {
+					button.Background(parsed).TextColor(contrastOn(parsed))
+				}
+				button.OnClick(func() {
+					if s.Actions != nil {
+						s.Actions.AddTaskTag(card.ID, tag.ID)
+					}
+				})
+			}
+		})
+	}
+	if st.Tags.Notice != "" {
+		ui.Text(c, st.Tags.Notice).FontSize(10).TextColor(noticeColor(st.Tags.Notice, t)).Wrap()
+	}
+}
+
+func availableTaskTags(vocabulary []hubclient.Tag, linked []hubclient.TaskTag) []hubclient.Tag {
+	seen := make(map[string]bool, len(linked))
+	for _, tag := range linked {
+		seen[tag.ID] = true
+	}
+	out := make([]hubclient.Tag, 0, len(vocabulary))
+	for _, tag := range vocabulary {
+		if tag.Archived || seen[tag.ID] {
+			continue
+		}
+		out = append(out, tag)
+	}
+	return out
+}
+
+func tagArchivedIn(vocabulary []hubclient.Tag, tagID string) bool {
+	for _, tag := range vocabulary {
+		if tag.ID == tagID {
+			return tag.Archived
+		}
+	}
+	return false
+}
+
+// detailEditForm edits the title, description, priority, optional due date and
+// review note of the open card. Saving calls the app action which sends only
+// changed fields.
+func (s *Shell) detailEditForm(c *ui.Context, card *kanban.Card, readOnly bool) {
+	t := c.Theme()
+	ui.Box(c).FillWidth().Padding(8).Radius(6).Background(t.Background).Border(1, t.Accent).Children(func() {
+		ui.Column(c).Gap(6).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, i18n.T("board.edit.title")).FontSize(12).Bold()
+				ui.Box(c).Grow(1)
+				ui.Button(c, i18n.T("common.cancel")).OnClick(func() { s.editTaskID = "" })
+			})
+			ui.Field(c, i18n.T("board.edit.titleField"), func() {
+				ui.TextInput(c, &s.editTitle).Placeholder(i18n.T("board.create.titlePlaceholder")).Width(300).Disabled(readOnly)
+			})
+			ui.Field(c, i18n.T("board.edit.description"), func() {
+				ui.TextInput(c, &s.editDescription).Placeholder(i18n.T("board.create.descriptionPlaceholder")).Width(320).Disabled(readOnly)
+			})
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Text(c, i18n.T("board.edit.priority")).FontSize(10).TextColor(t.TextMuted)
+				for _, p := range []string{"P0", "P1", "P2", "P3"} {
+					p := p
+					active := s.editPriority == p
+					chip := ui.Box(c).Padding(2, 8).Radius(9).Background(t.Background).Border(1, t.Border).
+						OnClick(func() { s.editPriority = p })
+					if active {
+						chip.Background(t.Accent)
+					}
+					chip.Children(func() {
+						color := t.TextMuted
+						if active {
+							color = t.AccentText
+						}
+						ui.Text(c, i18n.T("board.edit.priorityOption", p)).FontSize(10).TextColor(color)
+					})
+				}
+			})
+			ui.Field(c, i18n.T("board.edit.due"), func() {
+				ui.TextInput(c, &s.editDue).Placeholder(i18n.T("board.edit.dueHint")).Width(160).Disabled(readOnly)
+			})
+			ui.Field(c, i18n.T("board.edit.reviewNote"), func() {
+				ui.TextInput(c, &s.editReviewNote).Placeholder(i18n.T("board.edit.reviewPlaceholder")).Width(320).Disabled(readOnly)
+			})
+			ui.Row(c).Gap(8).Children(func() {
+				save := ui.PrimaryButton(c, i18n.T("board.edit.save")).Disabled(readOnly || strings.TrimSpace(s.editTitle) == "")
+				save.OnClick(func() {
+					if s.Actions == nil {
+						return
+					}
+					s.Actions.UpdateTask(card.ID, s.editTitle, s.editDescription, s.editPriority, s.editDue, s.editReviewNote)
+					s.editTaskID = ""
+				})
+			})
+		})
+	})
 }

@@ -92,6 +92,7 @@ func (a *App) applyBoardSnapshot(snap hubclient.BoardSnapshot, cached bool) hubc
 			// loaded over ConnectRPC; fold it into the last full snapshot.
 			snap = hubclient.MergeBoardSnapshot(s.Board.Snapshot, snap)
 		}
+		snap = cloneBoardSnapshot(snap)
 		s.Board.Snapshot = snap
 		s.Board.Source = source
 		s.Board.LoadedAt = a.now()
@@ -103,6 +104,21 @@ func (a *App) applyBoardSnapshot(snap hubclient.BoardSnapshot, cached bool) hubc
 		stored = snap
 	})
 	return stored
+}
+
+// cloneBoardSnapshot detaches a snapshot from the caller's slices. App state
+// mutates task/tag fields optimistically, and a shared backing array would
+// write those edits back into the client's cached response.
+func cloneBoardSnapshot(snap hubclient.BoardSnapshot) hubclient.BoardSnapshot {
+	out := snap
+	out.Columns = append([]hubclient.BoardColumn(nil), snap.Columns...)
+	out.Tags = append([]hubclient.TaskTag(nil), snap.Tags...)
+	out.Tasks = make([]hubclient.BoardTask, len(snap.Tasks))
+	for i, task := range snap.Tasks {
+		out.Tasks[i] = task
+		out.Tasks[i].Tags = append([]hubclient.TaskTag(nil), task.Tags...)
+	}
+	return out
 }
 
 // applyBoardEvent feeds one SSE delta to the kanban model (authoritative for

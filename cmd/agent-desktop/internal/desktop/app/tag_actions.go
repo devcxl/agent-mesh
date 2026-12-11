@@ -49,6 +49,7 @@ func (a *App) RefreshTagsAsync() {
 			s.Tags.LoadedAt = a.now()
 			s.Tags.Err = ""
 		})
+		a.loadTaggingPolicy(workspaceID)
 	}()
 }
 
@@ -86,6 +87,7 @@ func (a *App) refreshTagsQuiet() {
 			s.Tags.LoadedAt = a.now()
 			s.Tags.Err = ""
 		})
+		a.loadTaggingPolicy(workspaceID)
 	}()
 }
 

@@ -27,6 +27,7 @@ type boardStub struct {
 	archiveReq *taskv1.ArchiveTaskRequest
 	eventReq   *taskv1.ListTaskEventsRequest
 	createReq  *taskv1.CreateTaskRequest
+	updateReq  *taskv1.UpdateTaskRequest
 	moveErr    error
 	startErr   error
 }
@@ -110,6 +111,29 @@ func (b *boardStub) CreateTask(_ context.Context, req *connect.Request[taskv1.Cr
 		Title:    req.Msg.GetTitle(),
 		Priority: req.Msg.GetPriority(),
 	}}), nil
+}
+
+func (b *boardStub) UpdateTask(_ context.Context, req *connect.Request[taskv1.UpdateTaskRequest]) (*connect.Response[taskv1.UpdateTaskResponse], error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.updateReq = req.Msg
+	task := &taskv1.Task{Id: req.Msg.GetTaskId(), ColumnId: "c1", Title: "unchanged", Priority: taskv1.TaskPriority_TASK_PRIORITY_P2}
+	if req.Msg.Title != nil {
+		task.Title = req.Msg.GetTitle()
+	}
+	if req.Msg.Description != nil {
+		task.Description = req.Msg.GetDescription()
+	}
+	if req.Msg.Priority != nil {
+		task.Priority = req.Msg.GetPriority()
+	}
+	if req.Msg.DueAt != nil {
+		task.DueAt = req.Msg.GetDueAt()
+	}
+	if req.Msg.ReviewNote != nil {
+		task.ReviewNote = req.Msg.GetReviewNote()
+	}
+	return connect.NewResponse(&taskv1.UpdateTaskResponse{Task: task}), nil
 }
 
 func newBoardStubClient(t *testing.T, stub *boardStub) *Client {
@@ -240,5 +264,59 @@ func TestStartArchiveEventsAndCreateMapping(t *testing.T) {
 	}
 	if created.ID != "t-new" || created.Priority != "TASK_PRIORITY_P1" {
 		t.Fatalf("created task = %+v", created)
+	}
+}
+
+func TestUpdateTaskSendsOnlyChangedOptionalFields(t *testing.T) {
+	stub := &boardStub{}
+	c := newBoardStubClient(t, stub)
+	due := time.Date(2026, 1, 9, 15, 4, 5, 0, time.UTC)
+
+	title, priority, note := "Renamed", "P1", "needs tests"
+	got, err := c.UpdateTask(context.Background(), "ws-1", "t1", UpdateTaskPatch{
+		Title:      &title,
+		Priority:   &priority,
+		DueAt:      &due,
+		ReviewNote: &note,
+	}, "idem-update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := stub.updateReq
+	if req.GetIdempotencyKey() != "idem-update" || req.GetWorkspaceId() != "ws-1" || req.GetTaskId() != "t1" {
+		t.Fatalf("request ids = %+v", req)
+	}
+	if req.Title == nil || req.GetTitle() != "Renamed" || req.Priority == nil || req.GetPriority() != taskv1.TaskPriority_TASK_PRIORITY_P1 {
+		t.Fatalf("request optionals = %+v", req)
+	}
+	if req.Description != nil || req.AssigneeAgentId != nil || req.WorktreeId != nil || req.PreferredDeviceId != nil {
+		t.Fatalf("unchanged optionals were sent: %+v", req)
+	}
+	if req.DueAt == nil || !req.GetDueAt().AsTime().Equal(due) || req.ReviewNote == nil || req.GetReviewNote() != "needs tests" {
+		t.Fatalf("due/review = %+v", req)
+	}
+	if got.Title != "Renamed" || got.Priority != "TASK_PRIORITY_P1" || !got.DueAt.Equal(due) || got.ReviewNote != "needs tests" {
+		t.Fatalf("mapped task = %+v", got)
+	}
+}
+
+func TestUpdateTaskValidatesBeforeRPC(t *testing.T) {
+	stub := &boardStub{}
+	c := newBoardStubClient(t, stub)
+	ctx := context.Background()
+
+	if _, err := c.UpdateTask(ctx, "ws-1", "t1", UpdateTaskPatch{}, ""); err == nil {
+		t.Fatal("empty patch must fail")
+	}
+	empty := "   "
+	if _, err := c.UpdateTask(ctx, "ws-1", "t1", UpdateTaskPatch{Title: &empty}, ""); err == nil {
+		t.Fatal("blank title must fail")
+	}
+	bad := "P9"
+	if _, err := c.UpdateTask(ctx, "ws-1", "t1", UpdateTaskPatch{Priority: &bad}, ""); err == nil {
+		t.Fatal("invalid priority must fail")
+	}
+	if stub.updateReq != nil {
+		t.Fatal("validation failures must not reach the Hub")
 	}
 }

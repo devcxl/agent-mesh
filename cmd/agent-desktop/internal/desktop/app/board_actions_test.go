@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +31,10 @@ type fakeBoardActions struct {
 	created         hubclient.BoardTask
 	createErr       error
 	lastEventsToken string
+	updateCalls     int
+	updatePatch     hubclient.UpdateTaskPatch
+	updateErr       error
+	updated         hubclient.BoardTask
 }
 
 func (f *fakeBoardActions) MoveTask(_ context.Context, _, taskID, targetColumnID, position string, wipOverride bool, _ string) (hubclient.MoveTaskResult, error) {
@@ -95,6 +100,36 @@ func (f *fakeBoardActions) CreateTask(_ context.Context, in hubclient.CreateTask
 	return hubclient.BoardTask{ID: "t-new", ColumnID: in.ColumnID, Title: in.Title}, nil
 }
 
+func (f *fakeBoardActions) UpdateTask(_ context.Context, _, taskID string, patch hubclient.UpdateTaskPatch, _ string) (hubclient.BoardTask, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updateCalls++
+	f.updatePatch = patch
+	if f.updateErr != nil {
+		return hubclient.BoardTask{}, f.updateErr
+	}
+	if f.updated.ID != "" {
+		return f.updated, nil
+	}
+	out := hubclient.BoardTask{ID: taskID, ColumnID: "c1", Title: "updated", Priority: "TASK_PRIORITY_P2"}
+	if patch.Title != nil {
+		out.Title = *patch.Title
+	}
+	if patch.Description != nil {
+		out.Description = *patch.Description
+	}
+	if patch.Priority != nil {
+		out.Priority = *patch.Priority
+	}
+	if patch.ReviewNote != nil {
+		out.ReviewNote = *patch.ReviewNote
+	}
+	if patch.DueAt != nil {
+		out.DueAt = *patch.DueAt
+	}
+	return out, nil
+}
+
 func (f *fakeBoardActions) startOverride() (string, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -121,9 +156,9 @@ func boardStateSnapshot() hubclient.BoardSnapshot {
 			{ID: "c2", Name: "Review", WIPLimit: 2},
 		},
 		Tasks: []hubclient.BoardTask{
-			{ID: "t1", ColumnID: "c1", Title: "Fix", Position: "1000.0000000000"},
-			{ID: "t2", ColumnID: "c1", Title: "Ship", Position: "2000.0000000000"},
-			{ID: "t3", ColumnID: "c2", Title: "Review", Position: "1000.0000000000"},
+			{ID: "t1", ColumnID: "c1", Title: "Fix", Priority: "TASK_PRIORITY_P2", Position: "1000.0000000000"},
+			{ID: "t2", ColumnID: "c1", Title: "Ship", Priority: "TASK_PRIORITY_P2", Position: "2000.0000000000"},
+			{ID: "t3", ColumnID: "c2", Title: "Review", Priority: "TASK_PRIORITY_P2", Position: "1000.0000000000"},
 		},
 	}
 }
@@ -319,5 +354,89 @@ func TestBoardStreamEventReconcilesKanban(t *testing.T) {
 	}
 	if got := st.Board.Snapshot.Tasks[1]; got.ID != "t2" || got.ColumnID != "c2" {
 		t.Fatalf("snapshot task = %+v", got)
+	}
+}
+
+func TestUpdateTaskOptimisticPatchAndCommit(t *testing.T) {
+	actions := &fakeBoardActions{}
+	a := newBoardApp(actions)
+	a.UpdateTask("t1", "Renamed", "new description", "P1", "2026-01-09", "needs tests")
+
+	waitFor(t, "update rpc", func() bool {
+		actions.mu.Lock()
+		defer actions.mu.Unlock()
+		return actions.updateCalls == 1
+	})
+	actions.mu.Lock()
+	patch := actions.updatePatch
+	actions.mu.Unlock()
+	if patch.Title == nil || *patch.Title != "Renamed" || patch.Description == nil || *patch.Description != "new description" {
+		t.Fatalf("patch title/description = %+v", patch)
+	}
+	if patch.Priority == nil || *patch.Priority != "TASK_PRIORITY_P1" {
+		t.Fatalf("patch priority = %+v", patch.Priority)
+	}
+	if patch.DueAt == nil || patch.DueAt.Format("2006-01-02") != "2026-01-09" {
+		t.Fatalf("patch due = %+v", patch.DueAt)
+	}
+	if patch.ReviewNote == nil || *patch.ReviewNote != "needs tests" {
+		t.Fatalf("patch review note = %+v", patch.ReviewNote)
+	}
+	waitFor(t, "card committed", func() bool {
+		card := a.State().Board.Kanban.Card("t1")
+		return card != nil && card.Title == "Renamed" && card.Priority == "TASK_PRIORITY_P1" && card.ReviewNote == "needs tests"
+	})
+	if !strings.Contains(a.State().Banner, "updated") {
+		t.Fatalf("banner = %q", a.State().Banner)
+	}
+}
+
+func TestUpdateTaskSendsOnlyChangedFields(t *testing.T) {
+	actions := &fakeBoardActions{}
+	a := newBoardApp(actions)
+	waitFor(t, "board loaded", func() bool { return a.State().Board.Kanban.Card("t1") != nil })
+	a.UpdateTask("t1", "Fix", "", "P2", "", "")
+	if actions.updateCalls != 0 {
+		t.Fatalf("unchanged draft must not call the Hub, calls=%d", actions.updateCalls)
+	}
+	if !strings.Contains(a.State().Banner, "No changes") {
+		t.Fatalf("banner = %q", a.State().Banner)
+	}
+}
+
+func TestUpdateTaskValidationAndRollback(t *testing.T) {
+	actions := &fakeBoardActions{updateErr: errors.New("boom")}
+	a := newBoardApp(actions)
+	waitFor(t, "board loaded", func() bool { return a.State().Board.Kanban.Card("t1") != nil })
+	a.UpdateTask("t1", "   ", "", "P2", "", "")
+	if actions.updateCalls != 0 {
+		t.Fatal("blank title must not reach the Hub")
+	}
+	if !strings.Contains(a.State().Banner, "title") {
+		t.Fatalf("validation banner = %q", a.State().Banner)
+	}
+
+	a.UpdateTask("t1", "Optimistic", "", "P2", "", "")
+	waitFor(t, "update failure", func() bool {
+		actions.mu.Lock()
+		defer actions.mu.Unlock()
+		return actions.updateCalls == 1 && strings.Contains(a.State().Banner, "failed")
+	})
+	waitFor(t, "card rolled back", func() bool {
+		card := a.State().Board.Kanban.Card("t1")
+		return card != nil && card.Title == "Fix"
+	})
+}
+
+func TestUpdateTaskRejectsBadDueDate(t *testing.T) {
+	actions := &fakeBoardActions{}
+	a := newBoardApp(actions)
+	waitFor(t, "board loaded", func() bool { return a.State().Board.Kanban.Card("t1") != nil })
+	a.UpdateTask("t1", "Fix", "", "P2", "09/01/2026", "")
+	if actions.updateCalls != 0 {
+		t.Fatal("invalid due date must not reach the Hub")
+	}
+	if !strings.Contains(a.State().Banner, "YYYY-MM-DD") {
+		t.Fatalf("banner = %q", a.State().Banner)
 	}
 }

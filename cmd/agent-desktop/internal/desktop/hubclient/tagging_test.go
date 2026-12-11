@@ -27,6 +27,11 @@ type taggingStub struct {
 	tagList *taggingv1.ListTagsRequest
 	upsert  *taggingv1.UpsertTagRequest
 	archive *taggingv1.ArchiveTagRequest
+	addReq  *taggingv1.AddTaskTagRequest
+	remReq  *taggingv1.RemoveTaskTagRequest
+	policy  *taggingv1.UpsertTaggingPolicyRequest
+	reclass *taggingv1.ReclassifyTaskRequest
+	getPol  int
 	deny    bool
 }
 
@@ -107,6 +112,81 @@ func (s *taggingStub) ArchiveTag(_ context.Context, req *connect.Request[tagging
 	return connect.NewResponse(&taggingv1.ArchiveTagResponse{Tag: &taskv1.TaskTag{
 		Id: req.Msg.GetTagId(), Name: "bug", IsArchived: req.Msg.GetArchive(),
 	}}), nil
+}
+
+func (s *taggingStub) AddTaskTag(_ context.Context, req *connect.Request[taggingv1.AddTaskTagRequest]) (*connect.Response[taggingv1.AddTaskTagResponse], error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.addReq = req.Msg
+	if s.deny {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("denied"))
+	}
+	return connect.NewResponse(&taggingv1.AddTaskTagResponse{
+		Link: &taskv1.TaskTagLink{
+			TaskId: req.Msg.GetTaskId(), TagId: req.Msg.GetTagId(), TagName: "bug", TagColor: "#e5484d",
+			Source: taskv1.TagSource_TAG_SOURCE_USER,
+		},
+		Created: true,
+	}), nil
+}
+
+func (s *taggingStub) RemoveTaskTag(_ context.Context, req *connect.Request[taggingv1.RemoveTaskTagRequest]) (*connect.Response[taggingv1.RemoveTaskTagResponse], error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.remReq = req.Msg
+	if s.deny {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("denied"))
+	}
+	return connect.NewResponse(&taggingv1.RemoveTaskTagResponse{
+		TaskId: req.Msg.GetTaskId(), TagId: req.Msg.GetTagId(), Removed: true,
+	}), nil
+}
+
+func (s *taggingStub) GetTaggingPolicy(_ context.Context, req *connect.Request[taggingv1.GetTaggingPolicyRequest]) (*connect.Response[taggingv1.GetTaggingPolicyResponse], error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.getPol++
+	if s.policy == nil {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("no policy"))
+	}
+	return connect.NewResponse(&taggingv1.GetTaggingPolicyResponse{Policy: &taggingv1.TaggingPolicy{
+		Id: "pol-1", WorkspaceId: req.Msg.GetWorkspaceId(), Enabled: true,
+		ClassifyOnCreate: true, MinConfidence: "0.700", MaxTags: 4,
+		ModelId: "model-1", ModelProviderId: "provider-1",
+		ClassifierKind: "llm_structured", Strategy: "json_multi_label",
+		Version: 3, RequestsPerMinute: 30,
+	}}), nil
+}
+
+func (s *taggingStub) UpsertTaggingPolicy(_ context.Context, req *connect.Request[taggingv1.UpsertTaggingPolicyRequest]) (*connect.Response[taggingv1.UpsertTaggingPolicyResponse], error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.policy = req.Msg
+	if s.deny {
+		return nil, connect.NewError(connect.CodeAborted, errors.New("policy version conflict"))
+	}
+	return connect.NewResponse(&taggingv1.UpsertTaggingPolicyResponse{
+		Policy: &taggingv1.TaggingPolicy{
+			Id: "pol-1", WorkspaceId: req.Msg.GetWorkspaceId(), Enabled: req.Msg.GetEnabled(),
+			ClassifyOnCreate: req.Msg.GetClassifyOnCreate(), ClassifyOnUpdate: req.Msg.GetClassifyOnUpdate(),
+			AllowNewTagSuggestions: req.Msg.GetAllowNewTagSuggestions(), AutoApply: req.Msg.GetAutoApply(),
+			MinConfidence: req.Msg.GetMinConfidence(), MaxTags: req.Msg.GetMaxTags(),
+			ModelId: req.Msg.GetModelId(), ModelProviderId: req.Msg.GetModelProviderId(),
+			ClassifierKind: req.Msg.GetClassifierKind(), Strategy: req.Msg.GetStrategy(),
+			CustomInstructions: req.Msg.GetCustomInstructions(), Version: req.Msg.GetExpectedVersion() + 1,
+		},
+		Created: req.Msg.GetExpectedVersion() == 0,
+	}), nil
+}
+
+func (s *taggingStub) ReclassifyTask(_ context.Context, req *connect.Request[taggingv1.ReclassifyTaskRequest]) (*connect.Response[taggingv1.ReclassifyTaskResponse], error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reclass = req.Msg
+	if s.deny {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("policy disabled"))
+	}
+	return connect.NewResponse(&taggingv1.ReclassifyTaskResponse{RunId: "run-9", Queued: true, Status: "queued"}), nil
 }
 
 func newTaggingClient(t *testing.T, stub *taggingStub) *Client {
@@ -232,5 +312,89 @@ func TestTaggingPermissionDeniedIsTyped(t *testing.T) {
 	_, err := c.ListTagSuggestions(context.Background(), "ws-1", "")
 	if !IsPermissionDenied(err) {
 		t.Fatalf("expected permission error, got %v", err)
+	}
+}
+
+func TestAddRemoveTaskTag(t *testing.T) {
+	stub := &taggingStub{}
+	c := newTaggingClient(t, stub)
+	ctx := context.Background()
+
+	add, err := c.AddTaskTag(ctx, "ws-1", "t1", "tag-1", "idem-add")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stub.addReq.GetTaskId() != "t1" || stub.addReq.GetTagId() != "tag-1" || stub.addReq.GetIdempotencyKey() != "idem-add" {
+		t.Fatalf("add request = %+v", stub.addReq)
+	}
+	if !add.Created || add.Tag.ID != "tag-1" || add.Tag.Source != "TAG_SOURCE_USER" || add.Tag.Name != "bug" {
+		t.Fatalf("add result = %+v", add)
+	}
+
+	rem, err := c.RemoveTaskTag(ctx, "ws-1", "t1", "tag-1", "idem-remove")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stub.remReq.GetTaskId() != "t1" || stub.remReq.GetTagId() != "tag-1" || stub.remReq.GetIdempotencyKey() != "idem-remove" {
+		t.Fatalf("remove request = %+v", stub.remReq)
+	}
+	if !rem.Removed || rem.TaskID != "t1" || rem.TagID != "tag-1" {
+		t.Fatalf("remove result = %+v", rem)
+	}
+}
+
+func TestTaggingPolicyReadWriteAndReclassify(t *testing.T) {
+	stub := &taggingStub{}
+	c := newTaggingClient(t, stub)
+	ctx := context.Background()
+
+	if _, err := c.GetTaggingPolicy(ctx, "ws-1"); !IsNotFound(err) {
+		t.Fatalf("missing policy err = %v", err)
+	}
+
+	saved, err := c.UpsertTaggingPolicy(ctx, TaggingPolicyInput{
+		WorkspaceID: "ws-1", Enabled: true, ClassifyOnCreate: true, ClassifyOnUpdate: false,
+		AllowNewTagSuggestions: true, AutoApply: true, MinConfidence: "0.650", MaxTags: 3,
+		ModelID: "model-1", ModelProviderID: "provider-1", ClassifierKind: "llm_structured",
+		Strategy: "json_multi_label", CustomInstructions: "prefer bug", ExpectedVersion: 3,
+		IdempotencyKey: "idem-policy",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := stub.policy
+	if req.GetExpectedVersion() != 3 || req.GetMinConfidence() != "0.650" || req.GetMaxTags() != 3 ||
+		req.GetModelId() != "model-1" || req.GetModelProviderId() != "provider-1" ||
+		req.GetClassifierKind() != "llm_structured" || req.GetStrategy() != "json_multi_label" ||
+		req.GetCustomInstructions() != "prefer bug" || req.GetIdempotencyKey() != "idem-policy" {
+		t.Fatalf("policy request = %+v", req)
+	}
+	if saved.Policy.Version != 4 || !saved.Policy.AutoApply || saved.Created {
+		t.Fatalf("saved policy = %+v", saved)
+	}
+
+	policy, err := c.GetTaggingPolicy(ctx, "ws-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.ID != "pol-1" || !policy.Enabled || policy.Version != 3 || policy.MinConfidence != "0.700" ||
+		policy.ModelID != "model-1" || policy.RequestsPerMinute != 30 {
+		t.Fatalf("policy = %+v", policy)
+	}
+
+	rec, err := c.ReclassifyTask(ctx, "ws-1", "t1", true, "idem-reclass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stub.reclass.GetTaskId() != "t1" || !stub.reclass.GetForce() || stub.reclass.GetIdempotencyKey() != "idem-reclass" {
+		t.Fatalf("reclassify request = %+v", stub.reclass)
+	}
+	if !rec.Queued || rec.RunID != "run-9" || rec.Status != "queued" {
+		t.Fatalf("reclassify result = %+v", rec)
+	}
+
+	stub.deny = true
+	if _, err := c.UpsertTaggingPolicy(ctx, TaggingPolicyInput{WorkspaceID: "ws-1"}); !IsPolicyConflict(err) {
+		t.Fatalf("conflict err = %v", err)
 	}
 }

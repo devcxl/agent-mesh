@@ -23,6 +23,7 @@ type BoardActionsAPI interface {
 	ArchiveTask(ctx context.Context, workspaceID, taskID string, unarchive bool, idempotencyKey string) (hubclient.BoardTask, error)
 	ListTaskEvents(ctx context.Context, workspaceID, taskID, pageToken string) (hubclient.TaskEventPage, error)
 	CreateTask(ctx context.Context, in hubclient.CreateTaskInput) (hubclient.BoardTask, error)
+	UpdateTask(ctx context.Context, workspaceID, taskID string, patch hubclient.UpdateTaskPatch, idempotencyKey string) (hubclient.BoardTask, error)
 }
 
 // SelectTask opens a card's detail drawer and loads its event timeline and
@@ -36,6 +37,7 @@ func (a *App) SelectTask(taskID string) {
 	if taskID != "" {
 		a.RefreshTaskEventsAsync(taskID)
 		a.RefreshTaskGraphAsync(taskID)
+		a.refreshTagsQuiet()
 	}
 }
 

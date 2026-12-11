@@ -397,7 +397,13 @@ func (s *shellActions) LoadMoreTaskEvents()          { s.app.LoadMoreTaskEvents(
 func (s *shellActions) CreateTask(columnID, title, description, priority string) {
 	s.app.QuickCreateTask(columnID, title, description, priority)
 }
-func (s *shellActions) OpenSession(id string) { s.app.FocusSession(id) }
+func (s *shellActions) UpdateTask(taskID, title, description, priority, dueDate, reviewNote string) {
+	s.app.UpdateTask(taskID, title, description, priority, dueDate, reviewNote)
+}
+func (s *shellActions) AddTaskTag(taskID, tagID string)    { s.app.AddTaskTag(taskID, tagID) }
+func (s *shellActions) RemoveTaskTag(taskID, tagID string) { s.app.RemoveTaskTag(taskID, tagID) }
+func (s *shellActions) ReclassifyTask(taskID string)       { s.app.ReclassifyTask(taskID) }
+func (s *shellActions) OpenSession(id string)              { s.app.FocusSession(id) }
 
 func (s *shellActions) RefreshTags() { s.app.RefreshTagsAsync() }
 func (s *shellActions) AcceptTagSuggestion(taskID, classifierRunID, tagID, proposedName string) {
@@ -422,6 +428,10 @@ func (s *shellActions) UpsertTag(tagID, name, description, color, parentTagID st
 	s.app.UpsertTag(tagID, name, description, color, parentTagID)
 }
 func (s *shellActions) ArchiveTag(tagID string, archive bool) { s.app.ArchiveTag(tagID, archive) }
+func (s *shellActions) RefreshTaggingPolicy()                 { s.app.RefreshTaggingPolicy() }
+func (s *shellActions) SaveTaggingPolicy(in hubclient.TaggingPolicyInput) {
+	s.app.SaveTaggingPolicy(in)
+}
 
 func (s *shellActions) RefreshTaskGraph(taskID string) { s.app.RefreshTaskGraphAsync(taskID) }
 func (s *shellActions) AddDependency(taskID, dependsOnTaskID string) {
@@ -439,13 +449,14 @@ func (s *shellActions) RequestStartOverride(taskID, note string) {
 	s.app.RequestStartOverride(taskID, note)
 }
 
-func (s *shellActions) RefreshSession()          { s.app.RefreshSession() }
-func (s *shellActions) ReconnectSession()        { s.app.ReconnectSession() }
-func (s *shellActions) SetFollowEnd(follow bool) { s.app.SetFollowEnd(follow) }
-func (s *shellActions) ScrollSessionToEnd()      { s.app.ScrollSessionToEnd() }
-func (s *shellActions) MarkSessionRead()         { s.app.MarkSessionRead() }
-func (s *shellActions) OpenCheckpointPicker()    { s.app.OpenCheckpointPicker() }
-func (s *shellActions) RefreshCheckpoints()      { s.app.RefreshCheckpoints() }
+func (s *shellActions) RefreshSession()               { s.app.RefreshSession() }
+func (s *shellActions) ReconnectSession()             { s.app.ReconnectSession() }
+func (s *shellActions) SetFollowEnd(follow bool)      { s.app.SetFollowEnd(follow) }
+func (s *shellActions) ScrollSessionToEnd()           { s.app.ScrollSessionToEnd() }
+func (s *shellActions) MarkSessionRead()              { s.app.MarkSessionRead() }
+func (s *shellActions) OpenCheckpointPicker()         { s.app.OpenCheckpointPicker() }
+func (s *shellActions) RefreshCheckpoints()           { s.app.RefreshCheckpoints() }
+func (s *shellActions) CreateCheckpoint(label string) { s.app.CreateCheckpoint(label) }
 func (s *shellActions) SelectCheckpointForRestore(ref app.CheckpointRef) {
 	s.app.SelectCheckpointForRestore(ref)
 }

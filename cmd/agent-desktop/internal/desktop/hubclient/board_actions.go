@@ -288,6 +288,9 @@ func BoardTaskFromProto(t *taskv1.Task) BoardTask {
 		PreferredDeviceID: t.GetPreferredDeviceId(),
 		ReviewNote:        t.GetReviewNote(),
 	}
+	if ts := t.GetDueAt(); ts != nil {
+		out.DueAt = ts.AsTime()
+	}
 	for _, link := range t.GetTags() {
 		out.Tags = append(out.Tags, TaskTag{
 			ID:         link.GetTagId(),
