@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
 )
 
 const (
@@ -183,29 +182,8 @@ func (v *HMACVerifier) Verify(token string) (*TicketClaims, error) {
 	if !parsed.Valid {
 		return nil, fmt.Errorf("%w: token not valid", ErrTicketInvalid)
 	}
-	switch {
-	case strings.TrimSpace(claims.DelegationID) == "":
-		return nil, fmt.Errorf("%w: delegation_id missing", ErrTicketInvalid)
-	case strings.TrimSpace(claims.WorkspaceID) == "":
-		return nil, fmt.Errorf("%w: workspace_id missing", ErrTicketInvalid)
-	case strings.TrimSpace(claims.TargetDeviceID) == "":
-		return nil, fmt.Errorf("%w: target_device_id missing", ErrTicketInvalid)
-	case strings.TrimSpace(claims.ID) == "":
-		return nil, fmt.Errorf("%w: jti missing", ErrTicketInvalid)
-	case claims.ExpiresAt == nil:
-		return nil, fmt.Errorf("%w: exp missing", ErrTicketInvalid)
-	}
-	if _, err := uuid.Parse(strings.TrimSpace(claims.DelegationID)); err != nil {
-		return nil, fmt.Errorf("%w: delegation_id must be a UUID", ErrTicketInvalid)
-	}
-	if _, err := uuid.Parse(strings.TrimSpace(claims.ID)); err != nil {
-		return nil, fmt.Errorf("%w: jti must be a UUID", ErrTicketInvalid)
-	}
-	if _, err := uuid.Parse(strings.TrimSpace(claims.WorkspaceID)); err != nil {
-		return nil, fmt.Errorf("%w: workspace_id must be a UUID", ErrTicketInvalid)
-	}
-	if _, err := uuid.Parse(strings.TrimSpace(claims.TargetDeviceID)); err != nil {
-		return nil, fmt.Errorf("%w: target_device_id must be a UUID", ErrTicketInvalid)
+	if err := validateVerifiedTicketClaims(claims); err != nil {
+		return nil, err
 	}
 	return claims, nil
 }
