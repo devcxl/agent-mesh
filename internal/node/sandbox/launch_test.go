@@ -170,16 +170,18 @@ func TestBuildAppContainerGrantArgs(t *testing.T) {
 }
 
 func TestResolveWorkDir(t *testing.T) {
-	got, err := ResolveWorkDir(Config{WorktreeDir: "/tmp/wt"}, CommandSpec{Dir: "sub"})
-	if err != nil || got != filepath.Join("/tmp/wt", "sub") {
+	worktree := t.TempDir()
+	absDir := t.TempDir()
+	got, err := ResolveWorkDir(Config{WorktreeDir: worktree}, CommandSpec{Dir: "sub"})
+	if err != nil || got != filepath.Join(worktree, "sub") {
 		t.Fatalf("relative dir = %q, err %v", got, err)
 	}
-	got, err = ResolveWorkDir(Config{WorktreeDir: "/tmp/wt"}, CommandSpec{Dir: "/abs/path"})
-	if err != nil || got != "/abs/path" {
+	got, err = ResolveWorkDir(Config{WorktreeDir: worktree}, CommandSpec{Dir: absDir})
+	if err != nil || got != absDir {
 		t.Fatalf("absolute dir = %q, err %v", got, err)
 	}
-	got, err = ResolveWorkDir(Config{WorktreeDir: "/tmp/wt"}, CommandSpec{})
-	if err != nil || got != "/tmp/wt" {
+	got, err = ResolveWorkDir(Config{WorktreeDir: worktree}, CommandSpec{})
+	if err != nil || got != worktree {
 		t.Fatalf("default dir = %q, err %v", got, err)
 	}
 }

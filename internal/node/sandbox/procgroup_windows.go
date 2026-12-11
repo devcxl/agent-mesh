@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -168,7 +169,14 @@ func (r *windowsRestrictedRunner) Run(ctx context.Context, cfg Config, spec Comm
 
 	cmd := exec.Command(spec.Command, spec.Args...)
 	cmd.Dir = workDir
-	cmd.Env = BuildSanitizedEnv(cfg, spec)
+	tempDir := strings.TrimSpace(cfg.TempDir)
+	if tempDir == "" {
+		tempDir = os.TempDir()
+	}
+	// Use Windows environment semantics: SystemRoot/System32 PATH and
+	// AppContainer-accessible TEMP. BuildSanitizedEnv alone would hand the child
+	// a Unix PATH (/usr/local/bin:...) that cannot resolve Windows executables.
+	cmd.Env = buildWindowsSandboxEnv(cfg, spec, tempDir)
 	cmd.Stdin = spec.Stdin
 
 	stdout := newLimitedBuffer(cfg.MaxOutputBytes)

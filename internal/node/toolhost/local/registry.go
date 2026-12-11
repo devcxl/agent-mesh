@@ -132,12 +132,16 @@ func NewRegistry(env ExecEnv) (*Registry, error) {
 	return reg, nil
 }
 
-// Close releases resources owned by the Registry (such as an internally opened os.Root).
+// Close releases resources owned by the Registry (such as an internally opened
+// os.Root) and disposes platform sandbox state. On Windows this revokes the
+// AppContainer NTFS grants and deletes the per-worktree profiles.
 func (r *Registry) Close() error {
+	var errs []error
 	if r != nil && r.ownedRoot != nil {
-		return r.ownedRoot.Close()
+		errs = append(errs, r.ownedRoot.Close())
 	}
-	return nil
+	errs = append(errs, sandbox.CleanupPlatformSandbox())
+	return errors.Join(errs...)
 }
 
 // Get returns a registered Tool by name.
@@ -189,7 +193,8 @@ func (r *Registry) Execute(ctx context.Context, name string, rawArgs json.RawMes
 // checkWindowsLaunchPolicy enforces the fail-closed Windows posture for tools that
 // run through the sandbox launcher. On non-Windows hosts the probe platform flag is
 // false and this is a no-op. High-risk tools must not silently downgrade when
-// AppContainer cannot be applied (#42).
+// AppContainer cannot be applied (#42). A blocked launch is denied immediately:
+// no approval prompt is surfaced for an operation that can never run.
 func (r *Registry) checkWindowsLaunchPolicy(ctx context.Context, name string, rawArgs json.RawMessage) error {
 	security := r.env.WindowsSecurity
 	if !security.Capabilities.Platform || !usesSandboxLauncher(name) {
@@ -199,9 +204,6 @@ func (r *Registry) checkWindowsLaunchPolicy(ctx context.Context, name string, ra
 	plan := sandbox.DecideWindowsLaunch(security.Capabilities, security.AppContainerMode, risk, security.AllowLowRiskFallback)
 	if plan.Action != sandbox.LaunchBlocked {
 		return nil
-	}
-	if !IsApproved(ctx) {
-		return fmt.Errorf("%w (windows-appcontainer): %s", ErrApprovalRequired, plan.Reason)
 	}
 	return fmt.Errorf("%w (windows-appcontainer): %s", ErrPolicyDenied, plan.Reason)
 }

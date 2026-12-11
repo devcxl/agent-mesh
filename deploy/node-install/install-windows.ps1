@@ -1,30 +1,44 @@
 <#
 .SYNOPSIS
-    Installs agent-node as a hardened startup scheduled task with Wintun prerequisite
+    Installs agent-node as a native Windows service with Wintun prerequisite
     checks, firewall rules, and a locked-down device token file.
 
 .DESCRIPTION
-    agent-node.exe does not implement the Windows Service Control Manager (SCM) protocol
-    (it never calls StartServiceCtrlDispatcher, which causes Error 1053 when registered
-    with New-Service). This installer therefore registers a **scheduled task at system
-    startup** instead of a Win32 service, running as the low-privilege built-in
-    LOCAL SERVICE account by default. A true SCM mode needs a `windows/svc` package in
-    cmd/agent-node and is tracked as a follow-up.
+    agent-node.exe implements the Service Control Manager protocol behind the
+    `--run-service` flag (cmd/agent-node/service_windows.go). This installer
+    registers a real Win32 service, not a scheduled task, so the service starts
+    under SCM and no longer fails with Error 1053.
 
-    If direct Wintun/WireGuard mode needs to create the tunnel adapter, an elevated
-    account may still be required; the 443/TCP WSS fallback works without it. Override
-    with -TaskAccount 'NT AUTHORITY\SYSTEM' -RunLevel Highest only if you accept that.
+    The service runs as the low-privilege built-in LOCAL SERVICE account by
+    default. LOCAL SERVICE already holds the "Log on as a service" right on
+    standard Windows installs. If you switch to a custom account you must grant
+    that right yourself (secpol.msc -> Local Policies -> User Rights Assignment
+    -> "Log on as a service"); the installer cannot do it safely for arbitrary
+    accounts and will point at the SCM error number if the account cannot log on.
 
-    This script never embeds secrets. The device token is read at runtime from a file whose
-    ACL allows only SYSTEM, Administrators and the task account (read-only). Placeholders
-    are written to <ConfigDir>\node.env.sample for operators to copy and adjust.
+    If direct Wintun/WireGuard mode needs to create the tunnel adapter, an
+    elevated account may still be required; the 443/TCP WSS fallback works
+    without it. Do not run the whole node as LocalSystem just for Wintun unless
+    you accept that a model-driven tool then inherits local administrator rights.
+
+    This script never embeds secrets. The device token is read at runtime from a
+    file whose ACL allows only SYSTEM, Administrators and the service account
+    (read-only). Placeholders are written to <ConfigDir>\node.env.sample for
+    operators to copy and adjust.
+
+    A service start executes one agent-node turn (the node is a one-shot worker)
+    and then exits cleanly; crashes still surface through the service exit code
+    and the recovery actions configured below.
 
 .PARAMETER BinarySource
     Path to agent-node.exe.
 
+.PARAMETER StartService
+    Start the service after installation. Requires a non-empty token file.
+
 .PARAMETER Uninstall
-    Stops and removes the service, firewall rules and installed binary. State and token files
-    are kept unless -PurgeData is also supplied.
+    Stops and removes the service, firewall rules and installed binary. State and
+    token files are kept unless -PurgeData is also supplied.
 
 .EXAMPLE
     .\install-windows.ps1 -BinarySource .\agent-node.exe -HubURL http://10.66.0.1:7443 `
@@ -44,13 +58,12 @@ param(
     [string]$ConfigDir = (Join-Path $env:ProgramData 'agent-mesh'),
     [string]$StateDir = (Join-Path $env:ProgramData 'agent-mesh\state'),
     [string]$ServiceName = 'agent-mesh-node',
-    # The scheduled task runs as this built-in service account (ServiceAccount
-    # logon: LocalService, NetworkService or LocalSystem). LOCAL SERVICE is
-    # unprivileged and cannot log on interactively; use SYSTEM only when Wintun
-    # must create the adapter and you accept the higher privileges.
-    [string]$TaskAccount = 'NT AUTHORITY\LocalService',
-    [ValidateSet('Limited', 'Highest')]
-    [string]$RunLevel = 'Limited',
+    # The service runs as this built-in service account (LocalService,
+    # NetworkService or LocalSystem). LOCAL SERVICE is unprivileged and cannot
+    # log on interactively. A custom account requires an explicit password and a
+    # pre-granted "Log on as a service" right.
+    [Alias('TaskAccount')]
+    [string]$ServiceAccount = 'NT AUTHORITY\LocalService',
     # Internal plane is plaintext h2c over WireGuard; http:// is expected here.
     [string]$HubURL = 'http://10.66.0.1:7443',
     [string]$FallbackURL = '',
@@ -61,6 +74,7 @@ param(
     [string]$ProtocolVersion = 'v1',
     [int]$LeaseSeconds = 60,
     [int]$ExecutionTimeoutSeconds = 300,
+    [switch]$StartService,
     [switch]$Uninstall,
     [switch]$PurgeData,
     [switch]$SkipFirewall,
@@ -80,6 +94,16 @@ $script:FirewallRuleNames = @(
 $script:TokenFile = Join-Path $ConfigDir 'token'
 $script:EnvSample = Join-Path $ConfigDir 'node.env.sample'
 
+# Locale-independent well-known SIDs. icacls with localized group names
+# ("Administrators"/"Administratoren"/"管理员") fails on non-English Windows.
+$script:SidSystem = 'S-1-5-18'
+$script:SidAdministrators = 'S-1-5-32-544'
+$script:SidLocalService = 'S-1-5-19'
+$script:SidEveryone = 'S-1-1-0'
+$script:SidAuthenticatedUsers = 'S-1-5-11'
+$script:SidUsers = 'S-1-5-32-545'
+$script:ServiceAccountSid = $null
+
 function Write-Step {
     param([string]$Message)
     Write-Host "[agent-mesh] $Message" -ForegroundColor Cyan
@@ -90,6 +114,22 @@ function Assert-Administrator {
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'install-windows.ps1 must run from an elevated PowerShell session.'
+    }
+}
+
+function Invoke-Sc {
+    param([string[]]$Arguments)
+    & sc.exe @Arguments | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "sc.exe $($Arguments -join ' ') failed with exit code $LASTEXITCODE"
+    }
+}
+
+function Invoke-Icacls {
+    param([string[]]$Arguments)
+    & icacls.exe @Arguments | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "icacls.exe $($Arguments -join ' ') failed with exit code $LASTEXITCODE"
     }
 }
 
@@ -140,16 +180,6 @@ function Assert-ValidHubUrl {
     }
 }
 
-# Locale-independent well-known SIDs. icacls with localized group names
-# ("Administrators"/"Administratoren"/"管理员") fails on non-English Windows.
-$script:SidSystem = 'S-1-5-18'
-$script:SidAdministrators = 'S-1-5-32-544'
-$script:SidLocalService = 'S-1-5-19'
-$script:SidEveryone = 'S-1-1-0'
-$script:SidAuthenticatedUsers = 'S-1-5-11'
-$script:SidUsers = 'S-1-5-32-545'
-$script:TaskAccountSid = $null
-
 function Resolve-AccountSid {
     param([string]$Account)
     try {
@@ -157,15 +187,21 @@ function Resolve-AccountSid {
             [System.Security.Principal.SecurityIdentifier]).Value
     }
     catch {
-        throw "Cannot resolve task account '$Account' to a SID: $($_.Exception.Message)"
+        throw "Cannot resolve service account '$Account' to a SID: $($_.Exception.Message)"
     }
 }
 
-function Invoke-Icacls {
-    param([string[]]$Arguments)
-    & icacls.exe @Arguments | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "icacls.exe $($Arguments -join ' ') failed with exit code $LASTEXITCODE"
+function Remove-AclPrincipal {
+    param([string]$Path, [string]$Sid)
+    $acl = Get-Acl -LiteralPath $Path
+    $present = $false
+    foreach ($rule in $acl.Access) {
+        $ruleSid = $rule.IdentityReference.Translate(
+            [System.Security.Principal.SecurityIdentifier]).Value
+        if ($ruleSid -eq $Sid) { $present = $true; break }
+    }
+    if ($present) {
+        Invoke-Icacls @($Path, '/remove', "*${Sid}")
     }
 }
 
@@ -179,10 +215,9 @@ function Set-SecureTokenAcl {
     Invoke-Icacls @($Path, '/grant:r',
         "*${script:SidSystem}:(F)",
         "*${script:SidAdministrators}:(F)",
-        "*${script:TaskAccountSid}:(R)")
+        "*${script:ServiceAccountSid}:(R)")
     foreach ($sid in @($script:SidEveryone, $script:SidAuthenticatedUsers, $script:SidUsers)) {
-        # /remove may fail when the ACE is not present; ignore that specific case.
-        & icacls.exe $Path /remove "*${sid}" 2>$null | Out-Null
+        Remove-AclPrincipal -Path $Path -Sid $sid
     }
     Assert-TokenAcl -Path $Path
 }
@@ -193,7 +228,7 @@ function Assert-TokenAcl {
     if (-not $acl.AreAccessRulesProtected) {
         throw "Token ACL still inherits permissions: $Path"
     }
-    $allowed = @($script:SidSystem, $script:SidAdministrators, $script:TaskAccountSid)
+    $allowed = @($script:SidSystem, $script:SidAdministrators, $script:ServiceAccountSid)
     foreach ($rule in $acl.Access) {
         if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) {
             throw "Unexpected deny/audit ACE on token file: $rule"
@@ -204,13 +239,13 @@ function Assert-TokenAcl {
             throw "Token ACL grants access to unexpected principal $sid ($($rule.IdentityReference))"
         }
     }
-    Write-Step "Token ACL validated (SYSTEM, Administrators, task account only)."
+    Write-Step 'Token ACL validated (SYSTEM, Administrators, service account only).'
 }
 
 function Grant-AccountAccess {
     param([string]$Path, [string]$Rights)
     if (-not (Test-Path -LiteralPath $Path)) { return }
-    Invoke-Icacls @($Path, '/grant', "*$script:TaskAccountSid:(OI)(CI)$Rights")
+    Invoke-Icacls @($Path, '/grant', "*$script:ServiceAccountSid:(OI)(CI)$Rights")
 }
 
 function Install-FirewallRules {
@@ -275,9 +310,11 @@ function Write-PlaceholderConfig {
     Set-Content -LiteralPath $script:EnvSample -Value $sample -Encoding UTF8
 }
 
-function Build-ServiceCommandLine {
-    param([string]$BinaryPath)
+function Build-ServiceArguments {
+    param([string]$ServiceName)
     $arguments = @(
+        '--run-service',
+        "--service-name=$ServiceName",
         "--hub-url=$HubURL",
         "--token-file=$script:TokenFile",
         "--workspace-id=$WorkspaceId",
@@ -295,7 +332,7 @@ function Build-ServiceCommandLine {
     $quoted = $arguments | ForEach-Object {
         if ($_ -match '\s') { '"' + $_ + '"' } else { $_ }
     }
-    return '"' + $BinaryPath + '" ' + ($quoted -join ' ')
+    return ($quoted -join ' ')
 }
 
 function Install-AgentNode {
@@ -306,7 +343,7 @@ function Install-AgentNode {
     if (-not (Test-Path -LiteralPath $BinarySource -PathType Leaf)) {
         throw "agent-node.exe not found: $BinarySource"
     }
-    $script:TaskAccountSid = Resolve-AccountSid -Account $TaskAccount
+    $script:ServiceAccountSid = Resolve-AccountSid -Account $ServiceAccount
     Assert-WintunPrerequisites
 
     foreach ($dir in @($InstallDir, $ConfigDir, $StateDir)) {
@@ -333,65 +370,76 @@ function Install-AgentNode {
     Set-SecureTokenAcl -Path $script:TokenFile
     Write-PlaceholderConfig
 
-    $arguments = Build-ServiceCommandLine -BinaryPath $binaryTarget
-    # Build-ServiceCommandLine returns '"exe" args'; strip the executable for
-    # New-ScheduledTaskAction, which takes -Execute and -Argument separately.
-    $quotedBinary = '"' + $binaryTarget + '"'
-    if (-not $arguments.StartsWith($quotedBinary)) {
-        throw "internal error: command line does not start with $quotedBinary"
-    }
-    $argumentString = $arguments.Substring($quotedBinary.Length).Trim()
-
+    # Remove the previous scheduled-task install (and an old SCM service) so the
+    # service name is free and only one copy runs.
     $existingTask = Get-ScheduledTask -TaskName $ServiceName -ErrorAction SilentlyContinue
     if ($existingTask) {
-        Write-Step "Updating existing scheduled task: $ServiceName"
-        if ($existingTask.State -eq 'Running') {
-            Stop-ScheduledTask -TaskName $ServiceName
-        }
+        Write-Step "Removing legacy scheduled task: $ServiceName"
+        if ($existingTask.State -eq 'Running') { Stop-ScheduledTask -TaskName $ServiceName }
+        Unregister-ScheduledTask -TaskName $ServiceName -Confirm:$false
     }
-    else {
-        Write-Step "Registering startup scheduled task: $ServiceName as $TaskAccount ($RunLevel)"
+    $existingService = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if ($existingService) {
+        Write-Step "Replacing existing service: $ServiceName"
+        if ($existingService.Status -ne 'Stopped') {
+            Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
+        }
+        Invoke-Sc @('delete', $ServiceName)
     }
 
-    $action = New-ScheduledTaskAction -Execute $binaryTarget -Argument $argumentString -WorkingDirectory $InstallDir
-    $trigger = New-ScheduledTaskTrigger -AtStartup
-    $principal = New-ScheduledTaskPrincipal -UserId $TaskAccount -LogonType ServiceAccount -RunLevel $RunLevel
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-        -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) `
-        -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
-    Register-ScheduledTask -TaskName $ServiceName -Action $action -Trigger $trigger `
-        -Principal $principal -Settings $settings -Force `
-        -Description 'agent-mesh execution node (WireGuard direct plane with 443/TCP WSS fallback)' | Out-Null
+    $arguments = Build-ServiceArguments -ServiceName $ServiceName
+    $binaryPath = '"' + $binaryTarget + '" ' + $arguments
+    Write-Step "Registering Windows service: $ServiceName as $ServiceAccount"
+    New-Service -Name $ServiceName -BinaryPathName $binaryPath `
+        -DisplayName 'agent-mesh execution node' -StartupType Automatic | Out-Null
+    Invoke-Sc @('description', $ServiceName, 'agent-mesh execution node (WireGuard direct plane with 443/TCP WSS fallback)')
+    if ($ServiceAccount -ne 'NT AUTHORITY\LocalSystem' -and $ServiceAccount -ne 'LocalSystem') {
+        Invoke-Sc @('config', $ServiceName, 'obj=', $ServiceAccount)
+    }
+    Invoke-Sc @('failure', $ServiceName, 'reset=', '86400', 'actions=', 'restart/60000/restart/60000/restart/60000')
+    Invoke-Sc @('failureflag', $ServiceName, '1')
 
     Install-FirewallRules -ProgramPath $binaryTarget
 
-    Write-Step 'Installation complete (scheduled task, not an SCM service).'
+    if ($StartService) {
+        if ((Get-Item -LiteralPath $script:TokenFile).Length -eq 0) {
+            throw "Cannot start the service: token file is empty ($script:TokenFile). Write the device token first (as an Administrator) and re-run with -StartService."
+        }
+        Write-Step "Starting service: $ServiceName"
+        try {
+            Invoke-Sc @('start', $ServiceName)
+        }
+        catch {
+            throw "Service did not start. If the SCM error is 1069 (logon failure), grant '$ServiceAccount' the 'Log on as a service' right (secpol.msc -> Local Policies -> User Rights Assignment) and retry. Original error: $($_.Exception.Message)"
+        }
+    }
+
+    Write-Step 'Installation complete (native Windows service).'
+    Write-Host "  Service name: $ServiceName (account: $ServiceAccount, startup: Automatic)"
     Write-Host "  Token file (ACL-locked, write the device token here as SYSTEM/Administrator): $script:TokenFile"
     Write-Host "  Placeholder environment sample: $script:EnvSample"
-    Write-Host "  Start the task with: Start-ScheduledTask -TaskName $ServiceName"
-    Write-Host '  True SCM support is not implemented in agent-node yet (follow-up); the startup task survives reboot.'
-    Write-Host '  Agent-node reports device endpoints/protocol version unchanged; the fallback only changes transport.'
+    Write-Host "  Start manually with: sc.exe start $ServiceName"
+    Write-Host '  Each service start runs one agent-node turn and exits; crashes are retried by SCM recovery.'
+    Write-Host '  A custom (non-built-in) service account also needs the "Log on as a service" right.'
 }
 
 function Uninstall-AgentNode {
-    $script:TaskAccountSid = Resolve-AccountSid -Account $TaskAccount
-    $existing = Get-ScheduledTask -TaskName $ServiceName -ErrorAction SilentlyContinue
-    if ($existing) {
-        Write-Step "Stopping scheduled task: $ServiceName"
-        if ($existing.State -eq 'Running') {
-            Stop-ScheduledTask -TaskName $ServiceName
-        }
-        Write-Step "Removing scheduled task: $ServiceName"
-        Unregister-ScheduledTask -TaskName $ServiceName -Confirm:$false
-    }
-    # Migrate cleanly from the old (broken) SCM registration if it exists.
-    $legacyService = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-    if ($legacyService) {
-        Write-Step "Removing legacy SCM service: $ServiceName"
-        if ($legacyService.Status -ne 'Stopped') {
+    $script:ServiceAccountSid = Resolve-AccountSid -Account $ServiceAccount
+    $existingService = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if ($existingService) {
+        Write-Step "Stopping service: $ServiceName"
+        if ($existingService.Status -ne 'Stopped') {
             Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
         }
-        & sc.exe delete $ServiceName | Out-Null
+        Write-Step "Removing service: $ServiceName"
+        Invoke-Sc @('delete', $ServiceName)
+    }
+    # Migrate cleanly from the old (broken) scheduled-task registration.
+    $legacyTask = Get-ScheduledTask -TaskName $ServiceName -ErrorAction SilentlyContinue
+    if ($legacyTask) {
+        Write-Step "Removing legacy scheduled task: $ServiceName"
+        if ($legacyTask.State -eq 'Running') { Stop-ScheduledTask -TaskName $ServiceName }
+        Unregister-ScheduledTask -TaskName $ServiceName -Confirm:$false
     }
     Remove-FirewallRules
     $binaryTarget = Join-Path $InstallDir 'agent-node.exe'

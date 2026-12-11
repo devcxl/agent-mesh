@@ -19,16 +19,18 @@ type WintunPrivilegeStatus struct {
 }
 
 var (
-	procIsUserAnAdmin      = kernel32.NewProc("IsUserAnAdmin")
+	// IsUserAnAdmin is exported by shell32.dll, not kernel32.dll. Loading it from
+	// the wrong module silently fails and reports "not elevated" on every host.
+	shell32                = syscall.NewLazyDLL("shell32.dll")
+	procIsUserAnAdmin      = shell32.NewProc("IsUserAnAdmin")
 	procOpenSCManagerW     = advapi32.NewProc("OpenSCManagerW")
 	procOpenServiceW       = advapi32.NewProc("OpenServiceW")
 	procCloseServiceHandle = advapi32.NewProc("CloseServiceHandle")
 )
 
 const (
-	scManagerConnect     uint32 = 0x0001
-	serviceQueryStatus   uint32 = 0x0004
-	shell32IsUserAnAdmin        = "shell32.dll"
+	scManagerConnect   uint32 = 0x0001
+	serviceQueryStatus uint32 = 0x0004
 )
 
 // CheckWintunPrivileges inspects the host for the Wintun driver, WireGuard tunnel service and

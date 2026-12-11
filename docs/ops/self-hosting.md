@@ -358,7 +358,17 @@ sudo systemctl restart agent-node
 
 ### 4.6 Windows / macOS 补充
 
-- **Windows**：`agent-node_0.0.1-beta_windows_amd64.exe` + `install-windows.ps1`（管理员 PowerShell）。`agent-node.exe` **没有实现 SCM**（`StartServiceCtrlDispatcher`），因此安装器注册的是**开机计划任务**（默认以低权限 `NT AUTHORITY\LocalService` 运行），不是 Windows 服务；真正的 SCM 模式是后续项。需要 Wintun 才能用 443/UDP 直连；没有 Wintun 时仍可通过 `-FallbackURL https://hub.example.com` 走 443/TCP（此路径不需要高权限）。若直连模式必须创建 Wintun 适配器，可用 `-TaskAccount 'NT AUTHORITY\SYSTEM' -RunLevel Highest` 显式提权，自行承担风险。token 文件 ACL 用通用 SID（`*S-1-5-18` / `*S-1-5-32-544` + 任务账号只读）设置并校验，不依赖英文组名。AppContainer：`AGENT_MESH_WINDOWS_APPCONTAINER=auto|require|off`，高风险工具在不可用时 **fail closed**；仅显式 `AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK=true` 时非高风险工具才回退 Job Object。
+- **Windows**：`agent-node_0.0.1-beta_windows_amd64.exe` + `install-windows.ps1`（管理员 PowerShell）。
+  - **原生服务（P1-38）**：`agent-node.exe --run-service` 通过 `golang.org/x/sys/windows/svc` 实现 SCM 协议；安装器用 `New-Service` 注册真正的 Win32 服务（`agent-mesh-node`，自动启动），不再是开机计划任务，也不会再出现 Error 1053。普通控制台运行不需要 SCM，只有带 `--run-service` 时才会进入服务模式。
+  - **账号**：默认以低权限内置账号 `NT AUTHORITY\LocalService`（SID `S-1-5-19`）运行，**不使用 LocalSystem**。内置服务账号已具备“作为服务登录”权限；若改成自定义账号，必须自行在 `secpol.msc → 本地策略 → 用户权限分配 → 作为服务登录` 授权，否则 `sc start` 会报 1069，安装器会给出明确提示。
+  - **服务语义**：一次服务启动执行一个 agent-node turn 后正常退出（Node 是一会话一次性 worker）；崩溃由 SCM 恢复策略（`sc failure`）重试。常驻多会话 daemon 仍属未来项（见 §4.5）。
+  - **权限与 token**：安装器只授予服务账号所需目录权限（InstallDir/ConfigDir 读执行、StateDir/WorktreeDir 修改），并使用通用 SID 形式（`*S-1-5-18`、`*S-1-5-32-544`、`*S-1-5-19`）调用 `icacls`，避免非英文系统组名失败；每个原生命令后都检查 `$LASTEXITCODE`。token 文件 ACL 关闭继承，仅 SYSTEM、Administrators 与服务账号（只读），安装后立即校验。
+  - **Named Pipe（P1-24）**：本地服务使用 `go-winio`，DACL 仅授予当前进程用户 SID（服务模式下即服务账号 SID），并启用 `PIPE_REJECT_REMOTE_CLIENTS` 与重叠/异步 I/O；连接时还会校验客户端进程 token 的用户 SID。其他本地用户和远程 SMB 客户端无法访问。**注意**：因此本地客户端必须与 agent-node 运行在同一账号下；服务以 LocalService 运行时，普通交互式桌面用户不能直接打开该 pipe（这是有意的隔离，不是缺陷）。
+  - **Shell 行为**：`bash` 工具在 Windows 上使用 `cmd.exe /c <command>`（不是 `sh -c`），语义与 POSIX shell 不同；默认超时 120s，调用方可指定但上限 600s，不存在无界子进程。
+  - **AppContainer（P1-24）**：每个 worktree 使用按路径哈希派生的独立 AppContainer profile/SID，不再所有 worktree 共用一个 SID；worktree 与独立的 per-profile 临时目录只授予该 SID。`Registry.Close` 时执行 `icacls /remove ... /T` 撤销本进程添加的 ACL 并删除 profile；并发调用通过引用计数共享。进程被强杀时可能残留 ACL/profile，下一次正常关闭会清理，也可手工用 `icacls <path> /remove *<SID> /T` 清理。
+  - **Wintun / 回退**：需要 Wintun 才能用 443/UDP 直连；没有 Wintun 时仍可通过 `-FallbackURL https://hub.example.com` 走 443/TCP（不需要高权限）。直连需要创建适配器时要提权；不要仅为 Wintun 就把整个 Node 跑成 LocalSystem，否则模型驱动的工具会继承本机管理员权限。
+  - **服务账号与沙箱的取舍**：LocalService 是低权限账号，若它无权创建 AppContainer profile，`auto` 模式下高风险工具会 fail closed（`bash` 也属于高风险）。此时可显式设置 `AGENT_MESH_WINDOWS_APPCONTAINER=off` 改用 Job Object + 人工审批，或改用具备所需权限的专用账号；不要为此回退到 LocalSystem。
+  - **仍需人工**：写入设备 token、安装 Wintun、首次 `sc.exe start`（或安装时加 `-StartService`）、自定义账号的“作为服务登录”授权，以及真机验收（[#4]）。AppContainer `auto|require|off` 与 `AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK=true` 语义不变：高风险工具在隔离不可用时 **fail closed**，且不会先弹审批再必拒。
 - **macOS**：`agent-node_0.0.1-beta_darwin_arm64`（或 amd64）+ `com.agentmesh.node.plist`，放入 `~/Library/LaunchAgents` 或 `/Library/LaunchDaemons` 并 `launchctl load`。plist 内的 `AGENT_MESH_HUB_URL` 必须是 `http://10.66.0.1:7443`，并填入三个 UUID、token 路径与 worktree 路径。
 
 ## 5. Desktop
@@ -468,7 +478,7 @@ journalctl -u agent-hub -n 50 --no-pager
 **v0.0.1-beta 已知限制**：
 
 - **Node 一会话一进程**：没有多会话常驻调度，需外部 supervisor/每会话 unit；`agent-node.service` 仅为模板。
-- **Windows AppContainer**：`auto` 依赖系统能力；不可用时高风险工具 fail closed。`#42` 的真实桌面验证仍待完成。
+- **Windows AppContainer**：`auto` 依赖系统能力；不可用时高风险工具 fail closed。每 worktree 独立 profile，正常关闭会撤销 ACL 并删除 profile；进程强杀可能残留，需下次正常关闭或手工 `icacls /remove` 清理。`#42` 的真实桌面验证仍待完成。
 - **无签名/公证**：macOS `.app`、Windows `.exe` 均未签名；无 `.dmg`、无 Windows 安装器。平台签名/公证由 [#87](https://github.com/devcxl/agent-mesh/issues/87) 跟踪。
 - **`#4` 手工视觉检查**：macOS/Windows 的 IME、拖拽、大 Diff、流式 Markdown、剪贴板截图仍需人工验证。
 - **A2A 端点**：默认关闭；开启即远程命令执行入口，必须只在 WireGuard 内网监听并保持短 TTL。

@@ -21,6 +21,7 @@ import (
 const (
 	createUnicodeEnvironment                = 0x00000400
 	createNewProcessGroup                   = 0x00000200
+	createSuspended                         = 0x00000004
 	extendedStartupInfoPresent              = 0x00080000
 	startfUseStdHandles                     = 0x00000100
 	procThreadAttributeSecurityCapabilities = 0x00020009
@@ -50,6 +51,7 @@ var (
 	procUpdateProcThreadAttribute         = kernel32.NewProc("UpdateProcThreadAttribute")
 	procDeleteProcThreadAttributeList     = kernel32.NewProc("DeleteProcThreadAttributeList")
 	procTerminateProcess                  = kernel32.NewProc("TerminateProcess")
+	procResumeThread                      = kernel32.NewProc("ResumeThread")
 )
 
 // sidAndAttributes mirrors SID_AND_ATTRIBUTES for SECURITY_CAPABILITIES.
@@ -78,18 +80,27 @@ type startupInfoExW struct {
 // runAppContainer starts spec inside the node's AppContainer profile, in a
 // kill-on-close Job Object, with zero network capabilities.
 func runAppContainer(ctx context.Context, cfg Config, spec CommandSpec) (*Result, error) {
-	profile, err := EnsureAppContainerProfile()
+	tempBase := strings.TrimSpace(cfg.TempDir)
+	if tempBase == "" {
+		tempBase = os.TempDir()
+	}
+	profileKey := strings.TrimSpace(cfg.WorktreeDir)
+	if profileKey == "" {
+		profileKey = tempBase
+	}
+	profile, err := AcquireAppContainerProfile(profileKey)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrAppContainerUnavailable, err)
 	}
+	defer ReleaseAppContainerProfile(profile)
 	prep, err := DefaultCommandBuilder().BuildCommand(cfg, spec)
 	if err != nil {
 		return nil, err
 	}
 
-	tempDir := strings.TrimSpace(cfg.TempDir)
-	if tempDir == "" {
-		tempDir = os.TempDir()
+	tempDir := filepath.Join(tempBase, appContainerProfileName(profileKey))
+	if err := os.MkdirAll(tempDir, 0o700); err != nil {
+		return nil, fmt.Errorf("%w: create sandbox temp dir: %v", ErrAppContainerUnavailable, err)
 	}
 	if err := grantAppContainerPaths(ctx, cfg.WorktreeDir, tempDir, prep.Executable, profile.SID); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrAppContainerUnavailable, err)
@@ -324,7 +335,7 @@ func createAppContainerProcess(executable, commandLine, workDir string, envBlock
 	si.StartupInfo.StdErr = stderrW
 	si.ProcThreadAttributeList = uintptr(unsafe.Pointer(&attrBuf[0]))
 
-	flags := uintptr(extendedStartupInfoPresent | createUnicodeEnvironment | createNewProcessGroup)
+	flags := uintptr(extendedStartupInfoPresent | createUnicodeEnvironment | createNewProcessGroup | createSuspended)
 	var envPtr uintptr
 	if len(envBlock) > 0 {
 		envPtr = uintptr(unsafe.Pointer(&envBlock[0]))
@@ -343,7 +354,11 @@ func createAppContainerProcess(executable, commandLine, workDir string, envBlock
 			uintptr(unsafe.Pointer(&pi)),
 		)
 		if ok != 0 {
-			launch.adopt(pi)
+			if err := launch.adopt(pi); err != nil {
+				terminateProcess(pi.Process)
+				launch.release()
+				return nil, err
+			}
 			keepProcessMemoryAlive(exePtr, cmdPtr, dirPtr, si, envBlock, attrBuf, sc)
 			return launch, nil
 		}
@@ -364,7 +379,11 @@ func createAppContainerProcess(executable, commandLine, workDir string, envBlock
 		}
 		return nil, fmt.Errorf("sandbox: CreateProcess in AppContainer failed: %w", windowsCallError(procErr))
 	}
-	launch.adopt(pi)
+	if err := launch.adopt(pi); err != nil {
+		terminateProcess(pi.Process)
+		launch.release()
+		return nil, err
+	}
 	keepProcessMemoryAlive(exePtr, cmdPtr, dirPtr, si, envBlock, attrBuf, sc)
 	return launch, nil
 }
@@ -554,19 +573,40 @@ type appContainerLaunch struct {
 	inheritedHandles []syscall.Handle
 }
 
-func (l *appContainerLaunch) adopt(pi syscall.ProcessInformation) {
+func (l *appContainerLaunch) adopt(pi syscall.ProcessInformation) error {
 	l.process = pi.Process
 	l.thread = pi.Thread
 	l.pid = pi.ProcessId
 	job, err := newKillOnCloseJobObject()
 	if err != nil {
-		return
+		return fmt.Errorf("sandbox: create containment job object: %w", err)
 	}
 	if err := job.assignPID(int(pi.ProcessId)); err != nil {
 		_ = job.close()
-		return
+		return fmt.Errorf("sandbox: assign suspended process to job object: %w", err)
 	}
 	l.job = job
+	// The process was created suspended so it cannot spawn descendants before it
+	// is inside the Job Object. Only now is it safe to let it run.
+	if err := resumeThread(l.thread); err != nil {
+		return err
+	}
+	return nil
+}
+
+// resumeThread releases the primary thread of a CREATE_SUSPENDED process.
+func resumeThread(thread syscall.Handle) error {
+	if thread == 0 {
+		return errors.New("sandbox: suspended process has no primary thread")
+	}
+	if err := procResumeThread.Find(); err != nil {
+		return fmt.Errorf("sandbox: ResumeThread unavailable: %w", err)
+	}
+	r1, _, callErr := procResumeThread.Call(uintptr(thread))
+	if int32(uint32(r1)) == -1 {
+		return fmt.Errorf("sandbox: ResumeThread: %w", windowsCallError(callErr))
+	}
+	return nil
 }
 
 // closeJob terminates the containment tree (KILL_ON_JOB_CLOSE) and releases the
@@ -601,7 +641,7 @@ func (l *appContainerLaunch) release() {
 		l.attributeList = nil
 	}
 	if l.sid != nil {
-		freeSID(l.sid)
+		freeLocalSID(l.sid)
 		l.sid = nil
 	}
 	l.securityCaps = nil

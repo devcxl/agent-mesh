@@ -5,10 +5,13 @@ package sandbox
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,36 +30,117 @@ var (
 	procFreeSid                                   = advapi32.NewProc("FreeSid")
 )
 
-// AppContainerProfileName is the stable profile reused by every sandboxed tool
-// invocation on the node. Per-worktree paths are granted to its SID explicitly.
-const AppContainerProfileName = "agent-mesh-node"
+// appContainerProfilePrefix prefixes per-worktree AppContainer profile names.
+// Each worktree gets its own capability SID so NTFS grants added for one
+// worktree never leak into another.
+const appContainerProfilePrefix = "agent-mesh-wt-"
 
-// appContainerProfileCache ensures the profile is created once per process.
-var appContainerProfileCache struct {
-	mu      sync.Mutex
+// appContainerEntry tracks one per-worktree profile, its active users, and the
+// path grants added for it so cleanup can revoke exactly what we added.
+type appContainerEntry struct {
 	profile *AppContainerProfile
-	err     error
+	refs    int
+	grants  map[string]struct{}
 }
 
-// EnsureAppContainerProfile returns the node's AppContainer profile, creating it
-// (or deriving the SID of an existing profile) on first use.
-func EnsureAppContainerProfile() (*AppContainerProfile, error) {
-	appContainerProfileCache.mu.Lock()
-	defer appContainerProfileCache.mu.Unlock()
-	if appContainerProfileCache.profile != nil || appContainerProfileCache.err != nil {
-		return appContainerProfileCache.profile, appContainerProfileCache.err
+var appContainerProfiles struct {
+	mu      sync.Mutex
+	entries map[string]*appContainerEntry
+}
+
+func appContainerProfileName(key string) string {
+	sum := sha256.Sum256([]byte(normalizeProfileKey(key)))
+	return appContainerProfilePrefix + hex.EncodeToString(sum[:8])
+}
+
+func normalizeProfileKey(key string) string {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
+		return "default"
+	}
+	if abs, err := filepath.Abs(trimmed); err == nil {
+		trimmed = abs
+	}
+	return strings.ToLower(filepath.Clean(trimmed))
+}
+
+// AcquireAppContainerProfile returns the per-worktree AppContainer profile,
+// creating it on first use. Concurrent callers for the same worktree share one
+// profile and one set of grants.
+func AcquireAppContainerProfile(key string) (*AppContainerProfile, error) {
+	name := appContainerProfileName(key)
+	appContainerProfiles.mu.Lock()
+	defer appContainerProfiles.mu.Unlock()
+	if appContainerProfiles.entries == nil {
+		appContainerProfiles.entries = make(map[string]*appContainerEntry)
+	}
+	if entry := appContainerProfiles.entries[name]; entry != nil {
+		entry.refs++
+		return entry.profile, nil
 	}
 	profile, err := CreateAppContainerProfile(
-		AppContainerProfileName,
-		"agent-mesh sandbox",
-		"Per-invocation tool sandbox for agent-mesh agent-node",
+		name,
+		"agent-mesh sandbox "+name,
+		"Per-worktree tool sandbox for agent-mesh agent-node",
 	)
 	if err != nil {
-		appContainerProfileCache.err = err
 		return nil, err
 	}
-	appContainerProfileCache.profile = profile
+	appContainerProfiles.entries[name] = &appContainerEntry{
+		profile: profile,
+		refs:    1,
+		grants:  make(map[string]struct{}),
+	}
 	return profile, nil
+}
+
+// ReleaseAppContainerProfile drops one reference acquired by
+// AcquireAppContainerProfile. Cleanup happens process-wide at shutdown so a
+// busy worktree does not churn ACLs between invocations.
+func ReleaseAppContainerProfile(profile *AppContainerProfile) {
+	if profile == nil {
+		return
+	}
+	appContainerProfiles.mu.Lock()
+	defer appContainerProfiles.mu.Unlock()
+	if entry := appContainerProfiles.entries[profile.Name]; entry != nil && entry.refs > 0 {
+		entry.refs--
+	}
+}
+
+func recordAppContainerGrant(sid, path string) {
+	appContainerProfiles.mu.Lock()
+	defer appContainerProfiles.mu.Unlock()
+	for _, entry := range appContainerProfiles.entries {
+		if strings.EqualFold(entry.profile.SID, sid) {
+			entry.grants[path] = struct{}{}
+			return
+		}
+	}
+}
+
+// CleanupAppContainerProfiles revokes every NTFS grant this process added and
+// deletes the per-worktree profiles. It is called when the sandbox is disposed
+// (Registry.Close) and is safe to call more than once.
+func CleanupAppContainerProfiles() error {
+	appContainerProfiles.mu.Lock()
+	entries := appContainerProfiles.entries
+	appContainerProfiles.entries = nil
+	appContainerProfiles.mu.Unlock()
+
+	var errs []error
+	for _, entry := range entries {
+		for path := range entry.grants {
+			if err := revokeAppContainerPathAccess(context.Background(), path, entry.profile.SID); err != nil {
+				errs = append(errs, err)
+			}
+			clearPathGrantCache(entry.profile.SID, path)
+		}
+		if err := DeleteAppContainerProfile(entry.profile.Name); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // windowsSID is an opaque PSID returned by userenv.
@@ -178,6 +262,7 @@ func GrantAppContainerPathAccess(ctx context.Context, path, sid string, readOnly
 	}
 	key := strings.TrimSpace(sid) + "|" + args[0] + "|" + mode
 	if _, ok := pathGrantCache.Load(key); ok {
+		recordAppContainerGrant(sid, args[0])
 		return nil
 	}
 	cmd := exec.CommandContext(ctx, "icacls", args...)
@@ -186,7 +271,38 @@ func GrantAppContainerPathAccess(ctx context.Context, path, sid string, readOnly
 		return fmt.Errorf("sandbox: icacls grant %s: %w (%s)", args[0], err, strings.TrimSpace(string(output)))
 	}
 	pathGrantCache.Store(key, struct{}{})
+	recordAppContainerGrant(sid, args[0])
 	return nil
+}
+
+// revokeAppContainerPathAccess removes every ACE that grants the AppContainer SID
+// access to the path tree. Missing paths are ignored because the worktree may
+// already be gone when the node disposes its sandbox.
+func revokeAppContainerPathAccess(ctx context.Context, path, sid string) error {
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("sandbox: stat grant path %s: %w", path, err)
+	}
+	args := []string{path, "/remove", "*" + strings.TrimSpace(sid), "/T"}
+	cmd := exec.CommandContext(ctx, "icacls", args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("sandbox: icacls revoke %s: %w (%s)", path, err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+func clearPathGrantCache(sid, path string) {
+	readKey := strings.TrimSpace(sid) + "|" + path + "|read"
+	modifyKey := strings.TrimSpace(sid) + "|" + path + "|modify"
+	pathGrantCache.Range(func(key, _ any) bool {
+		if k, ok := key.(string); ok && (k == readKey || k == modifyKey) {
+			pathGrantCache.Delete(key)
+		}
+		return true
+	})
 }
 
 func freeSID(sid *windowsSID) {
@@ -197,6 +313,18 @@ func freeSID(sid *windowsSID) {
 		return
 	}
 	_, _, _ = procFreeSid.Call(uintptr(unsafe.Pointer(sid)))
+}
+
+// freeLocalSID releases a SID allocated by ConvertStringSidToSidW, which uses
+// LocalAlloc. Freeing it with FreeSid corrupts the process heap.
+func freeLocalSID(sid *windowsSID) {
+	if sid == nil {
+		return
+	}
+	if err := procLocalFree.Find(); err != nil {
+		return
+	}
+	_, _, _ = procLocalFree.Call(uintptr(unsafe.Pointer(sid)))
 }
 
 func sidToString(sid *windowsSID) (string, error) {

@@ -428,8 +428,9 @@ type policyAdapter struct {
 // Evaluate composes the rule-based AST policy with the Windows launch posture. On
 // Windows, a sandboxed tool that cannot be isolated (AppContainer missing or
 // AppContainerOff-disabled AppContainer) is surfaced as require_approval instead of
-// allow, so the runtime opens the approval flow before any process starts. Deny
-// verdicts are never weakened.
+// allow, so the runtime opens the approval flow before any process starts. A
+// blocked launch is a hard deny and never prompts: approving it could not make it
+// run. Deny verdicts are never weakened.
 func (a *policyAdapter) Evaluate(toolName string, args json.RawMessage) (runtime.PolicyDecision, error) {
 	var base policy.Decision
 	if a == nil || a.engine == nil {
@@ -445,7 +446,7 @@ func (a *policyAdapter) Evaluate(toolName string, args json.RawMessage) (runtime
 		plan := sandbox.DecideWindowsLaunch(a.security.Capabilities, a.security.AppContainerMode, risk, a.security.AllowLowRiskFallback)
 		if plan.Action == sandbox.LaunchBlocked {
 			return runtime.PolicyDecision{
-				Kind:   runtime.PolicyRequireApproval,
+				Kind:   runtime.PolicyDeny,
 				Rule:   "windows-appcontainer",
 				Reason: plan.Reason,
 			}, nil

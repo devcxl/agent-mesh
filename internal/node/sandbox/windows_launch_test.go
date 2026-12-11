@@ -33,7 +33,7 @@ func TestSIDFromStringRoundTrip(t *testing.T) {
 	if sid == nil {
 		t.Fatal("nil SID")
 	}
-	freeSID(sid)
+	freeLocalSID(sid)
 }
 
 func TestCurrentProcessToken(t *testing.T) {
@@ -52,7 +52,7 @@ func TestBuildSecurityCapabilitiesAttributes(t *testing.T) {
 	if err != nil {
 		t.Skipf("SID conversion unavailable: %v", err)
 	}
-	defer freeSID(sid)
+	defer freeLocalSID(sid)
 	buf, sc, handles, err := buildSecurityCapabilitiesAttributes(sid, nil)
 	if err != nil {
 		t.Skipf("attribute list unavailable: %v", err)

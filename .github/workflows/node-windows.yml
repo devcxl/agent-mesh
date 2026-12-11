@@ -1,0 +1,54 @@
+name: Node Windows
+
+on:
+  pull_request:
+    paths:
+      - 'internal/node/sandbox/**'
+      - 'internal/node/toolhost/local/**'
+      - 'cmd/agent-node/**'
+      - 'deploy/node-install/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/node-windows.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'internal/node/sandbox/**'
+      - 'internal/node/toolhost/local/**'
+      - 'cmd/agent-node/**'
+      - 'deploy/node-install/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/node-windows.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: node-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-node:
+    # Runs the real Windows-only code paths (SCM, Job Objects, AppContainer SID
+    # APIs, named pipes), not a cross-compile of the Linux test suite.
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CGO_ENABLED: "0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build agent-node (Windows)
+        run: go build ./cmd/agent-node
+
+      - name: Test Windows sandbox and node
+        run: go test -count=1 ./internal/node/sandbox/... ./cmd/agent-node/...
