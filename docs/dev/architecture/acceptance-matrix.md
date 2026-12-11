@@ -44,7 +44,7 @@ covered the surface. Local commands were run against a disposable
 | Files/upload/download/delete/preview and session-history paging (#120) | real desktop UI + DB integration | same as above | PASS 2026-12-12 local (`TestUIE2EFilesAndSessionHistory`, 3.23s). |
 | Desktop rendering/state unit suite (shell, sidebar, session, tags graph, task graph, login buffer, i18n) | unit | `cd cmd/agent-desktop && GOWORK=off gofmt -l .`; `go build ./...`; `go vet ./...`; `go test ./...`; `go test -race ./...` | PASS 2026-12-12 local: gofmt clean, build/vet ok, all packages ok (incl. race). |
 | Desktop cross-platform build (Linux, Windows, macOS) | unit (compile) | CI `go build` for `GOOS=windows` and `GOOS=darwin` (desktop module step) | PASS CI run [48885990265](https://github.com/devcxl/agent-mesh/actions/runs/48885990265). Not a runtime/visual check. |
-| Packaged Linux desktop artifact: typed credentials + real Hub login (#110) | packaged binary | `gh workflow run desktop-release-smoke.yml -f version=<tag>` (downloads the release asset, verifies SHA256SUMS, Xvfb + xdotool, asserts refresh-token row) | beta.6 precedent: run [48830429471](https://github.com/devcxl/agent-mesh/actions/runs/48830429471). beta.7 result recorded in the release record below after the tag. |
+| Packaged Linux desktop artifact: typed credentials + real Hub login (#110) | packaged binary | `gh workflow run desktop-release-smoke.yml -f version=<tag>` (downloads the release asset, verifies SHA256SUMS, Xvfb + xdotool, asserts refresh-token row) PASS 2026-12-12 for **beta.7** run [48890079180](https://github.com/devcxl/agent-mesh/actions/runs/48890079180): `desktop_version=0.0.1-beta.7`, Hub asset `04c3d1c9…`, `auth_refresh_tokens` row, post-login liveness 5s. beta.6 precedent: run [48830429471](https://github.com/devcxl/agent-mesh/actions/runs/48830429471). |
 | MyGo desktop spike (build/vet/headless tests/launch smoke) on Linux, macOS, Windows | unit, real binary (automated only) | `.github/workflows/desktop-spike.yml` | PASS run [48740092829](https://github.com/devcxl/agent-mesh/actions/runs/48740092829) on `a750930`. Automated only; no human visual acceptance (#4). |
 | Visual polish / native window behaviour on macOS and Windows | manual | — | Not automated. Tracked by #4 and #87. |
 
@@ -94,10 +94,10 @@ covered the surface. Local commands were run against a disposable
 | Root default suite (unit + package DB integration) | unit, DB integration | `DATABASE_URL=... go test -race -count=1 ./...` | PASS 2026-12-12 local: 36 packages `ok`, 0 failures; real E2E suites skip without opt-in env. CI run [48885990265](https://github.com/devcxl/agent-mesh/actions/runs/48885990265). |
 | Schema migrations v1→v13 and down-to-0 / up round-trip | DB integration | `goose -dir sql/migrations postgres "$URL" up` / `down-to 0` / `up`; CI migration upgrade tests | PASS 2026-12-12 local: up → 13, down → 0, up → 13. CI also runs the seeded upgrade suite. |
 | Release artifact build + SHA256SUMS + draft release | packaged binary (build) | `.github/workflows/release.yml` on a `v*` tag | PASS 2026-12-12 for beta.6 run [48829293529](https://github.com/devcxl/agent-mesh/actions/runs/48829293529); 16 assets incl. `SHA256SUMS`, published as a prerelease. beta.5 precedent: run [48752558883](https://github.com/devcxl/agent-mesh/actions/runs/48752558883). |
-| Docs site build | unit (build) | `cd docs && npm ci && npm run docs:build`; CI `.github/workflows/docs.yml` | PASS 2026-12-12 local (vitepress 9.6s). CI run [48824956807](https://github.com/devcxl/agent-mesh/actions/runs/48824956807). |
+| Docs site build | unit (build) | `cd docs && npm ci && npm run docs:build`; CI `.github/workflows/docs.yml` | PASS 2026-12-12 local (vitepress 10.2s). CI run [48887688564](https://github.com/devcxl/agent-mesh/actions/runs/48887688564). |
 | Prometheus rules | unit (validation) | `promtool check rules deploy/observability/prometheus-rules.yaml` | PASS 2026-12-12 local: 14 rules. |
 | OpenTelemetry collector config | unit (validation) | `otelcol validate --config=deploy/observability/otel-collector.yaml` | PASS 2026-12-12 local (contrib 0.140.0). |
-| Hub production deploy (Aliyun ECS, Cloud Assistant) | manual (production) | backup DB + binary, verify SHA-256, atomic swap, restart, probe `/healthz`/`/readyz`, `agent-cli me`, legacy login | PASS 2026-12-12: `0.0.1-beta.6`, schema 13, `/healthz` + `/readyz` 200, legacy non-UUID `LoginLocal` + `RefreshToken` 200, served `app.js` SHA-256 matches `web/app.js`. DB backup `/root/backups/agent_mesh_pre_beta6_20261211T165615Z.dump` (853 TOC entries); rollback binary `/usr/local/bin/agent-hub.bak-beta.4`. |
+| Hub production deploy (Aliyun ECS, Cloud Assistant) | manual (production) | backup DB + binary, verify SHA-256, atomic swap, restart, probe `/healthz`/`/readyz`, `agent-cli me`, legacy login, public `ListSessions`, passkey/VAPID config, served assets | PASS 2026-12-12 for `0.0.1-beta.7`: systemd active, health/ready 200, schema 13, legacy non-UUID `LoginLocal` + `RefreshToken` 200, `ListSessions` 200, passkey enabled, VAPID public key served (87 chars), `app.js`/`styles.css`/`index.html`/i18n/font hashes match the repo, 0 error log lines. DB backup `/root/backups/agent_mesh_pre_beta7_20261211T223348Z.dump` (853 TOC entries); rollback binary `/usr/local/bin/agent-hub.bak-beta.6`. |
 
 ## Explicit exclusions
 
@@ -155,7 +155,11 @@ layer above; do not read a green matrix as covering them.
 
 | Field | Value |
 | --- | --- |
-| Tag | `v0.0.1-beta.7` |
+| Tag | `v0.0.1-beta.7` (commit `3812429`) |
+| Release | <https://github.com/devcxl/agent-mesh/releases/tag/v0.0.1-beta.7> — 16 assets + `SHA256SUMS`, Latest |
+| Release workflow | [48889094870](https://github.com/devcxl/agent-mesh/actions/runs/48889094870) |
+| Packaged desktop smoke | [48890079180](https://github.com/devcxl/agent-mesh/actions/runs/48890079180) |
+| Production | Aliyun ECS `i-bp1fmdemew955xmtbg3h`, Hub `0.0.1-beta.7`, schema 13, passkey + VAPID enabled |
 | Highlights | Web + Desktop flight-console shell (rail, context bar, live mesh, command palette, light/dark, zh-CN/en); editable board with WIP/drag/tags/dependencies/run; sessions browser + history + live transcript; approvals; files; checkpoints; Web passkeys; self-hosted fonts; 390px mobile |
 | API additions | `HubControlService.ListSessions` (#113); `TaggingService.AddTaskTag` / `RemoveTaskTag` (#114) |
 | Known limitations | multi-turn/attachment messages (#122); admin console (#123); S3/R2/MinIO; real external OIDC/FCM/vendor LLM; macOS/Windows native install/signing/visual (#4/#87); #84/#85/#88; desktop native passkey registration |
