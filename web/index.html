@@ -20,7 +20,7 @@
   </head>
   <body>
     <!-- Icons: inline sprite, no external assets. -->
-    <svg width="0" height="0" style="position: absolute" aria-hidden="true" focusable="false">
+    <svg width="0" height="0" class="icon-sprite" aria-hidden="true" focusable="false">
       <defs>
         <symbol id="i-board" viewBox="0 0 16 16">
           <rect x="1.8" y="2.2" width="3.4" height="11.6" rx="1" />
@@ -542,6 +542,34 @@
             <div class="board-toolbar">
               <div id="board-meta" class="board-meta" data-testid="board-meta"></div>
               <div class="ctx-spacer"></div>
+              <button
+                id="board-new-task"
+                class="btn btn--sm btn--primary"
+                type="button"
+                data-testid="board-new-task"
+                data-i18n="board.newTask"
+              >
+                New task
+              </button>
+              <button
+                id="board-tag-manager"
+                class="btn btn--sm"
+                type="button"
+                data-testid="board-tag-manager"
+                data-i18n="board.manageTags"
+              >
+                Tags
+              </button>
+              <button
+                id="board-archived-filter"
+                class="filter-chip"
+                type="button"
+                data-testid="board-archived-filter"
+                aria-pressed="false"
+                data-i18n="board.archived"
+              >
+                Archived
+              </button>
               <button class="filter-chip is-on" type="button" data-board-filter="all" data-i18n="board.allTasks">
                 All tasks
               </button>
@@ -555,8 +583,12 @@
                 Needs you
               </button>
             </div>
+            <div id="board-tag-filters" class="board-tag-filters" data-testid="board-tag-filters" hidden></div>
             <div class="board-scroll">
               <div id="board-columns" class="board" data-testid="board-columns" aria-live="polite"></div>
+              <p id="board-drag-hint" class="sr-only" data-testid="board-drag-hint" data-i18n="board.drag.hint">
+                Drag a card to another column, or press Alt with the arrow keys to move it.
+              </p>
             </div>
           </section>
 

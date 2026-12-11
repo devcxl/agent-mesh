@@ -36,8 +36,15 @@ enabled) serves `index.html` for the app shell and every SPA deep link.
   Approve / modify-and-approve / reject call `ResolveApproval` with a fresh
   `idempotency_key` from `crypto.randomUUID()`. Modified arguments are parsed and
   validated as a JSON object before submission.
-- **Board**: `GetBoard`, `ListTasks`, and `ListTaskEvents` rendered read-only;
-  selecting a card opens the inspector drawer.
+- **Board**: `GetBoard`, `ListTasks`, and `ListTaskEvents`, with full task
+  editing: `CreateTask` inline dialog, optimistic `UpdateTask`, pointer and
+  keyboard drag/drop through `MoveTask` (including the `wip_override_confirmed`
+  retry), `ArchiveTask` with an Archived filter/restore, and `StartTaskSession`
+  with budget and dependency override. The inspector also edits tags
+  (`AddTaskTag`/`RemoveTaskTag`, inline tag creation, classifier suggestions)
+  and the dependency DAG (`GetTaskGraph`/`AddTaskDependencies`/
+  `RemoveTaskDependency`); a workspace tag manager drives
+  `ListTags`/`UpsertTag`/`ArchiveTag`.
 - **Sessions**: real `HubControlService/ListSessions` (status filter, 50-row
   pagination, "load more"), and a transcript backed by the SSE stream plus
   `HubControlService/ListMessages` for older history. Text, thinking, tool calls,
@@ -128,10 +135,13 @@ go test -count=1 ./tests/e2e/webui/... -v -timeout 12m
 ```
 
 Covered: wrong-password rejection; real password login; workspace discovery;
-shell navigation across every view; the 5-column board; task create + move +
-hard-reload persistence (through the real `TaskBoardService`, because the
-light-client board is read-only by design); tag rows and server-side tag
-filtering; a pending approval from PostgreSQL resolved through
+shell navigation across every view; the 5-column board; task create, edit,
+drag/drop (between and within columns), archive/restore, hard-reload
+persistence, tag add/remove/inline create, classifier suggestion acceptance, tag
+manager create/archive, dependency add/remove, a real WIP override retry, and a
+task run that lands in the queued dispatch state (all through the real
+`TaskBoardService`/`TaggingService`/`TaskGraphService`); tag rows and
+server-side tag filtering; a pending approval from PostgreSQL resolved through
 `ApprovalService`; the sessions browser listing real `ListSessions` rows and
 opening a live transcript; status filters; settings theme/language persistence;
 the command palette; the mobile 390px shell; the session view against the real
