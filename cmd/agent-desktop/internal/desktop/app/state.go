@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"time"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/approvals"
@@ -28,12 +29,113 @@ const (
 	TabSessions  Tab = "sessions"
 	TabApprovals Tab = "approvals"
 	TabTags      Tab = "tags"
+	TabSettings  Tab = "settings"
 )
 
 // Workspace is a workspace entry in the switcher.
 type Workspace struct {
 	ID   string
 	Name string
+}
+
+// Membership is the signed-in user's role in one workspace, from GetMe.
+type Membership struct {
+	WorkspaceID string
+	Role        string
+}
+
+// Account is the signed-in user's profile as reported by GetMe.
+type Account struct {
+	ID          string
+	Email       string
+	DisplayName string
+	SystemRole  string
+	Memberships []Membership
+}
+
+// RoleFor returns the user's role in workspaceID, or "" when unknown.
+func (a Account) RoleFor(workspaceID string) string {
+	for _, m := range a.Memberships {
+		if m.WorkspaceID == workspaceID {
+			return m.Role
+		}
+	}
+	return ""
+}
+
+// Passkey is one registered WebAuthn credential.
+type Passkey struct {
+	ID             string
+	Label          string
+	Transports     []string
+	BackupEligible bool
+	BackupState    bool
+	CreatedAt      time.Time
+	LastUsedAt     time.Time
+}
+
+// PasskeysState is the settings screen's passkey list.
+type PasskeysState struct {
+	Items    []Passkey
+	Loading  bool
+	Err      string
+	LoadedAt time.Time
+}
+
+// SessionsState is the session browser's list state. Filter is one of
+// "all", "active", "waiting", "queued", "completed" or "failed"; Page is
+// zero-based and PageSize is the server page size.
+type SessionsState struct {
+	Items    []hubclient.SessionSummary
+	Total    int64
+	Filter   string
+	Page     int
+	PageSize int32
+	Loading  bool
+	Err      string
+	Source   Source
+	LoadedAt time.Time
+}
+
+// PageCount returns the 1-based page count for display, at least 1.
+func (s SessionsState) PageCount() int {
+	if s.PageSize <= 0 || s.Total <= 0 {
+		return 1
+	}
+	count := int((s.Total + int64(s.PageSize) - 1) / int64(s.PageSize))
+	if count < 1 {
+		return 1
+	}
+	return count
+}
+
+// HasNextPage reports whether the current page is not the last one.
+func (s SessionsState) HasNextPage() bool {
+	if s.PageSize <= 0 {
+		return false
+	}
+	return int64((s.Page+1)*int(s.PageSize)) < s.Total
+}
+
+// HasPrevPage reports whether the browser is past the first page.
+func (s SessionsState) HasPrevPage() bool { return s.Page > 0 }
+
+// Live returns the sessions that belong in the live mesh rail: active or
+// waiting for approval, in the order the Hub returned them.
+func (s SessionsState) Live() []hubclient.SessionSummary {
+	out := make([]hubclient.SessionSummary, 0, len(s.Items))
+	for _, session := range s.Items {
+		switch normalizeSessionStatus(session.Status) {
+		case "ACTIVE", "WAITING_APPROVAL":
+			out = append(out, session)
+		}
+	}
+	return out
+}
+
+func normalizeSessionStatus(status string) string {
+	status = strings.ToUpper(strings.TrimSpace(status))
+	return strings.TrimPrefix(status, "SESSION_STATUS_")
 }
 
 // Source says where a panel's data came from.
@@ -255,26 +357,36 @@ type NodeState struct {
 // not mutate it; App replaces slices instead of editing them in place.
 type State struct {
 	Phase Phase
-	// Locale is the active UI locale ("zh-CN" or "en"). A later Settings
-	// screen can show it; rendering itself reads the i18n package.
+	// Locale is the active UI locale ("zh-CN" or "en"). LocalePreference is
+	// what the settings screen persists: "system", "zh-CN" or "en".
 	Locale           string
-	HubURL           string
-	UserName         string
-	Workspaces       []Workspace
-	CurrentWorkspace string
-	Tab              Tab
-	Offline          bool
-	Syncing          bool
-	Banner           string
-	LastError        string
-	PendingApprovals int
-	Node             NodeState
-	Board            BoardState
-	Session          SessionState
-	Approvals        ApprovalsState
-	Tags             TagsState
-	TaskGraph        TaskGraphState
-	UpdatedAt        time.Time
+	LocalePreference string
+	// Theme is the appearance preference: "system", "light" or "dark".
+	Theme    string
+	HubURL   string
+	UserName string
+	// BuildVersion is the desktop binary version, injected by main.
+	BuildVersion string
+	// NotificationsEnabled gates OS notifications.
+	NotificationsEnabled bool
+	Account              Account
+	Workspaces           []Workspace
+	CurrentWorkspace     string
+	Tab                  Tab
+	Offline              bool
+	Syncing              bool
+	Banner               string
+	LastError            string
+	PendingApprovals     int
+	Node                 NodeState
+	Board                BoardState
+	Session              SessionState
+	Sessions             SessionsState
+	Passkeys             PasskeysState
+	Approvals            ApprovalsState
+	Tags                 TagsState
+	TaskGraph            TaskGraphState
+	UpdatedAt            time.Time
 }
 
 // PendingApprovalCount returns the number of pending approvals.
@@ -308,6 +420,9 @@ func (s State) WorkspaceName(id string) string {
 func cloneState(s State) State {
 	out := s
 	out.Workspaces = append([]Workspace(nil), s.Workspaces...)
+	out.Account.Memberships = append([]Membership(nil), s.Account.Memberships...)
+	out.Passkeys.Items = append([]Passkey(nil), s.Passkeys.Items...)
+	out.Sessions.Items = append([]hubclient.SessionSummary(nil), s.Sessions.Items...)
 	out.Board.Snapshot.Columns = append([]hubclient.BoardColumn(nil), s.Board.Snapshot.Columns...)
 	out.Board.Snapshot.Tasks = append([]hubclient.BoardTask(nil), s.Board.Snapshot.Tasks...)
 	out.Board.Snapshot.Tags = append([]hubclient.TaskTag(nil), s.Board.Snapshot.Tags...)

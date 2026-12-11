@@ -70,6 +70,23 @@ type TaskGraphAPI interface {
 	ResubmitReview(ctx context.Context, workspaceID, taskID, idempotencyKey string) (hubclient.BoardTask, error)
 }
 
+// SessionsAPI lists workspace sessions for the browser and live mesh rail.
+type SessionsAPI interface {
+	ListSessions(ctx context.Context, workspaceID string, filter hubclient.SessionFilter) (hubclient.SessionPage, error)
+}
+
+// AccountAPI reads the signed-in user's profile for the settings screen.
+type AccountAPI interface {
+	GetMe(ctx context.Context) (hubclient.UserProfile, error)
+}
+
+// PasskeyAPI lists and removes registered WebAuthn credentials. Registration
+// itself lives in the Web client.
+type PasskeyAPI interface {
+	ListPasskeys(ctx context.Context) ([]hubclient.Passkey, error)
+	DeletePasskey(ctx context.Context, passkeyID, idempotencyKey string) error
+}
+
 // StreamAPI is the SSE surface: the workspace board and typed session streams.
 type StreamAPI interface {
 	StreamBoard(ctx context.Context, workspaceID, lastEventID string, cfg hubclient.StreamConfig, h hubclient.BoardHandlers) error
@@ -112,6 +129,9 @@ type Options struct {
 	Checkpoints     CheckpointAPI
 	Tagging         TaggingAPI
 	TaskGraph       TaskGraphAPI
+	Sessions        SessionsAPI
+	Account         AccountAPI
+	Passkeys        PasskeyAPI
 	Streams         StreamAPI
 	Node            NodeAPI
 	// NodeRunner/NodeLaunch enable optional agent-node autostart. Both are
@@ -125,6 +145,14 @@ type Options struct {
 	Now                func() time.Time
 	PollInterval       time.Duration
 	Logger             *slog.Logger
+
+	// Appearance and locale preferences loaded from disk ("system" default).
+	Theme            string
+	LocalePreference string
+	// BuildVersion is shown in Settings; main injects the release version.
+	BuildVersion string
+	// NotificationsEnabled defaults to true when nil.
+	NotificationsEnabled *bool
 }
 
 // App owns the window-independent application state and the background
@@ -146,6 +174,9 @@ type App struct {
 	nodeExitWait       chan struct{}
 	nodeRun            nodeRunState
 	cache              CacheAPI
+	sessionLister      SessionsAPI
+	account            AccountAPI
+	passkeys           PasskeyAPI
 	notify             func()
 	notifier           func(title, body string)
 	onPendingApprovals func(n int)
@@ -172,6 +203,9 @@ type App struct {
 	// captured under an older epoch are dropped so a slow first workspace
 	// cannot overwrite the newly selected one.
 	workspaceEpoch uint64
+	// sessionsEpoch increases on every filter/page change so a slow page
+	// cannot overwrite a newer one.
+	sessionsEpoch uint64
 }
 
 // nodeRunState is the supervisor's bookkeeping for the child it owns. It is
@@ -216,6 +250,9 @@ func New(opts Options) *App {
 		tagging:            opts.Tagging,
 		taskGraph:          opts.TaskGraph,
 		streams:            opts.Streams,
+		sessionLister:      opts.Sessions,
+		account:            opts.Account,
+		passkeys:           opts.Passkeys,
 		node:               opts.Node,
 		nodeRunner:         opts.NodeRunner,
 		nodeLaunch:         opts.NodeLaunch.normalized(),
@@ -230,11 +267,16 @@ func New(opts Options) *App {
 		session:            &sessions.Store{},
 		inbox:              &approvals.State{},
 		state: State{
-			Phase:  phase,
-			Locale: i18n.Current(),
-			HubURL: strings.TrimSpace(opts.HubURL),
-			Tab:    TabBoard,
-			Board:  BoardState{Source: SourceNone, Kanban: kanban.New()},
+			Phase:                phase,
+			Locale:               i18n.Current(),
+			LocalePreference:     normalizeLocalePreference(opts.LocalePreference),
+			Theme:                normalizeAppearance(opts.Theme),
+			HubURL:               strings.TrimSpace(opts.HubURL),
+			BuildVersion:         opts.BuildVersion,
+			NotificationsEnabled: opts.NotificationsEnabled == nil || *opts.NotificationsEnabled,
+			Tab:                  TabBoard,
+			Board:                BoardState{Source: SourceNone, Kanban: kanban.New()},
+			Sessions:             SessionsState{Filter: hubclient.SessionFilterAll, PageSize: defaultSessionPageSize, Source: SourceNone},
 			Approvals: ApprovalsState{
 				Source: SourceNone,
 			},
@@ -266,6 +308,9 @@ func (a *App) Configure(hubURL string, opts Options) error {
 	a.checkpoints = opts.Checkpoints
 	a.tagging = opts.Tagging
 	a.taskGraph = opts.TaskGraph
+	a.sessionLister = opts.Sessions
+	a.account = opts.Account
+	a.passkeys = opts.Passkeys
 	a.streams = opts.Streams
 	a.state.HubURL = hubURL
 	a.state.Phase = PhaseLoggedOut
@@ -289,8 +334,69 @@ func (a *App) SetLocale(locale string) error {
 	if err := i18n.SetLocale(locale); err != nil {
 		return err
 	}
-	a.update(func(s *State) { s.Locale = i18n.Current() })
+	a.update(func(s *State) {
+		s.Locale = i18n.Current()
+		s.LocalePreference = i18n.Current()
+	})
 	return nil
+}
+
+// SetLocalePreference applies a settings choice. "system" re-detects the
+// environment locale; zh-CN and en set it explicitly. The preference is
+// published alongside the active locale so the segmented control tracks it.
+func (a *App) SetLocalePreference(preference string) error {
+	preference = normalizeLocalePreference(preference)
+	locale := preference
+	if preference == "system" {
+		locale = i18n.Detect()
+	}
+	if err := i18n.SetLocale(locale); err != nil {
+		return err
+	}
+	a.update(func(s *State) {
+		s.Locale = i18n.Current()
+		s.LocalePreference = preference
+	})
+	return nil
+}
+
+// SetTheme applies the appearance preference ("system", "light" or "dark").
+// Rendering reads State.Theme on the next frame; persistence is the caller's
+// job so the app stays filesystem-free.
+func (a *App) SetTheme(preference string) {
+	preference = normalizeAppearance(preference)
+	a.update(func(s *State) { s.Theme = preference })
+}
+
+// SetNotifications gates OS notifications. Persistence is the caller's job.
+func (a *App) SetNotifications(enabled bool) {
+	a.update(func(s *State) { s.NotificationsEnabled = enabled })
+}
+
+func normalizeAppearance(preference string) string {
+	switch strings.TrimSpace(preference) {
+	case "light":
+		return "light"
+	case "dark":
+		return "dark"
+	default:
+		return "system"
+	}
+}
+
+func normalizeLocalePreference(preference string) string {
+	preference = strings.TrimSpace(preference)
+	if strings.EqualFold(preference, "system") {
+		return "system"
+	}
+	switch {
+	case !i18n.Supported(preference):
+		return "system"
+	case strings.HasPrefix(strings.ToLower(preference), "zh"):
+		return i18n.ZhCN
+	default:
+		return i18n.En
+	}
 }
 
 // SetNotify replaces the redraw hook (used after the window exists).
@@ -426,6 +532,7 @@ func (a *App) Restore(ctx context.Context) error {
 	}
 	a.setWorkspaces(workspaces)
 	a.update(func(s *State) { s.Phase = PhaseReady })
+	a.loadAccount(ctx)
 	if id := a.currentWorkspace(); id != "" {
 		_ = a.SelectWorkspace(ctx, id)
 	}
@@ -476,6 +583,7 @@ func (a *App) Login(ctx context.Context, email, password string) error {
 		s.Offline = false
 	})
 	a.setWorkspaces(workspaces)
+	a.loadAccount(ctx)
 	if id := a.currentWorkspace(); id != "" {
 		err := a.SelectWorkspace(ctx, id)
 		a.drainPendingLinks(ctx)

@@ -48,6 +48,10 @@ func (a *App) refreshWorkspace(ctx context.Context, workspaceID string, epoch ui
 			a.persistApprovals(workspaceID, items)
 		}
 	}
+	// The live mesh rail and the session browser share this list. It is a
+	// projection-only read, so a failure degrades those panels without
+	// marking the whole workspace offline.
+	a.refreshSessionsForWorkspace(ctx, workspaceID, epoch)
 	return firstErr
 }
 
@@ -189,10 +193,12 @@ func (a *App) applyApprovals(items []hubclient.Approval, source Source) {
 	a.state.Approvals.LoadedAt = a.now()
 	a.state.Approvals.Err = ""
 	a.state.UpdatedAt = a.now()
+	notify := a.notifier
+	enabled := a.state.NotificationsEnabled
 	a.mu.Unlock()
 	a.publish()
-	if len(items) > prev && a.notifier != nil {
-		go a.notifier(i18n.T("app.name"), i18n.T("approval.inbox.new"))
+	if len(items) > prev && notify != nil && enabled {
+		go notify(i18n.T("app.name"), i18n.T("approval.inbox.new"))
 	}
 }
 

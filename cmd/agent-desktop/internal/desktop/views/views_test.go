@@ -60,6 +60,17 @@ type fakeActions struct {
 	resubmitted    []string
 	startOverrides [][2]string
 	nodeRestarts   int
+
+	localePref     string
+	themePref      string
+	notifications  *bool
+	accountRefresh int
+	passkeyRefresh int
+	deletedPasskey []string
+	sessionRefresh int
+	sessionFilter  string
+	sessionPrev    int
+	sessionNext    int
 }
 
 type resolvedApproval struct {
@@ -101,6 +112,24 @@ func (f *fakeActions) Logout()                    {}
 func (f *fakeActions) SelectWorkspace(string)     {}
 func (f *fakeActions) SelectTab(tab app.Tab)      { f.tab = tab }
 func (f *fakeActions) Refresh()                   {}
+
+func (f *fakeActions) SetLocale(preference string) error {
+	f.localePref = preference
+	return nil
+}
+func (f *fakeActions) SetTheme(preference string) { f.themePref = preference }
+func (f *fakeActions) SetNotifications(enabled bool) {
+	f.notifications = &enabled
+}
+func (f *fakeActions) RefreshAccount()         { f.accountRefresh++ }
+func (f *fakeActions) RefreshPasskeys()        { f.passkeyRefresh++ }
+func (f *fakeActions) DeletePasskey(id string) { f.deletedPasskey = append(f.deletedPasskey, id) }
+func (f *fakeActions) RefreshSessions()        { f.sessionRefresh++ }
+func (f *fakeActions) SetSessionFilter(filter string) {
+	f.sessionFilter = filter
+}
+func (f *fakeActions) SessionsPrevPage() { f.sessionPrev++ }
+func (f *fakeActions) SessionsNextPage() { f.sessionNext++ }
 
 func (f *fakeActions) RefreshBoard()                { f.refreshed++ }
 func (f *fakeActions) SelectTask(id string)         { f.selected = id }
@@ -256,6 +285,7 @@ func TestNodePanelRendersReportedStatus(t *testing.T) {
 		SupervisorPhase:  "running",
 		AutostartEnabled: true,
 	}
+	st.Tab = app.TabSettings
 	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
@@ -289,6 +319,7 @@ func TestNodePanelOfflineAndUnknownHandshake(t *testing.T) {
 		LastError: "",
 		CheckedAt: st.UpdatedAt,
 	}
+	st.Tab = app.TabSettings
 	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
@@ -315,7 +346,7 @@ func TestShellBoardAndTabsRender(t *testing.T) {
 	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
-	for _, want := range []string{"Board", "Main Space", "Delivery", "Ready", "Fix login", "Local node: online"} {
+	for _, want := range []string{"Board", "Main Space", "Delivery", "Ready", "Fix login", "Local node", "Live mesh"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing text %q", want)
 		}
@@ -553,6 +584,159 @@ func TestHubSetupViewRendersWithoutExiting(t *testing.T) {
 	}
 	if err := tt.Click("Save and continue"); err != nil {
 		t.Fatalf("click save: %v", err)
+	}
+}
+
+func settingsState() app.State {
+	st := readyState()
+	st.Tab = app.TabSettings
+	st.Theme = "system"
+	st.LocalePreference = i18n.En
+	st.Locale = i18n.En
+	st.HubURL = "https://hub.example.com"
+	st.BuildVersion = "v1.2.3"
+	st.Account = app.Account{
+		Email:       "ada@example.com",
+		DisplayName: "Ada Lovelace",
+		Memberships: []app.Membership{{WorkspaceID: "ws-1", Role: "owner"}},
+	}
+	st.Passkeys = app.PasskeysState{Items: []app.Passkey{{
+		ID: "pk-1", Label: "Laptop", CreatedAt: time.Unix(1700000000, 0),
+	}}}
+	st.NotificationsEnabled = true
+	return st
+}
+
+func TestSettingsRendersRealSections(t *testing.T) {
+	st := settingsState()
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	for _, want := range []string{
+		"Language", "Appearance", "Account", "ada@example.com", "Ada Lovelace",
+		"Role", "Owner", "Hub", "https://hub.example.com", "v1.2.3",
+		"Notifications", "Passkeys", "Laptop", "Diagnostics",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("settings missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+}
+
+func TestSettingsActions(t *testing.T) {
+	st := settingsState()
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	// The settings page scrolls in real windows; a tall tester keeps every
+	// section clickable in one frame.
+	tt := ui.NewTester(shell.View, 1600, 1800)
+	tt.Frame()
+	if err := tt.Click("Dark"); err != nil {
+		t.Fatalf("click dark: %v", err)
+	}
+	if actions.themePref != "dark" {
+		t.Fatalf("theme preference = %q", actions.themePref)
+	}
+	if err := tt.Click("中文"); err != nil {
+		t.Fatalf("click Chinese: %v", err)
+	}
+	if actions.localePref != i18n.ZhCN {
+		t.Fatalf("locale preference = %q", actions.localePref)
+	}
+	if err := tt.Click("Remove"); err != nil {
+		t.Fatalf("click remove passkey: %v", err)
+	}
+	if len(actions.deletedPasskey) != 1 || actions.deletedPasskey[0] != "pk-1" {
+		t.Fatalf("deleted passkeys = %v", actions.deletedPasskey)
+	}
+	if err := tt.Click("Restart local node"); err != nil {
+		t.Fatalf("click restart: %v", err)
+	}
+	if actions.nodeRestarts != 1 {
+		t.Fatalf("node restarts = %d", actions.nodeRestarts)
+	}
+}
+
+func sessionsState() app.State {
+	st := readyState()
+	st.Tab = app.TabSessions
+	st.Sessions = app.SessionsState{
+		Items: []hubclient.SessionSummary{
+			{ID: "s1", Title: "Launch checklist", Status: "ACTIVE", DeviceID: "device-abcdef123456", UpdatedAt: time.Unix(1700000000, 0), SpentUSD: "1.250000", MaxBudgetUSD: "5.000000", MessageCount: 4},
+			{ID: "s2", Title: "Review pass", Status: "WAITING_APPROVAL", UpdatedAt: time.Unix(1700000060, 0)},
+		},
+		Total:    2,
+		Filter:   hubclient.SessionFilterAll,
+		PageSize: 25,
+		Source:   app.SourceLive,
+	}
+	return st
+}
+
+func TestSessionsBrowserRendersAndOpensTranscript(t *testing.T) {
+	st := sessionsState()
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	for _, want := range []string{"Session history", "Launch checklist", "Review pass", "Waiting for approval", "spent $1.250000 / max $5.000000"} {
+		if !tt.HasText(want) {
+			t.Errorf("sessions browser missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("Launch checklist"); err != nil {
+		t.Fatalf("open session: %v", err)
+	}
+	if actions.sessionID != "s1" {
+		t.Fatalf("opened session = %q", actions.sessionID)
+	}
+	if err := tt.Click("Waiting"); err != nil {
+		t.Fatalf("filter waiting: %v", err)
+	}
+	if actions.sessionFilter != hubclient.SessionFilterWaiting {
+		t.Fatalf("filter = %q", actions.sessionFilter)
+	}
+}
+
+func TestSessionsBrowserTranscriptAndStates(t *testing.T) {
+	st := sessionsState()
+	st.Session = app.SessionState{SessionID: "s1", LastEventID: "3:c", Source: app.SourceLive}
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	if !tt.HasText("Session s1") || !tt.HasText("Session history") {
+		t.Fatalf("transcript + list missing: %v", tt.Texts())
+	}
+
+	st.Sessions = app.SessionsState{Filter: hubclient.SessionFilterAll}
+	tt.Frame()
+	if !tt.HasText("No sessions yet") {
+		t.Fatalf("empty state missing: %v", tt.Texts())
+	}
+
+	st.Sessions = app.SessionsState{Filter: hubclient.SessionFilterFailed, Err: "boom"}
+	tt.Frame()
+	if !tt.HasText("boom") || !tt.HasText("No sessions match this filter") {
+		t.Fatalf("error/filtered empty state missing: %v", tt.Texts())
+	}
+}
+
+func TestCommandPaletteNavigates(t *testing.T) {
+	st := readyState()
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Frame()
+	if !tt.HasText("Go to Settings") || !tt.HasText("Switch workspace: Main Space") {
+		t.Fatalf("palette items missing: %v", tt.Texts())
+	}
+	if err := tt.Click("Go to Settings"); err != nil {
+		t.Fatalf("click palette item: %v", err)
+	}
+	if actions.tab != app.TabSettings {
+		t.Fatalf("tab = %q, want settings", actions.tab)
 	}
 }
 

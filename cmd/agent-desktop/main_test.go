@@ -28,6 +28,54 @@ func TestSaveAndReadLocale(t *testing.T) {
 	if err := saveLocale(dir, "fr"); err == nil {
 		t.Fatal("unsupported locale must be rejected")
 	}
+	if err := saveLocale(dir, "system"); err != nil {
+		t.Fatalf("system locale must persist: %v", err)
+	}
+	if got, _ := readLocale(dir); got != "system" {
+		t.Fatalf("system locale = %q", got)
+	}
+}
+
+func TestSaveAndReadTheme(t *testing.T) {
+	dir := t.TempDir()
+	if err := saveTheme(dir, "dark"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readTheme(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "dark" {
+		t.Fatalf("theme = %q", got)
+	}
+	if err := saveTheme(dir, "neon"); err == nil {
+		t.Fatal("unsupported theme must be rejected")
+	}
+	if err := saveTheme(dir, "system"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := readTheme(dir); got != "system" {
+		t.Fatalf("system theme = %q", got)
+	}
+}
+
+func TestSaveAndReadNotifications(t *testing.T) {
+	dir := t.TempDir()
+	if got, err := readNotifications(dir); err == nil || !got {
+		t.Fatalf("missing notifications file must default on, got %v/%v", got, err)
+	}
+	if err := saveNotifications(dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readNotifications(dir); err != nil || got {
+		t.Fatalf("notifications = %v/%v, want off", got, err)
+	}
+	if err := saveNotifications(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := readNotifications(dir); !got {
+		t.Fatal("notifications not restored to on")
+	}
 }
 
 func TestSaveAndReadHubURL(t *testing.T) {

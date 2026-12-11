@@ -178,6 +178,9 @@ func withHub(opts *app.Options, hub *hubclient.Client) {
 	opts.Checkpoints = hub
 	opts.Tagging = hub
 	opts.TaskGraph = hub
+	opts.Sessions = hub
+	opts.Account = hub
+	opts.Passkeys = hub
 	opts.Streams = hub
 }
 
@@ -229,8 +232,13 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 				rt.tray.SetPendingApprovals(n)
 			}
 		},
-		Logger: logger,
+		Logger:           logger,
+		Theme:            cfg.Theme,
+		LocalePreference: cfg.LocalePreference,
+		BuildVersion:     version,
 	}
+	notifications := cfg.Notifications
+	opts.NotificationsEnabled = &notifications
 	opts.HubURL = cfg.HubURL
 	var startupErr error
 	if cfg.HubURL != "" {
@@ -252,7 +260,7 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 	rt.app = app.New(opts)
 	shell := &views.Shell{}
 	shell.State = rt.app.State
-	shell.Actions = &shellActions{app: rt.app, configureHub: rt.configureHub}
+	shell.Actions = &shellActions{app: rt.app, configureHub: rt.configureHub, dataDir: cfg.DataDir}
 	rt.win = platform.NewWindow(platform.WindowOptions{
 		Title:     i18n.T("app.name"),
 		Width:     1360,
@@ -319,6 +327,7 @@ func (r *desktopRuntime) configureHub(raw string) string {
 type shellActions struct {
 	app          *app.App
 	configureHub func(url string) string
+	dataDir      string
 }
 
 func (s *shellActions) ConfigureHub(url string) string {
@@ -332,6 +341,43 @@ func (s *shellActions) Logout()                      { s.app.LogoutAsync() }
 func (s *shellActions) SelectWorkspace(id string)    { s.app.SelectWorkspaceAsync(id) }
 func (s *shellActions) SelectTab(tab app.Tab)        { s.app.SetTab(tab) }
 func (s *shellActions) Refresh()                     { s.app.RefreshAsync() }
+
+func (s *shellActions) SetLocale(preference string) error {
+	preference = strings.TrimSpace(preference)
+	if err := s.app.SetLocalePreference(preference); err != nil {
+		return err
+	}
+	saved := preference
+	if strings.EqualFold(saved, "system") {
+		saved = "system"
+	}
+	if err := saveLocale(s.dataDir, saved); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *shellActions) SetTheme(preference string) {
+	s.app.SetTheme(preference)
+	if err := saveTheme(s.dataDir, preference); err != nil {
+		s.app.SetStartupError(i18n.T("settings.saveFailed", err.Error()))
+	}
+}
+
+func (s *shellActions) SetNotifications(enabled bool) {
+	s.app.SetNotifications(enabled)
+	if err := saveNotifications(s.dataDir, enabled); err != nil {
+		s.app.SetStartupError(i18n.T("settings.saveFailed", err.Error()))
+	}
+}
+
+func (s *shellActions) RefreshAccount()           { s.app.RefreshAccountAsync() }
+func (s *shellActions) RefreshPasskeys()          { s.app.RefreshPasskeysAsync() }
+func (s *shellActions) DeletePasskey(id string)   { s.app.DeletePasskeyAsync(id) }
+func (s *shellActions) RefreshSessions()          { s.app.RefreshSessionsAsync() }
+func (s *shellActions) SetSessionFilter(f string) { s.app.SetSessionsFilter(f) }
+func (s *shellActions) SessionsPrevPage()         { s.app.SessionsPrevPage() }
+func (s *shellActions) SessionsNextPage()         { s.app.SessionsNextPage() }
 
 func (s *shellActions) RefreshBoard()                   { s.app.RefreshBoard() }
 func (s *shellActions) SelectTask(id string)            { s.app.SelectTask(id) }
@@ -461,6 +507,12 @@ type config struct {
 	// Locale is the resolved UI locale ("zh-CN" or "en"). It comes from
 	// AGENT_MESH_LANG, --lang, the persisted locale file, or LANG/LC_ALL.
 	Locale string
+	// LocalePreference is what Settings persists: "system", "zh-CN" or "en".
+	LocalePreference string
+	// Theme is the persisted appearance preference: system, light or dark.
+	Theme string
+	// Notifications gates OS notifications; default on.
+	Notifications bool
 
 	// Optional agent-node autostart. Disabled unless NodeAutostart is set; the
 	// binary path must be configured explicitly (no PATH lookups).
@@ -476,6 +528,8 @@ func loadConfig() config {
 		NodeSocket:    envOr("AGENT_MESH_NODE_SOCKET", nodeclient.DefaultSocketPath()),
 		NodeTokenFile: envOr("AGENT_MESH_NODE_TOKEN_FILE", defaultNodeTokenFile()),
 		DataDir:       envOr("AGENT_MESH_DESKTOP_DATA", ""),
+		Theme:         "system",
+		Notifications: true,
 		NodeAutostart: envBool("AGENT_MESH_NODE_AUTOSTART", false),
 		NodeBin:       envOr("AGENT_MESH_NODE_BIN", ""),
 		NodeArgs:      strings.Fields(envOr("AGENT_MESH_NODE_ARGS", "")),
@@ -513,19 +567,28 @@ func loadConfig() config {
 		cfg.DataDir = dir
 	}
 	// Locale resolution: AGENT_MESH_LANG wins (tests rely on it), then --lang,
-	// then the persisted locale file, then LANG/LC_ALL, then English.
+	// then the persisted locale file, then LANG/LC_ALL, then English. The
+	// persisted value may be the literal "system" from the Settings screen.
 	explicitLocale := strings.TrimSpace(os.Getenv("AGENT_MESH_LANG")) != "" || strings.TrimSpace(*flagLocale) != ""
 	if explicit := firstNonEmpty(strings.TrimSpace(*flagLocale), strings.TrimSpace(os.Getenv("AGENT_MESH_LANG"))); explicit != "" && !i18n.Supported(explicit) {
 		fmt.Fprintf(os.Stderr, "agent-desktop: unsupported UI language %q (supported: %s, %s)\n", explicit, i18n.ZhCN, i18n.En)
 		os.Exit(2)
 	}
-	persistedLocale := strings.TrimSpace(*flagLocale)
-	if persistedLocale == "" {
+	savedLocale := strings.TrimSpace(*flagLocale)
+	if savedLocale == "" {
 		if saved, err := readLocale(cfg.DataDir); err == nil {
-			persistedLocale = saved
+			savedLocale = saved
 		}
 	}
+	persistedLocale := savedLocale
+	if strings.EqualFold(persistedLocale, "system") {
+		persistedLocale = ""
+	}
 	cfg.Locale = i18n.Detect(persistedLocale)
+	cfg.LocalePreference = cfg.Locale
+	if !explicitLocale && (savedLocale == "" || strings.EqualFold(savedLocale, "system")) {
+		cfg.LocalePreference = "system"
+	}
 	if err := i18n.SetLocale(cfg.Locale); err != nil {
 		fmt.Fprintf(os.Stderr, "agent-desktop: %v\n", err)
 		os.Exit(2)
@@ -534,6 +597,18 @@ func loadConfig() config {
 		if err := saveLocale(cfg.DataDir, cfg.Locale); err != nil {
 			fmt.Fprintf(os.Stderr, "agent-desktop: save locale: %v\n", err)
 		}
+	}
+
+	if saved, err := readTheme(cfg.DataDir); err == nil {
+		switch saved {
+		case "light", "dark":
+			cfg.Theme = saved
+		case "system":
+			cfg.Theme = "system"
+		}
+	}
+	if saved, err := readNotifications(cfg.DataDir); err == nil {
+		cfg.Notifications = saved
 	}
 	// Persist the Hub URL so the next double-click launch does not need the
 	// flag. Without one the app opens the setup screen instead of exiting.
@@ -603,21 +678,74 @@ func readLocale(dataDir string) (string, error) {
 
 func saveLocale(dataDir, locale string) error {
 	locale = strings.TrimSpace(locale)
-	if !i18n.Supported(locale) {
+	if !strings.EqualFold(locale, "system") && !i18n.Supported(locale) {
 		return errors.New("unsupported locale")
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	return writePreference(localePath(dataDir), locale)
+}
+
+func themePath(dataDir string) string {
+	return filepath.Join(dataDir, "theme")
+}
+
+func readTheme(dataDir string) (string, error) {
+	data, err := os.ReadFile(themePath(dataDir))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+func saveTheme(dataDir, preference string) error {
+	preference = strings.TrimSpace(preference)
+	switch preference {
+	case "light", "dark", "system":
+	default:
+		return errors.New("unsupported theme")
+	}
+	return writePreference(themePath(dataDir), preference)
+}
+
+func notificationsPath(dataDir string) string {
+	return filepath.Join(dataDir, "notifications")
+}
+
+func readNotifications(dataDir string) (bool, error) {
+	data, err := os.ReadFile(notificationsPath(dataDir))
+	if err != nil {
+		return true, err
+	}
+	switch strings.ToLower(strings.TrimSpace(string(data))) {
+	case "on", "true", "1":
+		return true, nil
+	case "off", "false", "0":
+		return false, nil
+	default:
+		return true, nil
+	}
+}
+
+func saveNotifications(dataDir string, enabled bool) error {
+	value := "off"
+	if enabled {
+		value = "on"
+	}
+	return writePreference(notificationsPath(dataDir), value)
+}
+
+func writePreference(path, value string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := localePath(dataDir) + ".tmp"
-	if err := os.WriteFile(tmp, []byte(locale+"\n"), 0o600); err != nil {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(value+"\n"), 0o600); err != nil {
 		return err
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, localePath(dataDir))
+	return os.Rename(tmp, path)
 }
 
 func firstNonEmpty(values ...string) string {

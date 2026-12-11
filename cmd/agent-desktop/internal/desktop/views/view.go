@@ -5,13 +5,19 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/theme"
 )
 
 // View is the MyGo content function passed to ui.View.
 func (s *Shell) View(c *ui.Context) {
 	st := s.state()
 	s.syncLoginPassword(st.Phase)
+	// Resolve the flight theme before anything is built. For the system
+	// preference this reads the appearance MyGo resolved for the frame.
+	theme.Apply(c, st.Theme)
 	t := c.Theme()
+	c.OnWindowShortcut(ui.Cmd, ui.KeyK, func() { s.palette.Open = true })
+
 	if st.Phase != app.PhaseReady {
 		if s.workspaceInit {
 			s.resetWorkspaceScoped()
@@ -19,6 +25,7 @@ func (s *Shell) View(c *ui.Context) {
 			s.lastWorkspace = ""
 		}
 		s.loginView(c, st)
+		s.commandPalette(c, st)
 		return
 	}
 	if s.hubURL == "" {
@@ -32,28 +39,49 @@ func (s *Shell) View(c *ui.Context) {
 		s.lastWorkspace = st.CurrentWorkspace
 	}
 	ui.Row(c).Fill().Background(t.Background).Children(func() {
-		s.sidebar(c, st)
-		ui.Column(c).Grow(1).FillHeight().Padding(18).Gap(12).Children(func() {
-			s.header(c, st)
-			if st.Offline {
-				s.offlineBanner(c, st)
-			} else if st.Banner != "" {
-				ui.Box(c).Padding(8, 12).Radius(6).Background(t.Surface).Children(func() {
-					ui.Text(c, st.Banner).FontSize(12).TextColor(t.Warning).Wrap()
-				})
-			}
-			switch st.Tab {
-			case app.TabSessions:
-				s.sessionView(c, st)
-			case app.TabApprovals:
-				s.approvalsView(c, st)
-			case app.TabTags:
-				s.tagsView(c, st)
-			default:
-				s.boardView(c, st)
-			}
+		s.rail(c, st)
+		ui.Column(c).Grow(1).FillHeight().Children(func() {
+			s.topbar(c, st)
+			ui.Column(c).Grow(1).Padding(18).Gap(12).Children(func() {
+				if st.Offline {
+					s.offlineBanner(c, st)
+				} else if st.Banner != "" {
+					ui.Box(c).Padding(8, 12).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
+						ui.Text(c, st.Banner).FontSize(12).TextColor(t.Warning).Wrap()
+					})
+				}
+				switch st.Tab {
+				case app.TabSessions:
+					s.sessionsView(c, st)
+				case app.TabApprovals:
+					s.approvalsView(c, st)
+				case app.TabTags:
+					s.tagsView(c, st)
+				case app.TabSettings:
+					s.settingsView(c, st)
+				default:
+					s.boardView(c, st)
+				}
+			})
 		})
 	})
+	s.commandPalette(c, st)
+}
+
+// pageTitle is the top context bar's title for the active view.
+func pageTitle(tab app.Tab) string {
+	switch tab {
+	case app.TabSessions:
+		return i18n.T("nav.sessions")
+	case app.TabApprovals:
+		return i18n.T("nav.approvals")
+	case app.TabTags:
+		return i18n.T("nav.tags")
+	case app.TabSettings:
+		return i18n.T("nav.settings")
+	default:
+		return i18n.T("nav.board")
+	}
 }
 
 // syncLoginPassword decides, once per View, whether the buffered login
@@ -72,57 +100,4 @@ func (s *Shell) syncLoginPassword(phase app.Phase) {
 	if phase == app.PhaseReady || prev == app.PhaseReady {
 		s.loginPassword = ""
 	}
-}
-
-func (s *Shell) header(c *ui.Context, st app.State) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Gap(8).Children(func() {
-		ui.Column(c).Grow(1).Children(func() {
-			title := i18n.T("nav.board")
-			switch st.Tab {
-			case app.TabSessions:
-				title = i18n.T("nav.sessions")
-			case app.TabApprovals:
-				title = i18n.T("nav.approvals")
-			case app.TabTags:
-				title = i18n.T("nav.tags")
-			}
-			ui.Text(c, title).FontSize(20).Bold()
-			ui.Text(c, st.WorkspaceName(st.CurrentWorkspace)).FontSize(11).TextColor(t.TextMuted)
-		})
-		ui.Button(c, i18n.T("common.refresh")).OnClick(func() {
-			if s.Actions != nil {
-				s.Actions.Refresh()
-			}
-		})
-		ui.Button(c, i18n.T("nav.signOut")).OnClick(func() {
-			if s.Actions != nil {
-				s.Actions.Logout()
-			}
-		})
-	})
-	idx := 0
-	switch st.Tab {
-	case app.TabSessions:
-		idx = 1
-	case app.TabApprovals:
-		idx = 2
-	case app.TabTags:
-		idx = 3
-	}
-	ui.Segmented(c, &idx, i18n.T("nav.board"), i18n.T("nav.sessions"), i18n.T("nav.approvals"), i18n.T("nav.tags")).OnChange(func() {
-		if s.Actions == nil {
-			return
-		}
-		switch idx {
-		case 1:
-			s.Actions.SelectTab(app.TabSessions)
-		case 2:
-			s.Actions.SelectTab(app.TabApprovals)
-		case 3:
-			s.Actions.SelectTab(app.TabTags)
-		default:
-			s.Actions.SelectTab(app.TabBoard)
-		}
-	})
 }

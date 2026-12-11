@@ -25,9 +25,11 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/testhub"
 )
 
@@ -43,6 +45,19 @@ func (a *liveActions) Logout()                   { a.app.LogoutAsync() }
 func (a *liveActions) SelectWorkspace(id string) { a.app.SelectWorkspaceAsync(id) }
 func (a *liveActions) SelectTab(tab app.Tab)     { a.app.SetTab(tab) }
 func (a *liveActions) Refresh()                  { a.app.RefreshAsync() }
+
+func (a *liveActions) SetLocale(preference string) error {
+	return a.app.SetLocalePreference(preference)
+}
+func (a *liveActions) SetTheme(preference string)     { a.app.SetTheme(preference) }
+func (a *liveActions) SetNotifications(enabled bool)  { a.app.SetNotifications(enabled) }
+func (a *liveActions) RefreshAccount()                { a.app.RefreshAccountAsync() }
+func (a *liveActions) RefreshPasskeys()               { a.app.RefreshPasskeysAsync() }
+func (a *liveActions) DeletePasskey(id string)        { a.app.DeletePasskeyAsync(id) }
+func (a *liveActions) RefreshSessions()               { a.app.RefreshSessionsAsync() }
+func (a *liveActions) SetSessionFilter(filter string) { a.app.SetSessionsFilter(filter) }
+func (a *liveActions) SessionsPrevPage()              { a.app.SessionsPrevPage() }
+func (a *liveActions) SessionsNextPage()              { a.app.SessionsNextPage() }
 
 func (a *liveActions) RefreshBoard()                   { a.app.RefreshBoard() }
 func (a *liveActions) SelectTask(id string)            { a.app.SelectTask(id) }
@@ -174,6 +189,9 @@ func newUIFixture(t *testing.T) *uiFixture {
 	opts.Checkpoints = client
 	opts.Tagging = client
 	opts.TaskGraph = client
+	opts.Sessions = client
+	opts.Account = client
+	opts.Passkeys = client
 	opts.Streams = client
 
 	application := app.New(opts)
@@ -269,6 +287,35 @@ func (f *uiFixture) login(t *testing.T, email, password string) {
 	if err := f.tt.Click("Sign in"); err != nil {
 		t.Fatalf("click Sign in: %v", err)
 	}
+}
+
+// seedUISessions inserts real Hub session rows through the same PostgreSQL
+// fixture the Hub uses. The session browser and live mesh read them back over
+// the ListSessions RPC; nothing is faked in the client.
+func seedUISessions(t *testing.T, f *uiFixture) (liveID, waitingID uuid.UUID) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	liveID, waitingID = uuid.New(), uuid.New()
+	now := time.Now().UTC()
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO sessions (
+				id, workspace_id, agent_id, title, max_budget_usd, spent_usd,
+				reserved_budget_usd, status, session_depth, call_chain,
+				created_at, updated_at
+			) VALUES
+				($1, $3, $4, 'E2E Live Session', 5.000000, 1.250000, 0.500000, 'active', 0, '{}', $5, $6),
+				($2, $3, $4, 'E2E Waiting Session', 2.000000, 0.000000, 0.000000, 'waiting_approval', 0, '{}', $7, $8)`,
+			liveID, waitingID, f.hub.Bootstrap.WorkspaceID, f.hub.AgentID,
+			now.Add(-2*time.Minute), now.Add(-time.Minute),
+			now.Add(-3*time.Minute), now,
+		)
+		return err
+	}); err != nil {
+		t.Fatalf("seed UI sessions: %v", err)
+	}
+	return liveID, waitingID
 }
 
 // TestUIE2ELoginBoardCreateMoveTagsApprovals drives the real login form, board,
@@ -404,11 +451,92 @@ func TestUIE2ELoginBoardCreateMoveTagsApprovals(t *testing.T) {
 		t.Fatalf("task detail drawer missing dependency graph; texts=%v", f.tt.Texts())
 	}
 
-	// Tags panel: switch tabs, wait for the real vocabulary RPC, then create a
-	// tag through the form and confirm the Hub stored it.
-	if err := f.tt.Click("Tags"); err != nil {
-		t.Fatalf("open tags tab: %v", err)
+	// Settings: real profile (GetMe), language and appearance preferences.
+	if err := f.tt.Click("Settings"); err != nil {
+		t.Fatalf("open settings: %v", err)
 	}
+	frameUntil(t, f.tt, 10*time.Second, "settings open", func() bool {
+		return f.app.State().Tab == app.TabSettings
+	})
+	if !f.tt.HasText(f.hub.OwnerEmail) {
+		t.Fatalf("settings missing account email %q; texts=%v", f.hub.OwnerEmail, f.tt.Texts())
+	}
+	if !f.tt.HasText("Language") || !f.tt.HasText("Appearance") || !f.tt.HasText("Passkeys") {
+		t.Fatalf("settings sections missing; texts=%v", f.tt.Texts())
+	}
+	if err := f.tt.Click("Dark"); err != nil {
+		t.Fatalf("switch theme to dark: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "dark theme applied", func() bool {
+		return f.app.State().Theme == "dark"
+	})
+	if err := f.tt.Click("Light"); err != nil {
+		t.Fatalf("switch theme to light: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "light theme applied", func() bool {
+		return f.app.State().Theme == "light"
+	})
+	if err := f.tt.Click("中文"); err != nil {
+		t.Fatalf("switch language to Chinese: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "Chinese locale applied", func() bool {
+		return f.app.State().Locale == "zh-CN"
+	})
+	if !f.tt.HasText("语言") {
+		t.Fatalf("Chinese settings labels missing; texts=%v", f.tt.Texts())
+	}
+	if err := f.tt.Click("English"); err != nil {
+		t.Fatalf("switch language back to English: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "English locale applied", func() bool {
+		return f.app.State().Locale == "en"
+	})
+
+	// Sessions browser: real ListSessions over the in-process Hub, then open
+	// the transcript for one of the seeded sessions.
+	liveSessionID, _ := seedUISessions(t, f)
+	if err := f.tt.Click("Sessions"); err != nil {
+		t.Fatalf("open sessions: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "live sessions listed", func() bool {
+		for _, item := range f.app.State().Sessions.Items {
+			if item.ID == liveSessionID.String() {
+				return true
+			}
+		}
+		return false
+	})
+	if !f.tt.HasText("E2E Live Session") || !f.tt.HasText("E2E Waiting Session") {
+		t.Fatalf("sessions browser missing seeded rows; texts=%v", f.tt.Texts())
+	}
+	if err := f.tt.Click("E2E Live Session"); err != nil {
+		t.Fatalf("open seeded session: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "session transcript opened", func() bool {
+		return f.app.State().Session.SessionID == liveSessionID.String() && f.app.State().Tab == app.TabSessions
+	})
+	if !f.tt.HasText("Session " + liveSessionID.String()) {
+		t.Fatalf("transcript header missing; texts=%v", f.tt.Texts())
+	}
+	if err := f.tt.Click("Waiting"); err != nil {
+		t.Fatalf("filter waiting sessions: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "waiting filter applied", func() bool {
+		return f.app.State().Sessions.Filter == hubclient.SessionFilterWaiting && !f.app.State().Sessions.Loading
+	})
+
+	// Command palette: Ctrl/Cmd+K, then navigate to Tags.
+	f.tt.Key(ui.Cmd, ui.KeyK)
+	f.tt.Frame()
+	if !f.tt.HasText("Go to Tags") || !f.tt.HasText("Restart local node") {
+		t.Fatalf("command palette items missing; texts=%v", f.tt.Texts())
+	}
+	if err := f.tt.Click("Go to Tags"); err != nil {
+		t.Fatalf("navigate through palette: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "palette navigation to tags", func() bool {
+		return f.app.State().Tab == app.TabTags
+	})
 	frameUntil(t, f.tt, 20*time.Second, "tags panel loaded", func() bool {
 		st := f.app.State()
 		return st.Tags.Source == app.SourceLive || st.Tags.Err != ""
@@ -455,7 +583,7 @@ func TestUIE2ELoginBoardCreateMoveTagsApprovals(t *testing.T) {
 	}
 
 	// Approvals panel: opening it must not crash and must show the inbox.
-	if err := f.tt.Click("Approvals"); err != nil {
+	if err := f.tt.Click("Inbox"); err != nil {
 		t.Fatalf("open approvals tab: %v", err)
 	}
 	f.tt.Frame()
