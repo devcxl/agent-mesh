@@ -73,6 +73,8 @@ func (a *App) clearSession(banner string) {
 		s.TaskGraph = TaskGraphState{}
 		s.Session = SessionState{Source: SourceNone, FollowEnd: true}
 		s.Sessions = SessionsState{Filter: hubclient.SessionFilterAll, PageSize: defaultSessionPageSize, Source: SourceNone}
+		s.Files = FilesState{Filter: FileFilterAll, Source: SourceNone}
+		s.Preview = nil
 		s.Account = Account{}
 		s.Passkeys = PasskeysState{}
 		s.Banner = banner
@@ -126,6 +128,8 @@ func (a *App) SelectWorkspace(ctx context.Context, workspaceID string) error {
 	a.state.TaskGraph = TaskGraphState{}
 	a.state.Session = SessionState{Source: SourceNone, FollowEnd: true}
 	a.state.Sessions = SessionsState{Filter: hubclient.SessionFilterAll, PageSize: defaultSessionPageSize, Source: SourceNone}
+	a.state.Files = FilesState{Filter: FileFilterAll, Source: SourceNone}
+	a.state.Preview = nil
 	a.state.Passkeys = PasskeysState{}
 	a.state.Tab = TabBoard
 	a.state.UpdatedAt = a.now()
@@ -182,6 +186,9 @@ func (a *App) SetTab(tab Tab) {
 	}
 	if tab == TabSessions {
 		a.RefreshSessionsAsync()
+	}
+	if tab == TabFiles {
+		a.RefreshFilesAsync()
 	}
 	if tab == TabSettings {
 		a.RefreshPasskeysAsync()

@@ -88,6 +88,10 @@ type Client struct {
 	// covers the whole Response.Body read, so using it for SSE would kill every
 	// long-lived stream; Transport dial/TLS/response-header timeouts still apply.
 	sseHTTP *http.Client
+	// objects transfers presigned upload/download bytes. It is deliberately a
+	// separate client with no Hub auth wiring, so a foreign storage host never
+	// sees a bearer token.
+	objects *http.Client
 
 	auth       authv1connect.AuthServiceClient
 	task       taskv1connect.TaskBoardServiceClient
@@ -96,6 +100,7 @@ type Client struct {
 	hub        hubv1connect.HubControlServiceClient
 	approvals  hubv1connect.ApprovalServiceClient
 	checkpoint hubv1connect.CheckpointServiceClient
+	storage    hubv1connect.StorageServiceClient
 
 	onTokensChanged func(Tokens)
 
@@ -143,6 +148,7 @@ func New(cfg Config) (*Client, error) {
 		store:           store,
 		http:            hc,
 		sseHTTP:         &streamHC,
+		objects:         &http.Client{Timeout: 2 * time.Minute},
 		onTokensChanged: cfg.OnTokensChanged,
 	}
 	c.auth = authv1connect.NewAuthServiceClient(hc, base)
@@ -152,6 +158,7 @@ func New(cfg Config) (*Client, error) {
 	c.hub = hubv1connect.NewHubControlServiceClient(hc, base)
 	c.approvals = hubv1connect.NewApprovalServiceClient(hc, base)
 	c.checkpoint = hubv1connect.NewCheckpointServiceClient(hc, base)
+	c.storage = hubv1connect.NewStorageServiceClient(hc, base)
 	return c, nil
 }
 

@@ -101,6 +101,7 @@ type Actions interface {
 	SetFollowEnd(follow bool)
 	ScrollSessionToEnd()
 	MarkSessionRead()
+	LoadOlderMessages()
 	OpenCheckpointPicker()
 	RefreshCheckpoints()
 	CreateCheckpoint(label string)
@@ -115,6 +116,18 @@ type Actions interface {
 	ResolveApproval(approvalID, decision, modifiedArgumentsJSON, note string)
 	ToggleApprovalSessionFilter()
 	ClearApprovalFilter()
+
+	// Files actions.
+	RefreshFiles()
+	UploadFile()
+	UploadFileFromPath(path string)
+	SetFilesFilter(filter string)
+	DownloadAttachment(id string)
+	RequestDeleteAttachment(id string)
+	ConfirmDeleteAttachment()
+	CancelDeleteAttachment()
+	PreviewAttachment(id string)
+	ClosePreview()
 
 	// Node supervision.
 	RestartNode()
@@ -172,6 +185,10 @@ type Shell struct {
 
 	approvalList  *ui.ListState
 	approvalDraft *approvalDraft
+
+	filesList *ui.ListState
+
+	previewOpen bool
 
 	createOpen     bool
 	createColumn   int
@@ -233,6 +250,7 @@ func (s *Shell) resetWorkspaceScoped() {
 	s.checkpointList = nil
 	s.approvalList = nil
 	s.approvalDraft = nil
+	s.filesList = nil
 	s.createOpen = false
 	s.decomposeOpen = false
 	s.tagEditingID = ""

@@ -38,6 +38,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
 	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
 	"github.com/devcxl/agent-mesh/internal/hub/reaper"
+	"github.com/devcxl/agent-mesh/internal/hub/storage"
 	"github.com/devcxl/agent-mesh/internal/hub/tagging"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -276,6 +277,41 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		}
 	}
 
+	// Storage: the desktop Files view uploads/downloads through these real
+	// RPCs, and the local backend serves the presigned bytes from /objects.
+	// The public URL must be known before the backend signs URLs, so the public
+	// httptest server is created unstarted and started after construction.
+	publicUnstarted := httptest.NewUnstartedServer(nil)
+	publicURL := "http://" + publicUnstarted.Listener.Addr().String()
+	signingSecret := make([]byte, 32)
+	if _, err := rand.Read(signingSecret); err != nil {
+		t.Fatalf("testhub: storage signing secret: %v", err)
+	}
+	localBackend, err := storage.NewLocalBackend(storage.LocalConfig{
+		RootDir:       t.TempDir(),
+		BaseURL:       publicURL,
+		SigningSecret: signingSecret,
+	})
+	if err != nil {
+		t.Fatalf("testhub: init local storage backend: %v", err)
+	}
+	storageSvc, err := storage.NewService(storage.ServiceConfig{
+		Pool:        appPool,
+		Backend:     localBackend,
+		BackendType: "local",
+		ScopeResolver: func(ctx context.Context) (db.Scope, error) {
+			scope, ok := auth.ScopeFromContext(ctx)
+			if !ok {
+				return db.Scope{}, errors.New("missing authenticated scope")
+			}
+			return scope, nil
+		},
+		WorkspaceQuotaBytes: 64 << 20,
+	})
+	if err != nil {
+		t.Fatalf("testhub: init storage service: %v", err)
+	}
+
 	dualPlane, err := gateway.NewDualPlaneServer(
 		gateway.DualPlaneConfig{
 			AllowInsecurePublicHTTP: true,
@@ -285,6 +321,8 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		gateway.ServerDeps{
 			AuthService:                authSvc,
 			VaultService:               vaultHandler,
+			StorageService:             storageSvc,
+			LocalStorageHandler:        localBackend,
 			HubControlService:          gwServer,
 			CheckpointService:          gwServer,
 			ApprovalService:            approvalSvc,
@@ -309,7 +347,9 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		}
 	}()
 
-	public := httptest.NewServer(dualPlane.PublicHandler())
+	publicUnstarted.Config.Handler = dualPlane.PublicHandler()
+	publicUnstarted.Start()
+	public := publicUnstarted
 	internal := httptest.NewServer(dualPlane.InternalHandler())
 
 	hub := &Hub{

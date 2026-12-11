@@ -79,6 +79,18 @@ type fakeActions struct {
 	sessionFilter  string
 	sessionPrev    int
 	sessionNext    int
+
+	filesRefreshes  int
+	filesFilter     string
+	filesUploads    int
+	filesUploadPath string
+	filesDownload   string
+	filesDeleteReq  string
+	filesDeleteOK   int
+	filesDeleteNo   int
+	filesPreview    string
+	filesClosed     int
+	olderLoaded     int
 }
 
 type resolvedApproval struct {
@@ -183,6 +195,9 @@ func (f *fakeActions) ScrollSessionToEnd() {
 	f.followEnd = &follow
 }
 func (f *fakeActions) MarkSessionRead() {}
+func (f *fakeActions) LoadOlderMessages() {
+	f.olderLoaded++
+}
 func (f *fakeActions) OpenCheckpointPicker() {
 	f.checkpointOpened++
 }
@@ -210,7 +225,23 @@ func (f *fakeActions) ResolveApproval(id, decision, modifiedArgumentsJSON, note 
 }
 func (f *fakeActions) ToggleApprovalSessionFilter() { f.filterToggles++ }
 func (f *fakeActions) ClearApprovalFilter()         { f.clearFilters++ }
-func (f *fakeActions) RestartNode()                 { f.nodeRestarts++ }
+
+func (f *fakeActions) RefreshFiles()                { f.filesRefreshes++ }
+func (f *fakeActions) UploadFile()                  { f.filesUploads++ }
+func (f *fakeActions) UploadFileFromPath(p string)  { f.filesUploadPath = p }
+func (f *fakeActions) SetFilesFilter(filter string) { f.filesFilter = filter }
+func (f *fakeActions) DownloadAttachment(id string) { f.filesDownload = id }
+func (f *fakeActions) RequestDeleteAttachment(id string) {
+	f.filesDeleteReq = id
+}
+func (f *fakeActions) ConfirmDeleteAttachment() { f.filesDeleteOK++ }
+func (f *fakeActions) CancelDeleteAttachment()  { f.filesDeleteNo++ }
+func (f *fakeActions) PreviewAttachment(id string) {
+	f.filesPreview = id
+}
+func (f *fakeActions) ClosePreview() { f.filesClosed++ }
+
+func (f *fakeActions) RestartNode() { f.nodeRestarts++ }
 
 func (f *fakeActions) RefreshTags() { f.refreshTags++ }
 func (f *fakeActions) AcceptTagSuggestion(taskID, runID, tagID, proposedName string) {

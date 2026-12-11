@@ -92,6 +92,7 @@ func (s *Shell) railNav(c *ui.Context, st app.State) {
 				{app.TabApprovals, i18n.T("nav.inbox")},
 				{app.TabBoard, i18n.T("nav.board")},
 				{app.TabSessions, i18n.T("nav.sessions")},
+				{app.TabFiles, i18n.T("nav.files")},
 				{app.TabTags, i18n.T("nav.tags")},
 				{app.TabSettings, i18n.T("nav.settings")},
 			}

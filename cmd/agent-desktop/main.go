@@ -182,6 +182,8 @@ func withHub(opts *app.Options, hub *hubclient.Client) {
 	opts.Account = hub
 	opts.Passkeys = hub
 	opts.Streams = hub
+	opts.Files = hub
+	opts.SessionHistory = hub
 }
 
 func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntime, error) {
@@ -236,6 +238,7 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 		Theme:            cfg.Theme,
 		LocalePreference: cfg.LocalePreference,
 		BuildVersion:     version,
+		Dialogs:          platform.FileDialogs{},
 	}
 	notifications := cfg.Notifications
 	opts.NotificationsEnabled = &notifications
@@ -454,6 +457,7 @@ func (s *shellActions) ReconnectSession()             { s.app.ReconnectSession()
 func (s *shellActions) SetFollowEnd(follow bool)      { s.app.SetFollowEnd(follow) }
 func (s *shellActions) ScrollSessionToEnd()           { s.app.ScrollSessionToEnd() }
 func (s *shellActions) MarkSessionRead()              { s.app.MarkSessionRead() }
+func (s *shellActions) LoadOlderMessages()            { s.app.LoadOlderMessages() }
 func (s *shellActions) OpenCheckpointPicker()         { s.app.OpenCheckpointPicker() }
 func (s *shellActions) RefreshCheckpoints()           { s.app.RefreshCheckpoints() }
 func (s *shellActions) CreateCheckpoint(label string) { s.app.CreateCheckpoint(label) }
@@ -473,7 +477,23 @@ func (s *shellActions) ResolveApproval(id, decision, modifiedArgs, note string) 
 }
 func (s *shellActions) ToggleApprovalSessionFilter() { s.app.ToggleApprovalSessionFilter() }
 func (s *shellActions) ClearApprovalFilter()         { s.app.ClearApprovalFilter() }
-func (s *shellActions) RestartNode()                 { s.app.RestartNode() }
+
+func (s *shellActions) RefreshFiles()                  { s.app.RefreshFilesAsync() }
+func (s *shellActions) UploadFile()                    { s.app.PickAndUploadFile() }
+func (s *shellActions) UploadFileFromPath(path string) { s.app.UploadFileFromPath(path) }
+func (s *shellActions) SetFilesFilter(filter string)   { s.app.SetFilesFilter(filter) }
+func (s *shellActions) DownloadAttachment(id string)   { s.app.DownloadAttachmentAsync(id) }
+func (s *shellActions) RequestDeleteAttachment(id string) {
+	s.app.RequestDeleteAttachment(id)
+}
+func (s *shellActions) ConfirmDeleteAttachment() { s.app.ConfirmDeleteAttachment() }
+func (s *shellActions) CancelDeleteAttachment()  { s.app.CancelDeleteAttachment() }
+func (s *shellActions) PreviewAttachment(id string) {
+	s.app.PreviewAttachmentAsync(id)
+}
+func (s *shellActions) ClosePreview() { s.app.ClosePreview() }
+
+func (s *shellActions) RestartNode() { s.app.RestartNode() }
 
 type cacheAdapter struct{ store *cache.Store }
 

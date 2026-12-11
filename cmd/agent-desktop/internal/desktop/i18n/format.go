@@ -1,6 +1,7 @@
 package i18n
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -104,4 +105,27 @@ func JoinSentence(parts []string) string {
 		return strings.Join(parts, "，") + "。"
 	}
 	return strings.Join(parts, ", ") + "."
+}
+
+// FormatBytes renders a byte count with binary units. Units are locale-neutral
+// symbols, so both catalogs share the same output.
+func FormatBytes(n int64) string {
+	if n < 0 {
+		n = 0
+	}
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	value := float64(n)
+	units := []string{"KB", "MB", "GB", "TB", "PB"}
+	i := -1
+	for value >= unit && i < len(units)-1 {
+		value /= unit
+		i++
+	}
+	if value >= 10 {
+		return fmt.Sprintf("%.0f %s", value, units[i])
+	}
+	return fmt.Sprintf("%.1f %s", value, units[i])
 }
