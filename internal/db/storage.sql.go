@@ -11,6 +11,53 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countAttachments = `-- name: CountAttachments :one
+SELECT count(*)::bigint
+FROM attachments a
+WHERE a.workspace_id = $1
+  AND a.deleted_at IS NULL
+  AND ($2::uuid IS NULL OR a.session_id = $2::uuid)
+  AND (
+      $3::uuid IS NULL
+      OR EXISTS (
+          SELECT 1 FROM sessions s
+          WHERE s.id = a.session_id
+            AND s.task_id = $3::uuid
+      )
+      OR EXISTS (
+          SELECT 1
+          FROM message_blocks mb
+          JOIN messages m ON m.id = mb.message_id
+          JOIN sessions s2 ON s2.id = m.session_id
+          WHERE mb.attachment_id = a.id
+            AND s2.task_id = $3::uuid
+      )
+  )
+  AND ($4::text IS NULL OR a.kind = $4::text)
+  AND ($5::text IS NULL OR a.upload_status = $5::text)
+`
+
+type CountAttachmentsParams struct {
+	WorkspaceID  pgtype.UUID `json:"workspace_id"`
+	SessionID    pgtype.UUID `json:"session_id"`
+	TaskID       pgtype.UUID `json:"task_id"`
+	Kind         *string     `json:"kind"`
+	UploadStatus *string     `json:"upload_status"`
+}
+
+func (q *Queries) CountAttachments(ctx context.Context, arg CountAttachmentsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAttachments,
+		arg.WorkspaceID,
+		arg.SessionID,
+		arg.TaskID,
+		arg.Kind,
+		arg.UploadStatus,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createAttachment = `-- name: CreateAttachment :one
 INSERT INTO attachments (
     workspace_id,
@@ -75,7 +122,28 @@ type CreateAttachmentParams struct {
 	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
 }
 
-func (q *Queries) CreateAttachment(ctx context.Context, arg CreateAttachmentParams) (Attachment, error) {
+type CreateAttachmentRow struct {
+	ID                 pgtype.UUID        `json:"id"`
+	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
+	SessionID          pgtype.UUID        `json:"session_id"`
+	UploadedByDeviceID pgtype.UUID        `json:"uploaded_by_device_id"`
+	Kind               string             `json:"kind"`
+	Filename           string             `json:"filename"`
+	MimeType           string             `json:"mime_type"`
+	SizeBytes          int64              `json:"size_bytes"`
+	Sha256             string             `json:"sha256"`
+	StorageBackend     string             `json:"storage_backend"`
+	StorageUri         string             `json:"storage_uri"`
+	Metadata           []byte             `json:"metadata"`
+	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	StorageObjectID    pgtype.UUID        `json:"storage_object_id"`
+	UploadStatus       string             `json:"upload_status"`
+	VerifiedAt         pgtype.Timestamptz `json:"verified_at"`
+	UploadedByUserID   pgtype.UUID        `json:"uploaded_by_user_id"`
+}
+
+func (q *Queries) CreateAttachment(ctx context.Context, arg CreateAttachmentParams) (CreateAttachmentRow, error) {
 	row := q.db.QueryRow(ctx, createAttachment,
 		arg.WorkspaceID,
 		arg.SessionID,
@@ -94,7 +162,7 @@ func (q *Queries) CreateAttachment(ctx context.Context, arg CreateAttachmentPara
 		arg.VerifiedAt,
 		arg.ExpiresAt,
 	)
-	var i Attachment
+	var i CreateAttachmentRow
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
@@ -160,6 +228,7 @@ SELECT
 FROM attachments
 WHERE id = $1
   AND workspace_id = $2
+  AND deleted_at IS NULL
 `
 
 type GetAttachmentByIDParams struct {
@@ -167,9 +236,30 @@ type GetAttachmentByIDParams struct {
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
 }
 
-func (q *Queries) GetAttachmentByID(ctx context.Context, arg GetAttachmentByIDParams) (Attachment, error) {
+type GetAttachmentByIDRow struct {
+	ID                 pgtype.UUID        `json:"id"`
+	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
+	SessionID          pgtype.UUID        `json:"session_id"`
+	UploadedByDeviceID pgtype.UUID        `json:"uploaded_by_device_id"`
+	Kind               string             `json:"kind"`
+	Filename           string             `json:"filename"`
+	MimeType           string             `json:"mime_type"`
+	SizeBytes          int64              `json:"size_bytes"`
+	Sha256             string             `json:"sha256"`
+	StorageBackend     string             `json:"storage_backend"`
+	StorageUri         string             `json:"storage_uri"`
+	Metadata           []byte             `json:"metadata"`
+	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	StorageObjectID    pgtype.UUID        `json:"storage_object_id"`
+	UploadStatus       string             `json:"upload_status"`
+	VerifiedAt         pgtype.Timestamptz `json:"verified_at"`
+	UploadedByUserID   pgtype.UUID        `json:"uploaded_by_user_id"`
+}
+
+func (q *Queries) GetAttachmentByID(ctx context.Context, arg GetAttachmentByIDParams) (GetAttachmentByIDRow, error) {
 	row := q.db.QueryRow(ctx, getAttachmentByID, arg.ID, arg.WorkspaceID)
-	var i Attachment
+	var i GetAttachmentByIDRow
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
@@ -189,6 +279,81 @@ func (q *Queries) GetAttachmentByID(ctx context.Context, arg GetAttachmentByIDPa
 		&i.UploadStatus,
 		&i.VerifiedAt,
 		&i.UploadedByUserID,
+	)
+	return i, err
+}
+
+const getAttachmentForDelete = `-- name: GetAttachmentForDelete :one
+SELECT
+    id,
+    workspace_id,
+    session_id,
+    kind,
+    filename,
+    mime_type,
+    size_bytes,
+    sha256,
+    storage_backend,
+    storage_uri,
+    storage_object_id,
+    upload_status,
+    metadata,
+    verified_at,
+    expires_at,
+    created_at,
+    deleted_at
+FROM attachments
+WHERE id = $1
+  AND workspace_id = $2
+FOR UPDATE
+`
+
+type GetAttachmentForDeleteParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+type GetAttachmentForDeleteRow struct {
+	ID              pgtype.UUID        `json:"id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	SessionID       pgtype.UUID        `json:"session_id"`
+	Kind            string             `json:"kind"`
+	Filename        string             `json:"filename"`
+	MimeType        string             `json:"mime_type"`
+	SizeBytes       int64              `json:"size_bytes"`
+	Sha256          string             `json:"sha256"`
+	StorageBackend  string             `json:"storage_backend"`
+	StorageUri      string             `json:"storage_uri"`
+	StorageObjectID pgtype.UUID        `json:"storage_object_id"`
+	UploadStatus    string             `json:"upload_status"`
+	Metadata        []byte             `json:"metadata"`
+	VerifiedAt      pgtype.Timestamptz `json:"verified_at"`
+	ExpiresAt       pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	DeletedAt       pgtype.Timestamptz `json:"deleted_at"`
+}
+
+func (q *Queries) GetAttachmentForDelete(ctx context.Context, arg GetAttachmentForDeleteParams) (GetAttachmentForDeleteRow, error) {
+	row := q.db.QueryRow(ctx, getAttachmentForDelete, arg.ID, arg.WorkspaceID)
+	var i GetAttachmentForDeleteRow
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.SessionID,
+		&i.Kind,
+		&i.Filename,
+		&i.MimeType,
+		&i.SizeBytes,
+		&i.Sha256,
+		&i.StorageBackend,
+		&i.StorageUri,
+		&i.StorageObjectID,
+		&i.UploadStatus,
+		&i.Metadata,
+		&i.VerifiedAt,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -216,6 +381,7 @@ SELECT
 FROM attachments
 WHERE id = $1
   AND workspace_id = $2
+  AND deleted_at IS NULL
 FOR UPDATE
 `
 
@@ -224,9 +390,30 @@ type GetAttachmentForUpdateParams struct {
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
 }
 
-func (q *Queries) GetAttachmentForUpdate(ctx context.Context, arg GetAttachmentForUpdateParams) (Attachment, error) {
+type GetAttachmentForUpdateRow struct {
+	ID                 pgtype.UUID        `json:"id"`
+	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
+	SessionID          pgtype.UUID        `json:"session_id"`
+	UploadedByDeviceID pgtype.UUID        `json:"uploaded_by_device_id"`
+	Kind               string             `json:"kind"`
+	Filename           string             `json:"filename"`
+	MimeType           string             `json:"mime_type"`
+	SizeBytes          int64              `json:"size_bytes"`
+	Sha256             string             `json:"sha256"`
+	StorageBackend     string             `json:"storage_backend"`
+	StorageUri         string             `json:"storage_uri"`
+	Metadata           []byte             `json:"metadata"`
+	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	StorageObjectID    pgtype.UUID        `json:"storage_object_id"`
+	UploadStatus       string             `json:"upload_status"`
+	VerifiedAt         pgtype.Timestamptz `json:"verified_at"`
+	UploadedByUserID   pgtype.UUID        `json:"uploaded_by_user_id"`
+}
+
+func (q *Queries) GetAttachmentForUpdate(ctx context.Context, arg GetAttachmentForUpdateParams) (GetAttachmentForUpdateRow, error) {
 	row := q.db.QueryRow(ctx, getAttachmentForUpdate, arg.ID, arg.WorkspaceID)
-	var i Attachment
+	var i GetAttachmentForUpdateRow
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
@@ -247,6 +434,36 @@ func (q *Queries) GetAttachmentForUpdate(ctx context.Context, arg GetAttachmentF
 		&i.VerifiedAt,
 		&i.UploadedByUserID,
 	)
+	return i, err
+}
+
+const getAttachmentStorageUsage = `-- name: GetAttachmentStorageUsage :one
+SELECT
+    COALESCE(sum(size_bytes), 0)::bigint AS total_bytes,
+    count(*) FILTER (WHERE upload_status = 'verified')::bigint AS verified_count,
+    count(*) FILTER (WHERE upload_status IN ('pending', 'uploaded'))::bigint AS pending_count
+FROM attachments
+WHERE workspace_id = $1
+  AND deleted_at IS NULL
+  AND upload_status IN ('pending', 'uploaded', 'verified')
+  AND ($2::uuid IS NULL OR id <> $2::uuid)
+`
+
+type GetAttachmentStorageUsageParams struct {
+	WorkspaceID         pgtype.UUID `json:"workspace_id"`
+	ExcludeAttachmentID pgtype.UUID `json:"exclude_attachment_id"`
+}
+
+type GetAttachmentStorageUsageRow struct {
+	TotalBytes    int64 `json:"total_bytes"`
+	VerifiedCount int64 `json:"verified_count"`
+	PendingCount  int64 `json:"pending_count"`
+}
+
+func (q *Queries) GetAttachmentStorageUsage(ctx context.Context, arg GetAttachmentStorageUsageParams) (GetAttachmentStorageUsageRow, error) {
+	row := q.db.QueryRow(ctx, getAttachmentStorageUsage, arg.WorkspaceID, arg.ExcludeAttachmentID)
+	var i GetAttachmentStorageUsageRow
+	err := row.Scan(&i.TotalBytes, &i.VerifiedCount, &i.PendingCount)
 	return i, err
 }
 
@@ -290,6 +507,194 @@ func (q *Queries) GetStorageObjectByID(ctx context.Context, arg GetStorageObject
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getStorageObjectForCleanup = `-- name: GetStorageObjectForCleanup :one
+SELECT
+    id,
+    workspace_id,
+    storage_backend,
+    sha256,
+    size_bytes,
+    storage_uri,
+    ref_count,
+    gc_status,
+    pending_delete_at
+FROM storage_objects
+WHERE id = $1
+  AND workspace_id = $2
+FOR UPDATE
+`
+
+type GetStorageObjectForCleanupParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+type GetStorageObjectForCleanupRow struct {
+	ID              pgtype.UUID        `json:"id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	StorageBackend  string             `json:"storage_backend"`
+	Sha256          string             `json:"sha256"`
+	SizeBytes       int64              `json:"size_bytes"`
+	StorageUri      string             `json:"storage_uri"`
+	RefCount        int32              `json:"ref_count"`
+	GcStatus        string             `json:"gc_status"`
+	PendingDeleteAt pgtype.Timestamptz `json:"pending_delete_at"`
+}
+
+func (q *Queries) GetStorageObjectForCleanup(ctx context.Context, arg GetStorageObjectForCleanupParams) (GetStorageObjectForCleanupRow, error) {
+	row := q.db.QueryRow(ctx, getStorageObjectForCleanup, arg.ID, arg.WorkspaceID)
+	var i GetStorageObjectForCleanupRow
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.StorageBackend,
+		&i.Sha256,
+		&i.SizeBytes,
+		&i.StorageUri,
+		&i.RefCount,
+		&i.GcStatus,
+		&i.PendingDeleteAt,
+	)
+	return i, err
+}
+
+const getWorkspaceStorageSettings = `-- name: GetWorkspaceStorageSettings :one
+SELECT settings
+FROM workspaces
+WHERE id = $1
+`
+
+func (q *Queries) GetWorkspaceStorageSettings(ctx context.Context, id pgtype.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getWorkspaceStorageSettings, id)
+	var settings []byte
+	err := row.Scan(&settings)
+	return settings, err
+}
+
+const listAttachments = `-- name: ListAttachments :many
+SELECT
+    a.id,
+    a.workspace_id,
+    a.session_id,
+    a.kind,
+    a.filename,
+    a.mime_type,
+    a.size_bytes,
+    a.sha256,
+    a.storage_backend,
+    a.storage_uri,
+    a.storage_object_id,
+    a.upload_status,
+    a.metadata,
+    a.verified_at,
+    a.expires_at,
+    a.created_at
+FROM attachments a
+WHERE a.workspace_id = $1
+  AND a.deleted_at IS NULL
+  AND ($2::uuid IS NULL OR a.session_id = $2::uuid)
+  AND (
+      $3::uuid IS NULL
+      OR EXISTS (
+          SELECT 1 FROM sessions s
+          WHERE s.id = a.session_id
+            AND s.task_id = $3::uuid
+      )
+      OR EXISTS (
+          SELECT 1
+          FROM message_blocks mb
+          JOIN messages m ON m.id = mb.message_id
+          JOIN sessions s2 ON s2.id = m.session_id
+          WHERE mb.attachment_id = a.id
+            AND s2.task_id = $3::uuid
+      )
+  )
+  AND ($4::text IS NULL OR a.kind = $4::text)
+  AND ($5::text IS NULL OR a.upload_status = $5::text)
+  AND (
+      $6::timestamptz IS NULL
+      OR (a.created_at, a.id) < ($6::timestamptz, $7::uuid)
+  )
+ORDER BY a.created_at DESC, a.id DESC
+LIMIT $8::int
+`
+
+type ListAttachmentsParams struct {
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	SessionID       pgtype.UUID        `json:"session_id"`
+	TaskID          pgtype.UUID        `json:"task_id"`
+	Kind            *string            `json:"kind"`
+	UploadStatus    *string            `json:"upload_status"`
+	CursorCreatedAt pgtype.Timestamptz `json:"cursor_created_at"`
+	CursorID        pgtype.UUID        `json:"cursor_id"`
+	PageSize        int32              `json:"page_size"`
+}
+
+type ListAttachmentsRow struct {
+	ID              pgtype.UUID        `json:"id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	SessionID       pgtype.UUID        `json:"session_id"`
+	Kind            string             `json:"kind"`
+	Filename        string             `json:"filename"`
+	MimeType        string             `json:"mime_type"`
+	SizeBytes       int64              `json:"size_bytes"`
+	Sha256          string             `json:"sha256"`
+	StorageBackend  string             `json:"storage_backend"`
+	StorageUri      string             `json:"storage_uri"`
+	StorageObjectID pgtype.UUID        `json:"storage_object_id"`
+	UploadStatus    string             `json:"upload_status"`
+	Metadata        []byte             `json:"metadata"`
+	VerifiedAt      pgtype.Timestamptz `json:"verified_at"`
+	ExpiresAt       pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) ListAttachments(ctx context.Context, arg ListAttachmentsParams) ([]ListAttachmentsRow, error) {
+	rows, err := q.db.Query(ctx, listAttachments,
+		arg.WorkspaceID,
+		arg.SessionID,
+		arg.TaskID,
+		arg.Kind,
+		arg.UploadStatus,
+		arg.CursorCreatedAt,
+		arg.CursorID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAttachmentsRow
+	for rows.Next() {
+		var i ListAttachmentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.SessionID,
+			&i.Kind,
+			&i.Filename,
+			&i.MimeType,
+			&i.SizeBytes,
+			&i.Sha256,
+			&i.StorageBackend,
+			&i.StorageUri,
+			&i.StorageObjectID,
+			&i.UploadStatus,
+			&i.Metadata,
+			&i.VerifiedAt,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listPendingDeleteStorageObjectIDs = `-- name: ListPendingDeleteStorageObjectIDs :many
@@ -445,6 +850,7 @@ SET storage_object_id = $3,
     verified_at = now()
 WHERE id = $1
   AND workspace_id = $2
+  AND deleted_at IS NULL
 RETURNING
     id,
     workspace_id,
@@ -472,9 +878,30 @@ type MarkAttachmentVerifiedParams struct {
 	StorageObjectID pgtype.UUID `json:"storage_object_id"`
 }
 
-func (q *Queries) MarkAttachmentVerified(ctx context.Context, arg MarkAttachmentVerifiedParams) (Attachment, error) {
+type MarkAttachmentVerifiedRow struct {
+	ID                 pgtype.UUID        `json:"id"`
+	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
+	SessionID          pgtype.UUID        `json:"session_id"`
+	UploadedByDeviceID pgtype.UUID        `json:"uploaded_by_device_id"`
+	Kind               string             `json:"kind"`
+	Filename           string             `json:"filename"`
+	MimeType           string             `json:"mime_type"`
+	SizeBytes          int64              `json:"size_bytes"`
+	Sha256             string             `json:"sha256"`
+	StorageBackend     string             `json:"storage_backend"`
+	StorageUri         string             `json:"storage_uri"`
+	Metadata           []byte             `json:"metadata"`
+	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	StorageObjectID    pgtype.UUID        `json:"storage_object_id"`
+	UploadStatus       string             `json:"upload_status"`
+	VerifiedAt         pgtype.Timestamptz `json:"verified_at"`
+	UploadedByUserID   pgtype.UUID        `json:"uploaded_by_user_id"`
+}
+
+func (q *Queries) MarkAttachmentVerified(ctx context.Context, arg MarkAttachmentVerifiedParams) (MarkAttachmentVerifiedRow, error) {
 	row := q.db.QueryRow(ctx, markAttachmentVerified, arg.ID, arg.WorkspaceID, arg.StorageObjectID)
-	var i Attachment
+	var i MarkAttachmentVerifiedRow
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
@@ -510,6 +937,28 @@ func (q *Queries) MarkStorageObjectDeleted(ctx context.Context, id pgtype.UUID) 
 	return err
 }
 
+const markStorageObjectDeletedIfUnreferenced = `-- name: MarkStorageObjectDeletedIfUnreferenced :execrows
+UPDATE storage_objects
+SET gc_status = 'deleted',
+    pending_delete_at = NULL
+WHERE id = $1
+  AND workspace_id = $2
+  AND ref_count = 0
+`
+
+type MarkStorageObjectDeletedIfUnreferencedParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) MarkStorageObjectDeletedIfUnreferenced(ctx context.Context, arg MarkStorageObjectDeletedIfUnreferencedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markStorageObjectDeletedIfUnreferenced, arg.ID, arg.WorkspaceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const sweepExpiredPendingAttachments = `-- name: SweepExpiredPendingAttachments :many
 UPDATE attachments a
 SET upload_status = 'failed'
@@ -517,6 +966,7 @@ WHERE a.id IN (
     SELECT x.id
     FROM attachments x
     WHERE x.upload_status = 'pending'
+      AND x.deleted_at IS NULL
       AND x.expires_at IS NOT NULL
       AND x.expires_at < $1
     ORDER BY x.expires_at, x.id
@@ -554,6 +1004,36 @@ func (q *Queries) SweepExpiredPendingAttachments(ctx context.Context, arg SweepE
 		return nil, err
 	}
 	return items, nil
+}
+
+const tombstoneAttachment = `-- name: TombstoneAttachment :one
+WITH target AS (
+    SELECT storage_object_id
+    FROM attachments
+    WHERE id = $1
+      AND workspace_id = $2
+      AND deleted_at IS NULL
+    FOR UPDATE
+)
+UPDATE attachments a
+SET deleted_at = now(),
+    storage_object_id = NULL
+FROM target
+WHERE a.id = $1
+  AND a.workspace_id = $2
+RETURNING target.storage_object_id AS released_object_id
+`
+
+type TombstoneAttachmentParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) TombstoneAttachment(ctx context.Context, arg TombstoneAttachmentParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, tombstoneAttachment, arg.ID, arg.WorkspaceID)
+	var released_object_id pgtype.UUID
+	err := row.Scan(&released_object_id)
+	return released_object_id, err
 }
 
 const upsertStorageObjectActive = `-- name: UpsertStorageObjectActive :one

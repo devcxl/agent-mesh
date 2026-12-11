@@ -210,6 +210,43 @@ func TestDepsStartGateOverrideAndReviewIntegration(t *testing.T) {
 	}
 }
 
+func TestDepsRejectReviewClearsActiveSessionIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDepsFixture(t, sysPool)
+	svc, err := NewDepsService(appPool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID := depsAddTask(t, sysPool, f, "review-active-session", "review", nil, nil)
+
+	sessionID := uuid.New()
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO sessions (id, workspace_id, agent_id, task_id, title, status)
+			VALUES ($1, $2, $3, $4, 'rejected review session', 'active')`,
+			sessionID, f.wsID, f.agentID, taskID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE tasks SET active_session_id = $2 WHERE id = $1`, taskID, sessionID)
+		return err
+	}); err != nil {
+		t.Fatalf("attach active session: %v", err)
+	}
+
+	if _, err := svc.RejectReview(f.ctx(), taskID, "needs another pass", f.actor()); err != nil {
+		t.Fatalf("RejectReview: %v", err)
+	}
+
+	active := depsNullableUUID(t, sysPool, `SELECT active_session_id FROM tasks WHERE id = $1`, taskID)
+	if active != nil {
+		t.Fatalf("active_session_id = %s, want NULL after review rejection", *active)
+	}
+	note := depsNullableString(t, sysPool, `SELECT review_note FROM tasks WHERE id = $1`, taskID)
+	if note == nil || *note != "needs another pass" {
+		t.Fatalf("review_note = %v, want the rejection note", note)
+	}
+}
+
 func TestDepsRoutingQueueAndDispatchIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
 	f := seedDepsFixture(t, sysPool)

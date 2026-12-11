@@ -443,6 +443,19 @@ func (s *DepsService) RejectReviewTx(ctx context.Context, tx pgx.Tx, workspaceID
 	if err != nil {
 		return ReviewRejection{}, nil, err
 	}
+	if task.ActiveSessionID != nil {
+		// Keep the authoritative row in sync with the board event we broadcast:
+		// otherwise the in-memory card clears while the DB still reports the
+		// rejected review session as active, and the next FetchBoard resurrects it.
+		if _, err := tx.Exec(ctx, `
+			UPDATE tasks
+			SET active_session_id = NULL
+			WHERE id = $1 AND workspace_id = $2`,
+			taskID, workspaceID,
+		); err != nil {
+			return ReviewRejection{}, nil, err
+		}
+	}
 	task.ActiveSessionID = nil
 	pb, err := taskRowToProto(ctx, tx, workspaceID, task)
 	if err != nil {

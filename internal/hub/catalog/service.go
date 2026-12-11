@@ -3,6 +3,7 @@ package catalog
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,9 @@ const (
 	maxProviderNameLen = 64
 	maxModelCodeLen    = 128
 	maxDisplayNameLen  = 128
+
+	defaultCatalogPageSize = 50
+	maxCatalogPageSize     = 200
 	// maxNumeric18Scale6Micros is the maximum integer micro-dollar value representable in NUMERIC(18,6):
 	// 999,999,999,999.999999 USD = 999_999_999_999_999_999 micro-dollars.
 	maxNumeric18Scale6Micros protocol.USDAmount = 999_999_999_999_999_999
@@ -210,7 +214,7 @@ func (s *Service) ListProviders(ctx context.Context, enabledOnly bool) ([]ModelP
 	var items []ModelProviderRecord
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		items, err = listProvidersTx(ctx, tx, enabledOnly)
+		items, err = listProvidersPageTx(ctx, tx, enabledOnly, nil, 0)
 		return err
 	})
 	if err != nil {
@@ -220,14 +224,8 @@ func (s *Service) ListProviders(ctx context.Context, enabledOnly bool) ([]ModelP
 }
 
 // DeleteProvider deletes a model provider by ID inside db.WithSystemTx.
-//
-// Deliberately not exposed as a proto RPC yet: adding DeleteModelProvider /
-// DeleteModel (plus their request/response messages and every generated client)
-// is a larger wire-contract change than the catalog consistency pass warrants.
-// Callers must currently delete through an admin path that uses this method
-// directly. List RPCs are also unpaginated for the same reason: both tables are
-// small, globally scoped catalogs, and page_size/page_token would require a
-// breaking proto addition.
+// The proto RPC DeleteModelProvider enforces admin authorization and
+// idempotency before calling into this same SQL.
 func (s *Service) DeleteProvider(ctx context.Context, id uuid.UUID) (bool, error) {
 	if id == uuid.Nil {
 		return false, fmt.Errorf("%w: provider id must not be nil", ErrInvalidProvider)
@@ -295,7 +293,7 @@ func (s *Service) ListModelRecords(ctx context.Context, providerID *uuid.UUID, e
 	var items []ModelRecord
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		items, err = listModelsTx(ctx, tx, providerID, enabledOnly)
+		items, err = listModelsPageTx(ctx, tx, providerID, enabledOnly, nil, 0)
 		return err
 	})
 	if err != nil {
@@ -304,8 +302,9 @@ func (s *Service) ListModelRecords(ctx context.Context, providerID *uuid.UUID, e
 	return items, nil
 }
 
-// DeleteModel deletes a model by ID inside db.WithSystemTx.
-func (s *Service) DeleteModel(ctx context.Context, id uuid.UUID) (bool, error) {
+// DeleteModelRecord deletes a model by ID inside db.WithSystemTx. The proto RPC
+// DeleteModel adds admin authorization and idempotency around the same SQL.
+func (s *Service) DeleteModelRecord(ctx context.Context, id uuid.UUID) (bool, error) {
 	if id == uuid.Nil {
 		return false, fmt.Errorf("%w: model id must not be nil", ErrInvalidModel)
 	}
@@ -436,22 +435,52 @@ func (s *Service) ListModelProviders(ctx context.Context, req *connect.Request[h
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication scope required"))
 	}
 
+	pageSize := int(req.Msg.GetPageSize())
+	if pageSize < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("page_size must be non-negative"))
+	}
+	if pageSize == 0 {
+		pageSize = defaultCatalogPageSize
+	}
+	if pageSize > maxCatalogPageSize {
+		pageSize = maxCatalogPageSize
+	}
+	var cursor *providerCursor
+	if token := strings.TrimSpace(req.Msg.GetPageToken()); token != "" {
+		parts, err := decodeCatalogCursor(token, 2)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid page_token"))
+		}
+		id, err := uuid.Parse(parts[1])
+		if err != nil || id == uuid.Nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid page_token"))
+		}
+		cursor = &providerCursor{Name: parts[0], ID: id}
+	}
+
 	var items []ModelProviderRecord
 	err := s.withCatalogReadTx(ctx, scope, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		items, err = listProvidersTx(ctx, tx, req.Msg.GetEnabledOnly())
+		items, err = listProvidersPageTx(ctx, tx, req.Msg.GetEnabledOnly(), cursor, pageSize+1)
 		return err
 	})
 	if err != nil {
 		return nil, ToConnectError(MapPGError(err))
 	}
 
+	nextToken := ""
+	if len(items) > pageSize {
+		items = items[:pageSize]
+		last := items[len(items)-1]
+		nextToken = encodeCatalogCursor(last.Name, last.ID.String())
+	}
 	pbItems := make([]*hubv1.ModelProvider, 0, len(items))
 	for i := range items {
 		pbItems = append(pbItems, providerRecordToProto(&items[i]))
 	}
 	return connect.NewResponse(&hubv1.ListModelProvidersResponse{
-		Providers: pbItems,
+		Providers:     pbItems,
+		NextPageToken: nextToken,
 	}), nil
 }
 
@@ -562,16 +591,45 @@ func (s *Service) ListModels(ctx context.Context, req *connect.Request[hubv1.Lis
 		providerID = &parsed
 	}
 
+	pageSize := int(req.Msg.GetPageSize())
+	if pageSize < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("page_size must be non-negative"))
+	}
+	if pageSize == 0 {
+		pageSize = defaultCatalogPageSize
+	}
+	if pageSize > maxCatalogPageSize {
+		pageSize = maxCatalogPageSize
+	}
+	var cursor *modelCursor
+	if token := strings.TrimSpace(req.Msg.GetPageToken()); token != "" {
+		parts, err := decodeCatalogCursor(token, 2)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid page_token"))
+		}
+		id, err := uuid.Parse(parts[1])
+		if err != nil || id == uuid.Nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid page_token"))
+		}
+		cursor = &modelCursor{ModelCode: parts[0], ID: id}
+	}
+
 	var items []ModelRecord
 	err := s.withCatalogReadTx(ctx, scope, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		items, err = listModelsTx(ctx, tx, providerID, req.Msg.GetEnabledOnly())
+		items, err = listModelsPageTx(ctx, tx, providerID, req.Msg.GetEnabledOnly(), cursor, pageSize+1)
 		return err
 	})
 	if err != nil {
 		return nil, ToConnectError(MapPGError(err))
 	}
 
+	nextToken := ""
+	if len(items) > pageSize {
+		items = items[:pageSize]
+		last := items[len(items)-1]
+		nextToken = encodeCatalogCursor(last.ModelCode, last.ID.String())
+	}
 	pbItems := make([]*hubv1.Model, 0, len(items))
 	for i := range items {
 		pbModel, err := modelRecordToProto(&items[i])
@@ -581,8 +639,145 @@ func (s *Service) ListModels(ctx context.Context, req *connect.Request[hubv1.Lis
 		pbItems = append(pbItems, pbModel)
 	}
 	return connect.NewResponse(&hubv1.ListModelsResponse{
-		Models: pbItems,
+		Models:        pbItems,
+		NextPageToken: nextToken,
 	}), nil
+}
+
+// DeleteModelProvider implements the catalog RPC of hub.v1.VaultService.
+// Catalog rows are global, so the caller must be an active system owner/admin;
+// deletion is idempotent and optionally replayable via idempotency_key.
+func (s *Service) DeleteModelProvider(ctx context.Context, req *connect.Request[hubv1.DeleteModelProviderRequest]) (*connect.Response[hubv1.DeleteModelProviderResponse], error) {
+	scope, ok := s.scopeExtractor(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication scope required"))
+	}
+	msg := req.Msg
+	idemKey := strings.TrimSpace(msg.GetIdempotencyKey())
+	if len(idemKey) > idempotency.MaxKeyLen {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", idempotency.MaxKeyLen))
+	}
+	if idemKey != "" && scope.WorkspaceID == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("workspace scope is required to honor idempotency_key"))
+	}
+	id, err := uuid.Parse(strings.TrimSpace(msg.GetId()))
+	if err != nil || id == uuid.Nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid provider id"))
+	}
+
+	var respProto *hubv1.DeleteModelProviderResponse
+	err = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
+			return err
+		}
+		if idemKey != "" {
+			var replay hubv1.DeleteModelProviderResponse
+			hit, err := idempotency.Acquire(ctx, tx, *scope.WorkspaceID, idemKey,
+				"catalog.DeleteModelProvider", msg, &replay, time.Now().UTC(), idempotency.DefaultTTL)
+			if err != nil {
+				return err
+			}
+			if hit {
+				respProto = &replay
+				return nil
+			}
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM model_providers WHERE id = $1`, id)
+		if err != nil {
+			return err
+		}
+		respProto = &hubv1.DeleteModelProviderResponse{
+			ProviderId: id.String(),
+			Deleted:    tag.RowsAffected() > 0,
+		}
+		if idemKey != "" {
+			payload, err := protojson.Marshal(respProto)
+			if err != nil {
+				return err
+			}
+			return idempotency.CompletePayload(ctx, tx, *scope.WorkspaceID, idemKey, payload)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, ToConnectError(MapPGError(err))
+	}
+	return connect.NewResponse(respProto), nil
+}
+
+// DeleteModel implements the catalog RPC of hub.v1.VaultService.
+func (s *Service) DeleteModel(ctx context.Context, req *connect.Request[hubv1.DeleteModelRequest]) (*connect.Response[hubv1.DeleteModelResponse], error) {
+	scope, ok := s.scopeExtractor(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication scope required"))
+	}
+	msg := req.Msg
+	idemKey := strings.TrimSpace(msg.GetIdempotencyKey())
+	if len(idemKey) > idempotency.MaxKeyLen {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", idempotency.MaxKeyLen))
+	}
+	if idemKey != "" && scope.WorkspaceID == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("workspace scope is required to honor idempotency_key"))
+	}
+	id, err := uuid.Parse(strings.TrimSpace(msg.GetId()))
+	if err != nil || id == uuid.Nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid model id"))
+	}
+
+	var respProto *hubv1.DeleteModelResponse
+	err = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
+			return err
+		}
+		if idemKey != "" {
+			var replay hubv1.DeleteModelResponse
+			hit, err := idempotency.Acquire(ctx, tx, *scope.WorkspaceID, idemKey,
+				"catalog.DeleteModel", msg, &replay, time.Now().UTC(), idempotency.DefaultTTL)
+			if err != nil {
+				return err
+			}
+			if hit {
+				respProto = &replay
+				return nil
+			}
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM models WHERE id = $1`, id)
+		if err != nil {
+			return err
+		}
+		respProto = &hubv1.DeleteModelResponse{
+			ModelId: id.String(),
+			Deleted: tag.RowsAffected() > 0,
+		}
+		if idemKey != "" {
+			payload, err := protojson.Marshal(respProto)
+			if err != nil {
+				return err
+			}
+			return idempotency.CompletePayload(ctx, tx, *scope.WorkspaceID, idemKey, payload)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, ToConnectError(MapPGError(err))
+	}
+	return connect.NewResponse(respProto), nil
+}
+
+func encodeCatalogCursor(parts ...string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(strings.Join(parts, "\x1f")))
+}
+
+func decodeCatalogCursor(token string, want int) ([]string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Split(string(raw), "\x1f")
+	if len(parts) != want || parts[0] == "" {
+		return nil, errors.New("malformed catalog cursor")
+	}
+	return parts, nil
 }
 
 func (s *Service) withCatalogReadTx(ctx context.Context, scope db.Scope, fn func(ctx context.Context, tx pgx.Tx) error) error {
@@ -838,12 +1033,32 @@ func getProviderTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*ModelProvider
 	return &rec, nil
 }
 
-func listProvidersTx(ctx context.Context, tx pgx.Tx, enabledOnly bool) ([]ModelProviderRecord, error) {
+type providerCursor struct {
+	Name string
+	ID   uuid.UUID
+}
+
+func listProvidersPageTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	enabledOnly bool,
+	cursor *providerCursor,
+	limit int,
+) ([]ModelProviderRecord, error) {
+	var cursorName *string
+	var cursorID *uuid.UUID
+	if cursor != nil {
+		cursorName = &cursor.Name
+		cursorID = &cursor.ID
+	}
 	rows, err := tx.Query(ctx, `
 		SELECT id, name, provider_type, base_url, secret_id, device_endpoint_id, extra_headers, is_enabled, created_at, updated_at
 		FROM model_providers
 		WHERE (NOT $1::boolean OR is_enabled = true)
-		ORDER BY name ASC, id ASC`, enabledOnly,
+		  AND ($2::text IS NULL OR (name, id) > ($2::text, $3::uuid))
+		ORDER BY name ASC, id ASC
+		LIMIT CASE WHEN $4::int <= 0 THEN NULL ELSE $4::int END`,
+		enabledOnly, cursorName, cursorID, limit,
 	)
 	if err != nil {
 		return nil, err
@@ -973,13 +1188,34 @@ func getModelTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*ModelRecord, err
 	return &rec, nil
 }
 
-func listModelsTx(ctx context.Context, tx pgx.Tx, providerID *uuid.UUID, enabledOnly bool) ([]ModelRecord, error) {
+type modelCursor struct {
+	ModelCode string
+	ID        uuid.UUID
+}
+
+func listModelsPageTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	providerID *uuid.UUID,
+	enabledOnly bool,
+	cursor *modelCursor,
+	limit int,
+) ([]ModelRecord, error) {
+	var cursorCode *string
+	var cursorID *uuid.UUID
+	if cursor != nil {
+		cursorCode = &cursor.ModelCode
+		cursorID = &cursor.ID
+	}
 	rows, err := tx.Query(ctx, `
 		SELECT id, provider_id, model_code, display_name, context_window, max_output_tokens, capabilities, pricing_per_1m, is_enabled, created_at, updated_at
 		FROM models
 		WHERE ($1::uuid IS NULL OR provider_id = $1::uuid)
 		  AND (NOT $2::boolean OR is_enabled = true)
-		ORDER BY model_code ASC, id ASC`, providerID, enabledOnly,
+		  AND ($3::text IS NULL OR (model_code, id) > ($3::text, $4::uuid))
+		ORDER BY model_code ASC, id ASC
+		LIMIT CASE WHEN $5::int <= 0 THEN NULL ELSE $5::int END`,
+		providerID, enabledOnly, cursorCode, cursorID, limit,
 	)
 	if err != nil {
 		return nil, err

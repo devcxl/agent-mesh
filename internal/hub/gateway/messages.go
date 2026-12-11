@@ -34,7 +34,9 @@ func (s *Server) ListMessages(
 	if req == nil || req.Msg == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request is required"))
 	}
-	scope, err := s.requireWriteWorkspaceScope(ctx, "")
+	// Optional workspace_id must match the authenticated scope when present;
+	// callers that only send X-Workspace-Id keep working unchanged.
+	scope, err := s.requireWriteWorkspaceScope(ctx, req.Msg.GetWorkspaceId())
 	if err != nil {
 		return nil, err
 	}

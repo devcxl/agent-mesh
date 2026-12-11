@@ -99,6 +99,7 @@ type Attachment struct {
 	UploadStatus       string             `json:"upload_status"`
 	VerifiedAt         pgtype.Timestamptz `json:"verified_at"`
 	UploadedByUserID   pgtype.UUID        `json:"uploaded_by_user_id"`
+	DeletedAt          pgtype.Timestamptz `json:"deleted_at"`
 }
 
 type AuthRefreshToken struct {

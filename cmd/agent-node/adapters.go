@@ -360,6 +360,17 @@ type llmAdapter struct {
 	modelID string
 }
 
+// optionalTemperature preserves the legacy node contract: a zero value from the
+// runtime means "use the provider default", while a Hub client can now send an
+// explicit 0.0 through the optional proto field.
+func optionalTemperature(t float64) *float64 {
+	if t == 0 {
+		return nil
+	}
+	out := t
+	return &out
+}
+
 func (a *llmAdapter) Stream(ctx context.Context, req runtime.ChatRequest) (runtime.Stream, error) {
 	stream := a.client.StreamChat(ctx)
 	pb := &hubv1.StreamChatRequest{
@@ -372,7 +383,7 @@ func (a *llmAdapter) Stream(ctx context.Context, req runtime.ChatRequest) (runti
 		SystemPrompt:         req.SystemPrompt,
 		Messages:             toProtoMessages(req.Messages),
 		Tools:                toProtoTools(req.Tools),
-		Temperature:          req.Temperature,
+		Temperature:          optionalTemperature(req.Temperature),
 		MaxOutputTokens:      req.MaxOutputTokens,
 		EnablePromptCache:    req.EnablePromptCache,
 		EnableThinking:       req.EnableThinking,

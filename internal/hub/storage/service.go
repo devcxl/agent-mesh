@@ -3,10 +3,13 @@ package storage
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -31,6 +35,16 @@ const (
 	defaultDownloadTTL    = 15 * time.Minute
 	defaultIdempotencyTTL = 24 * time.Hour
 	defaultMaxUploadBytes = 512 * 1024 * 1024 // 512 MiB
+
+	defaultAttachmentPageSize = 50
+	maxAttachmentPageSize     = 200
+
+	// WorkspaceQuotaEnv is the process-wide default attachment quota. Empty or
+	// "0" means unlimited. Per-workspace overrides live in
+	// workspaces.settings->'attachment_quota_bytes'.
+	WorkspaceQuotaEnv = "AGENT_MESH_ATTACHMENT_WORKSPACE_QUOTA_BYTES"
+
+	workspaceQuotaSettingsKey = "attachment_quota_bytes"
 )
 
 // ErrObjectNotFound is returned by Backend.HeadObject when the object does not exist.
@@ -102,8 +116,12 @@ type ServiceConfig struct {
 	DownloadTTL    time.Duration
 	IdempotencyTTL time.Duration
 	MaxUploadBytes int64
-	ScopeResolver  ScopeResolver
-	Now            func() time.Time
+	// WorkspaceQuotaBytes is the default per-workspace quota for verified +
+	// pending attachment reservations. 0 means unlimited; when left zero
+	// NewService falls back to WorkspaceQuotaEnv.
+	WorkspaceQuotaBytes int64
+	ScopeResolver       ScopeResolver
+	Now                 func() time.Time
 }
 
 // Service implements hubv1connect.StorageServiceHandler.
@@ -115,6 +133,7 @@ type Service struct {
 	downloadTTL    time.Duration
 	idempotencyTTL time.Duration
 	maxUploadBytes int64
+	workspaceQuota int64
 	scopeResolver  ScopeResolver
 	now            func() time.Time
 
@@ -163,6 +182,17 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxUploadBytes
 	}
+	quotaBytes := cfg.WorkspaceQuotaBytes
+	if quotaBytes == 0 {
+		parsed, err := parseQuotaBytesEnv(os.Getenv(WorkspaceQuotaEnv))
+		if err != nil {
+			return nil, err
+		}
+		quotaBytes = parsed
+	}
+	if quotaBytes < 0 {
+		return nil, fmt.Errorf("storage: workspace quota must be >= 0, got %d", quotaBytes)
+	}
 	resolver := cfg.ScopeResolver
 	if resolver == nil {
 		resolver = func(ctx context.Context) (db.Scope, error) {
@@ -186,6 +216,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		downloadTTL:    downloadTTL,
 		idempotencyTTL: idemTTL,
 		maxUploadBytes: maxBytes,
+		workspaceQuota: quotaBytes,
 		scopeResolver:  resolver,
 		now:            nowFn,
 		confirmFlights: make(map[string]*confirmFlight),
@@ -287,6 +318,15 @@ func (s *Service) CreateUploadURL(
 				resp = &out
 				return nil
 			}
+		}
+
+		// Serialize quota reservations per workspace so concurrent uploads
+		// cannot both observe the same headroom and overshoot the quota.
+		if err := s.lockWorkspaceQuotaTx(ctx, tx, wsID); err != nil {
+			return err
+		}
+		if err := s.ensureQuotaTx(ctx, tx, wsID, req.Msg.SizeBytes, nil); err != nil {
+			return err
 		}
 
 		// Lock any existing storage_objects row for (workspace_id, storage_backend, sha256).
@@ -492,7 +532,7 @@ func (s *Service) ConfirmUpload(
 			       storage_backend, storage_uri, storage_object_id, upload_status, metadata,
 			       verified_at, expires_at, created_at
 			FROM attachments
-			WHERE id = $1 AND workspace_id = $2`,
+			WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL`,
 			attID, wsID,
 		))
 		if err != nil {
@@ -557,7 +597,7 @@ func (s *Service) ConfirmUpload(
 			       storage_backend, storage_uri, storage_object_id, upload_status, metadata,
 			       verified_at, expires_at, created_at
 			FROM attachments
-			WHERE id = $1 AND workspace_id = $2
+			WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL
 			FOR UPDATE`,
 			attID, wsID,
 		))
@@ -593,6 +633,14 @@ func (s *Service) ConfirmUpload(
 		if att.storageBackend != s.backendType {
 			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("attachment storage_backend %q does not match service backend %q", att.storageBackend, s.backendType))
 		}
+		// The pending row already reserves att.sizeBytes; check the rest of the
+		// workspace against the (possibly lowered) quota without double-charging.
+		if err := s.lockWorkspaceQuotaTx(ctx, tx, wsID); err != nil {
+			return err
+		}
+		if err := s.ensureQuotaTx(ctx, tx, wsID, att.sizeBytes, &attID); err != nil {
+			return err
+		}
 		if meta == nil {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("attachment state changed during confirmation"))
 		}
@@ -617,10 +665,11 @@ func (s *Service) ConfirmUpload(
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if err == nil && lockedStatus == "deleted" {
-			// Resurrection after GC: the attachment was re-uploaded to the same
-			// content-addressed key. Re-check the provider while holding the row
-			// lock so a deleted object cannot be resurrected with dangling bytes.
+		if err == nil && (lockedStatus == "deleted" || lockedStatus == "pending_delete") {
+			// Resurrection after GC/tombstone: the attachment was re-uploaded to
+			// the same content-addressed key. Re-check the provider while holding
+			// the row lock so a deleted object cannot be resurrected with dangling
+			// bytes (an immediate DeleteAttachment may have removed the blob).
 			existing, headErr := s.backend.HeadObject(ctx, att.storageURI)
 			if headErr != nil || existing.SizeBytes != att.sizeBytes {
 				return connect.NewError(connect.CodeFailedPrecondition, errors.New("uploaded object was garbage-collected; retry upload"))
@@ -744,7 +793,7 @@ func (s *Service) CreateDownloadURL(
 			       a.storage_backend, a.storage_uri, a.storage_object_id, a.upload_status, a.metadata,
 			       a.verified_at, a.expires_at, a.created_at
 			FROM attachments a
-			WHERE a.id = $1 AND a.workspace_id = $2`,
+			WHERE a.id = $1 AND a.workspace_id = $2 AND a.deleted_at IS NULL`,
 			attID, wsID,
 		))
 		if err != nil {
@@ -794,6 +843,537 @@ func (s *Service) CreateDownloadURL(
 		ExpiresAt:   timestamppb.New(expiresAt),
 		Attachment:  att.toProto(),
 	}), nil
+}
+
+// ListAttachments returns one stable page of live attachments in the caller's
+// workspace. Ordering is (created_at DESC, id DESC); the cursor compares the
+// same composite key so concurrent inserts cannot shift or duplicate a page.
+func (s *Service) ListAttachments(
+	ctx context.Context,
+	req *connect.Request[hubv1.ListAttachmentsRequest],
+) (*connect.Response[hubv1.ListAttachmentsResponse], error) {
+	if req == nil || req.Msg == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request is required"))
+	}
+	scope, wsID, err := s.resolveWorkspaceScope(ctx, req.Msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
+	}
+
+	var sessionID *uuid.UUID
+	if raw := strings.TrimSpace(req.Msg.GetSessionId()); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil || parsed == uuid.Nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid session_id"))
+		}
+		sessionID = &parsed
+	}
+	var taskID *uuid.UUID
+	if raw := strings.TrimSpace(req.Msg.GetTaskId()); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil || parsed == uuid.Nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid task_id"))
+		}
+		taskID = &parsed
+	}
+
+	var kindFilter *string
+	if req.Msg.GetKind() != hubv1.AttachmentKind_ATTACHMENT_KIND_UNSPECIFIED {
+		kind, err := attachmentKindToDB(req.Msg.GetKind())
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
+		kindFilter = &kind
+	}
+	var statusFilter *string
+	if req.Msg.GetUploadStatus() != hubv1.UploadStatus_UPLOAD_STATUS_UNSPECIFIED {
+		status, ok := uploadStatusToDB(req.Msg.GetUploadStatus())
+		if !ok {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid upload_status"))
+		}
+		statusFilter = &status
+	}
+
+	pageSize := int(req.Msg.GetPageSize())
+	if pageSize < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("page_size must be non-negative"))
+	}
+	if pageSize == 0 {
+		pageSize = defaultAttachmentPageSize
+	}
+	if pageSize > maxAttachmentPageSize {
+		pageSize = maxAttachmentPageSize
+	}
+
+	var cursorAt *time.Time
+	var cursorID *uuid.UUID
+	if token := strings.TrimSpace(req.Msg.GetPageToken()); token != "" {
+		at, id, err := decodeAttachmentCursor(token)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid page_token"))
+		}
+		cursorAt = &at
+		cursorID = &id
+	}
+
+	var rows []attachmentRow
+	var total int64
+	err = db.WithScopeReadOnlyTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		q := db.New(tx)
+		params := db.ListAttachmentsParams{
+			WorkspaceID:  pgUUID(wsID),
+			SessionID:    optionalPGUUID(sessionID),
+			TaskID:       optionalPGUUID(taskID),
+			Kind:         kindFilter,
+			UploadStatus: statusFilter,
+			PageSize:     int32(pageSize + 1),
+		}
+		if cursorAt != nil && cursorID != nil {
+			params.CursorCreatedAt = pgtype.Timestamptz{Time: cursorAt.UTC(), Valid: true}
+			params.CursorID = pgUUID(*cursorID)
+		}
+		listed, err := q.ListAttachments(ctx, params)
+		if err != nil {
+			return err
+		}
+		for i := range listed {
+			row := listed[i]
+			rows = append(rows, attachmentRow{
+				id:              uuidFromPG(row.ID),
+				workspaceID:     uuidFromPG(row.WorkspaceID),
+				sessionID:       uuidPtrFromPG(row.SessionID),
+				kind:            row.Kind,
+				filename:        row.Filename,
+				mimeType:        row.MimeType,
+				sizeBytes:       row.SizeBytes,
+				sha256:          row.Sha256,
+				storageBackend:  row.StorageBackend,
+				storageURI:      row.StorageUri,
+				storageObjectID: uuidPtrFromPG(row.StorageObjectID),
+				uploadStatus:    row.UploadStatus,
+				metadata:        row.Metadata,
+				verifiedAt:      timePtrFromPG(row.VerifiedAt),
+				expiresAt:       timePtrFromPG(row.ExpiresAt),
+				createdAt:       row.CreatedAt.Time,
+			})
+		}
+		total, err = q.CountAttachments(ctx, db.CountAttachmentsParams{
+			WorkspaceID:  pgUUID(wsID),
+			SessionID:    optionalPGUUID(sessionID),
+			TaskID:       optionalPGUUID(taskID),
+			Kind:         kindFilter,
+			UploadStatus: statusFilter,
+		})
+		return err
+	})
+	if err != nil {
+		return nil, mapStorageError(err)
+	}
+
+	nextToken := ""
+	if len(rows) > pageSize {
+		rows = rows[:pageSize]
+		last := rows[len(rows)-1]
+		nextToken = encodeAttachmentCursor(last.createdAt, last.id)
+	}
+	pb := make([]*hubv1.Attachment, 0, len(rows))
+	for _, row := range rows {
+		pb = append(pb, row.toProto())
+	}
+	return connect.NewResponse(&hubv1.ListAttachmentsResponse{
+		Attachments:   pb,
+		NextPageToken: nextToken,
+		TotalCount:    total,
+	}), nil
+}
+
+// DeleteAttachment tombstones an attachment, rejects deletion while a live
+// message block still references it, and releases the physical blob outside the
+// database transaction when no other attachment references it.
+func (s *Service) DeleteAttachment(
+	ctx context.Context,
+	req *connect.Request[hubv1.DeleteAttachmentRequest],
+) (*connect.Response[hubv1.DeleteAttachmentResponse], error) {
+	if req == nil || req.Msg == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request is required"))
+	}
+	scope, wsID, err := s.resolveWorkspaceScope(ctx, req.Msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
+	}
+	attID, err := uuid.Parse(strings.TrimSpace(req.Msg.GetAttachmentId()))
+	if err != nil || attID == uuid.Nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid attachment_id"))
+	}
+	if len(req.Msg.GetIdempotencyKey()) > 160 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	}
+
+	reqHash := hashStrings("DeleteAttachment", wsID.String(), attID.String())
+	var resp *hubv1.DeleteAttachmentResponse
+	var releasedObject *uuid.UUID
+	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		if key := req.Msg.GetIdempotencyKey(); key != "" {
+			cached, hit, err := s.claimIdempotency(ctx, tx, wsID, key, "storage.DeleteAttachment", reqHash)
+			if err != nil {
+				return err
+			}
+			if hit {
+				var out hubv1.DeleteAttachmentResponse
+				if err := protojson.Unmarshal(cached, &out); err != nil {
+					return fmt.Errorf("unmarshal cached DeleteAttachment response: %w", err)
+				}
+				resp = &out
+				return nil
+			}
+		}
+
+		q := db.New(tx)
+		att, err := q.GetAttachmentForDelete(ctx, db.GetAttachmentForDeleteParams{
+			ID: pgUUID(attID), WorkspaceID: pgUUID(wsID),
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return connect.NewError(connect.CodeNotFound, errors.New("attachment not found"))
+			}
+			return err
+		}
+		if att.DeletedAt.Valid {
+			resp = &hubv1.DeleteAttachmentResponse{
+				AttachmentId:   attID.String(),
+				Deleted:        true,
+				AlreadyDeleted: true,
+			}
+			return s.completeDeleteIdempotency(ctx, tx, wsID, req.Msg.GetIdempotencyKey(), resp)
+		}
+
+		var referenced bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM message_blocks
+				WHERE attachment_id = $1 AND workspace_id = $2
+			)`, attID, wsID,
+		).Scan(&referenced); err != nil {
+			return err
+		}
+		if referenced {
+			return connect.NewError(connect.CodeFailedPrecondition,
+				errors.New("attachment is still referenced by a live message block; remove the block before deleting the attachment"))
+		}
+
+		released, err := q.TombstoneAttachment(ctx, db.TombstoneAttachmentParams{
+			ID: pgUUID(attID), WorkspaceID: pgUUID(wsID),
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				// The row was tombstoned concurrently after our FOR UPDATE read;
+				// treat it as an idempotent replay.
+				resp = &hubv1.DeleteAttachmentResponse{
+					AttachmentId:   attID.String(),
+					Deleted:        true,
+					AlreadyDeleted: true,
+				}
+				return s.completeDeleteIdempotency(ctx, tx, wsID, req.Msg.GetIdempotencyKey(), resp)
+			}
+			return err
+		}
+		if released.Valid {
+			id := uuidFromPG(released)
+			releasedObject = &id
+		}
+		resp = &hubv1.DeleteAttachmentResponse{
+			AttachmentId: attID.String(),
+			Deleted:      true,
+		}
+		return s.completeDeleteIdempotency(ctx, tx, wsID, req.Msg.GetIdempotencyKey(), resp)
+	})
+	if err != nil {
+		return nil, mapStorageError(err)
+	}
+	if releasedObject != nil {
+		s.deleteReleasedObject(ctx, scope, wsID, *releasedObject)
+	}
+	return connect.NewResponse(resp), nil
+}
+
+func (s *Service) completeDeleteIdempotency(
+	ctx context.Context,
+	tx pgx.Tx,
+	wsID uuid.UUID,
+	key string,
+	resp *hubv1.DeleteAttachmentResponse,
+) error {
+	if key == "" || resp == nil {
+		return nil
+	}
+	payload, err := protojson.Marshal(resp)
+	if err != nil {
+		return err
+	}
+	return s.completeIdempotency(ctx, tx, wsID, key, payload)
+}
+
+// deleteReleasedObject deletes the physical blob after the tombstone transaction
+// commits, and only when no other attachment still references it. Any failure is
+// left to the storage GC (the ref-count trigger already marked it pending_delete).
+func (s *Service) deleteReleasedObject(ctx context.Context, scope db.Scope, wsID, objectID uuid.UUID) {
+	var uri string
+	var deleteNow bool
+	err := db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		obj, err := db.New(tx).GetStorageObjectForCleanup(ctx, db.GetStorageObjectForCleanupParams{
+			ID: pgUUID(objectID), WorkspaceID: pgUUID(wsID),
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if obj.RefCount != 0 || obj.GcStatus == "deleted" || obj.StorageBackend != s.backendType {
+			return nil
+		}
+		// A pending upload may not have a storage_object_id yet, so ref_count
+		// alone is not enough: skip immediate deletion while any live attachment
+		// for the same content-addressed blob remains (GC handles it later).
+		var live bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM attachments
+				WHERE workspace_id = $1
+				  AND storage_backend = $2
+				  AND sha256 = $3
+				  AND deleted_at IS NULL
+			)`, wsID, obj.StorageBackend, obj.Sha256,
+		).Scan(&live); err != nil {
+			return err
+		}
+		if live {
+			return nil
+		}
+		uri = obj.StorageUri
+		deleteNow = true
+		return nil
+	})
+	if err != nil || !deleteNow {
+		return
+	}
+	if err := s.backend.DeleteObject(ctx, uri); err != nil {
+		return
+	}
+	_ = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := db.New(tx).MarkStorageObjectDeletedIfUnreferenced(ctx, db.MarkStorageObjectDeletedIfUnreferencedParams{
+			ID: pgUUID(objectID), WorkspaceID: pgUUID(wsID),
+		})
+		return err
+	})
+}
+
+// GetStorageUsage reports quota consumption for the caller's workspace.
+func (s *Service) GetStorageUsage(
+	ctx context.Context,
+	req *connect.Request[hubv1.GetStorageUsageRequest],
+) (*connect.Response[hubv1.GetStorageUsageResponse], error) {
+	if req == nil || req.Msg == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request is required"))
+	}
+	scope, wsID, err := s.resolveWorkspaceScope(ctx, req.Msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
+	}
+
+	var usage db.GetAttachmentStorageUsageRow
+	var quota int64
+	err = db.WithScopeReadOnlyTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		q := db.New(tx)
+		var err error
+		usage, err = q.GetAttachmentStorageUsage(ctx, db.GetAttachmentStorageUsageParams{
+			WorkspaceID: pgUUID(wsID),
+		})
+		if err != nil {
+			return err
+		}
+		quota, err = s.workspaceQuotaTx(ctx, tx, wsID)
+		return err
+	})
+	if err != nil {
+		return nil, mapStorageError(err)
+	}
+	return connect.NewResponse(&hubv1.GetStorageUsageResponse{
+		TotalBytes:    usage.TotalBytes,
+		VerifiedCount: usage.VerifiedCount,
+		PendingCount:  usage.PendingCount,
+		QuotaBytes:    quota,
+		OverQuota:     quota > 0 && usage.TotalBytes > quota,
+	}), nil
+}
+
+func (s *Service) lockWorkspaceQuotaTx(ctx context.Context, tx pgx.Tx, wsID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, wsID.String())
+	return err
+}
+
+func (s *Service) ensureQuotaTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	wsID uuid.UUID,
+	addBytes int64,
+	exclude *uuid.UUID,
+) error {
+	quota, err := s.workspaceQuotaTx(ctx, tx, wsID)
+	if err != nil {
+		return err
+	}
+	if quota <= 0 {
+		return nil
+	}
+	usage, err := db.New(tx).GetAttachmentStorageUsage(ctx, db.GetAttachmentStorageUsageParams{
+		WorkspaceID:         pgUUID(wsID),
+		ExcludeAttachmentID: optionalPGUUID(exclude),
+	})
+	if err != nil {
+		return err
+	}
+	if usage.TotalBytes+addBytes > quota {
+		return connect.NewError(connect.CodeResourceExhausted, fmt.Errorf(
+			"workspace attachment quota exceeded: used=%d requested=%d quota=%d; delete attachments or raise workspaces.settings.%s / %s",
+			usage.TotalBytes, addBytes, quota, workspaceQuotaSettingsKey, WorkspaceQuotaEnv,
+		))
+	}
+	return nil
+}
+
+func (s *Service) workspaceQuotaTx(ctx context.Context, tx pgx.Tx, wsID uuid.UUID) (int64, error) {
+	raw, err := db.New(tx).GetWorkspaceStorageSettings(ctx, pgUUID(wsID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return s.workspaceQuota, nil
+		}
+		return 0, err
+	}
+	override, ok, err := parseWorkspaceQuotaOverride(raw)
+	if err != nil {
+		return 0, connect.NewError(connect.CodeFailedPrecondition, err)
+	}
+	if ok {
+		return override, nil
+	}
+	return s.workspaceQuota, nil
+}
+
+func parseQuotaBytesEnv(raw string) (int64, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("storage: %s must be a non-negative integer, got %q", WorkspaceQuotaEnv, raw)
+	}
+	return n, nil
+}
+
+func parseWorkspaceQuotaOverride(raw []byte) (int64, bool, error) {
+	if len(raw) == 0 {
+		return 0, false, nil
+	}
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		return 0, false, nil
+	}
+	value, ok := settings[workspaceQuotaSettingsKey]
+	if !ok {
+		return 0, false, nil
+	}
+	trimmed := strings.TrimSpace(string(value))
+	if trimmed == "" || trimmed == "null" {
+		return 0, false, nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var str string
+		if err := json.Unmarshal(value, &str); err != nil {
+			return 0, false, fmt.Errorf("workspace setting %s must be an integer", workspaceQuotaSettingsKey)
+		}
+		trimmed = strings.TrimSpace(str)
+	}
+	n, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || n < 0 {
+		return 0, false, fmt.Errorf("workspace setting %s must be a non-negative integer", workspaceQuotaSettingsKey)
+	}
+	return n, true, nil
+}
+
+func encodeAttachmentCursor(createdAt time.Time, id uuid.UUID) string {
+	raw := fmt.Sprintf("%d|%s", createdAt.UTC().UnixMicro(), id.String())
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeAttachmentCursor(token string) (time.Time, uuid.UUID, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return time.Time{}, uuid.Nil, err
+	}
+	parts := strings.SplitN(string(raw), "|", 2)
+	if len(parts) != 2 {
+		return time.Time{}, uuid.Nil, errors.New("malformed cursor")
+	}
+	micros, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		return time.Time{}, uuid.Nil, err
+	}
+	id, err := uuid.Parse(parts[1])
+	if err != nil || id == uuid.Nil {
+		return time.Time{}, uuid.Nil, errors.New("malformed cursor id")
+	}
+	return time.UnixMicro(micros).UTC(), id, nil
+}
+
+func pgUUID(id uuid.UUID) pgtype.UUID {
+	return pgtype.UUID{Bytes: id, Valid: true}
+}
+
+func optionalPGUUID(id *uuid.UUID) pgtype.UUID {
+	if id == nil {
+		return pgtype.UUID{}
+	}
+	return pgUUID(*id)
+}
+
+func uuidFromPG(id pgtype.UUID) uuid.UUID {
+	if !id.Valid {
+		return uuid.Nil
+	}
+	return uuid.UUID(id.Bytes)
+}
+
+func uuidPtrFromPG(id pgtype.UUID) *uuid.UUID {
+	if !id.Valid {
+		return nil
+	}
+	out := uuid.UUID(id.Bytes)
+	return &out
+}
+
+func timePtrFromPG(ts pgtype.Timestamptz) *time.Time {
+	if !ts.Valid {
+		return nil
+	}
+	out := ts.Time
+	return &out
+}
+
+func uploadStatusToDB(status hubv1.UploadStatus) (string, bool) {
+	switch status {
+	case hubv1.UploadStatus_UPLOAD_STATUS_PENDING:
+		return "pending", true
+	case hubv1.UploadStatus_UPLOAD_STATUS_UPLOADED:
+		return "uploaded", true
+	case hubv1.UploadStatus_UPLOAD_STATUS_VERIFIED:
+		return "verified", true
+	case hubv1.UploadStatus_UPLOAD_STATUS_FAILED:
+		return "failed", true
+	default:
+		return "", false
+	}
 }
 
 func (s *Service) resolveWorkspaceScope(ctx context.Context, reqWorkspaceID string) (db.Scope, uuid.UUID, error) {
@@ -876,7 +1456,7 @@ type attachmentRow struct {
 	createdAt       time.Time
 }
 
-func scanAttachmentRow(row pgx.Row) (attachmentRow, error) {
+func scanAttachmentRow(row interface{ Scan(dest ...any) error }) (attachmentRow, error) {
 	var a attachmentRow
 	err := row.Scan(
 		&a.id,
