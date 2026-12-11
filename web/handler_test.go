@@ -24,6 +24,12 @@ func TestHandlerServesShellAndSPAFallback(t *testing.T) {
 		{"/embed.go", http.StatusOK, "<title>Agent Mesh", "package web"},
 		{"/manifest.webmanifest", http.StatusOK, "start_url", ""},
 		{"/sw.js", http.StatusOK, "agentmesh-shell", ""},
+		{"/i18n/index.js", http.StatusOK, "resolveLocale", ""},
+		{"/i18n/en.js", http.StatusOK, "export default", ""},
+		{"/i18n/zh-CN.js", http.StatusOK, "export default", ""},
+		// Test and packaging sources under i18n/ must never be reachable.
+		{"/i18n/catalog_test.mjs", http.StatusOK, "<title>Agent Mesh", "node --test"},
+		{"/i18n/package.json", http.StatusOK, "<title>Agent Mesh", "agent-mesh-web-i18n"},
 	}
 
 	for _, tc := range cases {

@@ -1,4 +1,11 @@
 // Small DOM helpers. Untrusted strings always go through text nodes.
+
+import {
+  enumLabel,
+  formatDate,
+  formatRelativeTime,
+  t,
+} from "./i18n/index.js";
 export function el(tag, props = {}, children = []) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props || {})) {
@@ -62,7 +69,7 @@ export function prettyJSON(value) {
 export function parseJSONObject(text) {
   const parsed = JSON.parse(text);
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Arguments must be a JSON object.");
+    throw new Error(t("inbox.error.argumentsObject"));
   }
   return parsed;
 }
@@ -73,36 +80,14 @@ export function shortID(value, length = 8) {
   return text.slice(0, length) + "…";
 }
 
+// formatTime / relativeTime delegate to the i18n runtime so locale switches and
+// Intl formatting stay in one place.
 export function formatTime(value) {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return date.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDate(value);
 }
 
 export function relativeTime(value) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  const delta = date.getTime() - Date.now();
-  const abs = Math.abs(delta);
-  const units = [
-    ["day", 86400000],
-    ["hour", 3600000],
-    ["minute", 60000],
-  ];
-  for (const [unit, ms] of units) {
-    if (abs >= ms) {
-      const amount = Math.round(delta / ms);
-      return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(amount, unit);
-    }
-  }
-  return "just now";
+  return formatRelativeTime(value);
 }
 
 export function enumName(value, prefix) {
@@ -114,6 +99,8 @@ export function enumName(value, prefix) {
 export function humanizeEnum(value, prefix) {
   const raw = enumName(value, prefix);
   if (!raw) return "";
+  const localized = enumLabel(raw);
+  if (localized) return localized;
   const stripped = prefix && raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
   return stripped
     .toLowerCase()

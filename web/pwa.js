@@ -1,6 +1,7 @@
 // Progressive-web-app plumbing: service worker registration and Web Push.
 
 import { newIdempotencyKey, rpc } from "./api.js";
+import { t } from "./i18n/index.js";
 
 const SW_URL = "/sw.js";
 const WEB_PUSH_TYPE = "NOTIFICATION_CHANNEL_TYPE_WEB_PUSH";
@@ -17,7 +18,11 @@ export function pushSupported() {
 export async function registerServiceWorker() {
   if (!("serviceWorker" in navigator)) return null;
   try {
-    const registration = await navigator.serviceWorker.register(SW_URL, { scope: "/" });
+    // Type "module": the worker imports the shared i18n catalogs.
+    const registration = await navigator.serviceWorker.register(SW_URL, {
+      scope: "/",
+      type: "module",
+    });
     return registration;
   } catch {
     // The app remains fully usable without offline caching.
@@ -80,35 +85,33 @@ export async function webPushStatus(options = {}) {
 // that some intermediaries reject.
 export async function enableWebPush(options = {}) {
   if (!pushSupported()) {
-    throw new Error("This browser does not support Web Push.");
+    throw new Error(t("push.error.unsupported"));
   }
   if (!window.isSecureContext) {
-    throw new Error("Web Push requires HTTPS (or localhost).");
+    throw new Error(t("push.error.insecure"));
   }
 
   const vapidKey = await loadVAPIDPublicKey();
   if (!vapidKey) {
-    throw new Error(
-      "Web Push is not configured on this Hub (no VAPID public key in config.json).",
-    );
+    throw new Error(t("push.error.notConfigured"));
   }
 
   const permission = await Notification.requestPermission();
   if (permission !== "granted") {
-    throw new Error("Notification permission was not granted.");
+    throw new Error(t("push.error.permission"));
   }
 
   if (!(await registerServiceWorker())) {
-    throw new Error("The service worker could not be registered.");
+    throw new Error(t("push.error.serviceWorker"));
   }
   const registration = await navigator.serviceWorker.ready;
   if (!registration || !registration.pushManager) {
-    throw new Error("Service worker push manager is unavailable.");
+    throw new Error(t("push.error.pushManager"));
   }
 
   const applicationServerKey = urlBase64ToUint8Array(vapidKey);
   if (applicationServerKey.length !== 65 || applicationServerKey[0] !== 4) {
-    throw new Error("The Hub VAPID public key is not a valid P-256 key.");
+    throw new Error(t("push.error.invalidKey"));
   }
 
   let subscription = await registration.pushManager.getSubscription();
@@ -123,7 +126,7 @@ export async function enableWebPush(options = {}) {
   const endpoint = json.endpoint || subscription.endpoint;
   const keys = json.keys || {};
   if (!endpoint || !keys.p256dh || !keys.auth) {
-    throw new Error("The browser returned an incomplete push subscription.");
+    throw new Error(t("push.error.incompleteSubscription"));
   }
 
   const workspaceId = options.workspaceId || "";
@@ -187,11 +190,11 @@ export async function sendTestWebPush(options = {}) {
   const workspaceId = options.workspaceId || "";
   const subscription = await getPushSubscription();
   if (!subscription) {
-    throw new Error("Enable alerts before sending a test notification.");
+    throw new Error(t("push.error.enableFirst"));
   }
   const channel = await findExistingChannel(workspaceId, subscription.endpoint);
   if (!channel || !channel.id) {
-    throw new Error("No Web Push channel is registered for this browser.");
+    throw new Error(t("push.error.noChannel"));
   }
   const channelWorkspace = channel.workspaceId || workspaceId;
   const response = await rpc(
@@ -200,7 +203,7 @@ export async function sendTestWebPush(options = {}) {
     rpcOptions(channelWorkspace),
   );
   if (!response.delivered) {
-    throw new Error(response.errorMessage || "The test notification was not delivered.");
+    throw new Error(response.errorMessage || t("push.error.notDelivered"));
   }
   return response;
 }

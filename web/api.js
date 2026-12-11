@@ -2,6 +2,8 @@
 // Tokens are kept in localStorage because the Hub authenticates RPCs with a
 // Bearer header (there is no cookie session endpoint). Never log token values.
 
+import { t } from "./i18n/index.js";
+
 const KEY_ACCESS = "agentmesh.web.access_token";
 export const AUTH_REFRESH_KEY = "agentmesh.web.refresh_token";
 const KEY_REFRESH = AUTH_REFRESH_KEY;
@@ -60,7 +62,7 @@ export function getAccessToken() {
 
 export function saveAuth(payload) {
   if (!payload || !payload.accessToken) {
-    throw new ConnectError("internal", "Login response did not include an access token.");
+    throw new ConnectError("internal", t("api.error.missingToken"));
   }
   authState.accessToken = payload.accessToken;
   if (payload.refreshToken) {
@@ -111,7 +113,7 @@ async function doRefresh() {
   if (!authState.refreshToken) {
     clearAuth();
     authLostHandler();
-    throw new ConnectError("unauthenticated", "Your session has expired. Please sign in again.");
+    throw new ConnectError("unauthenticated", t("api.error.sessionExpired"));
   }
 
   return withRefreshLock(async () => {
@@ -244,30 +246,52 @@ export function newIdempotencyKey() {
     .join("")}-${hex.slice(8, 10).join("")}-${hex.slice(10, 16).join("")}`;
 }
 
+// CODE_KEYS maps Connect codes onto localized copy. Server messages stay
+// untranslated unless they are one of the well-known messages below, so an
+// unfamiliar error is never mangled by a blind translation.
+const CODE_KEYS = {
+  unauthenticated: "error.code.unauthenticated",
+  permission_denied: "error.code.permission_denied",
+  not_found: "error.code.not_found",
+  invalid_argument: "error.code.invalid_argument",
+  already_exists: "error.code.already_exists",
+  failed_precondition: "error.code.failed_precondition",
+  resource_exhausted: "error.code.resource_exhausted",
+  unavailable: "error.code.unavailable",
+  deadline_exceeded: "error.code.deadline_exceeded",
+  aborted: "error.code.aborted",
+  internal: "error.code.internal",
+};
+
+const SERVER_MESSAGE_KEYS = new Map([
+  ["invalid credentials", "error.server.invalidCredentials"],
+  ["email and password are required", "error.server.credentialsRequired"],
+  ["user account is disabled", "error.server.accountDisabled"],
+  ["approval not found", "error.server.approvalNotFound"],
+  ["session not found", "error.server.sessionNotFound"],
+  ["workspace not found", "error.server.workspaceNotFound"],
+  ["permission denied by workspace policy", "error.server.policyDenied"],
+  ["user is not a member of workspace", "error.server.notMember"],
+  ["device is revoked", "error.server.deviceRevoked"],
+]);
+
 export function describeError(err) {
   if (err instanceof ConnectError) {
-    const labels = {
-      unauthenticated: "Sign-in required or session expired.",
-      permission_denied: "You do not have permission for this action.",
-      not_found: "The requested item no longer exists.",
-      invalid_argument: "The Hub rejected the request as invalid.",
-      already_exists: "This action was already applied.",
-      failed_precondition: "The Hub is not ready for this action.",
-      resource_exhausted: "Rate limited. Please wait and retry.",
-      unavailable: "The Hub is unavailable right now.",
-      deadline_exceeded: "The request timed out.",
-      aborted: "The request conflicted with another update.",
-      internal: "The Hub reported an internal error.",
-    };
-    const friendly = labels[err.code];
+    const serverKey = SERVER_MESSAGE_KEYS.get(String(err.message || "").trim().toLowerCase());
+    if (serverKey) return t(serverKey);
+
+    const friendlyKey = CODE_KEYS[err.code];
     const detail = err.message ? err.message.slice(0, 300) : "";
-    if (friendly) return detail ? `${friendly} ${detail}` : friendly;
-    return detail || `Request failed (${err.code}).`;
+    if (friendlyKey) {
+      const friendly = t(friendlyKey);
+      return detail ? `${friendly} ${detail}` : friendly;
+    }
+    return detail || t("error.requestFailed", { code: err.code });
   }
   if (err instanceof TypeError) {
-    return "Network unreachable. Check your connection and retry.";
+    return t("error.network");
   }
-  return err && err.message ? String(err.message).slice(0, 300) : "Unexpected error.";
+  return err && err.message ? String(err.message).slice(0, 300) : t("error.unexpected");
 }
 
 function sanitizeUser(user) {

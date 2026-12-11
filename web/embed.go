@@ -23,7 +23,7 @@ import (
 // this package are never embedded: the gateway mounts Assets directly on the
 // public plane and any embedded file is reachable by URL.
 //
-//go:embed index.html app.js api.js board.js deeplink.js dom.js inbox.js pwa.js session.js sse.js styles.css sw.js manifest.webmanifest icon.svg config.json
+//go:embed index.html app.js api.js board.js deeplink.js dom.js inbox.js pwa.js session.js sse.js styles.css sw.js manifest.webmanifest icon.svg config.json i18n/index.js i18n/en.js i18n/zh-CN.js
 var Assets embed.FS
 
 func init() {
@@ -199,8 +199,13 @@ func isPublicAsset(name string) bool {
 		return true // let FileServer resolve the root to index.html
 	}
 	if strings.Contains(clean, "/") {
-		// The app bundle is flat; nested paths are SPA routes, not assets.
-		return false
+		// The app bundle is flat except for the i18n catalogs: nested paths are
+		// SPA routes, and only JavaScript modules under i18n/ are public assets.
+		dir, file := path.Split(clean)
+		if dir != "i18n/" || !strings.HasSuffix(file, ".js") || strings.HasPrefix(file, ".") {
+			return false
+		}
+		return true
 	}
 	base := path.Base(clean)
 	if strings.HasPrefix(base, ".") || strings.HasSuffix(base, ".go") {

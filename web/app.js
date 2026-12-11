@@ -23,6 +23,7 @@ import {
   storeWorkspace,
 } from "./deeplink.js";
 import { clear, el, shortID } from "./dom.js";
+import { getLocale, onLocaleChange, setDocumentTitle, setLocale, t } from "./i18n/index.js";
 import { InboxView } from "./inbox.js";
 import {
   disableWebPush,
@@ -46,6 +47,7 @@ const state = {
 const refs = {};
 let toastTimer = null;
 let views = null;
+let pushStatus = { supported: false, subscribed: false, registered: false };
 
 function boot() {
   cacheRefs();
@@ -84,6 +86,7 @@ function boot() {
   wireLogin();
   wireHeader();
   wireTabs();
+  wireLocale();
   setAuthLostHandler(() => handleAuthLost());
 
   if (pushSupported()) {
@@ -159,7 +162,7 @@ function wireLogin() {
     const email = refs.loginEmail?.value.trim() || "";
     const password = refs.loginPassword?.value || "";
     if (!email || !password) {
-      setLoginError("Email and password are required.");
+      setLoginError(t("login.required"));
       return;
     }
     if (refs.loginSubmit) refs.loginSubmit.disabled = true;
@@ -206,17 +209,13 @@ function wireHeader() {
     try {
       const status = await webPushStatus({ workspaceId: state.workspaceId });
       if (status.registered) {
-        refs.pushBtn.textContent = "Disabling…";
+        refs.pushBtn.textContent = t("push.disabling");
         await disableWebPush({ workspaceId: state.workspaceId });
-        showToast("Web Push alerts disabled for this browser.");
+        showToast(t("push.toast.disabled"));
       } else {
-        refs.pushBtn.textContent = "Enabling…";
+        refs.pushBtn.textContent = t("push.enabling");
         const result = await enableWebPush({ workspaceId: state.workspaceId });
-        showToast(
-          result.created
-            ? "Web Push enabled for this browser."
-            : "Web Push is already enabled for this browser.",
-        );
+        showToast(t(result.created ? "push.toast.enabled" : "push.toast.alreadyEnabled"));
       }
     } catch (err) {
       showToast(describeError(err), "error");
@@ -229,7 +228,7 @@ function wireHeader() {
     if (refs.pushTestBtn) refs.pushTestBtn.disabled = true;
     try {
       await sendTestWebPush({ workspaceId: state.workspaceId });
-      showToast("Test notification sent.");
+      showToast(t("push.toast.testSent"));
     } catch (err) {
       showToast(describeError(err), "error");
     } finally {
@@ -239,27 +238,61 @@ function wireHeader() {
   });
 }
 
-async function refreshPushState() {
+// wireLocale keeps every locale <select> in sync, persists the choice, and
+// re-renders the static shell plus the active view without reloading the page.
+function wireLocale() {
+  const selects = [...document.querySelectorAll("[data-locale-select]")];
+  for (const select of selects) {
+    select.value = getLocale();
+    select.addEventListener("change", () => {
+      setLocale(select.value);
+    });
+  }
+  onLocaleChange(() => {
+    for (const select of selects) select.value = getLocale();
+    refreshLocalizedChrome();
+  });
+}
+
+function refreshLocalizedChrome() {
+  renderUser();
+  renderWorkspaceOptions();
+  renderPushButton();
+  if (!refs.appView || refs.appView.hidden || !views) return;
+  if (state.view === "board") views.board.refresh();
+  else if (state.view === "session") views.session.refresh();
+  else views.inbox.refresh();
+}
+
+function renderPushButton() {
   if (!refs.pushBtn) return;
   if (!pushSupported()) {
     refs.pushBtn.hidden = true;
     if (refs.pushTestBtn) refs.pushTestBtn.hidden = true;
     return;
   }
-  let status = { subscribed: false, registered: false };
-  try {
-    status = await webPushStatus({ workspaceId: state.workspaceId });
-  } catch {
-    // Rendering the header must never fail because push state could not load.
-  }
   refs.pushBtn.hidden = false;
   refs.pushBtn.disabled = false;
-  refs.pushBtn.textContent = status.registered ? "Alerts on" : "Alerts";
-  refs.pushBtn.setAttribute("aria-pressed", status.registered ? "true" : "false");
-  refs.pushBtn.title = status.registered
-    ? "Disable Web Push notifications"
-    : "Enable Web Push notifications";
-  if (refs.pushTestBtn) refs.pushTestBtn.hidden = !status.registered;
+  refs.pushBtn.textContent = pushStatus.registered ? t("push.buttonOn") : t("push.button");
+  refs.pushBtn.setAttribute("aria-pressed", pushStatus.registered ? "true" : "false");
+  refs.pushBtn.title = pushStatus.registered ? t("push.title.disable") : t("push.title.enable");
+  if (refs.pushTestBtn) refs.pushTestBtn.hidden = !pushStatus.registered;
+}
+
+async function refreshPushState() {
+  if (!refs.pushBtn) return;
+  if (!pushSupported()) {
+    pushStatus = { supported: false, subscribed: false, registered: false };
+    renderPushButton();
+    return;
+  }
+  try {
+    pushStatus = await webPushStatus({ workspaceId: state.workspaceId });
+  } catch {
+    // Rendering the header must never fail because push state could not load.
+    pushStatus = { supported: true, subscribed: false, registered: false };
+  }
+  renderPushButton();
 }
 
 function wireTabs() {
@@ -334,7 +367,7 @@ function renderWorkspaceOptions() {
   if (!refs.workspaceSelect) return;
   clear(refs.workspaceSelect);
   refs.workspaceSelect.appendChild(
-    el("option", { value: "", text: "All workspaces" }),
+    el("option", { value: "", text: t("workspace.all") }),
   );
   for (const workspace of state.workspaces) {
     const label = workspace.name || shortID(workspace.id);
@@ -346,7 +379,7 @@ function renderWorkspaceOptions() {
 function renderUser() {
   if (!refs.userLabel) return;
   const user = currentUser();
-  refs.userLabel.textContent = user?.displayName || user?.email || "Signed in";
+  refs.userLabel.textContent = user?.displayName || user?.email || t("user.signedIn");
 }
 
 async function switchView(view, options = {}) {
@@ -363,7 +396,7 @@ async function switchView(view, options = {}) {
   }
 
   if (view !== "session") views?.session.stop();
-  document.title = `Agent Mesh · ${view.charAt(0).toUpperCase()}${view.slice(1)}`;
+  setDocumentTitle(`app.title.${view}`);
 
   if (view === "inbox") {
     await views.inbox.load(state.workspaceId, {
@@ -416,7 +449,7 @@ async function reloadCurrentView(options = {}) {
   if (state.sessionId) {
     views.session.connect(state.sessionId, state.workspaceId);
   } else {
-    showToast("Enter a session id to follow a live session.", "warn");
+    showToast(t("app.toast.sessionIdRequired"), "warn");
     document.getElementById("session-id-input")?.focus();
   }
 }
@@ -475,7 +508,7 @@ function handleAuthLost(manual = false) {
   state.workspaces = [];
   state.sessionId = "";
   state.view = "inbox";
-  showLogin(manual ? "" : "Your session expired. Sign in to continue.");
+  showLogin(manual ? "" : t("app.sessionExpired"));
 }
 
 function showLogin(message = "") {
@@ -483,7 +516,7 @@ function showLogin(message = "") {
   if (refs.loginView) refs.loginView.hidden = false;
   setLoginError(message);
   renderWorkspaceOptions();
-  document.title = "Agent Mesh · Sign in";
+  setDocumentTitle("app.title.signin");
   window.setTimeout(() => refs.loginEmail?.focus(), 0);
 }
 
