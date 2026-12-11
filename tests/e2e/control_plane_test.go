@@ -143,7 +143,11 @@ func TestControlPlaneLoop(t *testing.T) {
 		return false
 	})
 
-	// 3. Start a task session on the seeded agent.
+	// 3. Start a task session on the seeded agent. StartTaskSession now routes
+	// through the dependency/dispatch gate (as cmd/agent-hub does), so give the
+	// workspace one online execute device; without it the Hub correctly queues
+	// the session instead of claiming execution.
+	seedOnlineExecuteDevice(t, ctx, hub)
 	startResp, err := clients.board.StartTaskSession(ctx, connect.NewRequest(&taskv1.StartTaskSessionRequest{
 		WorkspaceId:    workspaceID,
 		TaskId:         taskID,
@@ -573,4 +577,29 @@ func TestControlPlaneLoop(t *testing.T) {
 	if got := finalSnap.next(t).GetSnapshot().GetStatus(); got != hubv1.SessionStatus_SESSION_STATUS_COMPLETED {
 		t.Fatalf("final session status = %v, want COMPLETED", got)
 	}
+}
+
+// seedOnlineExecuteDevice grants the bootstrap workspace an online execute
+// device so StartTaskSession can route and claim execution. It mirrors the
+// production dispatch gate introduced with the dependency DAG.
+func seedOnlineExecuteDevice(t *testing.T, ctx context.Context, hub *testhub.Hub) uuid.UUID {
+	t.Helper()
+
+	deviceID := uuid.New()
+	if _, err := hub.SysPool.Exec(ctx, `
+		INSERT INTO devices (
+			id, device_fingerprint, name, device_type, acl_role, status, owner_user_id
+		) VALUES ($1, $2, 'E2E online worker', 'server_node', 'worker_node', 'online', $3)`,
+		deviceID, "e2e-online-"+deviceID.String(), hub.Bootstrap.UserID,
+	); err != nil {
+		t.Fatalf("seed online device: %v", err)
+	}
+	if _, err := hub.SysPool.Exec(ctx, `
+		INSERT INTO device_workspaces (device_id, workspace_id, access_mode, granted_by_user_id)
+		VALUES ($1, $2, 'execute', $3)`,
+		deviceID, hub.Bootstrap.WorkspaceID, hub.Bootstrap.UserID,
+	); err != nil {
+		t.Fatalf("grant online device: %v", err)
+	}
+	return deviceID
 }
