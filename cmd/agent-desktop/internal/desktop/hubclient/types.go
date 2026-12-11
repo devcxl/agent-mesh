@@ -121,6 +121,9 @@ func mergeSparseTask(task *BoardTask, old BoardTask) {
 	if task.UpdatedAt.IsZero() {
 		task.UpdatedAt = old.UpdatedAt
 	}
+	if task.DueAt.IsZero() {
+		task.DueAt = old.DueAt
+	}
 }
 
 // BoardColumn is one kanban column in the snapshot. WIPLimit of 0 means the
@@ -158,6 +161,7 @@ type BoardTask struct {
 	ParentTaskID      string    `json:"parent_task_id,omitempty"`
 	PreferredDeviceID string    `json:"preferred_device_id,omitempty"`
 	ReviewNote        string    `json:"review_note,omitempty"`
+	DueAt             time.Time `json:"due_at,omitempty"`
 	Tags              []TaskTag `json:"tags,omitempty"`
 	UpdatedAt         time.Time `json:"updated_at,omitempty"`
 }

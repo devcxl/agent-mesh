@@ -226,9 +226,10 @@ func TestResolveApproval(t *testing.T) {
 
 type fakeCheckpointService struct {
 	hubv1connect.UnimplementedCheckpointServiceHandler
-	mu      sync.Mutex
-	req     *hubv1.RestoreCheckpointRequest
-	listReq *hubv1.ListCheckpointsRequest
+	mu        sync.Mutex
+	req       *hubv1.RestoreCheckpointRequest
+	listReq   *hubv1.ListCheckpointsRequest
+	createReq *hubv1.CreateCheckpointRequest
 }
 
 func (f *fakeCheckpointService) ListCheckpoints(_ context.Context, req *connect.Request[hubv1.ListCheckpointsRequest]) (*connect.Response[hubv1.ListCheckpointsResponse], error) {
@@ -250,6 +251,17 @@ func (f *fakeCheckpointService) ListCheckpoints(_ context.Context, req *connect.
 		},
 		NextPageToken: "cursor-2",
 	}), nil
+}
+
+func (f *fakeCheckpointService) CreateCheckpoint(_ context.Context, req *connect.Request[hubv1.CreateCheckpointRequest]) (*connect.Response[hubv1.CreateCheckpointResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.createReq = req.Msg
+	return connect.NewResponse(&hubv1.CreateCheckpointResponse{Checkpoint: &hubv1.Checkpoint{
+		Id: "cp-new", WorkspaceId: req.Msg.GetWorkspaceId(), SessionId: req.Msg.GetSessionId(),
+		MessageId: req.Msg.GetMessageId(), WorktreeId: req.Msg.GetWorktreeId(),
+		Label: req.Msg.GetLabel(), CreatedAt: timestamppb.New(time.Unix(1700000000, 0)),
+	}}), nil
 }
 
 func (f *fakeCheckpointService) RestoreCheckpoint(_ context.Context, req *connect.Request[hubv1.RestoreCheckpointRequest]) (*connect.Response[hubv1.RestoreCheckpointResponse], error) {
@@ -345,5 +357,43 @@ func TestListCheckpoints(t *testing.T) {
 
 	if _, err := c.ListCheckpoints(ctx, "", "s1", "", false, 0, ""); err == nil {
 		t.Fatal("missing workspace must fail locally")
+	}
+}
+
+func TestCreateCheckpointSendsMinimalFields(t *testing.T) {
+	svc := &fakeCheckpointService{}
+	mux := http.NewServeMux()
+	path, handler := hubv1connect.NewCheckpointServiceHandler(svc)
+	mux.Handle(path, handler)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c, err := New(Config{BaseURL: srv.URL, Store: &MemoryTokenStore{}, DeviceID: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.SaveTokens(ctx, Tokens{AccessToken: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := c.CreateCheckpoint(ctx, CreateCheckpointInput{
+		WorkspaceID: "ws-1", SessionID: "s1", MessageID: "m1",
+		WorktreeID: "wt-1", Label: "before refactor", IdempotencyKey: "idem-cp",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := svc.createReq
+	if req.GetWorkspaceId() != "ws-1" || req.GetSessionId() != "s1" || req.GetMessageId() != "m1" ||
+		req.GetWorktreeId() != "wt-1" || req.GetLabel() != "before refactor" || req.GetIdempotencyKey() != "idem-cp" {
+		t.Fatalf("request = %+v", req)
+	}
+	if cp.ID != "cp-new" || cp.Label != "before refactor" || cp.WorktreeID != "wt-1" || cp.CreatedAt.IsZero() {
+		t.Fatalf("checkpoint = %+v", cp)
+	}
+
+	if _, err := c.CreateCheckpoint(ctx, CreateCheckpointInput{WorkspaceID: "ws-1", SessionID: "s1"}); err == nil {
+		t.Fatal("missing message id must fail before the RPC")
 	}
 }
