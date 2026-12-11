@@ -24,7 +24,9 @@ on:
         type: string
 
 permissions:
-  contents: read
+  # Draft releases are only visible to tokens with write/push access; a
+  # read-only GITHUB_TOKEN gets 404 for draft assets.
+  contents: write
 
 concurrency:
   group: desktop-release-smoke-${{ github.ref }}
