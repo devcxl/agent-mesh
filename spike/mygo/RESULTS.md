@@ -4,6 +4,13 @@
 > development Linux host (Wayland/X11/IME/GPU details to be filled on request).
 > **macOS — NOT RUN. Windows — NOT RUN.**
 
+> **CI matrix (2026-12-11) — automated checks only: PASS on macOS/Windows/Linux.**
+> The `desktop-spike` workflow (run `48725290651`) passed `go build`, `go vet`,
+> headless UI tests, native cross-builds and the Linux Xvfb launch smoke on
+> `ubuntu-latest`, `macos-15-intel` and `windows-latest`. **This is not the
+> five-check visual verification: the human visual checklist on macOS and
+> Windows remains PENDING.** Do not mark checks 1–5 as PASS from CI.
+
 Fill this in while running `spike/mygo` on a real desktop. Do not mark a check
 pass from a headless test or a successful build; the five checks are visual and
 interactive. Keep `SPIKE.md`'s pass criteria unchanged.
@@ -57,8 +64,8 @@ Add one row per platform actually tested.
 | OS | Version | Session | Result (5/5?) | Notes |
 |---|---|---|---|---|
 | Linux | on request | Wayland/X11 (details on request) | **5/5 PASS** | 2026-12-08 — User visual verification on the development Linux host (Wayland/X11/IME/GPU details to be filled on request) |
-| macOS | — | — | PENDING / NOT RUN | needs a human run |
-| Windows | — | — | PENDING / NOT RUN | needs a human run |
+| macOS | — | — | PENDING / NOT RUN | CI matrix passed 2026-12-11 (build/vet/headless tests only); human visual checklist still pending |
+| Windows | — | — | PENDING / NOT RUN | CI matrix passed 2026-12-11 (build/vet/headless tests only); human visual checklist still pending |
 
 ## Build and test log
 

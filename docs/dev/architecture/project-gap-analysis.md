@@ -1,18 +1,41 @@
 # Agent-Mesh 项目缺口分析
 
-审查基线为 `dcdf827`，日期为 2026-12-11。范围覆盖 Hub、Node、Desktop/Web、数据库集成测试与自托管发布。优先级按实际使用影响划分。P1 涉及执行状态、数据完整性或核心流程，P2 涉及后台可靠性与发布验收。标为「源码确认」的条目已追踪生产调用路径，影响场景基于该路径推断。
+审查基线为 `dcdf827`，日期为 2026-12-11；beta.4 复审基线为 `83d8484`（2026-12-11）。范围覆盖 Hub、Node、Desktop/Web、数据库集成测试与自托管发布。优先级按实际使用影响划分。P1 涉及执行状态、数据完整性或核心流程，P2 涉及后台可靠性与发布验收。标为「源码确认」的条目已追踪生产调用路径，影响场景基于该路径推断。
 
 ## 优先级概览
 
-| 优先级 | 缺口 | 用户或运维影响 | 复核状态（2026-12-11，基准 `8f04c17`） |
+| 优先级 | 缺口 | 用户或运维影响 | 复核状态（2026-12-11，beta.4 基线 `83d8484`） |
 |---|---|---|---|
-| P1 | [回复交付与终态脱节](#p1-回复交付与终态脱节) | 会话可显示完成，最终回复却未写入 Hub。增量确认后也可能出现恢复缺口 | 代码已修复（#81/#83），新增最终推送失败回归与 Hub 终态重发/驱逐集成断言 |
-| P1 | [检查点只恢复对话分支](#p1-检查点只恢复对话分支) | Desktop 显示恢复成功时，本地工作树可能仍处于原状态 | UI/文档已改为“仅对话分支”；工作树闭环由 [#84](https://github.com/devcxl/agent-mesh/issues/84) 跟踪 |
-| P1 | [首次执行缺少工作树注册与派发](#p1-首次执行缺少工作树注册与派发) | 全新部署可入网和创建会话，启动真实执行仍依赖额外配置或外部编排 | 注册/查询 RPC + CLI 已实现；单会话自动派发由 [#85](https://github.com/devcxl/agent-mesh/issues/85) 跟踪 |
-| P2 | [后台队列会漏掉待处理记录](#p2-后台队列会漏掉待处理记录) | 突发负载、入队失败或重启后，标签和记忆可能一直缺失 | 启动对账已实现（记忆/标签），补充单测 |
-| P2 | [发布验收缺少真实执行链路](#p2-发布验收缺少真实执行链路) | 控制面测试通过后，仍需验证实际进程、网络切换与桌面交互 | 已实现（opt-in）：真实 Hub/Node/CLI + PostgreSQL/pgvector + 本地模型替身；[#86](https://github.com/devcxl/agent-mesh/issues/86) 的 Linux 主链路已覆盖，macOS/Windows 真机仍待补 |
-| P2 | [跨进程 Trace 与运维文档不完整](#p2-跨进程-trace-与运维文档不完整) | 可查看局部信号，跨 Hub 和 Node 的排障仍需手工关联 | 文档已校正接线矩阵；出站传播由 [#88](https://github.com/devcxl/agent-mesh/issues/88) 跟踪 |
-| P2 | [桌面发布包缺少平台签名](#p2-桌面发布包缺少平台签名) | macOS 和 Windows 用户首次安装需要手动放行 | 未实现且未伪造；[#87](https://github.com/devcxl/agent-mesh/issues/87) 跟踪 |
+| P1 | [回复交付与终态脱节](#p1-回复交付与终态脱节) | 会话可显示完成，最终回复却未写入 Hub。增量确认后也可能出现恢复缺口 | 已修复（#81/#83），回归断言保留；beta.4 全量竞态测试通过 |
+| P1 | [检查点只恢复对话分支](#p1-检查点只恢复对话分支) | Desktop 显示恢复成功时，本地工作树可能仍处于原状态 | UI/文档已改为“仅对话分支”；工作树闭环仍由 [#84](https://github.com/devcxl/agent-mesh/issues/84) 跟踪，本轮未实现 |
+| P1 | [首次执行缺少工作树注册与派发](#p1-首次执行缺少工作树注册与派发) | 全新部署可入网和创建会话，启动真实执行仍依赖额外配置或外部编排 | 注册/查询 RPC + CLI 已实现；单会话自动派发仍由 [#85](https://github.com/devcxl/agent-mesh/issues/85) 跟踪 |
+| P2 | [后台队列会漏掉待处理记录](#p2-后台队列会漏掉待处理记录) | 突发负载、入队失败或重启后，标签和记忆可能一直缺失 | 启动对账已完成（#90，记忆/标签，含单测）；进程内突发丢弃窗口仍按后续增强处理 |
+| P2 | [发布验收缺少真实执行链路](#p2-发布验收缺少真实执行链路) | 控制面测试通过后，仍需验证实际进程、网络切换与桌面交互 | 已实现（#103）并关闭 [#86](https://github.com/devcxl/agent-mesh/issues/86)；beta.4 门禁中 `TestRealBinariesEndToEnd` 再次通过 |
+| P2 | [跨进程 Trace 与运维文档不完整](#p2-跨进程-trace-与运维文档不完整) | 可查看局部信号，跨 Hub 和 Node 的排障仍需手工关联 | 文档已校正接线矩阵；出站传播仍由 [#88](https://github.com/devcxl/agent-mesh/issues/88) 跟踪 |
+| P2 | [桌面发布包缺少平台签名](#p2-桌面发布包缺少平台签名) | macOS 和 Windows 用户首次安装需要手动放行 | 未实现且未伪造；仍由 [#87](https://github.com/devcxl/agent-mesh/issues/87) 跟踪 |
+
+## beta.4 复审：本轮修复的审计项（2026-12-11）
+
+下表只列 alpha 审计后已合入 `main` 的修复。提交号为合入提交，括号内为 PR。未列出的条目仍按上方优先级概览处理。
+
+| 审计项 | 修复内容 | PR / 提交 |
+|---|---|---|
+| P1-3 | 全局 Secret 与 KEK 轮换接线：管理端可创建 `workspace_id IS NULL` 的全局 Secret，补齐 `agent-hub vault rotate-kek` 入口 | #91 `af20d48` |
+| P1-14 | 标签分类策略 CRUD（版本化乐观并发、幂等、校验）、`ReclassifyTask` 强制重跑、标签父子环检测、`builtin.TaskChangeHook` 内建钩子；迁移 00011 | #98 `78ab3bc` |
+| P1-15 | 附件生命周期 API：列表、删除（墓碑 + 对象清理）、用量/配额（advisory lock、`ResourceExhausted`、重放安全）；迁移 00012；启动存储 GC | #97 `cc71ad7`、#91 |
+| P1-18 | `--wg-enabled` 接入真实 `wireguard-go` + gVisor netstack 用户态隧道，握手失败即关闭；移除宿主网络回退；双 peer 真实隧道测试 | #96 `2b13183` |
+| P1-24 | Windows 沙箱/命名管道加固：`shell32` 加载、`LocalFree`、挂起启动后赋 Job Object、每 worktree 独立 AppContainer、`go-winio` + 用户 SID DACL + `PIPE_REJECT_REMOTE_CLIENTS` | #95 `740bef7` |
+| P1-31 | Web Push 生产化：VAPID 配置、动态 `/config.json`、订阅/取消/测试、真实浏览器 service worker E2E | #93、#94 `241fc0c` |
+| P1-38 | Windows 原生 SCM 服务：`--run-service` 走 `windows/svc`，安装器注册低权限服务，`icacls` 使用通用 SID 并检查退出码 | #95 `740bef7` |
+| P1-40 | `/readyz`（带 DB Ping）+ 队列深度采集器 + 心跳 gauge + Collector 回环/告警指标/成本单位修正 | #104 `7998298` |
+| A2A | Delegation Ticket 改用 Ed25519/EdDSA（kid 轮换、算法固定），HS256 保留为兼容回退 | #100 `2349532` |
+| 认证 | OIDC 生产登录：discovery、JWKS 校验、授权码交换；适配器隔离以保持 desktop 模块依赖面 | #101 `0a10136` |
+| 认证 | Passkey/WebAuthn 生产注册与登录（迁移 00013，challenge/credential 表）；当前仅服务端 API，Web/Desktop 按钮与设置页待前端版本 | #105 `83d8484` |
+| LLM | 多模态附件转发：PNG/JPEG/GIF/WebP/PDF，单附件 20 MiB、单轮 40 MiB，OpenAI/Anthropic/Gemini 原生块，服务端按工作空间复核并校验 SHA-256 | #102 `63c5579` |
+| Desktop | P3 打磨：分页、节点重启、状态/复制、macOS plist 路径 | #99 `49dfee9` |
+| 发布 | 真实二进制 E2E（opt-in）落地并关闭 #86 | #103 `3e808c1` |
+
+本轮 beta.4 门禁（新库 goose v13、`agent_mesh_app` NOSUPERUSER NOBYPASSRLS）复核：根模块 620 个顶层用例通过、1 个 opt-in 跳过；Desktop 198 个通过；Web Push 浏览器 E2E 14 个通过；真实二进制 E2E 1 个通过。仍未闭环的人工作业：#4 五项目视检查、#84 工作树恢复、#85 单会话派发、#87 平台签名、#88 出站 Trace。
 
 ## 架构与运行时缺口
 
@@ -149,7 +172,7 @@ flowchart LR
 
 ### P2 发布验收缺少真实执行链路
 
-**复核状态（已实现，opt-in）。** `tests/e2e/real` 在 `AGENT_MESH_REAL_E2E=1` 时构建当前源码的 `agent-hub`、`agent-node`、`agent-cli`，创建一次性 PostgreSQL 数据库并运行 goose 迁移，按自托管文档创建 `agent_mesh_app`（`NOSUPERUSER NOBYPASSRLS`）角色。测试通过真实 CLI 完成 owner/workspace bootstrap、登录、enrollment token、设备入网与工作树注册，再通过 TaskBoard/HubControl RPC 创建任务、启动会话、写入用户消息，由真实 Node 获取租约、调用本地 OpenAI-compatible 模型替身并完成回合。断言覆盖最终 assistant 消息恰好一次、会话 `completed`、租约释放、临时 Git 工作树无改动，以及已完成会话上再次启动 Node 不重复落库；成功回合的 Hub 与 Node 均以 `0` 退出，已完成会话上的二次启动预期非 `0`。失败时把 Hub/Node 日志复制到 `AGENT_MESH_REAL_E2E_ARTIFACTS` 并由 CI 上传。[真实二进制用例](../../../tests/e2e/real/real_e2e_test.go) · [说明](../../../tests/e2e/real/README.md) · [工作流](../../../.github/workflows/e2e-real.yml) · [本地脚本](../../../scripts/real-e2e-local.sh) · [#86](https://github.com/devcxl/agent-mesh/issues/86)
+**复核状态（已实现，opt-in；#86 已关闭）。** `tests/e2e/real` 在 `AGENT_MESH_REAL_E2E=1` 时构建当前源码的 `agent-hub`、`agent-node`、`agent-cli`，创建一次性 PostgreSQL 数据库并运行 goose 迁移，按自托管文档创建 `agent_mesh_app`（`NOSUPERUSER NOBYPASSRLS`）角色。测试通过真实 CLI 完成 owner/workspace bootstrap、登录、enrollment token、设备入网与工作树注册，再通过 TaskBoard/HubControl RPC 创建任务、启动会话、写入用户消息，由真实 Node 获取租约、调用本地 OpenAI-compatible 模型替身并完成回合。断言覆盖最终 assistant 消息恰好一次、会话 `completed`、租约释放、临时 Git 工作树无改动，以及已完成会话上再次启动 Node 不重复落库；成功回合的 Hub 与 Node 均以 `0` 退出，已完成会话上的二次启动预期非 `0`。失败时把 Hub/Node 日志复制到 `AGENT_MESH_REAL_E2E_ARTIFACTS` 并由 CI 上传。该用例由 #103 合入并关闭 [#86](https://github.com/devcxl/agent-mesh/issues/86)。[真实二进制用例](../../../tests/e2e/real/real_e2e_test.go) · [说明](../../../tests/e2e/real/README.md) · [工作流](../../../.github/workflows/e2e-real.yml) · [本地脚本](../../../scripts/real-e2e-local.sh)
 
 落地过程中修复了两处真实链路问题：Hub 在 `--wg-enabled=false` 时不再调用 `wg`/`nft`/`conntrack`（此前无特权部署无法完成 enrollment），Node 的控制面 HTTP transport 在明文内网启用 h2c，使 bidi `StreamChat` 可在 WireGuard 内网明文面工作。测试仅通过显式 `AGENT_MESH_ALLOW_LOOPBACK_DEVICE_AUTH=1` 允许 loopback 设备令牌，默认仍按 WireGuard 源 IP 绑定，文档已标注不得在生产启用。
 
@@ -175,7 +198,7 @@ Hub 与 Node 已初始化 OTel，Hub 的 ConnectRPC 拦截器会建立入口 spa
 
 ## 验证范围与推进顺序
 
-- 复核基线为 `8f04c17`（Waves 1–3 合并后）。本工作树执行了 `gofmt`、`buf lint`、`buf generate`、`sqlc generate`、`go build ./...`、根模块相关包测试与 Desktop `views` 包测试。
+- 复核基线为 `8f04c17`（Waves 1–3 合并后），beta.4 复审基线为 `83d8484`。本工作树执行了 `gofmt`、`buf lint`、`buf generate`（两次）、`sqlc generate`（两次）、`go build ./...`（linux/windows/darwin）、`go vet ./...`、根模块与 Desktop `-race` 全量测试。
 - 新增 `TestRunTurn_FinalPushFailureBlocksCompletionAndReplaysOnce`（Node 最终推送失败/补发唯一性）、`TestPushMessageBlocksTerminalRepublishIntegration`（Hub 终态重发 + Flusher 驱逐，需 PostgreSQL）、`TestRegisterAndListWorktreesIntegration`（需 PostgreSQL）、`TestWorkerReconcileBackfillsMissingSessions` 与 `TestWorkerReconcileFallsBackToCreatedTrigger`。
-- 本次新增 `tests/e2e/real`（真实二进制/Node/CLI，opt-in）与 `.github/workflows/e2e-real.yml`，在本地一次性 PostgreSQL/pgvector 上通过 `go test -race` 验证。Node 回合中途崩溃、真实 WireGuard 数据面与 macOS/Windows 真机仍待验收。[真实二进制用例](../../../tests/e2e/real/real_e2e_test.go) · [测试数据库入口](../../../internal/db/testutil.go#L55-L61)
-- 已关闭/推进：最终回复确认顺序；检查点提示范围；工作树注册与查询；后台队列启动对账；Trace 文档准确性；#86 真实二进制 E2E（Linux 主链路，opt-in）。仍由 issue 跟踪：#84 工作树恢复、#85 单会话派发、#87 平台签名、#88 出站 Trace。
+- beta.4 门禁使用全新 PostgreSQL 16 + pgvector 数据库，goose 迁移到 v13（39 张核心表、33 张 FORCE RLS 表），`tests/db/check_*.sql` 全部通过，`goose down-to 0 && up` 往返成功；真实二进制 E2E 与 Web Push 浏览器 E2E 均通过。
+- 已关闭/推进：最终回复确认顺序；检查点提示范围；工作树注册与查询；后台队列启动对账；Trace 文档准确性；#86 真实二进制 E2E（Linux 主链路，opt-in，已关闭）。仍由 issue 跟踪：#84 工作树恢复、#85 单会话派发、#87 平台签名、#88 出站 Trace。

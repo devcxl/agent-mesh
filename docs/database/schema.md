@@ -341,7 +341,7 @@ erDiagram
 ### 5.2 怎么确认成功
 
 ```sql
--- 迁移到最新版本后：业务表数量应为 37（排除 goose 自己的版本表）
+-- 迁移到最新版本后：业务表数量应为 39（排除 goose 自己的版本表）
 SELECT count(*) FROM information_schema.tables
 WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
   AND table_name <> 'goose_db_version';
@@ -352,7 +352,7 @@ SELECT to_regclass('public.tag_classification_runs'),
        to_regclass('public.agent_delegations');
 ```
 
-`goose status` 应显示版本 10；`tests/db/check_*.sql` 全部通过即表示约束、触发器与函数按本文生效。
+`goose status` 应显示版本 13；`tests/db/check_*.sql` 全部通过即表示约束、触发器与函数按本文生效。
 
 ## 6. 关键运行时 SQL
 

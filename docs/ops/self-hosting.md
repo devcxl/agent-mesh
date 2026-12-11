@@ -561,6 +561,7 @@ sudo -u postgres psql -d agent_mesh -c \
 # 6) 启动并冒烟
 sudo systemctl start agent-hub
 curl -fsS https://hub.example.com/healthz
+curl -fsS https://hub.example.com/readyz   # 期望 {"status":"ok"}（带 DB Ping）
 journalctl -u agent-hub -n 50 --no-pager
 ```
 
@@ -569,7 +570,7 @@ journalctl -u agent-hub -n 50 --no-pager
 ### 6.2 密钥轮换
 
 - **JWT 签名密钥**：没有 kid/双密钥并存机制。更换后所有 access/refresh/device token 立即失效；用户需重新登录，Node 需重新 `node join`。安排在维护窗口；若启用 A2A，同步更新 Node 的 `AGENT_MESH_A2A_TICKET_KEY`。
-- **Vault KEK**：新 KEK 设为 `AGENT_MESH_VAULT_KEK`，旧 KEK 设为 `AGENT_MESH_VAULT_KEK_PREVIOUS` 并标注版本，重启后旧密文仍可解密。`vault.Service.RotateKEK` 已在代码中提供，但 v0.0.1-beta **没有对应 CLI**；在提供重加密工具前，保留 previous KEK，不要删除。
+- **Vault KEK**：新 KEK 设为 `AGENT_MESH_VAULT_KEK`，旧 KEK 设为 `AGENT_MESH_VAULT_KEK_PREVIOUS` 并标注版本（`AGENT_MESH_VAULT_KEK_VERSION` / `AGENT_MESH_VAULT_KEK_PREVIOUS_VERSION`），重启后旧密文仍可解密。`agent-hub vault rotate-kek`（#91 起提供）用迁移/系统角色重加密全部密文：先加 `--dry-run` 确认可解密行数，再正式执行；轮换完成且 `RotatedCount=0` 前不要移除 previous KEK。
 - **Hub WG 私钥**：轮换后更新 `AGENT_MESH_HUB_WG_PUBLIC_KEY`，节点重新 join 获取新 `hubPublicKey`；旧私钥归档销毁。
 
 ### 6.3 常用调优项（hub.env）
