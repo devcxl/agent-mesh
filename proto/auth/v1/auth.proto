@@ -16,6 +16,19 @@ service AuthService {
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
   rpc ManageWorkspaceMember(ManageWorkspaceMemberRequest) returns (ManageWorkspaceMemberResponse);
   rpc ManageDeviceWorkspace(ManageDeviceWorkspaceRequest) returns (ManageDeviceWorkspaceResponse);
+
+  // Passkey (WebAuthn) registration and passwordless login. Registration
+  // requires an authenticated user; login is public and gated by the RPC
+  // interceptor allowlist. All WebAuthn binary values are exchanged as
+  // base64url strings inside JSON documents so browser clients can call
+  // PublicKeyCredential.parseCreationOptionsFromJSON / parseRequestOptionsFromJSON
+  // directly.
+  rpc BeginPasskeyRegistration(BeginPasskeyRegistrationRequest) returns (BeginPasskeyRegistrationResponse);
+  rpc FinishPasskeyRegistration(FinishPasskeyRegistrationRequest) returns (FinishPasskeyRegistrationResponse);
+  rpc BeginPasskeyLogin(BeginPasskeyLoginRequest) returns (BeginPasskeyLoginResponse);
+  rpc FinishPasskeyLogin(FinishPasskeyLoginRequest) returns (FinishPasskeyLoginResponse);
+  rpc ListPasskeys(ListPasskeysRequest) returns (ListPasskeysResponse);
+  rpc DeletePasskey(DeletePasskeyRequest) returns (DeletePasskeyResponse);
 }
 
 service NotificationChannelService {
@@ -169,6 +182,88 @@ message LoginLocalResponse {
   string refresh_token = 2;
   google.protobuf.Timestamp expires_at = 3;
   User user = 4;
+}
+
+// PasskeyCredential is safe credential metadata. The public key and signature
+// counter are persisted server-side and never returned to clients.
+message PasskeyCredential {
+  string id = 1;
+  string user_id = 2;
+  // base64url (unpadded) WebAuthn credential ID.
+  string credential_id = 3;
+  string label = 4;
+  repeated string transports = 5;
+  bool backup_eligible = 6;
+  bool backup_state = 7;
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp last_used_at = 9;
+}
+
+message BeginPasskeyRegistrationRequest {
+  // Optional human-readable label; defaults to "Passkey".
+  string label = 1;
+}
+
+message BeginPasskeyRegistrationResponse {
+  string challenge_id = 1;
+  // PublicKeyCredentialCreationOptions JSON for navigator.credentials.create.
+  string options_json = 2;
+}
+
+message FinishPasskeyRegistrationRequest {
+  string challenge_id = 1;
+  // PublicKeyCredential JSON returned by navigator.credentials.create.
+  string credential_json = 2;
+  string label = 3;
+}
+
+message FinishPasskeyRegistrationResponse {
+  PasskeyCredential credential = 1;
+}
+
+message BeginPasskeyLoginRequest {
+  // Registered email address. Passkey login is addressed by account so the
+  // response can offer only that account's credentials.
+  string email = 1;
+  string device_id = 2;
+  string device_fingerprint = 3;
+}
+
+message BeginPasskeyLoginResponse {
+  string challenge_id = 1;
+  // PublicKeyCredentialRequestOptions JSON for navigator.credentials.get.
+  string options_json = 2;
+}
+
+message FinishPasskeyLoginRequest {
+  string challenge_id = 1;
+  // PublicKeyCredential JSON returned by navigator.credentials.get.
+  string credential_json = 2;
+  string device_id = 3;
+  string device_fingerprint = 4;
+}
+
+message FinishPasskeyLoginResponse {
+  string access_token = 1;
+  string refresh_token = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  User user = 4;
+}
+
+message ListPasskeysRequest {}
+
+message ListPasskeysResponse {
+  repeated PasskeyCredential credentials = 1;
+}
+
+message DeletePasskeyRequest {
+  // passkey_credentials.id (UUID), not the WebAuthn credential ID.
+  string passkey_id = 1;
+  string idempotency_key = 2;
+}
+
+message DeletePasskeyResponse {
+  bool deleted = 1;
 }
 
 message LoginOIDCRequest {

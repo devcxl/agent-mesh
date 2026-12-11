@@ -1,6 +1,6 @@
 # 自托管部署指南（v0.0.1-beta）
 
-> 适用版本：**v0.0.1-beta**（首个公开测试版）。数据库迁移版本 **10**。
+> 适用版本：**v0.0.1-beta**（首个公开测试版）。数据库迁移版本 **13**。
 > 适用范围：单机公网 Hub（Linux VPS）+ PostgreSQL 16/pgvector + WireGuard 星型中继；Node 支持 Linux/macOS/Windows；Desktop 支持 Linux/macOS/Windows。
 >
 > 本文只覆盖**部署与运维**。架构与协议见 [overview.md](../architecture/overview.md)、[hub.md](../architecture/hub.md)、[node.md](../architecture/node.md)。数据库升级见 [migrations.md](../database/migrations.md)，密钥托管见 [backup-secrets.md](backup-secrets.md)，灾难恢复见 [dr-runbook.md](dr-runbook.md)，观测见 [observability.md](observability.md)。
@@ -79,7 +79,7 @@ SQL
 
 > pgvector 扩展通常需要超级用户创建；先由 `postgres` 建好扩展，再让 `agent_mesh` 执行 goose。迁移 00009 必须由拥有 `BYPASSRLS` 或超级用户的角色执行，否则 RLS 递归会以 SQLSTATE `54001` 复现。
 
-### 3.2 安装 goose 并迁移到 v12
+### 3.2 安装 goose 并迁移到 v13
 
 ```bash
 go install github.com/pressly/goose/v3/cmd/goose@v3.30.2
@@ -89,7 +89,7 @@ goose -version   # 确认 v3.30.2
 export MIGRATION_URL='postgres://agent_mesh:REPLACE_MIGRATION_PASSWORD@127.0.0.1:5432/agent_mesh?sslmode=disable'
 goose -dir sql/migrations postgres "$MIGRATION_URL" up
 goose -dir sql/migrations postgres "$MIGRATION_URL" status
-goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 12
+goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 13
 ```
 
 > 迁移文件与部署模板以仓库 `main` 分支为准；v0.0.1-beta tag 内的 systemd 单元含已废弃的 `--wg-*` 标志，本指南的 `deploy/hub-systemd/agent-hub.service` 已修正。迁移只允许前进；不要把 `goose down` 当恢复手段，详见 [migrations.md](../database/migrations.md)。
@@ -204,6 +204,32 @@ AGENT_MESH_HUB_JOIN_URL=https://hub.example.com
 - **自有证书**：同时设置 `AGENT_MESH_TLS_CERT` 与 `AGENT_MESH_TLS_KEY`；两者只设一个会启动失败。证书优先于 ACME。
 - **开发模式**：`AGENT_MESH_ALLOW_INSECURE_HTTP=true` 才允许公网明文 HTTP；生产禁用。
 - 若既无证书/ACME 又未开启不安全 HTTP，Hub 启动时报 `public plane requires TLS cert/key or ACME domains`。
+
+### 3.6b Passkey（WebAuthn）免密码登录（可选）
+
+Passkey 让用户用指纹、面容或硬件安全密钥登录，私钥永远留在用户设备上，Hub 只保存公钥和签名计数器。它是**可选功能**：不配置时 Hub 正常启动，只是 Passkey 相关 RPC 会返回 `FailedPrecondition`；配置错误也只会在日志里告警并保持关闭，不会让 Hub 启动失败。
+
+启用需要三个环境变量（写入 `hub.env` 后重启 `agent-hub`）：
+
+```bash
+# 依赖方 ID：只写域名，不带 https:// 和端口，必须等于或高于页面来源的域名。
+AGENT_MESH_PASSKEY_RP_ID=hub.example.com
+# 展示给用户的名称，默认 Agent Mesh。
+AGENT_MESH_PASSKEY_RP_NAME=Agent Mesh
+# 允许的来源，逗号分隔；必须与浏览器地址栏中的 origin 完全一致（含 https:// 和端口）。
+AGENT_MESH_PASSKEY_ORIGINS=https://hub.example.com
+```
+
+要点：
+
+- **必须 HTTPS**：WebAuthn 只在安全上下文可用。只有本机开发允许 `http://localhost` / `http://127.0.0.1`；公网或内网域名请用 HTTPS。
+- `AGENT_MESH_PASSKEY_RP_ID` 与 `AGENT_MESH_PASSKEY_ORIGINS` 必须匹配：RP ID 是 origin 的主机名或其父域名（例如 origin `https://hub.example.com` 可用 RP ID `hub.example.com` 或 `example.com`，不能反过来）。
+- 反代终止 TLS 时，浏览器里的 origin 仍是外部域名；确保 `AGENT_MESH_PASSKEY_ORIGINS` 填对外域名，而不是内网地址。
+- 挑战有效期 5 分钟且**一次性消费**；过期、已使用、RP/Origin 不匹配、未知凭据或凭据属于其他用户都会被拒绝。
+- 删除 Passkey 只移除该凭据，不会自动吊销已经签发的 Access/Refresh Token；怀疑设备丢失时，请同时执行“登出所有设备”（`Logout` 的 `revoke_all_family`）。
+- 计数器回退（新值非 0 且不大于已存值）会被视为克隆信号并拒绝登录；始终返回 0 的平台认证器不受影响。
+
+**当前实现状态：仅服务端 API**。`proto/auth/v1/auth.proto` 已提供 `BeginPasskeyRegistration` / `FinishPasskeyRegistration` / `BeginPasskeyLogin` / `FinishPasskeyLogin` / `ListPasskeys` / `DeletePasskey`，返回的 `options_json` 可直接交给浏览器的 `PublicKeyCredential.parseCreationOptionsFromJSON()` / `parseRequestOptionsFromJSON()`；完成后再把 `navigator.credentials.create()` / `get()` 得到的 `PublicKeyCredential` JSON 通过 `credential_json` 回传。Web 端与桌面端还没有封装好的 Passkey 按钮和设置页，需等后续前端版本；调用方应先按“本地账号登录 -> 注册 Passkey -> 下次用 Passkey 登录”的顺序验证。
 
 ### 3.7 Bootstrap、启动与验收
 

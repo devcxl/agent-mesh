@@ -3,7 +3,7 @@
 > **一句话总结**：这张“总地图”说明 Agent Mesh 把用户、设备、项目、任务、对话和记忆分别放进哪些表，以及这些表之间怎样互相约束。
 >
 > **读完你会知道**：
-> 1. 37 张核心表分成哪九层，各层负责什么；
+> 1. 39 张核心表分成哪九层，各层负责什么；
 > 2. 工作空间、任务看板、会话、审批、记忆之间怎么连起来；
 > 3. 哪些字段和索引是为了防串数据、防重复扣费、方便恢复而设计的。
 >
@@ -11,13 +11,13 @@
 
 **生活类比**：把数据库想成一本 Excel 工作簿——每张表是一张工作表，一行是一条记录。`workspace_id` 像每行都写的“部门编号”；主键（primary key）是行的“身份证号”；外键（foreign key，FK）是“这个编号必须在另一张表里真实存在”。RLS（Row Level Security，行级安全）像给每个人只发自己抽屉的钥匙：大家连的是同一个库，但只能看到属于自己的行。迁移（migration）像游戏版本更新包，按编号一包包打上去；回滚（rollback）像读档，但正式环境更可靠的做法是回到完整备份，而不是倒着拆更新包。
 
-> 唯一事实来源：[按版本顺序应用的 goose 迁移](../../sql/migrations/)（`00001`~`00010`）。本文描述最新版本，不是逐条重放的建库脚本。带数据升级见[数据库升级说明](migrations.md)。
+> 唯一事实来源：[按版本顺序应用的 goose 迁移](../../sql/migrations/)（`00001`~`00013`）。本文描述最新版本，不是逐条重放的建库脚本。带数据升级见[数据库升级说明](migrations.md)。
 
 四个核心写入与隔离契约：[同域复合外键（00005）](scope-integrity.md)（复合外键 = 两列一起指向另一张表，保证两个编号属于同一个空间）、[执行生命周期与结算（00006）](execution-lifecycle.md)、[分类队列（00007）](classification-queue.md)、[身份 RBAC / RLS / 租约对账（00008 · ADR-0012~0015）](../adr/0014-composite-fk-and-rls-isolation.md)。
 
 ## 1. 总览
 
-共 **37 张核心表**（含 `00008` 新增 10 张；31 张租户/用户表启用 `ENABLE + FORCE ROW LEVEL SECURITY`，即 RLS：数据库按当前用户/空间自动过滤行，应用忘了写 `WHERE` 也不会串数据），按职责划分为九层，实施分期见 [roadmap.md](../architecture/roadmap.md)：
+共 **39 张核心表**（含 `00013` 新增 2 张 Passkey 表；33 张租户/用户表启用 `ENABLE + FORCE ROW LEVEL SECURITY`，即 RLS：数据库按当前用户/空间自动过滤行，应用忘了写 `WHERE` 也不会串数据），按职责划分为九层，实施分期见 [roadmap.md](../architecture/roadmap.md)：
 
 | 层 | 表 | 阶段 | 作用 |
 |---|---|---|---|
@@ -464,7 +464,7 @@ WHERE d.wg_ip IS NOT NULL
   - 补齐 `task_columns`/`task_events`/`messages`/`message_blocks`/`tool_approvals`/`checkpoints` 派生 `workspace_id` + 自动填充触发器，以及 `00005` 之外的全部残余复合外键（含 `attachments`/`checkpoints`/`agent_delegations`/`memories`）；
   - 将阻断 `DELETE FROM workspaces` 的 `RESTRICT`（`tasks.column_id`、`fk_tasks_board_column`、`sessions.agent_id`、`agent_delegations.*_agent_id`）改为 `ON DELETE NO ACTION`；
   - `z_trg_*_immutable_ws` 禁止修改 `workspace_id`；`z_trg_*_scope_refs` 校验指向可全局表（`agents`/`tools`/`secrets`）的同域或全局引用，并禁止全局表引用私有空间 `secrets`；防 `task_tags`/`tasks`/`memories`/`task_dependencies` 成环；
-  - **Fail-Closed RLS（31 张表 `ENABLE + FORCE ROW LEVEL SECURITY`）**：业务连接池使用 `NOBYPASSRLS` 角色（`agent_mesh_app`），每事务开头通过 `set_config(..., true)`（`SET LOCAL`，把 GUC 当作“当前请求上下文”临时变量；GUC = PostgreSQL 运行时配置参数）注入 `app.current_user_id` / `app.current_device_id` / `app.current_workspace_id`（内部后台任务走 `app.rls_mode = 'system'`）；遗漏注入返回 0 行并拒绝写入；`viewer` 与 `read_only` 设备禁写；全局 `tools`/`agents`/`memories` 行只读；`secrets` 仅 `system` 或工作空间 `owner`/`admin` 可见。
+  - **Fail-Closed RLS（33 张表 `ENABLE + FORCE ROW LEVEL SECURITY`）**：业务连接池使用 `NOBYPASSRLS` 角色（`agent_mesh_app`），每事务开头通过 `set_config(..., true)`（`SET LOCAL`，把 GUC 当作“当前请求上下文”临时变量；GUC = PostgreSQL 运行时配置参数）注入 `app.current_user_id` / `app.current_device_id` / `app.current_workspace_id`（内部后台任务走 `app.rls_mode = 'system'`）；遗漏注入返回 0 行并拒绝写入；`viewer` 与 `read_only` 设备禁写；全局 `tools`/`agents`/`memories` 行只读；`secrets` 仅 `system` 或工作空间 `owner`/`admin` 可见。
 - **全执行体租约、心跳与启动对账**（[ADR-0013](../adr/0013-unified-lease-heartbeat-and-reconciliation.md)）：
   - 新增 `session_budget_reserve` / `session_budget_release`、`delegation_lease_heartbeat` / `delegation_lifecycle_converge`、`claim_memory_extraction_runs` / `reap_memory_extraction_claims`（支持 `dead_letter`）、`heartbeat_tag_classification_run` 与统一入口 `hub_startup_reconcile(p_limit, p_lease_grace_seconds)`；
   - `tag_classification_policies.auto_apply` 默认值改为 `false`，运行态配额/熔断列已从 `tag_classification_input_snapshot` 的 `policy.hash` 剥离；`complete_tag_classification_run` 自动跳过 `task_tag_dismissals`；

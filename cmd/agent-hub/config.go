@@ -25,6 +25,13 @@ type Config struct {
 	// loopback device tokens. Test/E2E only; never enable on a reachable Hub.
 	AllowLoopbackDeviceAuth bool
 
+	// Passkey / WebAuthn relying party. Empty RP ID or origins disables the
+	// optional passkey RPCs (they then fail FailedPrecondition) without
+	// preventing the Hub from starting.
+	PasskeyRPID    string
+	PasskeyRPName  string
+	PasskeyOrigins []string
+
 	// A2A delegation tickets use independent signing material so worker nodes
 	// never hold the Hub's user-JWT signing key. Ed25519 (EdDSA) is preferred;
 	// A2ATicketKey is the legacy HS256 shared key. Empty keys disable issuance.
@@ -115,6 +122,9 @@ func LoadConfigFromEnv() Config {
 		JWTSigningKey:              strings.TrimSpace(os.Getenv("AGENT_MESH_JWT_SIGNING_KEY")),
 		JWTIssuer:                  envOrDefault("AGENT_MESH_JWT_ISSUER", "agent-mesh-hub"),
 		AllowLoopbackDeviceAuth:    envBool("AGENT_MESH_ALLOW_LOOPBACK_DEVICE_AUTH", false),
+		PasskeyRPID:                strings.TrimSpace(os.Getenv("AGENT_MESH_PASSKEY_RP_ID")),
+		PasskeyRPName:              envOrDefault("AGENT_MESH_PASSKEY_RP_NAME", "Agent Mesh"),
+		PasskeyOrigins:             splitCSV(os.Getenv("AGENT_MESH_PASSKEY_ORIGINS")),
 		A2ATicketKey:               strings.TrimSpace(os.Getenv("AGENT_MESH_A2A_TICKET_KEY")),
 		A2ATicketEd25519PrivateKey: strings.TrimSpace(os.Getenv("AGENT_MESH_A2A_TICKET_ED25519_PRIVATE_KEY")),
 		A2ATicketEd25519KeyID:      strings.TrimSpace(os.Getenv("AGENT_MESH_A2A_TICKET_ED25519_KEY_ID")),

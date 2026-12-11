@@ -33,6 +33,8 @@ var wgMeshPrefix = netip.MustParsePrefix("10.66.0.0/16")
 var defaultAllowlistedProcedures = map[string]struct{}{
 	authv1connect.AuthServiceLoginLocalProcedure:           {},
 	authv1connect.AuthServiceLoginOIDCProcedure:            {},
+	authv1connect.AuthServiceBeginPasskeyLoginProcedure:    {},
+	authv1connect.AuthServiceFinishPasskeyLoginProcedure:   {},
 	authv1connect.AuthServiceRefreshTokenProcedure:         {},
 	enrollmentv1connect.EnrollmentServiceJoinMeshProcedure: {},
 }

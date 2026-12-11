@@ -41,8 +41,8 @@ Hub 像一家公司的前台兼档案室：访客登记（新设备入网）、�
 也就是说“公网只有两个入口”不成立：公网是多服务 + 受限 Hub 控制面的组合，认证仍由
 短效 JWT 与租户范围（RLS）约束。
 
-> 登录方式现状：本地账号（`LoginLocal`）是唯一生产可用的登录路径；OIDC 只有
-> `StaticOIDCVerifier` 测试替身，Passkey 尚未接线。团队多成员登录要等后续版本。
+> 登录方式现状：本地账号（`LoginLocal`）、OIDC（issuer discovery + JWKS + 授权码交换）
+> 与 Passkey（WebAuthn，配置 RP 后）均已接入生产 RPC。完整矩阵见 §3.0。
 
 ## 3. 内部模块（14 个包）
 
@@ -50,7 +50,16 @@ Hub 像一家公司的前台兼档案室：访客登记（新设备入网）、�
 
 ### 3.0 `auth` — 身份、RBAC 与 JWT 生命周期
 
-- 同时支持**个人零配置**（`agent-hub bootstrap` 自动创建 1 个 `owner` 用户、默认 `personal` 工作空间与首个入网令牌）与**小团队多成员**（`workspace_members`、`device_workspaces`）。登录目前只有**本地账号**生产可用；OIDC 仅有测试用 `StaticOIDCVerifier`（无生产验证器，`LoginOIDC` 默认 `Unimplemented`），Passkey 尚未接线。OIDC 是 OpenID Connect，一种第三方登录协议；Passkey 指指纹/面容等免密码登录；
+- 同时支持**个人零配置**（`agent-hub bootstrap` 自动创建 1 个 `owner` 用户、默认 `personal` 工作空间与首个入网令牌）与**小团队多成员**（`workspace_members`、`device_workspaces`）。OIDC 是 OpenID Connect，一种第三方登录协议；Passkey 指指纹/面容等免密码登录。
+- **认证方式矩阵**：
+
+  | 方式 | RPC | 生产状态 | 用户标识 | 备注 |
+  |---|---|---|---|---|
+  | 本地账号 | `LoginLocal` | 可用 | 邮箱 + bcrypt 密码 | 默认路径；`bootstrap` 创建首个 owner |
+  | Passkey | `Begin/FinishPasskeyRegistration`、`Begin/FinishPasskeyLogin` | 配置 RP 后可用 | 邮箱定位账号，公钥凭据认证 | 可选功能；未配置时返回 `FailedPrecondition`；一次挑战、计数器回退拒绝 |
+  | OIDC | `LoginOIDC` | 可用（需配置 issuer/client） | 外部 issuer + subject | 支持 discovery、JWKS 与授权码交换；邮箱必须已验证 |
+
+  三种方式最终都签发同一套 Access JWT + Refresh Token，并绑定 `device_id`/`device_fingerprint`；Passkey 注册与列表/删除仅能操作当前登录用户自己的凭据。
 - 签发短效 Access JWT（15min，含 `sub`/`did`/`u_ver`/`d_ver`）+ `auth_refresh_tokens` 轮换令牌（SHA-256 摘要 + `family_id` 重放时整族吊销）；
 - 改密/禁用递增 `users.token_version`，吊销设备递增 `devices.auth_token_version`；内网 RPC 校验 TCP 来源 IP == `devices.wg_ip` + `session_token`。
 
