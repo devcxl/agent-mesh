@@ -93,6 +93,7 @@ desktop_smoke_cleanup() {
   [[ -n "${WORKDIR}" ]] && desktop_smoke_copy_redacted "${WORKDIR}/hub.log" "hub.log"
   [[ -n "${WORKDIR}" ]] && desktop_smoke_copy_redacted "${WORKDIR}/desktop.log" "desktop.log"
   [[ -n "${WORKDIR}" ]] && desktop_smoke_copy_redacted "${WORKDIR}/xvfb.log" "xvfb.log"
+  [[ -n "${WORKDIR}" ]] && desktop_smoke_copy_redacted "${WORKDIR}/download.log" "download.log"
   if [[ "${DB_CREATED}" == "1" ]]; then
     if [[ "${SMOKE_KEEP}" == "1" ]]; then
       log "keeping disposable database ${DB_NAME} (SMOKE_KEEP=1)"
