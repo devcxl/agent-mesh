@@ -616,6 +616,50 @@ SET confidence = EXCLUDED.confidence,
     reason = EXCLUDED.reason
 WHERE task_tag_links.source <> 'user';
 
+-- name: TaggingCanWriteWorkspace :one
+-- Fail-closed authorization check for manual tag mutations. RLS already guards
+-- every write, but DELETE silently affects zero rows when USING is false, so
+-- handlers must reject non-writers explicitly instead of returning a no-op.
+SELECT app_can_write_workspace(sqlc.arg(workspace_id)::uuid)::boolean AS can_write;
+
+-- name: TaggingAddUserLink :execrows
+-- Manual attach. The (task_id, tag_id) primary key makes this idempotent; a
+-- classifier/agent link is promoted to source=user and loses classifier-only
+-- provenance. A re-add of an existing user link changes nothing (0 rows).
+INSERT INTO task_tag_links (
+    task_id, tag_id, workspace_id, source, assigned_by_user_id
+) VALUES (
+    sqlc.arg(task_id)::uuid,
+    sqlc.arg(tag_id)::uuid,
+    sqlc.arg(workspace_id)::uuid,
+    'user',
+    sqlc.narg(assigned_by_user_id)::uuid
+)
+ON CONFLICT (task_id, tag_id) DO UPDATE
+SET source = 'user',
+    assigned_by_user_id = EXCLUDED.assigned_by_user_id,
+    assigned_by_agent_id = NULL,
+    confidence = NULL,
+    classifier_run_id = NULL,
+    reason = NULL
+WHERE task_tag_links.source <> 'user';
+
+-- name: TaggingDeleteLink :execrows
+-- Manual detach, regardless of the link source. 0 rows means the link was
+-- already absent (idempotent remove).
+DELETE FROM task_tag_links
+WHERE workspace_id = sqlc.arg(workspace_id)::uuid
+  AND task_id = sqlc.arg(task_id)::uuid
+  AND tag_id = sqlc.arg(tag_id)::uuid;
+
+-- name: TaggingTouchTask :execrows
+-- Manual tag mutations bump the task's activity timestamp so board reads and
+-- reconcile see the change. RLS and the workspace filter keep this scoped.
+UPDATE tasks
+SET updated_at = now()
+WHERE id = sqlc.arg(id)::uuid
+  AND workspace_id = sqlc.arg(workspace_id)::uuid;
+
 -- name: TaggingLinkByTaskTag :one
 SELECT
     l.task_id,

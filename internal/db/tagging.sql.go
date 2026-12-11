@@ -51,6 +51,49 @@ func (q *Queries) TaggingActiveVocabulary(ctx context.Context, workspaceID pgtyp
 	return items, nil
 }
 
+const taggingAddUserLink = `-- name: TaggingAddUserLink :execrows
+INSERT INTO task_tag_links (
+    task_id, tag_id, workspace_id, source, assigned_by_user_id
+) VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::uuid,
+    'user',
+    $4::uuid
+)
+ON CONFLICT (task_id, tag_id) DO UPDATE
+SET source = 'user',
+    assigned_by_user_id = EXCLUDED.assigned_by_user_id,
+    assigned_by_agent_id = NULL,
+    confidence = NULL,
+    classifier_run_id = NULL,
+    reason = NULL
+WHERE task_tag_links.source <> 'user'
+`
+
+type TaggingAddUserLinkParams struct {
+	TaskID           pgtype.UUID `json:"task_id"`
+	TagID            pgtype.UUID `json:"tag_id"`
+	WorkspaceID      pgtype.UUID `json:"workspace_id"`
+	AssignedByUserID pgtype.UUID `json:"assigned_by_user_id"`
+}
+
+// Manual attach. The (task_id, tag_id) primary key makes this idempotent; a
+// classifier/agent link is promoted to source=user and loses classifier-only
+// provenance. A re-add of an existing user link changes nothing (0 rows).
+func (q *Queries) TaggingAddUserLink(ctx context.Context, arg TaggingAddUserLinkParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taggingAddUserLink,
+		arg.TaskID,
+		arg.TagID,
+		arg.WorkspaceID,
+		arg.AssignedByUserID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const taggingAppendAppliedTag = `-- name: TaggingAppendAppliedTag :exec
 UPDATE tag_classification_runs AS r
 SET applied_tag_ids = (
@@ -104,6 +147,20 @@ func (q *Queries) TaggingArchiveTag(ctx context.Context, arg TaggingArchiveTagPa
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const taggingCanWriteWorkspace = `-- name: TaggingCanWriteWorkspace :one
+SELECT app_can_write_workspace($1::uuid)::boolean AS can_write
+`
+
+// Fail-closed authorization check for manual tag mutations. RLS already guards
+// every write, but DELETE silently affects zero rows when USING is false, so
+// handlers must reject non-writers explicitly instead of returning a no-op.
+func (q *Queries) TaggingCanWriteWorkspace(ctx context.Context, workspaceID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, taggingCanWriteWorkspace, workspaceID)
+	var can_write bool
+	err := row.Scan(&can_write)
+	return can_write, err
 }
 
 const taggingClaimRuns = `-- name: TaggingClaimRuns :many
@@ -285,6 +342,29 @@ type TaggingDeleteDismissalParams struct {
 
 func (q *Queries) TaggingDeleteDismissal(ctx context.Context, arg TaggingDeleteDismissalParams) (int64, error) {
 	result, err := q.db.Exec(ctx, taggingDeleteDismissal, arg.WorkspaceID, arg.TaskID, arg.TagID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const taggingDeleteLink = `-- name: TaggingDeleteLink :execrows
+DELETE FROM task_tag_links
+WHERE workspace_id = $1::uuid
+  AND task_id = $2::uuid
+  AND tag_id = $3::uuid
+`
+
+type TaggingDeleteLinkParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	TaskID      pgtype.UUID `json:"task_id"`
+	TagID       pgtype.UUID `json:"tag_id"`
+}
+
+// Manual detach, regardless of the link source. 0 rows means the link was
+// already absent (idempotent remove).
+func (q *Queries) TaggingDeleteLink(ctx context.Context, arg TaggingDeleteLinkParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taggingDeleteLink, arg.WorkspaceID, arg.TaskID, arg.TagID)
 	if err != nil {
 		return 0, err
 	}
@@ -1695,6 +1775,28 @@ func (q *Queries) TaggingTaskRow(ctx context.Context, arg TaggingTaskRowParams) 
 		&i.ArchivedAt,
 	)
 	return i, err
+}
+
+const taggingTouchTask = `-- name: TaggingTouchTask :execrows
+UPDATE tasks
+SET updated_at = now()
+WHERE id = $1::uuid
+  AND workspace_id = $2::uuid
+`
+
+type TaggingTouchTaskParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+// Manual tag mutations bump the task's activity timestamp so board reads and
+// reconcile see the change. RLS and the workspace filter keep this scoped.
+func (q *Queries) TaggingTouchTask(ctx context.Context, arg TaggingTouchTaskParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taggingTouchTask, arg.ID, arg.WorkspaceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const taggingUnarchiveTag = `-- name: TaggingUnarchiveTag :one

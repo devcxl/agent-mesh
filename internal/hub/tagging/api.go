@@ -34,6 +34,8 @@ var (
 	ErrUnauthenticated = errors.New("tagging api: authenticated principal required")
 	// ErrWorkspaceMismatch means the request workspace differs from the RLS scope.
 	ErrWorkspaceMismatch = errors.New("tagging api: request workspace does not match scope")
+	// ErrWorkspaceWriteDenied means the caller may read but not write the workspace.
+	ErrWorkspaceWriteDenied = errors.New("tagging api: workspace write access required")
 	// ErrSuggestionNotFound means the stored classifier run has no matching suggestion.
 	ErrSuggestionNotFound = errors.New("tagging api: tag suggestion not found")
 	// ErrTagNotFound means the tag is absent or outside the workspace.

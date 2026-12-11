@@ -179,7 +179,7 @@ func mapTaggingError(err error) error {
 		return connect.NewError(connect.CodeUnauthenticated, err)
 	case errors.Is(err, ErrUnauthenticated):
 		return connect.NewError(connect.CodeUnauthenticated, err)
-	case errors.Is(err, ErrWorkspaceMismatch):
+	case errors.Is(err, ErrWorkspaceMismatch), errors.Is(err, ErrWorkspaceWriteDenied):
 		return connect.NewError(connect.CodePermissionDenied, err)
 	case errors.Is(err, ErrSuggestionNotFound), errors.Is(err, ErrTagNotFound), errors.Is(err, ErrTaskNotFound):
 		return connect.NewError(connect.CodeNotFound, err)
