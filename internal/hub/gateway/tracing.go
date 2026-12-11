@@ -107,6 +107,11 @@ func extractTraceContext(ctx context.Context, header interface{ Get(string) stri
 	if len(parts) < 4 {
 		return ctx
 	}
+	// W3C trace-context: version ff is reserved/invalid and must never be
+	// accepted, even though its field layout matches a future version.
+	if parts[0] == "ff" {
+		return ctx
+	}
 	traceID, err := trace.TraceIDFromHex(parts[1])
 	if err != nil {
 		return ctx

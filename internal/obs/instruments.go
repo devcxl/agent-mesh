@@ -26,14 +26,18 @@ const (
 	MetricClassificationRuns    = "agent_mesh.classification.runs"
 	MetricApprovalLatency       = "agent_mesh.approval.latency"
 	MetricApprovalPending       = "agent_mesh.approval.pending"
+	// MetricHubUp is a process heartbeat gauge (1 while the Hub is running and
+	// the collector loop is alive). Prometheus rules use it instead of absent()
+	// on a business metric so a healthy but idle Hub never looks dead.
+	MetricHubUp = "agent_mesh.hub.up"
 )
 
 // Attribute keys shared across instruments.
 const (
 	AttrLeaseKind = "lease_kind" // "worktree" | "session"
 	AttrReason    = "reason"     // reconciliation outcome reason
-	AttrQueue     = "queue"      // "tag_classification" | "memory_extraction"
-	AttrState     = "state"      // backlog state: "queued" | "running" | "dead_letter"
+	AttrQueue     = "queue"      // "tag_classification" | "memory_extraction" | "session_dispatch" | "delegation"
+	AttrState     = "state"      // "queued" | "running" | "failed" | "dead_letter"
 	AttrModel     = "model"      // model_code or model_id
 	AttrOutcome   = "outcome"    // "succeeded" | "failed" | "skipped"
 	AttrDecision  = "decision"   // "approved" | "rejected" | "expired" | "cancelled"
@@ -46,7 +50,7 @@ type Instruments struct {
 	LeaseExpirations metric.Int64Counter
 	// LeaseActive reports whether this process currently holds a lease for a kind.
 	LeaseActive metric.Int64Gauge
-	// QueueBacklog reports the instantaneous number of queued/running/dead-letter rows.
+	// QueueBacklog reports the instantaneous depth of a durable queue/state pair.
 	QueueBacklog metric.Int64Gauge
 	// ClassificationCostUSD accumulates tag/memory classification spend in USD.
 	ClassificationCostUSD metric.Float64Counter
@@ -56,6 +60,8 @@ type Instruments struct {
 	ApprovalLatencySeconds metric.Float64Histogram
 	// ApprovalPending reports the number of pending approvals observed on a surface.
 	ApprovalPending metric.Int64Gauge
+	// HubUp is 1 while the Hub process is serving; used as a heartbeat.
+	HubUp metric.Int64Gauge
 }
 
 func newInstruments(meter metric.Meter) (*Instruments, error) {
@@ -89,10 +95,11 @@ func newInstruments(meter metric.Meter) (*Instruments, error) {
 	cost, err := meter.Float64Counter(
 		MetricClassificationCostUSD,
 		metric.WithDescription("Classification spend in USD"),
-		// The instrument name already carries the _usd suffix, so express the
-		// unit as a UCUM annotation. This keeps the Prometheus exporter from
-		// appending a second "USD" suffix to agent_mesh_classification_cost_usd.
-		metric.WithUnit("{USD}"),
+		// The instrument name already carries _usd, so keep the unit
+		// dimensionless. A unit of "USD" (or "{USD}") makes the Prometheus
+		// exporter append another _USD suffix and produces
+		// agent_mesh_classification_cost_usd_USD_total.
+		metric.WithUnit("1"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("classification cost counter: %w", err)
@@ -126,6 +133,15 @@ func newInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, fmt.Errorf("approval pending gauge: %w", err)
 	}
 
+	hubUp, err := meter.Int64Gauge(
+		MetricHubUp,
+		metric.WithDescription("Hub process heartbeat: 1 while the process is serving"),
+		metric.WithUnit("1"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("hub up gauge: %w", err)
+	}
+
 	return &Instruments{
 		LeaseExpirations:       expirations,
 		LeaseActive:            active,
@@ -134,6 +150,7 @@ func newInstruments(meter metric.Meter) (*Instruments, error) {
 		ClassificationRuns:     runs,
 		ApprovalLatencySeconds: latency,
 		ApprovalPending:        pending,
+		HubUp:                  hubUp,
 	}, nil
 }
 
@@ -142,13 +159,14 @@ func newInstruments(meter metric.Meter) (*Instruments, error) {
 // so without this a healthy but idle Hub has no queue/lease series at all and
 // the AgentMeshTelemetryAbsent alert fires forever. Seeding zero keeps the
 // series present while the process is up; a stopped process still goes absent.
-//
-// dead_letter is primed because the Prometheus rule references it, even though
-// the tagging worker does not emit non-zero values yet (see
-// docs/ops/observability.md).
 func (i *Instruments) primeZeroSeries(ctx context.Context) {
 	if i == nil {
 		return
+	}
+	if i.HubUp != nil {
+		// 1 = alive. The queue-depth collector re-records this every interval,
+		// giving Prometheus a stale-after-N-seconds heartbeat.
+		i.HubUp.Record(ctx, 1)
 	}
 	if i.LeaseExpirations != nil {
 		i.LeaseExpirations.Add(ctx, 0, metric.WithAttributes(
@@ -158,9 +176,18 @@ func (i *Instruments) primeZeroSeries(ctx context.Context) {
 	}
 	if i.QueueBacklog != nil {
 		for _, series := range [][2]string{
+			// DB-backed queue depth, refreshed by cmd/agent-hub's collector.
 			{"session_dispatch", "queued"},
+			{"tag_classification", "queued"},
 			{"tag_classification", "running"},
-			{"tag_classification", "dead_letter"},
+			{"tag_classification", "failed"},
+			{"memory_extraction", "queued"},
+			{"memory_extraction", "running"},
+			{"memory_extraction", "failed"},
+			{"memory_extraction", "dead_letter"},
+			// Gateway-mediated cross-device delegations that exhausted retries
+			// (failed/timed_out) are the gateway's dead-letter queue.
+			{"delegation", "dead_letter"},
 		} {
 			i.QueueBacklog.Record(ctx, 0, metric.WithAttributes(
 				attribute.String(AttrQueue, series[0]),
@@ -208,6 +235,15 @@ func (i *Instruments) RecordQueueBacklog(ctx context.Context, queue, state strin
 		attribute.String(AttrQueue, queue),
 		attribute.String(AttrState, state),
 	))
+}
+
+// RecordHubUp sets the process heartbeat gauge (1 = serving). Call it on every
+// successful collector tick so Prometheus can detect a wedged Hub.
+func (i *Instruments) RecordHubUp(ctx context.Context, up int64) {
+	if i == nil || i.HubUp == nil {
+		return
+	}
+	i.HubUp.Record(ctx, up)
 }
 
 // RecordClassificationCost records classification spend in USD.

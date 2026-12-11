@@ -1,10 +1,15 @@
 package gateway
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
+	"time"
 
 	hubv1connect "github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 )
@@ -129,5 +134,116 @@ func TestDualPlaneConfigParsesTrustedProxyCIDRs(t *testing.T) {
 	}
 	if cfg.trustedProxyPrefixes[1] != netip.MustParsePrefix("192.168.1.5/32") {
 		t.Fatalf("bare IP prefix = %v", cfg.trustedProxyPrefixes[1])
+	}
+}
+
+type readinessFunc func(context.Context) error
+
+func (f readinessFunc) Check(ctx context.Context) error { return f(ctx) }
+
+func newReadinessTestServer(t *testing.T, checker ReadinessChecker, timeout time.Duration) *DualPlaneServer {
+	t.Helper()
+	srv, err := NewDualPlaneServer(DualPlaneConfig{
+		AllowInsecurePublicHTTP: true,
+		ReadinessTimeout:        timeout,
+	}, ServerDeps{Readiness: checker})
+	if err != nil {
+		t.Fatalf("NewDualPlaneServer: %v", err)
+	}
+	return srv
+}
+
+func TestReadyzReportsReadyOnBothPlanes(t *testing.T) {
+	srv := newReadinessTestServer(t, readinessFunc(func(context.Context) error { return nil }), 50*time.Millisecond)
+	for name, handler := range map[string]http.Handler{
+		"internal": srv.InternalHandler(),
+		"public":   srv.PublicHandler(),
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s /readyz status = %d, want 200", name, rec.Code)
+		}
+		var body struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s decode readyz body: %v", name, err)
+		}
+		if body.Status != "ok" {
+			t.Fatalf("%s readyz status = %q, want ok", name, body.Status)
+		}
+	}
+}
+
+func TestReadyzReportsUnreadyComponent(t *testing.T) {
+	srv := newReadinessTestServer(t, readinessFunc(func(context.Context) error {
+		return errors.New("dial tcp: connection refused")
+	}), 50*time.Millisecond)
+
+	for name, handler := range map[string]http.Handler{
+		"internal": srv.InternalHandler(),
+		"public":   srv.PublicHandler(),
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s /readyz status = %d, want 503", name, rec.Code)
+		}
+		var body struct {
+			Status     string            `json:"status"`
+			Components map[string]string `json:"components"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s decode readyz body: %v", name, err)
+		}
+		if body.Status != "unready" || body.Components["database"] != "unavailable" {
+			t.Fatalf("%s readyz body = %+v", name, body)
+		}
+		if strings.Contains(rec.Body.String(), "connection refused") {
+			t.Fatalf("%s /readyz leaked the underlying DB error: %s", name, rec.Body.String())
+		}
+	}
+}
+
+func TestReadyzHonoursShortTimeout(t *testing.T) {
+	blocked := readinessFunc(func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	srv := newReadinessTestServer(t, blocked, 20*time.Millisecond)
+	start := time.Now()
+	rec := httptest.NewRecorder()
+	srv.InternalHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("timed-out /readyz status = %d, want 503", rec.Code)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("/readyz took %s, want a bounded sub-second probe", elapsed)
+	}
+}
+
+func TestHealthzDoesNotDependOnReadiness(t *testing.T) {
+	srv := newReadinessTestServer(t, readinessFunc(func(context.Context) error {
+		return errors.New("database down")
+	}), 50*time.Millisecond)
+	for name, handler := range map[string]http.Handler{
+		"internal": srv.InternalHandler(),
+		"public":   srv.PublicHandler(),
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s /healthz status = %d, want 200 even when readiness fails", name, rec.Code)
+		}
+	}
+}
+
+func TestReadyzWithoutCheckerIsUnready(t *testing.T) {
+	srv := newReadinessTestServer(t, nil, 50*time.Millisecond)
+	rec := httptest.NewRecorder()
+	srv.PublicHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/readyz without checker status = %d, want 503", rec.Code)
 	}
 }

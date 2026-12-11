@@ -342,3 +342,95 @@ func TestSessionSSESnapshotBlocksCarryFinalStatusIntegration(t *testing.T) {
 		t.Fatal("snapshot messages carry no blocks")
 	}
 }
+
+func seedDeviceWorkspaceGrant(t *testing.T, sysPool *pgxpool.Pool, wsID uuid.UUID) uuid.UUID {
+	t.Helper()
+	deviceID := uuid.New()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO devices (id, device_fingerprint, name, device_type, acl_role, status)
+			VALUES ($1, $2, 'SSE Integration Device', 'desktop', 'worker_node', 'online')`,
+			deviceID, "sse-int-"+deviceID.String()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO device_workspaces (device_id, workspace_id, access_mode)
+			VALUES ($1, $2, 'read_only')`, deviceID, wsID); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed device workspace grant: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = db.WithSystemTx(cleanCtx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, _ = tx.Exec(ctx, `DELETE FROM devices WHERE id = $1`, deviceID)
+			return nil
+		})
+	})
+	return deviceID
+}
+
+func TestSessionSSEDeviceScopeIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedGatewayFixture(t, sysPool)
+	deviceID := seedDeviceWorkspaceGrant(t, sysPool, f.wsID)
+
+	newServer := func(scope db.Scope) *Server {
+		s := testServer(t, appPool, func(*http.Request) (db.Scope, error) { return scope, nil })
+		t.Cleanup(func() { s.Broker().Close() })
+		return s
+	}
+	get := func(t *testing.T, s *Server) *http.Response {
+		t.Helper()
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /v1/streams/sessions/{session_id}", s.HandleSessionSSE)
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+		resp, err := srv.Client().Get(srv.URL + "/v1/streams/sessions/" + f.sessionID.String())
+		if err != nil {
+			t.Fatalf("GET session stream: %v", err)
+		}
+		return resp
+	}
+	devScope := db.Scope{DeviceID: &deviceID}
+
+	resp := get(t, newServer(devScope))
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		t.Fatalf("device session SSE status = %d, want 200", resp.StatusCode)
+	}
+	if data := newSSEReader(resp.Body).next(t); !strings.Contains(data, f.sessionID.String()) {
+		resp.Body.Close()
+		t.Fatalf("device snapshot = %q, want session %s", data, f.sessionID)
+	}
+	resp.Body.Close()
+
+	// A device scope pinned to a different workspace must be rejected even
+	// though the device holds a grant for the session's workspace.
+	otherWS := uuid.New()
+	resp = get(t, newServer(db.Scope{DeviceID: &deviceID, WorkspaceID: &otherWS}))
+	if resp.StatusCode != http.StatusForbidden {
+		resp.Body.Close()
+		t.Fatalf("mismatched device workspace status = %d, want 403", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// Removing the grant denies the session read.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM device_workspaces WHERE device_id = $1 AND workspace_id = $2`, deviceID, f.wsID)
+		return err
+	}); err != nil {
+		t.Fatalf("delete device grant: %v", err)
+	}
+	resp = get(t, newServer(devScope))
+	if resp.StatusCode != http.StatusForbidden {
+		resp.Body.Close()
+		t.Fatalf("ungranted device session SSE status = %d, want 403", resp.StatusCode)
+	}
+	resp.Body.Close()
+}

@@ -333,6 +333,11 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	defer pool.Close()
 
+	// DB-backed queue gauges (tagging/memory/delegation/session queues). The
+	// collector is fail-open: scrape errors are logged, never fatal.
+	queueMetrics := newQueueDepthCollector(pool, instruments, logger)
+	queueMetrics.interval = cfg.QueueMetricsInterval
+
 	// 0. Seed the global builtin tool catalog before serving. authorizeBuiltinToolTx
 	// is fail-closed for unknown builtin keys, so without this every builtin
 	// execution is denied on a fresh deployment.
@@ -747,7 +752,8 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 			GatewayServer:              gwServer,
 			WebFS:                      web.WithVAPIDPublicKey(web.Assets, webPushVAPID.PublicKey()),
 			WSSTunnelAuthenticator:     deviceAuthenticator,
-			Interceptors:               []connect.Interceptor{authInterceptor, gateway.NewTracingInterceptor(tracer)},
+			Interceptors:               []connect.Interceptor{gateway.NewTracingInterceptor(tracer), authInterceptor},
+			Readiness:                  dbReadinessChecker{pool: pool},
 		},
 	)
 	if err != nil {
@@ -764,6 +770,15 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	go func() {
 		defer bgWG.Done()
 		flusher.Start(runCtx)
+	}()
+
+	// Queue-depth gauges refresh in the background; a failed scrape only logs.
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		if err := queueMetrics.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
+			logger.Error("queue metrics collector exited unexpectedly", slog.Any("error", err))
+		}
 	}()
 
 	if storageGC != nil {
@@ -996,15 +1011,6 @@ func buildStorageBackend(cfg Config) (storage.Backend, http.Handler, error) {
 }
 
 func authenticateHTTPViaJWT(r *http.Request, jwtMgr *auth.JWTManager, pool *pgxpool.Pool) (db.Scope, error) {
-	hdr := strings.TrimSpace(r.Header.Get(auth.HeaderAuthorization))
-	if len(hdr) <= 7 || !strings.EqualFold(hdr[:7], "Bearer ") {
-		return db.Scope{}, connect.NewError(connect.CodeUnauthenticated, errors.New("missing bearer token"))
-	}
-	tok := strings.TrimSpace(hdr[7:])
-	if tok == "" {
-		return db.Scope{}, connect.NewError(connect.CodeUnauthenticated, errors.New("empty bearer token"))
-	}
-
 	var wsID *uuid.UUID
 	if rawWS := strings.TrimSpace(r.Header.Get(auth.HeaderWorkspaceID)); rawWS != "" {
 		parsed, err := uuid.Parse(rawWS)
@@ -1014,8 +1020,27 @@ func authenticateHTTPViaJWT(r *http.Request, jwtMgr *auth.JWTManager, pool *pgxp
 		wsID = &parsed
 	}
 
+	// Device JWTs are valid on the HTTP SSE plane too. The explicit
+	// X-Device-Token header is checked before Authorization so a device client
+	// does not need to fabricate a bearer token.
+	if devTok := strings.TrimSpace(r.Header.Get(auth.HeaderDeviceToken)); devTok != "" {
+		return authenticateHTTPDeviceToken(r.Context(), pool, jwtMgr, devTok, wsID)
+	}
+
+	hdr := strings.TrimSpace(r.Header.Get(auth.HeaderAuthorization))
+	if len(hdr) <= 7 || !strings.EqualFold(hdr[:7], "Bearer ") {
+		return db.Scope{}, connect.NewError(connect.CodeUnauthenticated, errors.New("missing bearer token"))
+	}
+	tok := strings.TrimSpace(hdr[7:])
+	if tok == "" {
+		return db.Scope{}, connect.NewError(connect.CodeUnauthenticated, errors.New("empty bearer token"))
+	}
+
 	claims, err := jwtMgr.VerifyAccessToken(tok)
 	if err != nil {
+		if errors.Is(err, auth.ErrWrongTokenType) {
+			return authenticateHTTPDeviceToken(r.Context(), pool, jwtMgr, tok, wsID)
+		}
 		return db.Scope{}, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid or expired access token"))
 	}
 

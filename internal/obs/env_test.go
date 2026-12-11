@@ -2,6 +2,7 @@ package obs
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -46,6 +47,33 @@ func TestSamplerFromEnv(t *testing.T) {
 	}
 }
 
+func TestSamplerArgMatrix(t *testing.T) {
+	cases := []struct {
+		name         string
+		arg          string
+		wantContains string
+	}{
+		{name: "unset defaults to full ratio", arg: "", wantContains: "TraceIDRatioBased{1}"},
+		{name: "zero means zero percent", arg: "0", wantContains: "TraceIDRatioBased{0}"},
+		{name: "half", arg: "0.5", wantContains: "TraceIDRatioBased{0.5}"},
+		{name: "one", arg: "1", wantContains: "TraceIDRatioBased{1}"},
+		{name: "invalid falls back to full ratio", arg: "not-a-number", wantContains: "TraceIDRatioBased{1}"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OTEL_TRACES_SAMPLER", "traceidratio")
+			t.Setenv("OTEL_TRACES_SAMPLER_ARG", tc.arg)
+			sampler, ok := samplerFromEnv()
+			if !ok {
+				t.Fatal("samplerFromEnv did not resolve traceidratio")
+			}
+			if got := sampler.Description(); !strings.Contains(got, tc.wantContains) {
+				t.Fatalf("sampler description = %q, want it to contain %q", got, tc.wantContains)
+			}
+		})
+	}
+}
+
 func TestNewFromEnvExplicitZeroRatioDisablesSampling(t *testing.T) {
 	t.Setenv("OTEL_TRACES_SAMPLER", "")
 	t.Setenv("OTEL_TRACES_SAMPLER_ARG", "0")
@@ -54,17 +82,20 @@ func TestNewFromEnvExplicitZeroRatioDisablesSampling(t *testing.T) {
 
 	exp := tracetest.NewInMemoryExporter()
 	// cmd/agent-hub passes envFloat("OTEL_TRACES_SAMPLER_ARG", 0.1), so an
-	// explicit 0 reaches Config.SampleRatio as the zero value.
-	provider, _, err := NewFromEnv(context.Background(), Config{ServiceName: "agent-hub"}, WithSpanExporter(exp))
-	if err != nil {
-		t.Fatalf("NewFromEnv: %v", err)
-	}
-	defer func() { _ = provider.Shutdown(context.Background()) }()
+	// explicit 0 reaches Config.SampleRatio as 0; a caller may also leave the
+	// default 0.1 in place. Both must honour the explicit 0.
+	for _, cfgRatio := range []float64{0, 0.1} {
+		provider, _, err := NewFromEnv(context.Background(), Config{ServiceName: "agent-hub", SampleRatio: cfgRatio}, WithSpanExporter(exp))
+		if err != nil {
+			t.Fatalf("NewFromEnv(SampleRatio=%v): %v", cfgRatio, err)
+		}
 
-	_, span := provider.Tracer("test").Start(context.Background(), "sampled.span")
-	span.End()
-	if span.SpanContext().IsSampled() {
-		t.Fatal("OTEL_TRACES_SAMPLER_ARG=0 must disable sampling, not always-sample")
+		_, span := provider.Tracer("test").Start(context.Background(), "sampled.span")
+		span.End()
+		if span.SpanContext().IsSampled() {
+			t.Fatalf("OTEL_TRACES_SAMPLER_ARG=0 with Config.SampleRatio=%v must disable sampling, not always-sample", cfgRatio)
+		}
+		_ = provider.Shutdown(context.Background())
 	}
 }
 
