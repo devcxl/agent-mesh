@@ -401,7 +401,7 @@ sudo systemctl restart agent-node
   - **Wintun / 回退**：需要 Wintun 才能用 443/UDP 直连；没有 Wintun 时仍可通过 `-FallbackURL https://hub.example.com` 走 443/TCP（不需要高权限）。直连需要创建适配器时要提权；不要仅为 Wintun 就把整个 Node 跑成 LocalSystem，否则模型驱动的工具会继承本机管理员权限。
   - **服务账号与沙箱的取舍**：LocalService 是低权限账号，若它无权创建 AppContainer profile，`auto` 模式下高风险工具会 fail closed（`bash` 也属于高风险）。此时可显式设置 `AGENT_MESH_WINDOWS_APPCONTAINER=off` 改用 Job Object + 人工审批，或改用具备所需权限的专用账号；不要为此回退到 LocalSystem。
   - **仍需人工**：写入设备 token、安装 Wintun、首次 `sc.exe start`（或安装时加 `-StartService`）、自定义账号的“作为服务登录”授权，以及真机验收（[#4]）。AppContainer `auto|require|off` 与 `AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK=true` 语义不变：高风险工具在隔离不可用时 **fail closed**，且不会先弹审批再必拒。
-- **macOS**：`agent-node_0.0.1-beta_darwin_arm64`（或 amd64）+ `com.agentmesh.node.plist`，放入 `~/Library/LaunchAgents` 或 `/Library/LaunchDaemons` 并 `launchctl load`。plist 内的 `AGENT_MESH_HUB_URL` 必须是 `http://10.66.0.1:7443`，并填入三个 UUID、token 路径与 worktree 路径。
+- **macOS**：`agent-node_0.0.1-beta_darwin_arm64`（或 amd64）+ `com.agentmesh.node.plist`，放入 `~/Library/LaunchAgents` 或 `/Library/LaunchDaemons` 并 `launchctl load`。plist 是**单会话模板**（`agent-node` 一进程一会话，跑完即退出），加载前必须把占位 UUID、token 路径与 worktree 路径全部替换；不要把它当多会话 daemon。文件内路径按 Apple Silicon 的 Homebrew 前缀 `/opt/homebrew` 编写，Intel Mac 请改成 `/usr/local`（或你实际安装的前缀）。plist 内的 `AGENT_MESH_HUB_URL` 必须是 `http://10.66.0.1:7443`。
 
 ## 5. Desktop
 
