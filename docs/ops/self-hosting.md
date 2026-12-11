@@ -79,7 +79,7 @@ SQL
 
 > pgvector 扩展通常需要超级用户创建；先由 `postgres` 建好扩展，再让 `agent_mesh` 执行 goose。迁移 00009 必须由拥有 `BYPASSRLS` 或超级用户的角色执行，否则 RLS 递归会以 SQLSTATE `54001` 复现。
 
-### 3.2 安装 goose 并迁移到 v10
+### 3.2 安装 goose 并迁移到 v12
 
 ```bash
 go install github.com/pressly/goose/v3/cmd/goose@v3.30.2
@@ -89,7 +89,7 @@ goose -version   # 确认 v3.30.2
 export MIGRATION_URL='postgres://agent_mesh:REPLACE_MIGRATION_PASSWORD@127.0.0.1:5432/agent_mesh?sslmode=disable'
 goose -dir sql/migrations postgres "$MIGRATION_URL" up
 goose -dir sql/migrations postgres "$MIGRATION_URL" status
-goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 10
+goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 12
 ```
 
 > 迁移文件与部署模板以仓库 `main` 分支为准；v0.0.1-beta tag 内的 systemd 单元含已废弃的 `--wg-*` 标志，本指南的 `deploy/hub-systemd/agent-hub.service` 已修正。迁移只允许前进；不要把 `goose down` 当恢复手段，详见 [migrations.md](../database/migrations.md)。
@@ -236,6 +236,93 @@ agent-cli me
 ```
 
 `GET /healthz` 在两个平面都返回 `{"status":"ok"}`；`me` 应打印用户与 workspace membership。CLI 只接受命令行密码；为避免 shell history 泄露，可先 `read -rs PASSWORD` 再用 `--password "$PASSWORD"`。
+
+### 3.8 外部身份登录（OIDC）
+
+Hub 内置生产可用的 OIDC 登录：启动时按 issuer 做一次发现（discovery），运行期用 go-oidc 的远程 JWKS 校验证书签名并自动跟随密钥轮换。**不配置即关闭**；配置不完整时 Hub 会拒绝启动（fail closed），不会出现“半开”状态。
+
+#### 3.8.1 环境变量
+
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `AGENT_MESH_OIDC_ISSUER` | 启用时必填 | 提供方 issuer，例如 `https://keycloak.example.com/realms/corp` 或 `https://accounts.google.com` |
+| `AGENT_MESH_OIDC_CLIENT_ID` | 启用时必填 | OIDC 客户端 ID |
+| `AGENT_MESH_OIDC_CLIENT_SECRET` | 可选 | 机密客户端做授权码交换时需要；公共客户端可留空 |
+| `AGENT_MESH_OIDC_AUDIENCE` | 可选 | 校验 ID token `aud`，默认等于 client ID |
+| `AGENT_MESH_OIDC_REDIRECT_URL` | 授权码流程必填 | 已在提供方登记的 redirect URI |
+| `AGENT_MESH_OIDC_SCOPES` | 可选 | 默认 `openid,email,profile`，逗号或空格分隔，始终包含 `openid` |
+| `AGENT_MESH_OIDC_PROVIDER_ALIAS` | 可选 | 客户端可传入的 provider 别名，默认取 issuer 主机名（小写） |
+| `AGENT_MESH_OIDC_DISPLAY_NAME` | 可选 | 展示用名称（预留给 UI） |
+| `AGENT_MESH_OIDC_DISCOVERY_TIMEOUT` | 可选 | 启动发现超时，默认 `10s`，必须是正时长 |
+
+最小可用配置（只验证 ID token）：
+
+```ini
+AGENT_MESH_OIDC_ISSUER=https://id.example.com/realms/corp
+AGENT_MESH_OIDC_CLIENT_ID=agent-mesh
+```
+
+启用授权码交换时再补：
+
+```ini
+AGENT_MESH_OIDC_CLIENT_SECRET=REPLACE_CLIENT_SECRET
+AGENT_MESH_OIDC_REDIRECT_URL=https://hub.example.com/auth/oidc/callback
+```
+
+> **失败闭合**：只设置其中一部分（例如只有 `CLIENT_SECRET` 或只有 `SCOPES`）会得到类似 `OIDC is partially configured: AGENT_MESH_OIDC_ISSUER and AGENT_MESH_OIDC_CLIENT_ID must both be set` 的启动错误。要么把 issuer 与 client id 都配上，要么把所有 `AGENT_MESH_OIDC_*` 全部清空以彻底关闭。
+
+#### 3.8.2 Keycloak 示例
+
+Keycloak 侧：新建 OIDC Client，`Client authentication` 打开（机密客户端），启用 `Standard flow`，`Valid redirect URIs` 填 Hub 的 redirect URI，并确保 `email`、`email_verified` 映射到 token（内置 `email` mapper 默认会带；自定义 mapper 时务必保留 `email_verified`）。
+
+```ini
+AGENT_MESH_OIDC_ISSUER=https://keycloak.example.com/realms/corp
+AGENT_MESH_OIDC_CLIENT_ID=agent-mesh
+AGENT_MESH_OIDC_CLIENT_SECRET=REPLACE_CLIENT_SECRET
+AGENT_MESH_OIDC_REDIRECT_URL=https://hub.example.com/auth/oidc/callback
+AGENT_MESH_OIDC_PROVIDER_ALIAS=keycloak
+AGENT_MESH_OIDC_SCOPES=openid,email,profile
+```
+
+#### 3.8.3 Google 示例
+
+Google Cloud Console → APIs & Services → Credentials → OAuth client ID（Web application）：
+
+- `Authorized redirect URIs` 填 `https://hub.example.com/auth/oidc/callback`（Google 要求 https；仅 localhost 例外）。
+- Issuer 固定为 `https://accounts.google.com`。
+
+```ini
+AGENT_MESH_OIDC_ISSUER=https://accounts.google.com
+AGENT_MESH_OIDC_CLIENT_ID=REPLACE.apps.googleusercontent.com
+AGENT_MESH_OIDC_CLIENT_SECRET=REPLACE_CLIENT_SECRET
+AGENT_MESH_OIDC_REDIRECT_URL=https://hub.example.com/auth/oidc/callback
+AGENT_MESH_OIDC_PROVIDER_ALIAS=google
+AGENT_MESH_OIDC_SCOPES=openid,email,profile
+```
+
+#### 3.8.4 两种登录流程
+
+`LoginOIDC` 接收且只接收一种凭据，同时传两种或都不传都会被拒绝：
+
+1. **ID token 直传**：请求带 `id_token` 时，Hub 直接校验签名、`iss`、`aud`、`exp` 与 `sub`。
+2. **授权码交换**：请求带 `authorization_code` 时，Hub 用 `redirect_uri` 到 token endpoint 交换，再校验返回的 `id_token`。
+   - 若配置了 `AGENT_MESH_OIDC_REDIRECT_URL`，请求里的 `redirect_uri` 必须与之一致（省略则使用配置值）。
+   - 未配置 redirect URL 时，只能由请求提供，否则报错。
+
+请求中的 `provider` 可以为空（单提供方部署推荐）；非空时必须等于 `AGENT_MESH_OIDC_PROVIDER_ALIAS`，否则按未知提供方拒绝。
+
+#### 3.8.5 账号映射与安全规则
+
+- **映射键**：`auth_provider='oidc'` + `external_subject='<alias>:<sub>'`。同一 `sub` 重复登录会复用同一本地用户；换提供方或换 alias 视为不同身份。
+- **不按邮箱自动关联**：首次登录会新建 `member` 用户；如果该邮箱已属于本地账号或其他提供方，登录会被拒绝（`email is already registered with another authentication provider`），避免未验证邮箱劫持既有账号。
+- **强制已验证邮箱**：ID token 必须包含非空 `sub` 与 `email`，且 `email_verified=true`（同时兼容 JSON 布尔值与 `"true"`/`"1"` 字符串）。缺失或为假一律拒绝，绝不信任未验证邮箱。
+- Hub 只校验 issuer/audience/expiry/signature；**不会**记录 token、client secret 或授权码。JWKS 由 go-oidc 缓存并在遇到未知 `kid` 时刷新。
+- **生产必须使用 https issuer**；`http` 仅用于本机测试。
+- **PKCE**：强烈建议客户端采用授权码 + PKCE。当前 `LoginOIDC` 请求协议没有 `code_verifier` 字段，Hub 侧无法代传 PKCE；公共客户端优先使用客户端已取得的 ID token 直传流程，或改用机密客户端。
+
+#### 3.8.6 关闭 OIDC
+
+删除或注释掉 `hub.env` 中所有 `AGENT_MESH_OIDC_*` 变量后重启 Hub。没有 verifier 时 `LoginOIDC` 返回 `Unimplemented`（`ErrOIDCNotConfigured`），本地账号登录不受影响。
 
 ## 4. Node 入网
 
@@ -515,6 +602,10 @@ npx playwright test
 | Desktop 登录报 `invalid device_id` | Hub 低于 v0.0.1-beta.2，把 `desktop-<hex>` 指纹当成 UUID 校验 | 升级 Hub 到 v0.0.1-beta.2+；该版本把非 UUID `device_id` 当指纹别名，旧 desktop 无需升级 |
 | Node 连 `https://10.66.0.1:7443` 失败 | 内网平面是明文 h2c | 改为 `http://10.66.0.1:7443` |
 | `goose` 报 extension 不存在 | 未以超级用户预建 `vector`/`pg_trgm` | 以 `postgres` 执行 `CREATE EXTENSION` 后再迁移 |
+| Hub 启动报 `OIDC is partially configured` | 只设置了部分 `AGENT_MESH_OIDC_*` | 同时设置 issuer 与 client id，或清空全部 OIDC 变量（见 §3.8） |
+| Hub 启动报 `discover issuer ...` | issuer 不可达、证书不受信、或路径不是 OIDC discovery 根 | `curl -fsS <issuer>/.well-known/openid-configuration` 验证；生产用 https |
+| OIDC 登录报 `email is not verified` | 提供方未返回 `email_verified=true`，或 scope 未包含 `email` | 在提供方补齐 `email` scope 与 verified 映射 |
+| OIDC 登录报 `email is already registered with another authentication provider` | 该邮箱已被本地账号或其他提供方占用 | 属预期的防劫持行为；改用该账号原有登录方式，或更换邮箱/provider |
 
 ## 8. 安全清单与已知限制
 
@@ -526,6 +617,7 @@ npx playwright test
 - [ ] ACME 或自有证书有效；生产未开启 `AGENT_MESH_ALLOW_INSECURE_HTTP`。
 - [ ] Node token 文件 0600；worktree 目录最小权限；沙箱默认断网。
 - [ ] 已配置数据库 WAL 归档 + 离线 KEK/WG 私钥托管，并完成一次恢复演练。
+- [ ] 若启用 OIDC：issuer 为 https、redirect URI 与提供方登记一致、要求 `email_verified=true`；确认不会按未验证邮箱关联既有账号（见 §3.8）。
 - [ ] 定期轮换 JWT/KEK；吊销离职设备（`agent-cli node revoke`）。
 
 **v0.0.1-beta 已知限制**：

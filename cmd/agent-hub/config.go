@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devcxl/agent-mesh/internal/hub/auth/oidcprovider"
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
 	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
 	"github.com/devcxl/agent-mesh/internal/hub/reaper"
@@ -91,10 +92,19 @@ type Config struct {
 	MemoryEmbeddingModelID   string
 	MemoryEmbeddingModelCode string
 	MemoryEmbeddingProvider  string
+
+	// OIDC (external identity provider) login configuration. A zero value
+	// disables OIDC; a partial configuration fails ValidateServe.
+	OIDC oidcprovider.OIDCConfig
+
+	// oidcConfigErr carries a parse/validation failure from LoadConfigFromEnv so
+	// ValidateServe can fail closed with an actionable message.
+	oidcConfigErr error
 }
 
 // LoadConfigFromEnv populates Config from environment variables with safe defaults.
 func LoadConfigFromEnv() Config {
+	oidcCfg, oidcErr := oidcprovider.LoadOIDCConfigFromEnv(os.Getenv)
 	return Config{
 		DatabaseURL:                strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		JWTSigningKey:              strings.TrimSpace(os.Getenv("AGENT_MESH_JWT_SIGNING_KEY")),
@@ -148,6 +158,8 @@ func LoadConfigFromEnv() Config {
 		MemoryEmbeddingModelID:     strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_EMBEDDING_MODEL_ID")),
 		MemoryEmbeddingModelCode:   strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_EMBEDDING_MODEL_CODE")),
 		MemoryEmbeddingProvider:    strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_EMBEDDING_PROVIDER")),
+		OIDC:                       oidcCfg,
+		oidcConfigErr:              oidcErr,
 	}
 }
 
@@ -179,6 +191,12 @@ func (c Config) ValidateServe() error {
 	case "", "deterministic", "llm":
 	default:
 		return fmt.Errorf("unsupported AGENT_MESH_MEMORY_EXTRACTOR %q (want deterministic|llm)", c.MemoryExtractor)
+	}
+	if c.oidcConfigErr != nil {
+		return fmt.Errorf("invalid OIDC configuration: %w", c.oidcConfigErr)
+	}
+	if err := c.OIDC.Validate(); err != nil {
+		return fmt.Errorf("invalid OIDC configuration: %w", err)
 	}
 	return nil
 }
