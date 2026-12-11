@@ -16,93 +16,14 @@ var (
 	ErrNetstackClosed = errors.New("wgclient: netstack closed")
 )
 
-// DialContextFunc dials a virtual or OS network connection.
-type DialContextFunc func(ctx context.Context, network, address string) (net.Conn, error)
-
-// Netstack abstracts a userspace TCP/IP stack (such as gvisor netstack over wireguard-go)
-// so node clients can run unprivileged without a kernel TUN interface.
+// Netstack abstracts the packet-tunnel TCP/IP stack. Production code uses the gVisor netstack
+// embedded by UserspaceTransport; tests may substitute MemoryNetstack.
 type Netstack interface {
 	LocalAddr() netip.Addr
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
 	ListenTCP(addr netip.AddrPort) (net.Listener, error)
 	HTTPClient(timeout time.Duration) *http.Client
 	Close() error
-}
-
-// UserspaceNetstack wraps a userspace dialer/listener implementation bound to a mesh IP.
-type UserspaceNetstack struct {
-	mu      sync.RWMutex
-	localIP netip.Addr
-	dialFn  DialContextFunc
-	closed  bool
-}
-
-// NewUserspaceNetstack constructs a UserspaceNetstack bound to localIP.
-// If dialFn is nil, it falls back to a standard net.Dialer, which reaches the host network
-// directly and therefore is NOT a WireGuard tunnel. Production callers must inject a dialer
-// backed by wireguard-go/gVisor (or use ModeTUN); leaving dialFn nil is suitable only for tests.
-func NewUserspaceNetstack(localIP netip.Addr, dialFn DialContextFunc) *UserspaceNetstack {
-	if dialFn == nil {
-		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 25 * time.Second}
-		dialFn = d.DialContext
-	}
-	return &UserspaceNetstack{
-		localIP: localIP.Unmap(),
-		dialFn:  dialFn,
-	}
-}
-
-func (u *UserspaceNetstack) LocalAddr() netip.Addr {
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	return u.localIP
-}
-
-func (u *UserspaceNetstack) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	u.mu.RLock()
-	closed := u.closed
-	dialFn := u.dialFn
-	u.mu.RUnlock()
-	if closed {
-		return nil, ErrNetstackClosed
-	}
-	return dialFn(ctx, network, address)
-}
-
-func (u *UserspaceNetstack) ListenTCP(addr netip.AddrPort) (net.Listener, error) {
-	u.mu.RLock()
-	closed := u.closed
-	u.mu.RUnlock()
-	if closed {
-		return nil, ErrNetstackClosed
-	}
-	return net.Listen("tcp", addr.String())
-}
-
-// HTTPClient returns an *http.Client whose Transport routes all connections through DialContext.
-func (u *UserspaceNetstack) HTTPClient(timeout time.Duration) *http.Client {
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
-	tr := &http.Transport{
-		DialContext:           u.DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          32,
-		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
-	return &http.Client{
-		Timeout:   timeout,
-		Transport: tr,
-	}
-}
-
-func (u *UserspaceNetstack) Close() error {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.closed = true
-	return nil
 }
 
 // MemoryNetstack provides an in-memory userspace netstack backed by net.Pipe

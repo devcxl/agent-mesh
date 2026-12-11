@@ -45,8 +45,17 @@ internal/node/
 
 | 模式 | 适用场景 | 行为 |
 |---|---|---|
-| 系统 TUN/WireGuard 接口（生产路径） | 主力电脑、服务器 | 由宿主机 `wg-quick@wg0` 创建并维护内核 WireGuard 网卡（TUN，操作系统里的虚拟网络设备）；宿主机浏览器、SSH、`curl` 可直接访问 `10.66.0.x`。agent-node 只使用该接口，不自己建隧道 |
-| 纯用户态 netstack（`--wg-enabled`，**占位实现**） | 容器、无管理员权限环境（规划） | 目标是用 `wireguard-go` + `gvisor/pkg/tcpip` 在进程内存里实现虚拟网络栈；当前代码里的 `UserspaceNetstack` 仍回退到宿主机 `net.Dialer`，并未建立 WireGuard 隧道，**不能当作可用数据面** |
+| 宿主机 OS WireGuard（默认） | 主力电脑、服务器 | 由宿主机 `wg-quick@wg0` 创建并维护内核 WireGuard 网卡（TUN，操作系统里的虚拟网络设备）；宿主机浏览器、SSH、`curl` 可直接访问 `10.66.0.x`。`agent-node` 不传 `--wg-enabled`，不自己建隧道 |
+| 进程内用户态隧道（`--wg-enabled`） | 容器、无 root、无 TUN / 无法安装系统 WireGuard 的环境 | `wireguard-go` 在进程内完成 Noise 握手与加解密，`gVisor netstack` 提供 TCP/IP 栈；Hub 的全部 ConnectRPC（含流式与回退探测）经该虚拟网卡发出，**不存在宿主网络回退** |
+
+用户态隧道的实现与约束：
+
+- 构造：`wgclient.NewUserspaceTransport` 用 `golang.zx2c4.com/wireguard/tun/netstack.CreateNetTUN` 创建 channel TUN + gVisor stack，再用 `device.NewDevice` 建 WireGuard 设备；无需 root、TUN 设备或系统接口。
+- 配置：`ApplyUAPI` 把现有 `FormatUAPIConfig`（UAPI `set=1` 负载，去掉 socket 操作行后）写入 `Device.IpcSet`，随后 `Device.Up()`；`PersistentKeepalive = 25`、`AllowedIPs = mesh CIDR`、`MTU = 1280`。
+- 校验：配置后等待首个 handshake（默认 15s，期间向 mesh 内地址注入探测包触发握手）；超时/缺材料/密钥非法即 fail closed，进程退出并给出可操作错误。私钥与 PSK 不写日志（wireguard-go 日志静音）。
+- 端点重解析：`hubEndpoint` 为域名时每 30 秒由宿主机 resolver 解析（仅解析，包仍走隧道）；结果变化通过 `TransportApplier.UpdateEndpoint` 对 live peer 执行 UAPI `endpoint` 更新，无需重启。
+- 生命周期：`Close` 先停 DNS resolver，再关 netstack 与 `wireguard-go` 设备（等待其协程退出）；`resolver.Start` 使用 `context.WithoutCancel` 的进程级上下文，启动函数的 `defer cancel()` 不会杀掉后台刷新。
+- 观测限制：用户态设备不出现在 `wg show` / `ip link` 中；诊断以进程日志与启动错误为准。
 
 - 节点 WireGuard 配置永远只有 **1 个 Peer**（Hub），`AllowedIPs = 10.66.0.0/16`，不劫持默认公网流量；
 - `PersistentKeepalive = 25` 秒；

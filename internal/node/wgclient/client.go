@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -71,6 +72,12 @@ func PublicKeyFromPrivate(privateKeyB64 string) (string, error) {
 		return "", fmt.Errorf("%w: %v", ErrInvalidKey, err)
 	}
 	return base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes()), nil
+}
+
+// ValidatePublicKey reports whether k is a well-formed base64 WireGuard public key.
+func ValidatePublicKey(k string) error {
+	_, err := decodeBase64Key(k)
+	return err
 }
 
 // InterfaceConfig describes the local WireGuard interface configuration.
@@ -197,6 +204,13 @@ type TransportApplier interface {
 	UpdateEndpoint(ctx context.Context, peerPublicKey string, endpoint netip.AddrPort) error
 }
 
+// NetstackProvider is implemented by transports that own a packet-tunnel netstack, such as
+// UserspaceTransport (wireguard-go + gVisor). When present, Client uses this netstack instead
+// of constructing one, so Hub RPC traffic is guaranteed to traverse the configured tunnel.
+type NetstackProvider interface {
+	Netstack() Netstack
+}
+
 // UAPITransportApplier applies UAPI configs via `/var/run/wireguard/<iface>.sock` on Linux
 // or falls back to `wg set` CLI.
 type UAPITransportApplier struct {
@@ -230,7 +244,7 @@ func (a *UAPITransportApplier) hasUAPISocket() bool {
 
 func (a *UAPITransportApplier) ApplyUAPI(ctx context.Context, uapiPayload string) error {
 	if runtime.GOOS != "linux" {
-		return fmt.Errorf("wgclient: OS wireguard UAPI only supported on linux (got %s); use ModeNetstack or MemoryTransportApplier", runtime.GOOS)
+		return fmt.Errorf("wgclient: OS wireguard UAPI only supported on linux (got %s); use UserspaceTransport", runtime.GOOS)
 	}
 	if a.hasUAPISocket() {
 		return a.sendSocket(ctx, uapiPayload)
@@ -379,8 +393,10 @@ func (c Config) withDefaults() Config {
 		}
 	}
 	if c.NetstackFactory == nil {
-		c.NetstackFactory = func(localIP netip.Addr) (Netstack, error) {
-			return NewUserspaceNetstack(localIP, nil), nil
+		// No host-network fallback: a production --wg-enabled node must supply a real tunnel
+		// (UserspaceTransport implements NetstackProvider). Tests may inject a factory.
+		c.NetstackFactory = func(netip.Addr) (Netstack, error) {
+			return nil, errors.New("wgclient: no userspace netstack configured; use UserspaceTransport or inject NetstackFactory")
 		}
 	}
 	return c
@@ -393,6 +409,7 @@ type Client struct {
 
 	mu         sync.RWMutex
 	started    bool
+	closed     bool
 	keyPair    KeyPair
 	ifaceCfg   InterfaceConfig
 	peerCfg    PeerConfig
@@ -470,6 +487,12 @@ func (c *Client) StartWithEnrollment(ctx context.Context, kp KeyPair, resp *enro
 	if resp == nil {
 		return errors.New("wgclient: join response is required")
 	}
+	c.mu.RLock()
+	closed := c.closed
+	c.mu.RUnlock()
+	if closed {
+		return errors.New("wgclient: client closed")
+	}
 	if _, isMemory := c.cfg.Transport.(*MemoryTransportApplier); isMemory && !c.cfg.AllowTestTransport {
 		return errors.New("wgclient: memory transport does not establish a WireGuard tunnel; configure a real UAPI/TUN transport (tests must set AllowTestTransport)")
 	}
@@ -542,9 +565,19 @@ func (c *Client) StartWithEnrollment(ctx context.Context, kp KeyPair, resp *enro
 			return fmt.Errorf("wgclient: configure tun device: %w", err)
 		}
 	case ModeNetstack:
-		ns, err = c.cfg.NetstackFactory(assignedIP.Unmap())
-		if err != nil {
-			return fmt.Errorf("wgclient: create netstack: %w", err)
+		// A transport that owns its netstack (UserspaceTransport) is authoritative: its
+		// packet path is the WireGuard tunnel. Never substitute a host-network stack.
+		if provider, ok := c.cfg.Transport.(NetstackProvider); ok {
+			ns = provider.Netstack()
+		}
+		if ns == nil {
+			ns, err = c.cfg.NetstackFactory(assignedIP.Unmap())
+			if err != nil {
+				return fmt.Errorf("wgclient: create netstack: %w", err)
+			}
+		}
+		if ns == nil {
+			return errors.New("wgclient: netstack mode requires a WireGuard-backed netstack")
 		}
 	default:
 		return fmt.Errorf("wgclient: unsupported mode %q", c.cfg.Mode)
@@ -644,7 +677,8 @@ func (c *Client) Netstack() Netstack {
 	return c.netstack
 }
 
-// DialContext dials over the userspace netstack when in ModeNetstack, or standard net.Dialer in ModeTUN.
+// DialContext dials over the userspace tunnel netstack in ModeNetstack. In ModeTUN the host
+// OS routes packets through the kernel WireGuard interface, so the standard dialer is used.
 func (c *Client) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	c.mu.RLock()
 	started := c.started
@@ -678,13 +712,15 @@ func (c *Client) HTTPClient(timeout time.Duration) (*http.Client, error) {
 	return &http.Client{Timeout: timeout}, nil
 }
 
-// Close stops the DNS re-resolver and tears down the active TUN or Netstack dataplane.
+// Close stops the DNS re-resolver and tears down the active TUN/Netstack dataplane and the
+// WireGuard transport that owns it. It is idempotent.
 func (c *Client) Close() error {
 	c.mu.Lock()
-	if !c.started {
+	if c.closed {
 		c.mu.Unlock()
 		return nil
 	}
+	c.closed = true
 	c.started = false
 	res := c.resolver
 	tunDev := c.tun
@@ -705,6 +741,13 @@ func (c *Client) Close() error {
 	}
 	if ns != nil {
 		if err := ns.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	// The transport may own the WireGuard device (UserspaceTransport); stopping it last
+	// terminates the device routines and the embedded netstack.
+	if closer, ok := c.cfg.Transport.(io.Closer); ok {
+		if err := closer.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
