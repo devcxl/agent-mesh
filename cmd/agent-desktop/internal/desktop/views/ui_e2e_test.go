@@ -200,6 +200,10 @@ func frameUntil(t *testing.T, tt *ui.Tester, timeout time.Duration, what string,
 	for {
 		tt.Frame()
 		if cond() {
+			// The state can flip after a frame painted but before cond ran.
+			// Render once more so assertions inspect the frame that matches
+			// the state which satisfied cond.
+			tt.Frame()
 			return
 		}
 		if time.Now().After(deadline) {
