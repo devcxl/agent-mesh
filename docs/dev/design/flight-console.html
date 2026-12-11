@@ -1,0 +1,1386 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Agent Mesh · Flight console reference</title>
+    <meta name="robots" content="noindex" />
+    <link rel="stylesheet" href="flight-console.css" />
+  </head>
+  <body>
+    <!-- Icons: inline sprite, local only. -->
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+      <defs>
+        <symbol id="i-board" viewBox="0 0 16 16">
+          <rect x="1.8" y="2.2" width="3.4" height="11.6" rx="1" />
+          <rect x="6.3" y="2.2" width="3.4" height="8" rx="1" />
+          <rect x="10.8" y="2.2" width="3.4" height="10" rx="1" />
+        </symbol>
+        <symbol id="i-session" viewBox="0 0 16 16">
+          <rect x="1.6" y="2.4" width="12.8" height="11.2" rx="2" />
+          <path d="M4.2 6l2 2-2 2M8.6 10.2h3.2" />
+        </symbol>
+        <symbol id="i-approval" viewBox="0 0 16 16">
+          <path d="M8 1.8l5 1.9v4.2c0 3-2.1 5.4-5 6.3-2.9-.9-5-3.3-5-6.3V3.7z" />
+          <path d="M5.6 7.9l1.7 1.7 3.1-3.2" />
+        </symbol>
+        <symbol id="i-settings" viewBox="0 0 16 16">
+          <path d="M1.8 5h7.1M12.6 5h1.6M1.8 11h1.6M7.1 11h7.1" />
+          <circle cx="10.7" cy="5" r="1.6" />
+          <circle cx="5.3" cy="11" r="1.6" />
+        </symbol>
+        <symbol id="i-search" viewBox="0 0 16 16">
+          <circle cx="7" cy="7" r="4.4" />
+          <path d="M10.3 10.3l3 3" />
+        </symbol>
+        <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></symbol>
+        <symbol id="i-chevron" viewBox="0 0 16 16"><path d="M4 6.2l4 4 4-4" /></symbol>
+        <symbol id="i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></symbol>
+        <symbol id="i-sun" viewBox="0 0 16 16">
+          <circle cx="8" cy="8" r="3" />
+          <path d="M8 1.4v1.5M8 13.1v1.5M1.4 8h1.5M13.1 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1" />
+        </symbol>
+        <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.2 9.6A5.5 5.5 0 016.4 2.8 5.7 5.7 0 1013.2 9.6z" /></symbol>
+        <symbol id="i-refresh" viewBox="0 0 16 16">
+          <path d="M13.2 8a5.2 5.2 0 11-1.6-3.7" />
+          <path d="M13.4 2.2v3.2h-3.2" />
+        </symbol>
+        <symbol id="i-command" viewBox="0 0 16 16">
+          <path d="M6 3.2a1.8 1.8 0 11-1.8 1.8H6m0 0v6m0-6h4m0 0V3.2A1.8 1.8 0 1111.8 5M10 3.2V5m0 0v6m0 0H6m4 0a1.8 1.8 0 101.8 1.8V11M6 11a1.8 1.8 0 10-1.8 1.8V11" />
+        </symbol>
+        <symbol id="i-globe" viewBox="0 0 16 16">
+          <circle cx="8" cy="8" r="5.6" />
+          <path d="M2.6 8h10.8M8 2.4c1.6 1.7 2.4 3.5 2.4 5.6S9.6 12.3 8 13.6C6.4 12.3 5.6 10.5 5.6 8S6.4 3.7 8 2.4z" />
+        </symbol>
+        <symbol id="i-key" viewBox="0 0 16 16">
+          <circle cx="5.4" cy="10.6" r="3" />
+          <path d="M7.6 8.4l5.4-5.4M10.3 3.8l2 2M8.9 5.2l2 2" />
+        </symbol>
+        <symbol id="i-bell" viewBox="0 0 16 16">
+          <path d="M4 6.8a4 4 0 118 0c0 2.4.8 3.6 1.4 4.2H2.6C3.2 10.4 4 9.2 4 6.8z" />
+          <path d="M6.6 13a1.5 1.5 0 002.8 0" />
+        </symbol>
+        <symbol id="i-file" viewBox="0 0 16 16">
+          <path d="M3.4 1.8h5.2l3.8 3.8v8.6H3.4z" />
+          <path d="M8.4 1.8v4h4" />
+        </symbol>
+        <symbol id="i-paperclip" viewBox="0 0 16 16">
+          <path d="M11.7 7.3l-4.4 4.4a2.5 2.5 0 11-3.6-3.6l5-5a1.9 1.9 0 012.7 2.7l-5 5a1 1 0 11-1.4-1.4l4.2-4.2" />
+        </symbol>
+        <symbol id="i-check" viewBox="0 0 16 16"><path d="M3 8.4l3.2 3.2L13 4.8" /></symbol>
+        <symbol id="i-alert" viewBox="0 0 16 16">
+          <path d="M8 2.2l6 10.6H2z" />
+          <path d="M8 6v3.4M8 11.3v.1" />
+        </symbol>
+        <symbol id="i-panel" viewBox="0 0 16 16">
+          <rect x="1.8" y="2.4" width="12.4" height="11.2" rx="2" />
+          <path d="M9.8 2.4v11.2" />
+        </symbol>
+        <symbol id="i-more" viewBox="0 0 16 16">
+          <circle cx="3.2" cy="8" r="1" fill="currentColor" stroke="none" />
+          <circle cx="8" cy="8" r="1" fill="currentColor" stroke="none" />
+          <circle cx="12.8" cy="8" r="1" fill="currentColor" stroke="none" />
+        </symbol>
+        <symbol id="i-external" viewBox="0 0 16 16">
+          <path d="M6 3.4H3.2v9.4h9.4V10M9.2 2.8h4v4M13 3l-6 6" />
+        </symbol>
+        <symbol id="i-lock" viewBox="0 0 16 16">
+          <rect x="3.2" y="7" width="9.6" height="6.6" rx="1.4" />
+          <path d="M5.2 7V5a2.8 2.8 0 015.6 0v2" />
+        </symbol>
+        <symbol id="i-monitor" viewBox="0 0 16 16">
+          <rect x="2" y="2.8" width="12" height="8.4" rx="1.2" />
+          <path d="M5.6 13.4h4.8M8 11.2v2.2" />
+        </symbol>
+        <symbol id="i-inbox" viewBox="0 0 16 16">
+          <path d="M2 9.2l1.8-5.4h8.4L14 9.2v3.6H2z" />
+          <path d="M2 9.2h3.3l.9 1.6h3.6l.9-1.6H14" />
+        </symbol>
+        <symbol id="i-chevron-right" viewBox="0 0 16 16"><path d="M6.2 4l4 4-4 4" /></symbol>
+      </defs>
+    </svg>
+
+    <div class="shell reveal" id="shell">
+      <!-- ============================ Left rail ============================ -->
+      <aside class="rail" aria-label="Workspace navigation">
+        <div class="rail-head">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+                <circle cx="4" cy="4" r="1.7" fill="currentColor" />
+                <circle cx="10" cy="4" r="1.7" fill="currentColor" opacity=".55" />
+                <circle cx="4" cy="10" r="1.7" fill="currentColor" opacity=".55" />
+                <circle cx="10" cy="10" r="1.7" fill="currentColor" />
+              </svg>
+            </span>
+            <span class="brand-text">
+              <span class="brand-name">Agent Mesh</span>
+              <span class="brand-meta">hub-01 · 0.7.0</span>
+            </span>
+          </div>
+
+          <button class="ws-switch" type="button" data-action="toast-ws">
+            <span class="ws-mark">AM</span>
+            <span class="ws-text">
+              <span class="ws-name">agent-mesh</span>
+              <span class="ws-sub">personal · 4 devices</span>
+            </span>
+            <svg class="chev" width="14" height="14" aria-hidden="true"><use href="#i-chevron" /></svg>
+            <span class="sr-only">Switch workspace</span>
+          </button>
+        </div>
+
+        <div class="rail-section">
+          <div class="rail-label">
+            <span data-i18n="nav.views">Views</span>
+            <span class="mono">⌘K</span>
+          </div>
+          <nav class="rail-nav" aria-label="Primary views">
+            <button class="nav-item is-active" type="button" data-view-target="board">
+              <svg class="nav-ico" width="16" height="16" aria-hidden="true"><use href="#i-board" /></svg>
+              <span class="nav-label" data-i18n="nav.board">Board</span>
+              <span class="nav-count">26</span>
+            </button>
+            <button class="nav-item" type="button" data-view-target="sessions">
+              <svg class="nav-ico" width="16" height="16" aria-hidden="true"><use href="#i-session" /></svg>
+              <span class="nav-label" data-i18n="nav.sessions">Sessions</span>
+              <span class="nav-count">3</span>
+            </button>
+            <button class="nav-item" type="button" data-view-target="approvals">
+              <svg class="nav-ico" width="16" height="16" aria-hidden="true"><use href="#i-approval" /></svg>
+              <span class="nav-label" data-i18n="nav.approvals">Approvals</span>
+              <span class="nav-alert">2</span>
+            </button>
+            <button class="nav-item" type="button" data-view-target="settings">
+              <svg class="nav-ico" width="16" height="16" aria-hidden="true"><use href="#i-settings" /></svg>
+              <span class="nav-label" data-i18n="nav.settings">Settings</span>
+            </button>
+          </nav>
+        </div>
+
+        <!-- Signature: live mesh rail -->
+        <section class="mesh" aria-labelledby="mesh-title">
+          <div class="mesh-head">
+            <span class="mesh-title" id="mesh-title">
+              <span class="dot is-online is-live" aria-hidden="true"></span>
+              <span data-i18n="mesh.title">Mesh</span>
+              <span class="mono">4/5</span>
+            </span>
+            <span class="mesh-head-actions">
+              <button class="icon-btn" type="button" aria-label="Filter board by mesh" data-action="filter-mesh">
+                <svg width="14" height="14" aria-hidden="true"><use href="#i-panel" /></svg>
+              </button>
+              <button class="icon-btn" type="button" aria-label="Refresh mesh status" data-action="refresh-mesh">
+                <svg width="14" height="14" aria-hidden="true"><use href="#i-refresh" /></svg>
+              </button>
+            </span>
+          </div>
+
+          <div class="mesh-scroll">
+            <button class="device" type="button" data-action="filter-device" data-device="macbook-pro">
+              <span class="dot is-online is-live" aria-hidden="true"></span>
+              <span class="device-name">macbook-pro</span>
+              <span class="device-lat">12ms</span>
+            </button>
+            <button class="session-jack is-selected" type="button" data-session="7c1e">
+              <span class="dot is-running is-live" aria-hidden="true"></span>
+              <span class="jack-id">#7c1e</span>
+              <span class="jack-task">SSE reconnect backoff</span>
+              <span class="jack-age">12m</span>
+            </button>
+            <button class="session-jack" type="button" data-session="a4b2">
+              <span class="dot is-waiting is-live" aria-hidden="true"></span>
+              <span class="jack-id">#a4b2</span>
+              <span class="jack-task">Passkey fallback</span>
+              <span class="jack-age">4m</span>
+            </button>
+
+            <button class="device" type="button" data-action="filter-device" data-device="studio-win">
+              <span class="dot is-online" aria-hidden="true"></span>
+              <span class="device-name">studio-win</span>
+              <span class="device-lat">31ms</span>
+            </button>
+            <button class="session-jack" type="button" data-session="c9d0">
+              <span class="dot is-running is-live" aria-hidden="true"></span>
+              <span class="jack-id">#c9d0</span>
+              <span class="jack-task">Drag ghost jitter</span>
+              <span class="jack-age">38m</span>
+            </button>
+
+            <button class="device" type="button" data-action="filter-device" data-device="gpu-01">
+              <span class="dot is-online" aria-hidden="true"></span>
+              <span class="device-name">gpu-01</span>
+              <span class="device-lat">6ms</span>
+            </button>
+
+            <button class="device" type="button" data-action="filter-device" data-device="mini-lab">
+              <span class="dot is-idle" aria-hidden="true"></span>
+              <span class="device-name">mini-lab</span>
+              <span class="device-lat">idle</span>
+            </button>
+          </div>
+
+          <div class="mesh-foot">
+            <span>synced 12s</span>
+            <button class="btn-link" type="button" data-view-target="sessions" data-i18n="mesh.open">All sessions</button>
+          </div>
+        </section>
+
+        <div class="rail-user">
+          <span class="avatar" aria-hidden="true">CX</span>
+          <span class="ru-text">
+            <span class="ru-name">Chen Xu</span>
+            <span class="ru-role">owner</span>
+          </span>
+          <button class="icon-btn" type="button" aria-label="Account menu" data-action="account">
+            <svg width="14" height="14" aria-hidden="true"><use href="#i-more" /></svg>
+          </button>
+        </div>
+      </aside>
+
+      <!-- ============================ Main ============================ -->
+      <div class="main">
+        <header class="ctx">
+          <div class="ctx-title">
+            <h1 id="ctx-title" data-i18n="board.title">Board</h1>
+            <span class="ctx-count" id="ctx-count">26 tasks</span>
+          </div>
+          <div class="ctx-spacer"></div>
+
+          <button class="search-trigger" type="button" data-action="palette" aria-label="Search or jump">
+            <svg width="14" height="14" aria-hidden="true"><use href="#i-search" /></svg>
+            <span class="st-label" data-i18n="ctx.search">Search or jump</span>
+            <span class="kbd">⌘K</span>
+          </button>
+
+          <span class="ctx-sync">
+            <span class="dot is-online" aria-hidden="true"></span>
+            <span data-i18n="ctx.synced">Synced 12s ago</span>
+          </span>
+          <button class="icon-btn" type="button" data-action="theme" aria-label="Switch to dark theme" title="Theme">
+            <svg width="15" height="15" class="ico-light" aria-hidden="true"><use href="#i-sun" /></svg>
+            <svg width="15" height="15" class="ico-dark" aria-hidden="true"><use href="#i-moon" /></svg>
+          </button>
+          <button class="btn btn--ghost btn--sm mono" type="button" data-action="lang" title="Switch language">
+            <span data-i18n="ctx.langSwitch">中文</span>
+          </button>
+          <button class="icon-btn" type="button" aria-label="Notifications" data-action="toast-notify">
+            <svg width="15" height="15" aria-hidden="true"><use href="#i-bell" /></svg>
+          </button>
+          <span class="avatar" aria-hidden="true" title="Chen Xu">CX</span>
+        </header>
+
+        <!-- Mobile top bar -->
+        <div class="mobilebar">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none">
+              <circle cx="4" cy="4" r="1.7" fill="currentColor" />
+              <circle cx="10" cy="4" r="1.7" fill="currentColor" opacity=".55" />
+              <circle cx="4" cy="10" r="1.7" fill="currentColor" opacity=".55" />
+              <circle cx="10" cy="10" r="1.7" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="mb-title" id="mb-title">Board</span>
+          <span class="ctx-spacer"></span>
+          <button class="icon-btn" type="button" data-action="palette" aria-label="Search">
+            <svg width="16" height="16" aria-hidden="true"><use href="#i-search" /></svg>
+          </button>
+          <span class="avatar" aria-hidden="true">CX</span>
+        </div>
+
+        <!-- Mobile mesh strip -->
+        <div class="mesh-strip" aria-label="Live mesh">
+          <span class="strip-label"
+            ><span class="dot is-online is-live" aria-hidden="true"></span>4/5</span
+          >
+          <button class="strip-item" type="button" data-view-target="sessions">
+            <span class="dot is-running is-live" aria-hidden="true"></span>
+            <span class="jack-id">#7c1e</span><span>12m</span>
+          </button>
+          <button class="strip-item" type="button" data-view-target="sessions">
+            <span class="dot is-waiting is-live" aria-hidden="true"></span>
+            <span class="jack-id">#a4b2</span><span>4m</span>
+          </button>
+          <button class="strip-item" type="button" data-view-target="sessions">
+            <span class="dot is-running is-live" aria-hidden="true"></span>
+            <span class="jack-id">#c9d0</span><span>38m</span>
+          </button>
+        </div>
+
+        <main class="canvas" id="canvas">
+          <!-- ============================ Board ============================ -->
+          <section class="view is-active" data-view="board" aria-label="Board">
+            <div class="board-toolbar">
+              <button class="filter-chip is-on" type="button" data-action="filter-chip" data-i18n="board.all">All tasks</button>
+              <button class="filter-chip desk-only" type="button" data-action="filter-chip" data-i18n="board.mine">Assigned to me</button>
+              <button class="filter-chip" type="button" data-i18n="board.needsYou">Needs you · 2</button>
+              <span class="ctx-spacer"></span>
+              <button class="btn btn--sm desk-only" type="button" data-action="toast-filter">
+                <svg width="13" height="13" aria-hidden="true"><use href="#i-settings" /></svg>
+                <span data-i18n="board.filter">Filter</span>
+              </button>
+              <button class="btn btn--primary btn--sm" type="button" data-action="toast-create">
+                <svg width="13" height="13" aria-hidden="true"><use href="#i-plus" /></svg>
+                <span data-i18n="board.new">New task</span>
+              </button>
+            </div>
+
+            <div class="board-scroll">
+              <div class="board" id="board">
+                <!-- Backlog -->
+                <section class="col" aria-label="Backlog">
+                  <header class="col-head">
+                    <span class="col-name" data-i18n="board.col.backlog">Backlog</span>
+                    <span class="col-count">6</span>
+                    <button class="icon-btn" type="button" aria-label="Add to backlog"><svg width="13" height="13"><use href="#i-plus" /></svg></button>
+                  </header>
+                  <div class="col-body">
+                    <button class="card" type="button" data-task="AM-157">
+                      <span class="card-top">
+                        <span class="card-id">AM-157</span>
+                        <span class="card-pri">P2</span>
+                      </span>
+                      <span class="card-title">Tag suggestions skip workspace-only vocabularies</span>
+                      <span class="card-tags"><span class="tag">tagging</span><span class="tag">hub</span></span>
+                      <span class="card-meta">
+                        <span class="dot is-idle" aria-hidden="true"></span>
+                        <span class="mono">hub-01</span><span>·</span><span>12m</span>
+                      </span>
+                    </button>
+                    <button class="card" type="button" data-task="AM-154">
+                      <span class="card-top"><span class="card-id">AM-154</span><span class="card-pri">P2</span></span>
+                      <span class="card-title">Enrollment token TTL drifts after host clock skew</span>
+                      <span class="card-tags"><span class="tag">auth</span><span class="tag">node</span></span>
+                      <span class="card-meta">
+                        <span class="dot is-idle" aria-hidden="true"></span>
+                        <span class="mono">hub-01</span><span>·</span><span>1h</span>
+                      </span>
+                    </button>
+                    <button class="card" type="button" data-task="AM-151">
+                      <span class="card-top"><span class="card-id">AM-151</span><span class="card-pri">P3</span></span>
+                      <span class="card-title">Docs: node join fails behind a corporate proxy</span>
+                      <span class="card-tags"><span class="tag">docs</span></span>
+                      <span class="card-meta">
+                        <span class="dot is-idle" aria-hidden="true"></span>
+                        <span class="mono">docs</span><span>·</span><span>3h</span>
+                      </span>
+                    </button>
+                  </div>
+                  <div class="col-foot">
+                    <button class="col-add" type="button" data-action="toast-create"><svg width="12" height="12"><use href="#i-plus" /></svg><span data-i18n="board.add">Add task</span></button>
+                  </div>
+                </section>
+
+                <!-- Ready -->
+                <section class="col" aria-label="Ready">
+                  <header class="col-head">
+                    <span class="col-name" data-i18n="board.col.ready">Ready</span>
+                    <span class="col-count">3</span>
+                    <button class="icon-btn" type="button" aria-label="Add to ready"><svg width="13" height="13"><use href="#i-plus" /></svg></button>
+                  </header>
+                  <div class="col-body">
+                    <button class="card" type="button" data-task="AM-149">
+                      <span class="card-top"><span class="card-id">AM-149</span><span class="card-pri">P1</span></span>
+                      <span class="card-title">Desktop: session transcript loses scroll anchor on stream</span>
+                      <span class="card-tags"><span class="tag">desktop</span><span class="tag">ui</span></span>
+                      <span class="card-meta">
+                        <span class="dot is-online" aria-hidden="true"></span>
+                        <span class="mono">macbook-pro</span><span>·</span><span>2h</span>
+                      </span>
+                    </button>
+                    <button class="card" type="button" data-task="AM-146">
+                      <span class="card-top"><span class="card-id">AM-146</span><span class="card-pri">P2</span></span>
+                      <span class="card-title">PWA push subscription drops after an update</span>
+                      <span class="card-tags"><span class="tag">pwa</span><span class="tag">web-push</span></span>
+                      <span class="card-meta">
+                        <span class="dot is-idle" aria-hidden="true"></span>
+                        <span class="mono">web</span><span>·</span><span>5h</span>
+                      </span>
+                    </button>
+                    <button class="card" type="button" data-task="AM-144">
+                      <span class="card-top"><span class="card-id">AM-144</span><span class="card-pri">P3</span></span>
+                      <span class="card-title">Show worktree lock owner in task detail</span>
+                      <span class="card-tags"><span class="tag">desktop</span></span>
+                      <span class="card-meta">
+                        <span class="dot is-idle" aria-hidden="true"></span>
+                        <span class="mono">studio-win</span><span>·</span><span>6h</span>
+                      </span>
+                    </button>
+                  </div>
+                  <div class="col-foot">
+                    <button class="col-add" type="button" data-action="toast-create"><svg width="12" height="12"><use href="#i-plus" /></svg><span data-i18n="board.add">Add task</span></button>
+                  </div>
+                </section>
+
+                <!-- Active -->
+                <section class="col" aria-label="Active">
+                  <header class="col-head">
+                    <span class="dot is-running is-live" aria-hidden="true"></span>
+                    <span class="col-name" data-i18n="board.col.active">Active</span>
+                    <span class="col-count">2</span>
+                    <button class="icon-btn" type="button" aria-label="Add to active"><svg width="13" height="13"><use href="#i-plus" /></svg></button>
+                  </header>
+                  <div class="col-body">
+                    <button class="card is-selected" type="button" data-task="AM-142" aria-current="true">
+                      <span class="card-top"><span class="card-id">AM-142</span><span class="card-pri">P1</span></span>
+                      <span class="card-title">SSE reconnect backoff drops events after 30s</span>
+                      <span class="card-tags"><span class="tag">realtime</span><span class="tag">hub</span></span>
+                      <span class="card-meta">
+                        <span class="dot is-running is-live" aria-hidden="true"></span>
+                        <span class="mono">#7c1e · macbook-pro</span><span>·</span><span>12m</span>
+                      </span>
+                    </button>
+                    <button class="card" type="button" data-task="AM-140">
+                      <span class="card-top"><span class="card-id">AM-140</span><span class="card-pri">P2</span></span>
+                      <span class="card-title">Board drag ghost jitters on 120Hz displays</span>
+                      <span class="card-tags"><span class="tag">web</span><span class="tag">ui</span></span>
+                      <span class="card-meta">
+                        <span class="dot is-running is-live" aria-hidden="true"></span>
+                        <span class="mono">#c9d0 · studio-win</span><span>·</span><span>38m</span>
+                      </span>
+                    </button>
+                  </div>
+                  <div class="col-foot">
+                    <button class="col-add" type="button" data-action="toast-create"><svg width="12" height="12"><use href="#i-plus" /></svg><span data-i18n="board.add">Add task</span></button>
+                  </div>
+                </section>
+
+                <!-- Review -->
+                <section class="col" aria-label="Review">
+                  <header class="col-head">
+                    <span class="dot is-waiting" aria-hidden="true"></span>
+                    <span class="col-name" data-i18n="board.col.review">Review</span>
+                    <span class="col-count">3</span>
+                    <button class="icon-btn" type="button" aria-label="Add to review"><svg width="13" height="13"><use href="#i-plus" /></svg></button>
+                  </header>
+                  <div class="col-body">
+                    <button class="card" type="button" data-task="AM-138">
+                      <span class="card-top"><span class="card-id">AM-138</span><span class="card-pri">P1</span></span>
+                      <span class="card-title">Add passkey fallback for Safari 17</span>
+                      <span class="card-tags"><span class="tag">auth</span><span class="tag">desktop</span></span>
+                      <span class="card-meta">
+                        <span class="dot is-waiting is-live" aria-hidden="true"></span>
+                        <span class="mono">#a4b2</span><span>·</span><span>4m</span>
+                      </span>
+                    </button>
+                    <button class="card" type="button" data-task="AM-136">
+                      <span class="card-top"><span class="card-id">AM-136</span><span class="card-pri">P2</span></span>
+                      <span class="card-title">Worktree cleanup leaves stale lock files</span>
+                      <span class="card-tags"><span class="tag">node</span></span>
+                      <span class="card-meta">
+                        <span class="dot is-idle" aria-hidden="true"></span>
+                        <span class="mono">gpu-01</span><span>·</span><span>1h</span>
+                      </span>
+                    </button>
+                    <button class="card" type="button" data-task="AM-134">
+                      <span class="card-top"><span class="card-id">AM-134</span><span class="card-pri">P2</span></span>
+                      <span class="card-title">Approval card should show the resolved command</span>
+                      <span class="card-tags"><span class="tag">approvals</span></span>
+                      <span class="card-meta">
+                        <span class="dot is-idle" aria-hidden="true"></span>
+                        <span class="mono">web</span><span>·</span><span>2h</span>
+                      </span>
+                    </button>
+                  </div>
+                  <div class="col-foot">
+                    <button class="col-add" type="button" data-action="toast-create"><svg width="12" height="12"><use href="#i-plus" /></svg><span data-i18n="board.add">Add task</span></button>
+                  </div>
+                </section>
+
+                <!-- Done -->
+                <section class="col" aria-label="Done">
+                  <header class="col-head">
+                    <span class="dot is-idle" aria-hidden="true"></span>
+                    <span class="col-name" data-i18n="board.col.done">Done</span>
+                    <span class="col-count">12</span>
+                    <button class="icon-btn" type="button" aria-label="Add to done"><svg width="13" height="13"><use href="#i-plus" /></svg></button>
+                  </header>
+                  <div class="col-body">
+                    <button class="card" type="button" data-task="AM-131">
+                      <span class="card-top"><span class="card-id">AM-131</span><span class="card-pri">P2</span></span>
+                      <span class="card-title">Surface device latency in the mesh rail</span>
+                      <span class="card-tags"><span class="tag">desktop</span><span class="tag">mesh</span></span>
+                      <span class="card-meta">
+                        <span class="dot is-idle" aria-hidden="true"></span>
+                        <span class="mono">macbook-pro</span><span>·</span><span>1d</span>
+                      </span>
+                    </button>
+                    <button class="card" type="button" data-task="AM-129">
+                      <span class="card-top"><span class="card-id">AM-129</span><span class="card-pri">P3</span></span>
+                      <span class="card-title">Approval card shows raw tool args</span>
+                      <span class="card-tags"><span class="tag">approvals</span></span>
+                      <span class="card-meta">
+                        <span class="dot is-idle" aria-hidden="true"></span>
+                        <span class="mono">web</span><span>·</span><span>2d</span>
+                      </span>
+                    </button>
+                  </div>
+                  <div class="col-foot">
+                    <button class="col-add" type="button" data-action="toast-more"><svg width="12" height="12"><use href="#i-plus" /></svg><span data-i18n="board.showMore">Show 10 more</span></button>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================ Sessions ============================ -->
+          <section class="view" data-view="sessions" aria-label="Sessions">
+            <div class="split">
+              <div class="session-list">
+                <div class="list-toolbar">
+                  <span class="chip chip--success"><span class="dot is-running is-live" aria-hidden="true"></span><span data-i18n="session.live">3 live</span></span>
+                  <button class="filter-chip" type="button" data-action="toast-filter"><span data-i18n="session.allDevices">All devices</span></button>
+                  <span class="ctx-spacer"></span>
+                  <button class="icon-btn" type="button" aria-label="Filter sessions"><svg width="14" height="14"><use href="#i-settings" /></svg></button>
+                </div>
+
+                <button class="session-row is-active" type="button" data-session="7c1e">
+                  <span class="sr-top">
+                    <span class="dot is-running is-live" aria-hidden="true"></span>
+                    <span class="sr-task">SSE reconnect backoff drops events</span>
+                    <span class="sr-time">12m</span>
+                  </span>
+                  <span class="sr-meta"><span class="mono">#7c1e</span><span class="sep">/</span><span class="mono">macbook-pro</span><span class="sep">/</span><span>claude-sonnet</span></span>
+                  <span class="sr-preview">Backoff now replays from the last event id. Running the hub suite.</span>
+                </button>
+
+                <button class="session-row" type="button" data-session="a4b2">
+                  <span class="sr-top">
+                    <span class="dot is-waiting is-live" aria-hidden="true"></span>
+                    <span class="sr-task">Add passkey fallback for Safari 17</span>
+                    <span class="sr-time">4m</span>
+                  </span>
+                  <span class="sr-meta"><span class="mono">#a4b2</span><span class="sep">/</span><span class="mono">macbook-pro</span><span class="sep">/</span><span>gpt-5-codex</span></span>
+                  <span class="sr-preview">Waiting for approval to write web/pwa.js</span>
+                </button>
+
+                <button class="session-row" type="button" data-session="c9d0">
+                  <span class="sr-top">
+                    <span class="dot is-running is-live" aria-hidden="true"></span>
+                    <span class="sr-task">Board drag ghost jitters on 120Hz</span>
+                    <span class="sr-time">38m</span>
+                  </span>
+                  <span class="sr-meta"><span class="mono">#c9d0</span><span class="sep">/</span><span class="mono">studio-win</span><span class="sep">/</span><span>claude-sonnet</span></span>
+                  <span class="sr-preview">Profiling pointermove coalescing in board.js</span>
+                </button>
+
+                <button class="session-row" type="button" data-session="f210">
+                  <span class="sr-top">
+                    <span class="dot is-success" aria-hidden="true"></span>
+                    <span class="sr-task">Surface device latency in mesh rail</span>
+                    <span class="sr-time">1d</span>
+                  </span>
+                  <span class="sr-meta"><span class="mono">#f210</span><span class="sep">/</span><span class="mono">gpu-01</span><span class="sep">/</span><span>claude-sonnet</span></span>
+                  <span class="sr-preview">Completed · 18 files changed</span>
+                </button>
+
+                <button class="session-row" type="button" data-session="d77a">
+                  <span class="sr-top">
+                    <span class="dot is-danger" aria-hidden="true"></span>
+                    <span class="sr-task">Worktree cleanup leaves stale locks</span>
+                    <span class="sr-time">1h</span>
+                  </span>
+                  <span class="sr-meta"><span class="mono">#d77a</span><span class="sep">/</span><span class="mono">mini-lab</span><span class="sep">/</span><span>gpt-5-codex</span></span>
+                  <span class="sr-preview">Failed · node disconnected during apply</span>
+                </button>
+              </div>
+
+              <div class="transcript">
+                <header class="transcript-head">
+                  <span class="dot is-running is-live" aria-hidden="true"></span>
+                  <span class="th-main">
+                    <span class="th-title">SSE reconnect backoff drops events</span>
+                    <span class="th-sub">#7c1e · macbook-pro · 12m 41s</span>
+                  </span>
+                  <span class="ctx-spacer"></span>
+                  <span class="chip chip--accent">AM-142</span>
+                  <button class="icon-btn" type="button" aria-label="Open task detail" data-action="inspector">
+                    <svg width="15" height="15" aria-hidden="true"><use href="#i-panel" /></svg>
+                  </button>
+                </header>
+
+                <div class="transcript-scroll" role="log" aria-live="polite" aria-relevant="additions text">
+                  <div class="transcript-inner">
+                    <article class="msg">
+                      <div class="msg-gutter"><span class="msg-role">Agent</span><span class="msg-time">12:29</span></div>
+                      <div class="msg-body msg-text">
+                        <p>I found it. The retry path reconnects with <code>Last-Event-ID</code> only on the first attempt. After the second backoff it opens a fresh stream, so the hub replays from the head and drops anything older than 30 seconds.</p>
+                        <p>I'll keep the last seen id per subscriber and replay it on every reconnect attempt.</p>
+                      </div>
+                    </article>
+
+                    <article class="msg">
+                      <div class="msg-gutter"><span class="msg-role">Agent</span><span class="msg-time">12:30</span></div>
+                      <div class="msg-body msg-thinking">
+                        <span class="thinking-label"><span class="dot is-accent" aria-hidden="true"></span>Thinking · 6s</span>
+                        <p class="thinking-body">The broker already indexes events by sequence. Reuse that index instead of adding another replay buffer. Check whether subscribers survive a write timeout, or if a new one is created per retry.</p>
+                      </div>
+                    </article>
+
+                    <article class="msg">
+                      <div class="msg-gutter"><span class="msg-role">Tool</span><span class="msg-time">12:31</span></div>
+                      <div class="msg-body">
+                        <div class="msg-tool">
+                          <div class="tool-head">
+                            <svg width="14" height="14" class="muted" aria-hidden="true"><use href="#i-file" /></svg>
+                            <span class="tool-name">read_file</span>
+                            <span class="tool-args">internal/hub/sse/broker.go · lines 41–120</span>
+                            <span class="tool-dur">84ms</span>
+                          </div>
+                          <pre class="tool-output"> 41  func (b *Broker) Subscribe(ctx context.Context, lastID string) (*Subscriber, error) {
+ 42      seq, err := parseSequence(lastID)
+ 43      if err != nil {
+ 44          seq = b.ring.First()
+ 45      }
+ 46      sub := b.newSubscriber(seq)
+ 47      b.register(sub)
+ 48      go b.pump(ctx, sub)
+ 49      return sub, nil
+ 50  }</pre>
+                          <div class="tool-foot">
+                            <span class="tool-result-ok"><svg width="12" height="12" aria-hidden="true"><use href="#i-check" /></svg>Read 80 lines</span>
+                            <span class="ctx-spacer"></span>
+                            <button class="btn-link" type="button" data-action="toast-copied">Copy</button>
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+
+                    <article class="msg">
+                      <div class="msg-gutter"><span class="msg-role">Tool</span><span class="msg-time">12:36</span></div>
+                      <div class="msg-body">
+                        <div class="msg-tool">
+                          <div class="tool-head">
+                            <svg width="14" height="14" class="muted" aria-hidden="true"><use href="#i-session" /></svg>
+                            <span class="tool-name">run_shell</span>
+                            <span class="tool-args">go test ./internal/hub/sse/... -run Reconnect -count=1</span>
+                            <span class="tool-dur">4.2s</span>
+                          </div>
+                          <pre class="tool-output">ok   github.com/devcxl/agent-mesh/internal/hub/sse  3.914s
+--- PASS: TestReconnectReplaysMissedEvents (0.42s)
+--- PASS: TestReconnectAfterBackoff (0.18s)
+--- PASS: TestSubscriberResumeFromLastID (0.07s)
+PASS</pre>
+                          <div class="tool-foot">
+                            <span class="tool-result-ok"><svg width="12" height="12" aria-hidden="true"><use href="#i-check" /></svg>Exit 0 · 42 lines</span>
+                            <span class="ctx-spacer"></span>
+                            <button class="btn-link" type="button" data-action="toast-copied">Copy output</button>
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+
+                    <article class="msg">
+                      <div class="msg-gutter"><span class="msg-role">Agent</span><span class="msg-time">12:40</span></div>
+                      <div class="msg-body msg-text">
+                        <p>The suite passes. I want to run the shell command below to verify the replay window against a live hub, then update the task.</p>
+                        <div class="msg-attachment">
+                          <svg width="16" height="16" class="muted" aria-hidden="true"><use href="#i-paperclip" /></svg>
+                          <span class="attach-name">reconnect-replay.log</span>
+                          <span class="attach-meta">18 KB</span>
+                          <button class="icon-btn" type="button" aria-label="Download attachment" data-action="toast-download">
+                            <svg width="14" height="14" aria-hidden="true"><use href="#i-external" /></svg>
+                          </button>
+                        </div>
+                        <p>Approval is waiting in your inbox: <code>curl -sN .../events?replay=30</code> against <code>hub-01</code>.<span class="caret" aria-hidden="true"></span></p>
+                      </div>
+                    </article>
+                  </div>
+                </div>
+
+                <footer class="transcript-foot">
+                  <span class="dot is-running is-live" aria-hidden="true"></span>
+                  <span data-i18n="session.readonly">Live follow · this browser is read-only</span>
+                  <button class="btn btn--sm btn--primary" type="button" data-view-target="approvals" data-i18n="session.review">Review approval</button>
+                </footer>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================ Approvals ============================ -->
+          <section class="view" data-view="approvals" aria-label="Approvals">
+            <div class="approvals">
+              <div class="approval-list">
+                <div class="list-toolbar">
+                  <span class="chip chip--warn"><span class="dot is-waiting is-live" aria-hidden="true"></span><span data-i18n="approval.waiting">2 waiting</span></span>
+                  <span class="ctx-spacer"></span>
+                  <span class="set-note" data-i18n="approval.expire">expire after 30m</span>
+                </div>
+
+                <button class="approval-row is-active" type="button" data-approval="run_shell">
+                  <span class="ar-top">
+                    <span class="dot is-waiting is-live" aria-hidden="true"></span>
+                    <span class="ar-tool">run_shell</span>
+                    <span class="ar-risk"><span class="chip chip--warn" data-i18n="risk.medium">Medium risk</span></span>
+                  </span>
+                  <span class="ar-title">Replay 30s of SSE events against hub-01</span>
+                  <span class="ar-meta"><span>#7c1e</span><span>/</span><span>macbook-pro</span><span>/</span><span>waits 4m</span></span>
+                </button>
+
+                <button class="approval-row" type="button" data-approval="write_file">
+                  <span class="ar-top">
+                    <span class="dot is-waiting is-live" aria-hidden="true"></span>
+                    <span class="ar-tool">write_file</span>
+                    <span class="ar-risk"><span class="chip chip--danger" data-i18n="risk.high">High risk</span></span>
+                  </span>
+                  <span class="ar-title">Replace web/pwa.js service worker registration</span>
+                  <span class="ar-meta"><span>#a4b2</span><span>/</span><span>macbook-pro</span><span>/</span><span>waits 6m</span></span>
+                </button>
+
+                <button class="approval-row" type="button" data-approval="session_create">
+                  <span class="ar-top">
+                    <span class="dot is-accent" aria-hidden="true"></span>
+                    <span class="ar-tool">session_create</span>
+                    <span class="ar-risk"><span class="chip" data-i18n="risk.low">Low risk</span></span>
+                  </span>
+                  <span class="ar-title">Spawn a reviewer for the reconnect diff</span>
+                  <span class="ar-meta"><span>#c9d0</span><span>/</span><span>studio-win</span><span>/</span><span>resolved 2m ago</span></span>
+                </button>
+              </div>
+
+              <div class="approval-detail">
+                <div class="ad-body">
+                  <div class="ad-kicker">
+                    <span class="chip chip--warn"><span class="dot is-waiting is-live" aria-hidden="true"></span><span data-i18n="approval.waitingOne">Waiting for you</span></span>
+                    <span class="set-note">requested 12:40:18</span>
+                  </div>
+                  <h2 class="ad-title">Run a shell command on macbook-pro</h2>
+                  <p class="ad-sub">run_shell · #7c1e · agent-mesh · expires in 26m</p>
+
+                  <div class="ad-grid">
+                    <div>
+                      <div class="meta-label" data-i18n="approval.device">Device</div>
+                      <div class="meta-value"><span class="dot is-online" aria-hidden="true"></span><span class="mono">macbook-pro</span></div>
+                    </div>
+                    <div>
+                      <div class="meta-label" data-i18n="approval.task">Task</div>
+                      <div class="meta-value"><span class="mono">AM-142</span></div>
+                    </div>
+                    <div>
+                      <div class="meta-label" data-i18n="approval.worktree">Worktree</div>
+                      <div class="meta-value mono">wt/am-142</div>
+                    </div>
+                  </div>
+
+                  <div class="section-head"><h3 data-i18n="approval.command">Resolved command</h3></div>
+                  <div class="codeblock">
+                    <div class="codeblock-head">
+                      <span>zsh · macbook-pro</span>
+                      <span class="ctx-spacer"></span>
+                      <button class="btn-link" type="button" data-action="toast-copied">Copy</button>
+                    </div>
+                    <pre>curl -sN -H "Authorization: Bearer $HUB_TOKEN" \
+  "https://hub-01.mesh.internal/v1/events?replay=30" \
+  | head -n 40</pre>
+                  </div>
+
+                  <div class="ad-note">
+                    <svg width="14" height="14" aria-hidden="true"><use href="#i-alert" /></svg>
+                    <span><strong data-i18n="approval.why">Why this needs you.</strong> <span data-i18n="approval.whyBody">The command opens a network connection to the hub and reads event data. It does not write files, but the output can contain task content.</span></span>
+                  </div>
+
+                  <div style="margin-top: var(--s5)">
+                    <div class="meta-label" data-i18n="approval.scope">What the agent may do</div>
+                    <div class="file-row"><svg width="13" height="13" class="muted"><use href="#i-session" /></svg><span class="file-path">network · hub-01.mesh.internal:443</span><span class="file-stat">read</span></div>
+                    <div class="file-row"><svg width="13" height="13" class="muted"><use href="#i-session" /></svg><span class="file-path">stdout · max 40 lines</span><span class="file-stat">read</span></div>
+                  </div>
+                </div>
+
+                <div class="actionbar">
+                  <button class="btn btn--primary" type="button" data-action="approve" data-i18n="approval.approve">Approve and run</button>
+                  <button class="btn" type="button" data-action="modify" data-i18n="approval.modify">Modify…</button>
+                  <button class="btn btn--danger" type="button" data-action="deny" data-i18n="approval.deny">Deny</button>
+                  <span class="hint"><span class="kbd">A</span> <span data-i18n="hint.approve">approve</span> · <span class="kbd">M</span> <span data-i18n="hint.modify">modify</span> · <span class="kbd">D</span> <span data-i18n="hint.deny">deny</span></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================ Settings ============================ -->
+          <section class="view" data-view="settings" aria-label="Settings">
+            <div class="settings">
+              <div class="settings-head">
+                <h1 data-i18n="settings.title">Settings</h1>
+                <p data-i18n="settings.sub">Preferences apply to this browser and this account. Device settings live on the desktop app.</p>
+              </div>
+
+              <section class="set-section">
+                <h3 data-i18n="settings.language">Language and region</h3>
+                <div class="set-group">
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.language">Language</div>
+                      <div class="set-desc" data-i18n="settings.languageDesc">Interface language. System follows your browser.</div>
+                    </div>
+                    <div class="set-control">
+                      <select class="select" id="language-select" aria-label="Language">
+                        <option value="system">System</option>
+                        <option value="en">English</option>
+                        <option value="zh">简体中文</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.timezone">Time zone</div>
+                      <div class="set-desc" data-i18n="settings.timezoneDesc">Used for timestamps and daily digests.</div>
+                    </div>
+                    <div class="set-control">
+                      <select class="select" aria-label="Time zone">
+                        <option>Asia/Shanghai (UTC+8)</option>
+                        <option>Europe/Berlin (UTC+1)</option>
+                        <option>America/Los_Angeles (UTC-8)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.format">Date and number format</div>
+                      <div class="set-desc" data-i18n="settings.formatDesc">Preview uses the chosen locale.</div>
+                    </div>
+                    <div class="set-control"><span class="set-note" id="format-preview">2026-12-12 · 14:02 · 1,284</span></div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="set-section">
+                <h3 data-i18n="settings.appearance">Appearance</h3>
+                <div class="set-group">
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.theme">Theme</div>
+                      <div class="set-desc" data-i18n="settings.themeDesc">Dark theme is tuned for long sessions, not pure black.</div>
+                    </div>
+                    <div class="set-control">
+                      <div class="seg" role="group" aria-label="Theme">
+                        <button type="button" data-action="set-theme" data-theme-value="light" aria-pressed="true" data-i18n="settings.light">Light</button>
+                        <button type="button" data-action="set-theme" data-theme-value="dark" aria-pressed="false" data-i18n="settings.dark">Dark</button>
+                        <button type="button" data-action="set-theme" data-theme-value="system" aria-pressed="false" data-i18n="settings.system">System</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.motion">Reduce motion</div>
+                      <div class="set-desc" data-i18n="settings.motionDesc">Skips the shell reveal and turns off the streaming caret.</div>
+                    </div>
+                    <div class="set-control">
+                      <button class="switch" type="button" role="switch" aria-checked="false" aria-label="Reduce motion" data-action="reduce-motion"></button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="set-section">
+                <h3 data-i18n="settings.security">Security</h3>
+                <div class="set-group">
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.passkeys">Passkeys</div>
+                      <div class="set-desc" data-i18n="settings.passkeysDesc">Sign in without a password on this and other trusted devices.</div>
+                    </div>
+                    <div class="set-control">
+                      <span class="device-chip"><svg width="12" height="12"><use href="#i-key" /></svg>1 · MacBook Pro</span>
+                      <button class="btn btn--sm" type="button" data-action="toast-passkey" data-i18n="settings.addPasskey">Add passkey</button>
+                    </div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.sessions">Other browser sessions</div>
+                      <div class="set-desc" data-i18n="settings.sessionsDesc">2 active · Shanghai, MacBook Air</div>
+                    </div>
+                    <div class="set-control">
+                      <button class="btn btn--sm btn--danger" type="button" data-action="toast-signout" data-i18n="settings.signOut">Sign out others</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="set-section">
+                <h3 data-i18n="settings.notifications">Notifications</h3>
+                <div class="set-group">
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.push">Push notifications</div>
+                      <div class="set-desc" data-i18n="settings.pushDesc">Browser push for approvals and finished sessions.</div>
+                    </div>
+                    <div class="set-control"><button class="switch" type="button" role="switch" aria-checked="true" aria-label="Push notifications" data-action="toggle"></button></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.approvalAlerts">Approval alerts</div>
+                      <div class="set-desc" data-i18n="settings.approvalAlertsDesc">Always notify when a tool call waits for you.</div>
+                    </div>
+                    <div class="set-control"><button class="switch" type="button" role="switch" aria-checked="true" aria-label="Approval alerts" data-action="toggle"></button></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.digest">Daily digest</div>
+                      <div class="set-desc" data-i18n="settings.digestDesc">One summary at 09:00 in your time zone.</div>
+                    </div>
+                    <div class="set-control"><button class="switch" type="button" role="switch" aria-checked="false" aria-label="Daily digest" data-action="toggle"></button></div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="set-section">
+                <h3 data-i18n="settings.workspace">Workspace</h3>
+                <div class="set-group">
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.defaultWs">Default workspace</div>
+                      <div class="set-desc" data-i18n="settings.defaultWsDesc">Opened first on sign-in.</div>
+                    </div>
+                    <div class="set-control">
+                      <select class="select" aria-label="Default workspace">
+                        <option>agent-mesh</option>
+                        <option>hub-infra</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.role">Your role</div>
+                      <div class="set-desc mono">owner · chen@mesh.internal</div>
+                    </div>
+                    <div class="set-control"><button class="btn btn--sm btn--ghost" type="button" data-action="toast-copied" data-i18n="settings.copyId">Copy user ID</button></div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </section>
+
+          <!-- ============================ States (reference only) ============================ -->
+          <section class="view" data-view="states" aria-label="State specimens">
+            <div class="states-grid">
+              <div class="specimen">
+                <div class="specimen-label">empty · sessions</div>
+                <div class="specimen-body center">
+                  <div class="state">
+                    <span class="state-mark"><svg width="18" height="18"><use href="#i-session" /></svg></span>
+                    <div class="state-title" data-i18n="states.emptyTitle">No sessions yet</div>
+                    <p class="state-desc" data-i18n="states.emptyDesc">Move a task to Active. The agent picks it up on the assigned device and the transcript appears here.</p>
+                    <div class="state-actions">
+                      <button class="btn btn--primary btn--sm" type="button" data-view-target="board" data-i18n="states.goBoard">Open board</button>
+                      <button class="btn btn--ghost btn--sm" type="button" data-i18n="states.docs">Read the guide</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="specimen">
+                <div class="specimen-label">loading · board</div>
+                <div class="specimen-body">
+                  <div class="specimen-rows">
+                    <div class="sk-card">
+                      <div class="skeleton sk-line w40"></div>
+                      <div class="skeleton sk-line"></div>
+                      <div class="skeleton sk-line w55"></div>
+                    </div>
+                    <div class="sk-card">
+                      <div class="skeleton sk-line w40"></div>
+                      <div class="skeleton sk-line w70"></div>
+                      <div class="skeleton sk-line w55"></div>
+                    </div>
+                    <div class="sk-card">
+                      <div class="skeleton sk-line w40"></div>
+                      <div class="skeleton sk-line"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="specimen">
+                <div class="specimen-label">error · hub unreachable</div>
+                <div class="specimen-body center">
+                  <div class="state">
+                    <span class="state-mark"><svg width="18" height="18"><use href="#i-alert" /></svg></span>
+                    <div class="state-title" data-i18n="states.errorTitle">Can't reach the Hub</div>
+                    <p class="state-desc" data-i18n="states.errorDesc">Showing the board from 12:38. Retrying in 4 seconds.</p>
+                    <div class="state-actions">
+                      <button class="btn btn--primary btn--sm" type="button" data-action="toast-retry" data-i18n="states.retry">Retry now</button>
+                      <button class="btn btn--ghost btn--sm" type="button" data-i18n="states.cached">View cached board</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="specimen">
+                <div class="specimen-label">mesh · device data unavailable</div>
+                <div class="specimen-body">
+                  <div class="mesh-fallback">
+                    <svg width="14" height="14" aria-hidden="true"><use href="#i-alert" /></svg>
+                    <span data-i18n="states.meshFallback">Device status is unavailable. Sessions still show their last known state; latencies are hidden rather than estimated.</span>
+                  </div>
+                  <div class="specimen-rows" style="margin-top: var(--s3)">
+                    <button class="session-jack" type="button" style="padding-left: 8px">
+                      <span class="dot is-running" aria-hidden="true"></span><span class="jack-id">#7c1e</span><span class="jack-task">SSE reconnect backoff</span><span class="jack-age">12m</span>
+                    </button>
+                    <button class="session-jack" type="button" style="padding-left: 8px">
+                      <span class="dot is-waiting" aria-hidden="true"></span><span class="jack-id">#a4b2</span><span class="jack-task">Passkey fallback</span><span class="jack-age">4m</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="specimen">
+                <div class="specimen-label">toast · success</div>
+                <div class="specimen-body" style="min-height: 120px; display: grid; place-items: center">
+                  <div class="toast" style="width: 100%; animation: none">
+                    <span class="dot is-success" aria-hidden="true"></span>
+                    <span class="t-body">Approved <span class="mono">run_shell</span> on macbook-pro.</span>
+                    <button class="t-action" type="button" data-view-target="sessions">View session</button>
+                  </div>
+                  <div class="toast" style="width: 100%; animation: none; margin-top: 8px">
+                    <span class="dot is-danger" aria-hidden="true"></span>
+                    <span class="t-body">Denied. The agent was told to stop and ask.</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="specimen">
+                <div class="specimen-label">focus + touch targets</div>
+                <div class="specimen-body">
+                  <div class="specimen-rows">
+                    <button class="btn" type="button" style="outline: 2px solid var(--focus); outline-offset: 2px">Focused secondary action</button>
+                    <div class="chip chip--warn"><span class="dot is-waiting"></span><span data-i18n="approval.waitingOne">Waiting for you</span></div>
+                    <div class="status"><span class="dot is-online is-live"></span><span data-i18n="status.running">Running</span><span class="muted mono">· 12m</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <!-- Bottom nav (mobile) -->
+    <nav class="bottomnav" aria-label="Primary views">
+      <button class="bn-item is-active" type="button" data-view-target="board">
+        <svg width="18" height="18" aria-hidden="true"><use href="#i-board" /></svg>
+        <span data-i18n="nav.board">Board</span>
+      </button>
+      <button class="bn-item" type="button" data-view-target="sessions">
+        <svg width="18" height="18" aria-hidden="true"><use href="#i-session" /></svg>
+        <span data-i18n="nav.sessions">Sessions</span>
+      </button>
+      <button class="bn-item" type="button" data-view-target="approvals">
+        <svg width="18" height="18" aria-hidden="true"><use href="#i-approval" /></svg>
+        <span data-i18n="nav.approvals">Approvals</span>
+        <span class="bn-badge">2</span>
+      </button>
+      <button class="bn-item" type="button" data-view-target="settings">
+        <svg width="18" height="18" aria-hidden="true"><use href="#i-settings" /></svg>
+        <span data-i18n="nav.settings">Settings</span>
+      </button>
+    </nav>
+
+    <!-- ============================ Task inspector ============================ -->
+    <aside class="inspector" id="inspector" aria-label="Task detail" aria-hidden="true">
+      <header class="insp-head">
+        <span class="insp-id">AM-142</span>
+        <span class="chip chip--success"><span class="dot is-running is-live"></span><span data-i18n="status.running">Running</span></span>
+        <button class="icon-btn" type="button" aria-label="Close task detail" data-action="inspector-close">
+          <svg width="15" height="15" aria-hidden="true"><use href="#i-close" /></svg>
+        </button>
+      </header>
+
+      <div class="insp-body">
+        <h2 class="insp-title">SSE reconnect backoff drops events after 30s</h2>
+        <div class="insp-statusline">
+          <span class="status"><span class="dot is-running is-live"></span><span class="mono">#7c1e</span></span>
+          <span class="muted small">macbook-pro · claude-sonnet</span>
+          <span class="ctx-spacer"></span>
+          <span class="set-note">12m 41s</span>
+        </div>
+
+        <div class="insp-meta">
+          <div>
+            <div class="meta-label" data-i18n="insp.column">Column</div>
+            <div class="meta-value"><span class="dot is-running"></span><span data-i18n="board.col.active">Active</span></div>
+          </div>
+          <div>
+            <div class="meta-label" data-i18n="insp.priority">Priority</div>
+            <div class="meta-value mono">P1</div>
+          </div>
+          <div>
+            <div class="meta-label" data-i18n="insp.worktree">Worktree</div>
+            <div class="meta-value mono">wt/am-142</div>
+          </div>
+          <div>
+            <div class="meta-label" data-i18n="insp.updated">Updated</div>
+            <div class="meta-value mono">12:40</div>
+          </div>
+        </div>
+
+        <section class="insp-section">
+          <div class="section-head"><h3 data-i18n="insp.about">Description</h3></div>
+          <p class="insp-desc">
+            Subscribers that reconnect after the second backoff open a new stream without
+            <code>Last-Event-ID</code>. The hub replays from the head and events older than 30
+            seconds are lost.
+          </p>
+          <p class="insp-desc" style="margin-top: var(--s2)">
+            Keep the last sequence per subscriber and replay it on every attempt, including the
+            third and later.
+          </p>
+        </section>
+
+        <section class="insp-section">
+          <div class="section-head">
+            <h3 data-i18n="insp.approval">Waiting for approval</h3>
+            <span class="ctx-spacer"></span>
+            <span class="chip chip--warn"><span class="dot is-waiting is-live"></span>1</span>
+          </div>
+          <div class="approval-card">
+            <div class="approval-card-head">
+              <span class="approval-tool">run_shell</span>
+              <span class="chip chip--warn" data-i18n="risk.medium">Medium risk</span>
+              <span class="approval-time">4m</span>
+            </div>
+            <p class="approval-line mono" style="font-size: 11px">curl -sN .../events?replay=30 | head -n 40</p>
+            <p class="approval-line" style="margin-top: 6px" data-i18n="insp.approvalLine">Reads 30 seconds of event replay from hub-01. No file writes.</p>
+            <div class="approval-actions">
+              <button class="btn btn--primary btn--sm" type="button" data-action="approve" data-i18n="approval.approve">Approve and run</button>
+              <button class="btn btn--sm" type="button" data-action="modify" data-i18n="approval.modify">Modify…</button>
+              <button class="btn btn--danger btn--sm" type="button" data-action="deny" data-i18n="approval.deny">Deny</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="insp-section">
+          <div class="section-head">
+            <h3 data-i18n="insp.files">Files changed</h3>
+            <span class="ctx-spacer"></span>
+            <span class="set-note">4 files · +62 −18</span>
+          </div>
+          <div class="file-row">
+            <svg width="13" height="13" class="muted"><use href="#i-file" /></svg>
+            <span class="file-path">internal/hub/sse/broker.go</span>
+            <span class="file-stat"><span class="add">+38</span> <span class="del">−9</span></span>
+          </div>
+          <div class="file-row">
+            <svg width="13" height="13" class="muted"><use href="#i-file" /></svg>
+            <span class="file-path">internal/hub/sse/broker_test.go</span>
+            <span class="file-stat"><span class="add">+21</span> <span class="del">−0</span></span>
+          </div>
+          <div class="file-row">
+            <svg width="13" height="13" class="muted"><use href="#i-file" /></svg>
+            <span class="file-path">internal/hub/sse/ring.go</span>
+            <span class="file-stat"><span class="add">+3</span> <span class="del">−9</span></span>
+          </div>
+          <div class="file-row">
+            <svg width="13" height="13" class="muted"><use href="#i-file" /></svg>
+            <span class="file-path">docs/dev/architecture/runtime-flows.md</span>
+            <span class="file-stat">unchanged</span>
+          </div>
+        </section>
+
+        <section class="insp-section">
+          <div class="section-head"><h3 data-i18n="insp.tags">Tags</h3></div>
+          <div class="card-tags" style="margin-top: 0">
+            <span class="tag">realtime</span><span class="tag">hub</span><span class="tag">P1</span>
+            <button class="tag" type="button" data-action="toast-tag" style="color: var(--accent)">+ add</button>
+          </div>
+        </section>
+
+        <section class="insp-section">
+          <div class="section-head"><h3 data-i18n="insp.activity">Activity</h3></div>
+          <div class="activity-row"><span class="mono">12:40</span><span><strong>Agent</strong> requested <span class="mono">run_shell</span></span></div>
+          <div class="activity-row"><span class="mono">12:36</span><span><strong>Agent</strong> ran hub tests · 4.2s</span></div>
+          <div class="activity-row"><span class="mono">12:28</span><span><strong>You</strong> moved the task to Active</span></div>
+        </section>
+      </div>
+    </aside>
+
+    <!-- ============================ Command palette ============================ -->
+    <div class="overlay" id="palette" hidden>
+      <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+        <div class="palette-input">
+          <svg width="16" height="16" class="muted" aria-hidden="true"><use href="#i-search" /></svg>
+          <input id="palette-input" type="text" placeholder="Search tasks, sessions, devices" autocomplete="off" spellcheck="false" />
+          <span class="kbd">esc</span>
+        </div>
+        <div class="palette-body">
+          <div class="palette-group-label" data-i18n="palette.navigate">Navigate</div>
+          <button class="palette-item is-active" type="button" data-view-target="board">
+            <svg class="p-ico" width="15" height="15"><use href="#i-board" /></svg>
+            <span class="p-label" data-i18n="nav.board">Board</span>
+            <span class="p-meta">26</span>
+          </button>
+          <button class="palette-item" type="button" data-view-target="sessions">
+            <svg class="p-ico" width="15" height="15"><use href="#i-session" /></svg>
+            <span class="p-label" data-i18n="nav.sessions">Sessions</span>
+            <span class="p-meta">3 live</span>
+          </button>
+          <button class="palette-item" type="button" data-view-target="approvals">
+            <svg class="p-ico" width="15" height="15"><use href="#i-approval" /></svg>
+            <span class="p-label" data-i18n="nav.approvals">Approvals</span>
+            <span class="p-meta">2</span>
+          </button>
+          <button class="palette-item" type="button" data-view-target="settings">
+            <svg class="p-ico" width="15" height="15"><use href="#i-settings" /></svg>
+            <span class="p-label" data-i18n="nav.settings">Settings</span>
+          </button>
+
+          <div class="palette-group-label" data-i18n="palette.actions">Actions</div>
+          <button class="palette-item" type="button" data-action="toast-create">
+            <svg class="p-ico" width="15" height="15"><use href="#i-plus" /></svg>
+            <span class="p-label" data-i18n="palette.newTask">New task</span>
+            <span class="p-meta">N</span>
+          </button>
+          <button class="palette-item" type="button" data-action="theme">
+            <svg class="p-ico" width="15" height="15"><use href="#i-sun" /></svg>
+            <span class="p-label" data-i18n="palette.toggleTheme">Toggle theme</span>
+          </button>
+          <button class="palette-item" type="button" data-action="lang">
+            <svg class="p-ico" width="15" height="15"><use href="#i-globe" /></svg>
+            <span class="p-label" data-i18n="palette.toggleLang">Switch language</span>
+          </button>
+          <button class="palette-item" type="button" data-action="login-show">
+            <svg class="p-ico" width="15" height="15"><use href="#i-lock" /></svg>
+            <span class="p-label" data-i18n="palette.login">Show sign-in screen</span>
+            <span class="p-meta">demo</span>
+          </button>
+          <button class="palette-item" type="button" data-view-target="states">
+            <svg class="p-ico" width="15" height="15"><use href="#i-panel" /></svg>
+            <span class="p-label" data-i18n="palette.states">State specimens</span>
+            <span class="p-meta">demo</span>
+          </button>
+
+          <div class="palette-group-label" data-i18n="palette.devices">Devices</div>
+          <button class="palette-item" type="button" data-action="filter-device" data-device="macbook-pro">
+            <span class="dot is-online is-live" aria-hidden="true"></span>
+            <span class="p-label mono">macbook-pro</span>
+            <span class="p-meta">12ms · 2 sessions</span>
+          </button>
+          <button class="palette-item" type="button" data-action="filter-device" data-device="gpu-01">
+            <span class="dot is-online" aria-hidden="true"></span>
+            <span class="p-label mono">gpu-01</span>
+            <span class="p-meta">6ms · idle</span>
+          </button>
+        </div>
+        <div class="palette-foot">
+          <span class="hint"><span class="kbd">↑</span><span class="kbd">↓</span> <span data-i18n="palette.move">move</span></span>
+          <span class="hint"><span class="kbd">↵</span> <span data-i18n="palette.open">open</span></span>
+          <span class="spacer"></span>
+          <span class="mono">12 <span data-i18n="palette.commands">commands</span></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================ Modify approval dialog ============================ -->
+    <div class="dialog-layer" id="modify-dialog" hidden>
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="modify-title">
+        <header class="dialog-head">
+          <h2 id="modify-title" data-i18n="modify.title">Modify before approving</h2>
+          <button class="icon-btn" type="button" aria-label="Close dialog" data-action="modify-close">
+            <svg width="15" height="15"><use href="#i-close" /></svg>
+          </button>
+        </header>
+        <div class="dialog-body">
+          <p class="small muted" style="margin-bottom: var(--s4)" data-i18n="modify.sub">
+            The original request stays in the session log. The agent is told exactly what changed.
+          </p>
+          <label class="field">
+            <span data-i18n="modify.command">Command</span>
+            <textarea class="textarea" spellcheck="false">curl -sN -H "Authorization: Bearer $HUB_TOKEN" \
+  "https://hub-01.mesh.internal/v1/events?replay=30" \
+  | head -n 20</textarea>
+          </label>
+          <label class="field">
+            <span data-i18n="modify.reason">Reason shown to the agent</span>
+            <input class="input" type="text" value="Limit output to 20 lines." />
+          </label>
+        </div>
+        <footer class="dialog-foot">
+          <span class="spacer"></span>
+          <button class="btn" type="button" data-action="modify-close" data-i18n="common.cancel">Cancel</button>
+          <button class="btn btn--primary" type="button" data-action="approve-modified" data-i18n="modify.confirm">Approve with changes</button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- ============================ Login ============================ -->
+    <div class="login-layer" id="login" hidden>
+      <section class="login-brand" aria-label="Agent Mesh">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <circle cx="4" cy="4" r="1.7" fill="currentColor" />
+              <circle cx="10" cy="4" r="1.7" fill="currentColor" opacity=".55" />
+              <circle cx="4" cy="10" r="1.7" fill="currentColor" opacity=".55" />
+              <circle cx="10" cy="10" r="1.7" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="brand-text">
+            <span class="brand-name">Agent Mesh</span>
+            <span class="brand-meta">hub-01 · 0.7.0</span>
+          </span>
+        </div>
+
+        <div class="lb-body">
+          <p class="lb-eyebrow"><span class="dot is-online is-live"></span><span data-i18n="login.eyebrow">4 devices online · 2 sessions live</span></p>
+          <h1 class="lb-title" data-i18n="login.title">One console for every machine.</h1>
+          <p class="lb-sub" data-i18n="login.sub">
+            Approve risky tool calls, follow live sessions, and move the board forward — from whichever device is in your hand.
+          </p>
+
+          <div class="lb-strip" aria-label="Live mesh">
+            <div class="lb-strip-label"><span class="dot is-online is-live"></span><span data-i18n="mesh.title">Mesh</span> · 4/5</div>
+            <div class="lb-device"><span class="dot is-online is-live"></span><span>macbook-pro</span><span>#7c1e · running</span><span class="lat">12ms</span></div>
+            <div class="lb-device"><span class="dot is-online"></span><span>studio-win</span><span>#c9d0 · running</span><span class="lat">31ms</span></div>
+            <div class="lb-device"><span class="dot is-online"></span><span>gpu-01</span><span data-i18n="status.idle">idle</span><span class="lat">6ms</span></div>
+          </div>
+        </div>
+
+        <div class="lb-foot"><span>TLS 1.3</span><span>·</span><span>tokens stay in this browser</span></div>
+      </section>
+
+      <section class="login-panel" aria-labelledby="login-title">
+        <div class="lp-top">
+          <button class="icon-btn" type="button" data-action="theme" aria-label="Toggle theme">
+            <svg width="15" height="15" class="ico-light"><use href="#i-sun" /></svg>
+            <svg width="15" height="15" class="ico-dark"><use href="#i-moon" /></svg>
+          </button>
+          <button class="btn btn--ghost btn--sm mono" type="button" data-action="lang"><span data-i18n="ctx.langSwitch">中文</span></button>
+        </div>
+
+        <div class="lp-body">
+          <h2 class="lp-title" id="login-title" data-i18n="login.signIn">Sign in</h2>
+          <p class="lp-sub" data-i18n="login.signInSub">Use your workspace account. Sessions are kept in this browser.</p>
+
+          <form id="login-form" novalidate>
+            <label class="field">
+              <span data-i18n="login.email">Email</span>
+              <input class="input" type="email" name="email" autocomplete="username" placeholder="chen@mesh.internal" />
+            </label>
+            <label class="field">
+              <span data-i18n="login.password">Password</span>
+              <input class="input" type="password" name="password" autocomplete="current-password" placeholder="••••••••••" />
+            </label>
+            <div class="field-row">
+              <label class="check"><input type="checkbox" checked /><span data-i18n="login.remember">Keep me signed in</span></label>
+              <a href="#" data-action="toast-reset" data-i18n="login.forgot">Forgot password</a>
+            </div>
+            <button class="btn btn--primary btn--block" type="submit" data-i18n="login.signInAction">Sign in</button>
+          </form>
+
+          <div class="lp-divider" data-i18n="login.or">or</div>
+          <button class="btn btn--block" type="button" data-action="toast-passkey">
+            <svg width="14" height="14"><use href="#i-key" /></svg>
+            <span data-i18n="login.passkey">Use a passkey</span>
+          </button>
+
+          <p class="lp-foot" data-i18n="login.invite">No account? Ask a workspace admin for an invite.</p>
+        </div>
+
+        <p class="lp-legal">Agent Mesh · <span data-i18n="login.legal">No tokens in logs</span> · <a href="#" data-action="login-hide" data-i18n="login.back">Back to console</a></p>
+      </section>
+    </div>
+
+    <div class="toast-stack" id="toasts" aria-live="polite" aria-atomic="false"></div>
+
+    <script src="flight-console.js"></script>
+  </body>
+</html>
