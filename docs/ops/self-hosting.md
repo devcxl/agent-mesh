@@ -572,10 +572,10 @@ scripts/desktop-release-smoke.sh
 CI 入口是 `.github/workflows/desktop-release-smoke.yml`，只支持 `workflow_dispatch`：draft release 资产需要带 push 权限的 token，只读 `GITHUB_TOKEN` 会返回 404（PR #110 实测）；工作流仅为下载资产申请 `contents: write`，因此不挂在 PR 上。出 draft 后在分支上手动触发：
 
 ```bash
-gh workflow run desktop-release-smoke.yml --ref <branch> -f release_tag=v0.0.1-beta.5
+gh workflow run desktop-release-smoke.yml --ref <branch> -f version=v0.0.1-beta.6
 ```
 
-截图与日志作为 artifact 上传。
+`version` 为当前输入；`release_tag` 仅作为旧 runbook 的兼容别名。脚本与工作流都可指向任意 draft/已发布 tag。截图与日志作为 artifact 上传。
 
 ## 6. 日常运维
 

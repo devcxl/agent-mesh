@@ -11,7 +11,8 @@
 #   scripts/desktop-release-smoke.sh
 #
 # Environment:
-#   RELEASE_TAG          Release tag to download (default: v0.0.1-beta.5)
+#   RELEASE_TAG          Release tag to download (any tag; the default is only a
+#                        fallback for a run that omits it, e.g. v0.0.1-beta.6)
 #   SMOKE_PG_URL         Admin PostgreSQL URL used to CREATE/DROP the disposable
 #                        database (default: postgres://agent_mesh:agent_mesh@127.0.0.1:5432/postgres?sslmode=disable)
 #   SMOKE_HUB_FROM_SOURCE=1  Build agent-hub from this checkout instead of downloading

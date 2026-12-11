@@ -6,23 +6,28 @@ name: Desktop Release Smoke
 # SHA256SUMS, drives the real login form under Xvfb with xdotool, and checks
 # that the Hub created a refresh-token row.
 #
-# The beta.5 draft release is the fixed artifact this workflow was introduced
-# for. Bump the default (or pass release_tag on dispatch) when a newer draft
-# should become the smoke target.
+# Any draft/published release tag can be the target: pass `version` (preferred)
+# or the legacy `release_tag` input on dispatch. The pinned default only keeps
+# an omitted input working; it is not tied to the beta.5 artifact.
 #
 # Dispatch-only on purpose: draft-release assets require a token with push
 # access. A read-only GITHUB_TOKEN gets 404 (verified on PR #110), and the job
 # requests contents:write just to download the asset. Keeping this off
 # pull_request avoids granting write permissions to PR code. Run it from a
 # branch after a draft exists:
-#   gh workflow run desktop-release-smoke.yml --ref <branch> -f release_tag=v0.0.1-beta.5
+#   gh workflow run desktop-release-smoke.yml --ref <branch> -f version=v0.0.1-beta.6
 on:
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: "Release tag to test (the desktop asset is downloaded, not built)"
+      version:
+        description: "Release tag to test, e.g. v0.0.1-beta.6 (downloaded, not built)"
         required: false
-        default: v0.0.1-beta.5
+        default: ""
+        type: string
+      release_tag:
+        description: "Deprecated alias for version; used only when version is empty"
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -35,7 +40,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ github.event.inputs.release_tag || 'v0.0.1-beta.5' }}
+  RELEASE_TAG: ${{ github.event.inputs.version || github.event.inputs.release_tag || 'v0.0.1-beta.5' }}
   SMOKE_PG_URL: postgres://smoke:smoke@127.0.0.1:5432/postgres?sslmode=disable
   # Never leak the generated owner password or KEK into step logs.
   SMOKE_KEEP: "0"

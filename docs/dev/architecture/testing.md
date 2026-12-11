@@ -89,8 +89,12 @@ the draft, so it is deliberately not a `pull_request` gate. Run it against a
 branch after a draft exists:
 
 ```bash
-gh workflow run desktop-release-smoke.yml --ref <branch> -f release_tag=v0.0.1-beta.5
+gh workflow run desktop-release-smoke.yml --ref <branch> -f version=v0.0.1-beta.6
 ```
+
+`version` is the current input; `release_tag` remains as a deprecated alias for
+older runbooks. Either way the tag selects the release whose artifacts are
+downloaded, so the smoke can target any draft or published release.
 
 The job runs on `ubuntu-latest` with the pgvector service, Xvfb, xdotool, GTK
 runtime and Go, then uploads the artifact directory.
