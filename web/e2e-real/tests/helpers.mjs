@@ -32,6 +32,8 @@ export const WORKSPACE_ID = requiredEnv("WORKSPACE_ID");
 export const TAG_ID = requiredEnv("TAG_ID");
 export const TAG_NAME = requiredEnv("TAG_NAME");
 export const APPROVAL_TOOL_NAME = requiredEnv("APPROVAL_TOOL_NAME");
+export const SUGGESTION_TASK_ID = requiredEnv("SUGGESTION_TASK_ID");
+export const SUGGESTION_TASK_TITLE = requiredEnv("SUGGESTION_TASK_TITLE");
 
 function requiredEnv(name) {
   const value = process.env[name];
@@ -86,8 +88,8 @@ export async function reloadBoard(page) {
 }
 
 // hubRPC posts Connect-JSON to the real Hub using the token the login form
-// persisted. It exists because the light client's board is read-only by design,
-// so task create/move must go through the real TaskBoardService.
+// persisted. Tests use it to seed fixtures through the same public API the app
+// calls, so assertions never depend on a mocked response.
 export async function hubRPC(page, path, body) {
   return page.evaluate(
     async ({ path, body, workspaceId }) => {
@@ -168,4 +170,36 @@ export async function expectTaskInColumn(page, columnName, title) {
   await expect(
     columnLocator(page, columnName).locator('[data-testid="task-card"]', { hasText: title }),
   ).toBeVisible();
+}
+
+// openTask selects a card by its title and waits for the inspector drawer.
+export async function openTask(page, title) {
+  const card = page.locator('[data-testid="task-card"]', { hasText: title }).first();
+  await expect(card).toBeVisible();
+  await card.click();
+  await expect(page.getByTestId("task-detail")).toHaveAttribute("aria-hidden", "false");
+}
+
+// dragCardToColumn performs a real pointer drag (pointerdown/move/up). The board
+// uses pointer events rather than HTML5 drag, so page.mouse exercises exactly
+// the same path a user's mouse does.
+export async function dragCardToColumn(page, title, columnName, position = "top") {
+  const card = page.locator('[data-testid="task-card"]', { hasText: title }).first();
+  await expect(card).toBeVisible();
+  await card.scrollIntoViewIfNeeded();
+  const body = columnLocator(page, columnName).locator(".col-body");
+  const source = await card.boundingBox();
+  const target = await body.boundingBox();
+  if (!source || !target) throw new Error("drag source or target is not visible");
+
+  const startX = source.x + source.width / 2;
+  const startY = source.y + source.height / 2;
+  const endX = target.x + target.width / 2;
+  const endY = position === "bottom" ? target.y + target.height - 8 : target.y + 12;
+
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 8, startY + 8, { steps: 2 });
+  await page.mouse.move(endX, endY, { steps: 12 });
+  await page.mouse.up();
 }

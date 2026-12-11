@@ -1,6 +1,6 @@
-// Board rendering against the real TaskBoardService. The light client ships a
-// read-only board, so create/move go through the same real RPCs the desktop
-// uses; the browser still renders and persists them via GetBoard/ListTasks.
+// Board rendering against the real TaskBoardService. These helpers create and
+// move through the real RPCs so the browser renders persisted Hub state; the
+// editable UI itself is covered by board-edit.spec.mjs.
 import {
   expect,
   test,

@@ -189,13 +189,6 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	vaultHandler := vault.NewVaultServiceHandler(vaultSvc, catalogSvc)
 
 	boardPublisher := orchestrator.NewInMemoryBoardEventPublisher(0)
-	boardSvc, err := orchestrator.NewBoardService(
-		appPool,
-		orchestrator.WithBoardEventPublisher(boardPublisher),
-	)
-	if err != nil {
-		t.Fatalf("testhub: init board service: %v", err)
-	}
 
 	// Tag review (#20) and the task graph (#22) are public RPC surfaces the
 	// desktop exercises directly; wire the real Hub implementations so the
@@ -206,6 +199,17 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	)
 	if err != nil {
 		t.Fatalf("testhub: init deps service: %v", err)
+	}
+	// StartTaskSession must gate on dependencies and route to an offline device
+	// exactly like cmd/agent-hub; without this option it skips PrepareTaskStart
+	// and claims the caller's web device instead.
+	boardSvc, err := orchestrator.NewBoardService(
+		appPool,
+		orchestrator.WithBoardEventPublisher(boardPublisher),
+		orchestrator.WithBoardDependencyService(depsSvc),
+	)
+	if err != nil {
+		t.Fatalf("testhub: init board service: %v", err)
 	}
 	tagPolicyCache := tagging.NewPolicyCache(tagging.PolicyCacheConfig{})
 	tagAPI, err := tagging.NewAPI(tagging.APIConfig{
