@@ -627,6 +627,23 @@ CI 入口为 `.github/workflows/e2e-real.yml`：仅 `workflow_dispatch`、夜间
 
 测试专用的 `AGENT_MESH_ALLOW_LOOPBACK_DEVICE_AUTH=1` 只用于 loopback 上的真实进程冒烟；它会跳过设备 JWT 的 WireGuard 源 IP 绑定（仍校验 token 状态/版本与工作区授权），**不得在可达的 Hub 上启用**。同一次冒烟还要求 Hub 以 `AGENT_MESH_WG_ENABLED=0` 运行，此时 enrollment 只写数据库，不调用 `wg`/`nft`/`conntrack`。
 
+### 6.6 真实 Hub Web UI 浏览器 E2E（opt-in）
+
+`tests/e2e/webui/` + `web/e2e-real/` 在真实 Hub 与 PostgreSQL 上验证 PWA 本身：登录表单、工作区/看板、任务创建与移动、标签、审批、会话视图与 token 刷新。Hub 由 `internal/testhub` 在进程内启动（真实 ConnectRPC/SSE，`web.Assets` 挂载在 `/`），**不 mock 任何 Hub RPC**。测试会创建一次性数据库、执行 goose 迁移，并在结束时删除。
+
+```sh
+# 一次性 PostgreSQL/pgvector（角色需能 CREATE DATABASE）
+cd web/e2e-real && npm ci && npx playwright install --with-deps chromium && cd ../..
+
+AGENT_MESH_WEB_UI_E2E=1 \
+DATABASE_URL='postgres://agent_mesh:agent_mesh@127.0.0.1:5432/agent_mesh_webui?sslmode=disable' \
+go test -count=1 ./tests/e2e/webui/... -v -timeout 12m
+```
+
+覆盖：错误密码拒绝、真实密码登录、工作区发现、5 列看板、任务创建/移动与刷新后持久化（通过真实 `TaskBoardService`，因为轻客户端看板按设计只读）、标签与 `ListTasks(tag_ids)` 过滤、从 PostgreSQL 读取并在 UI 中批准的待审批项、真实 SSE 会话视图（含未知 session 的 404 处理）、登出与访问令牌过期后刷新。CI 入口为 `.github/workflows/web-real-e2e.yml`，仅在 `web/**` 或该工作流变更时触发。
+
+不覆盖：需要真实 Node 的 agent 会话执行与模型流式输出，仍由 §6.5 的真实二进制 E2E 负责。
+
 ## 7. 故障排查
 
 | 现象 | 可能原因 | 处理 |
