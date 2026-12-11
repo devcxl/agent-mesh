@@ -3,6 +3,7 @@ package hubclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -28,6 +29,11 @@ type fakeAuth struct {
 	loginFingerprint string
 	meDeviceID       string
 	refreshDeviceIDs []string
+
+	// listPages, when set, makes ListWorkspaces serve one page per slice and
+	// return a numeric next_page_token (the next index) for pagination tests.
+	listPages  [][]*authv1.Workspace
+	listTokens []string
 }
 
 func (f *fakeAuth) LoginLocal(_ context.Context, req *connect.Request[authv1.LoginLocalRequest]) (*connect.Response[authv1.LoginLocalResponse], error) {
@@ -95,6 +101,27 @@ func (f *fakeAuth) ListWorkspaces(_ context.Context, req *connect.Request[authv1
 	got := req.Header().Get("Authorization")
 	if got != "Bearer "+f.validAccess {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("stale token"))
+	}
+	if f.listPages != nil {
+		token := req.Msg.GetPageToken()
+		f.listTokens = append(f.listTokens, token)
+		idx := 0
+		if token != "" {
+			if _, err := fmt.Sscanf(token, "%d", &idx); err != nil {
+				return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("bad page token %q", token))
+			}
+		}
+		if idx < 0 || idx >= len(f.listPages) {
+			return connect.NewResponse(&authv1.ListWorkspacesResponse{}), nil
+		}
+		next := ""
+		if idx+1 < len(f.listPages) {
+			next = fmt.Sprintf("%d", idx+1)
+		}
+		return connect.NewResponse(&authv1.ListWorkspacesResponse{
+			Workspaces:    f.listPages[idx],
+			NextPageToken: next,
+		}), nil
 	}
 	return connect.NewResponse(&authv1.ListWorkspacesResponse{
 		Workspaces: []*authv1.Workspace{{Id: "ws-1", Name: "Workspace One"}},
@@ -294,5 +321,51 @@ func TestRefreshOmitsUnknownDeviceIDForLegacyTokens(t *testing.T) {
 	defer svc.mu.Unlock()
 	if len(svc.refreshDeviceIDs) != 1 || svc.refreshDeviceIDs[0] != "" {
 		t.Fatalf("refresh device ids = %v, want [\"\"]", svc.refreshDeviceIDs)
+	}
+}
+
+func TestListWorkspacesPaginatesAllPages(t *testing.T) {
+	// Three pages of two workspaces: the client must request every page and
+	// return all six instead of only the first page.
+	pages := [][]*authv1.Workspace{
+		{{Id: "ws-1", Name: "One"}, {Id: "ws-2", Name: "Two"}},
+		{{Id: "ws-3", Name: "Three"}, {Id: "ws-4", Name: "Four"}},
+		{{Id: "ws-5", Name: "Five"}, {Id: "ws-6", Name: "Six"}},
+	}
+	svc := &fakeAuth{}
+	srv := newAuthServer(t, svc)
+	c, err := New(Config{BaseURL: srv.URL, Store: &MemoryTokenStore{}, DeviceID: "dev-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := c.LoginLocal(ctx, "ada@example.com", "secret"); err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	svc.listPages = pages
+	svc.mu.Unlock()
+
+	got, err := c.ListWorkspaces(ctx)
+	if err != nil {
+		t.Fatalf("list workspaces: %v", err)
+	}
+	if len(got) != 6 {
+		t.Fatalf("got %d workspaces, want 6 across all pages: %+v", len(got), got)
+	}
+	for i, ws := range got {
+		want := fmt.Sprintf("ws-%d", i+1)
+		if ws.ID != want {
+			t.Fatalf("workspace[%d].ID = %q, want %q", i, ws.ID, want)
+		}
+	}
+	svc.mu.Lock()
+	tokens := append([]string(nil), svc.listTokens...)
+	svc.mu.Unlock()
+	if len(tokens) != 3 {
+		t.Fatalf("page requests = %d, want 3 (one per page)", len(tokens))
+	}
+	if tokens[0] != "" || tokens[1] != "1" || tokens[2] != "2" {
+		t.Fatalf("page tokens = %v, want [\"\" \"1\" \"2\"]", tokens)
 	}
 }

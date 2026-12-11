@@ -28,7 +28,7 @@ func (s *Shell) sidebar(c *ui.Context, st app.State) {
 		}
 		ui.Box(c).Grow(1)
 		s.nodeStatus(c, st.Node)
-		ui.Text(c, "agent-desktop · phase 2").FontSize(10).TextColor(t.TextMuted).PaddingX(16)
+		ui.Text(c, "Agent Mesh 桌面工作台").FontSize(10).TextColor(t.TextMuted).PaddingX(16)
 	})
 }
 
@@ -78,6 +78,15 @@ func (s *Shell) nodeStatus(c *ui.Context, node app.NodeState) {
 		if node.LastError != "" {
 			ui.Text(c, node.LastError).FontSize(10).TextColor(t.Danger).Wrap()
 		}
+		// A gave-up/exited supervisor stops restarting on its own; offer an
+		// explicit retry that re-runs the existing start path.
+		if node.SupervisorPhase == "gave-up" || node.SupervisorPhase == "exited" {
+			ui.Button(c, "重启本地节点").OnClick(func() {
+				if s.Actions != nil {
+					s.Actions.RestartNode()
+				}
+			})
+		}
 	})
 }
 
@@ -111,7 +120,7 @@ func (s *Shell) offlineBanner(c *ui.Context, st app.State) {
 	ui.Box(c).Padding(10, 12).Radius(8).Background(t.Surface).Border(1, t.Warning).Children(func() {
 		ui.Column(c).Gap(3).Children(func() {
 			ui.Text(c, "离线只读模式").FontSize(12).Bold().TextColor(t.Warning)
-			ui.Text(c, "Hub 不可达，显示最近一次缓存快照；本阶段不提供任何写操作。").FontSize(11).TextColor(t.TextMuted).Wrap()
+			ui.Text(c, "Hub 不可达，显示最近一次缓存快照；离线时仅可浏览，写操作会在恢复连接后恢复。").FontSize(11).TextColor(t.TextMuted).Wrap()
 			if st.LastError != "" {
 				ui.Text(c, st.LastError).FontSize(10).TextColor(t.TextMuted).Wrap()
 			}

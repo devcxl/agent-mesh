@@ -92,6 +92,9 @@ type Actions interface {
 	ResolveApproval(approvalID, decision, modifiedArgumentsJSON, note string)
 	ToggleApprovalSessionFilter()
 	ClearApprovalFilter()
+
+	// Node supervision.
+	RestartNode()
 }
 
 // Shell is the root MyGo view. Its fields are mutated only on the UI thread;

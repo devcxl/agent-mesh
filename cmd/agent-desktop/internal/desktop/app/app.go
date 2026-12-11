@@ -177,6 +177,7 @@ type App struct {
 // guarded by App.mu.
 type nodeRunState struct {
 	proc       NodeProcess
+	starting   bool
 	attempts   int
 	nextRetry  time.Time
 	startedAt  time.Time

@@ -157,6 +157,11 @@ type SessionState struct {
 	RetryAttempts   int
 	ApprovalPending int
 	Checkpoints     []CheckpointRef
+	// Budget fields are parsed from the Hub session snapshot. They are kept so
+	// the transcript header can show spend against the workspace budget.
+	MaxBudgetUSD      string
+	SpentUSD          string
+	ReservedBudgetUSD string
 	// CheckpointList is the checkpoints loaded from the Hub's ListCheckpoints
 	// RPC for the focused session. CheckpointSessionID makes the list drop
 	// stale entries when the focused session changes.

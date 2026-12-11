@@ -145,6 +145,9 @@ func (s *Shell) sessionHeader(c *ui.Context, st app.State, session app.SessionSt
 			if session.Summary != "" {
 				ui.Text(c, "摘要："+session.Summary).FontSize(10).TextColor(t.TextMuted).Wrap()
 			}
+			if label := budgetLabel(session); label != "" {
+				ui.Text(c, label).FontSize(10).TextColor(t.TextMuted)
+			}
 		})
 		s.checkpointBar(c, st, session)
 	})
@@ -532,6 +535,28 @@ func (s *Shell) approvalJump(c *ui.Context, st app.State, block sessions.Block) 
 			}
 		})
 	})
+}
+
+// budgetLabel renders the session's spend against its budget. Empty when the
+// Hub snapshot carried no budget fields yet.
+func budgetLabel(session app.SessionState) string {
+	spent := strings.TrimSpace(session.SpentUSD)
+	max := strings.TrimSpace(session.MaxBudgetUSD)
+	reserved := strings.TrimSpace(session.ReservedBudgetUSD)
+	if spent == "" && max == "" && reserved == "" {
+		return ""
+	}
+	label := "预算"
+	if spent != "" {
+		label += " 已用 $" + spent
+	}
+	if max != "" {
+		label += " / $" + max
+	}
+	if reserved != "" {
+		label += "（预留 $" + reserved + "）"
+	}
+	return label
 }
 
 func pendingApprovalsFor(st app.State, sessionID string) []hubclient.Approval {

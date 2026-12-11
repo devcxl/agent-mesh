@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
 )
 
 type fakeStreams struct {
@@ -399,5 +400,25 @@ func TestCheckpointPickerManualIDFallback(t *testing.T) {
 	}
 	if st.Session.Restore.CheckpointID != "manual-cp" {
 		t.Fatalf("manual id = %q", st.Session.Restore.CheckpointID)
+	}
+}
+
+func TestSessionStateFromPreservesBudgetFields(t *testing.T) {
+	model := sessions.State{
+		SessionID:         "s1",
+		Status:            sessions.MessageStreaming,
+		MaxBudgetUSD:      "5.00",
+		SpentUSD:          "1.25",
+		ReservedBudgetUSD: "0.75",
+	}
+	st := sessionStateFrom(model, SessionState{FollowEnd: true})
+	if st.MaxBudgetUSD != "5.00" {
+		t.Fatalf("MaxBudgetUSD = %q, want 5.00", st.MaxBudgetUSD)
+	}
+	if st.SpentUSD != "1.25" {
+		t.Fatalf("SpentUSD = %q, want 1.25", st.SpentUSD)
+	}
+	if st.ReservedBudgetUSD != "0.75" {
+		t.Fatalf("ReservedBudgetUSD = %q, want 0.75", st.ReservedBudgetUSD)
 	}
 }
