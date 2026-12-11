@@ -71,6 +71,9 @@ const (
 	// HubControlServiceListMessagesProcedure is the fully-qualified name of the HubControlService's
 	// ListMessages RPC.
 	HubControlServiceListMessagesProcedure = "/hub.v1.HubControlService/ListMessages"
+	// HubControlServiceListSessionsProcedure is the fully-qualified name of the HubControlService's
+	// ListSessions RPC.
+	HubControlServiceListSessionsProcedure = "/hub.v1.HubControlService/ListSessions"
 	// HubControlServiceSubscribeSessionStreamProcedure is the fully-qualified name of the
 	// HubControlService's SubscribeSessionStream RPC.
 	HubControlServiceSubscribeSessionStreamProcedure = "/hub.v1.HubControlService/SubscribeSessionStream"
@@ -159,6 +162,9 @@ type HubControlServiceClient interface {
 	StreamChat(context.Context) *connect.BidiStreamForClient[v1.StreamChatRequest, v1.StreamChatResponse]
 	PushMessageBlocks(context.Context, *connect.Request[v1.PushMessageBlocksRequest]) (*connect.Response[v1.PushMessageBlocksResponse], error)
 	ListMessages(context.Context, *connect.Request[v1.ListMessagesRequest]) (*connect.Response[v1.ListMessagesResponse], error)
+	// ListSessions backs the Web/Desktop session browser and history view. It is
+	// read-only and safe for `read_only` devices.
+	ListSessions(context.Context, *connect.Request[v1.ListSessionsRequest]) (*connect.Response[v1.ListSessionsResponse], error)
 	SubscribeSessionStream(context.Context, *connect.Request[v1.SubscribeSessionStreamRequest]) (*connect.ServerStreamForClient[v1.SubscribeSessionStreamResponse], error)
 	// Worktree registration lets a device publish the local checkout that an
 	// agent-node process will execute against. It is the missing first-run step
@@ -238,6 +244,12 @@ func NewHubControlServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(hubControlServiceMethods.ByName("ListMessages")),
 			connect.WithClientOptions(opts...),
 		),
+		listSessions: connect.NewClient[v1.ListSessionsRequest, v1.ListSessionsResponse](
+			httpClient,
+			baseURL+HubControlServiceListSessionsProcedure,
+			connect.WithSchema(hubControlServiceMethods.ByName("ListSessions")),
+			connect.WithClientOptions(opts...),
+		),
 		subscribeSessionStream: connect.NewClient[v1.SubscribeSessionStreamRequest, v1.SubscribeSessionStreamResponse](
 			httpClient,
 			baseURL+HubControlServiceSubscribeSessionStreamProcedure,
@@ -271,6 +283,7 @@ type hubControlServiceClient struct {
 	streamChat             *connect.Client[v1.StreamChatRequest, v1.StreamChatResponse]
 	pushMessageBlocks      *connect.Client[v1.PushMessageBlocksRequest, v1.PushMessageBlocksResponse]
 	listMessages           *connect.Client[v1.ListMessagesRequest, v1.ListMessagesResponse]
+	listSessions           *connect.Client[v1.ListSessionsRequest, v1.ListSessionsResponse]
 	subscribeSessionStream *connect.Client[v1.SubscribeSessionStreamRequest, v1.SubscribeSessionStreamResponse]
 	registerWorktree       *connect.Client[v1.RegisterWorktreeRequest, v1.RegisterWorktreeResponse]
 	listWorktrees          *connect.Client[v1.ListWorktreesRequest, v1.ListWorktreesResponse]
@@ -326,6 +339,11 @@ func (c *hubControlServiceClient) ListMessages(ctx context.Context, req *connect
 	return c.listMessages.CallUnary(ctx, req)
 }
 
+// ListSessions calls hub.v1.HubControlService.ListSessions.
+func (c *hubControlServiceClient) ListSessions(ctx context.Context, req *connect.Request[v1.ListSessionsRequest]) (*connect.Response[v1.ListSessionsResponse], error) {
+	return c.listSessions.CallUnary(ctx, req)
+}
+
 // SubscribeSessionStream calls hub.v1.HubControlService.SubscribeSessionStream.
 func (c *hubControlServiceClient) SubscribeSessionStream(ctx context.Context, req *connect.Request[v1.SubscribeSessionStreamRequest]) (*connect.ServerStreamForClient[v1.SubscribeSessionStreamResponse], error) {
 	return c.subscribeSessionStream.CallServerStream(ctx, req)
@@ -353,6 +371,9 @@ type HubControlServiceHandler interface {
 	StreamChat(context.Context, *connect.BidiStream[v1.StreamChatRequest, v1.StreamChatResponse]) error
 	PushMessageBlocks(context.Context, *connect.Request[v1.PushMessageBlocksRequest]) (*connect.Response[v1.PushMessageBlocksResponse], error)
 	ListMessages(context.Context, *connect.Request[v1.ListMessagesRequest]) (*connect.Response[v1.ListMessagesResponse], error)
+	// ListSessions backs the Web/Desktop session browser and history view. It is
+	// read-only and safe for `read_only` devices.
+	ListSessions(context.Context, *connect.Request[v1.ListSessionsRequest]) (*connect.Response[v1.ListSessionsResponse], error)
 	SubscribeSessionStream(context.Context, *connect.Request[v1.SubscribeSessionStreamRequest], *connect.ServerStream[v1.SubscribeSessionStreamResponse]) error
 	// Worktree registration lets a device publish the local checkout that an
 	// agent-node process will execute against. It is the missing first-run step
@@ -428,6 +449,12 @@ func NewHubControlServiceHandler(svc HubControlServiceHandler, opts ...connect.H
 		connect.WithSchema(hubControlServiceMethods.ByName("ListMessages")),
 		connect.WithHandlerOptions(opts...),
 	)
+	hubControlServiceListSessionsHandler := connect.NewUnaryHandler(
+		HubControlServiceListSessionsProcedure,
+		svc.ListSessions,
+		connect.WithSchema(hubControlServiceMethods.ByName("ListSessions")),
+		connect.WithHandlerOptions(opts...),
+	)
 	hubControlServiceSubscribeSessionStreamHandler := connect.NewServerStreamHandler(
 		HubControlServiceSubscribeSessionStreamProcedure,
 		svc.SubscribeSessionStream,
@@ -468,6 +495,8 @@ func NewHubControlServiceHandler(svc HubControlServiceHandler, opts ...connect.H
 			hubControlServicePushMessageBlocksHandler.ServeHTTP(w, r)
 		case HubControlServiceListMessagesProcedure:
 			hubControlServiceListMessagesHandler.ServeHTTP(w, r)
+		case HubControlServiceListSessionsProcedure:
+			hubControlServiceListSessionsHandler.ServeHTTP(w, r)
 		case HubControlServiceSubscribeSessionStreamProcedure:
 			hubControlServiceSubscribeSessionStreamHandler.ServeHTTP(w, r)
 		case HubControlServiceRegisterWorktreeProcedure:
@@ -521,6 +550,10 @@ func (UnimplementedHubControlServiceHandler) PushMessageBlocks(context.Context, 
 
 func (UnimplementedHubControlServiceHandler) ListMessages(context.Context, *connect.Request[v1.ListMessagesRequest]) (*connect.Response[v1.ListMessagesResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.ListMessages is not implemented"))
+}
+
+func (UnimplementedHubControlServiceHandler) ListSessions(context.Context, *connect.Request[v1.ListSessionsRequest]) (*connect.Response[v1.ListSessionsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.ListSessions is not implemented"))
 }
 
 func (UnimplementedHubControlServiceHandler) SubscribeSessionStream(context.Context, *connect.Request[v1.SubscribeSessionStreamRequest], *connect.ServerStream[v1.SubscribeSessionStreamResponse]) error {

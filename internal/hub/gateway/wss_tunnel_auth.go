@@ -22,6 +22,7 @@ import (
 var readOnlyTunnelProcedures = map[string]struct{}{
 	hubv1connect.HubControlServiceSubscribeSessionStreamProcedure: {},
 	hubv1connect.HubControlServiceListMessagesProcedure:           {},
+	hubv1connect.HubControlServiceListSessionsProcedure:           {},
 }
 
 // Access modes granted through `device_workspaces`.
