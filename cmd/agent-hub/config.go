@@ -21,6 +21,9 @@ type Config struct {
 	// Auth & JWT
 	JWTSigningKey string
 	JWTIssuer     string
+	// AllowLoopbackDeviceAuth bypasses the WireGuard peer-IP binding for
+	// loopback device tokens. Test/E2E only; never enable on a reachable Hub.
+	AllowLoopbackDeviceAuth bool
 
 	// A2A delegation tickets use independent signing material so worker nodes
 	// never hold the Hub's user-JWT signing key. Ed25519 (EdDSA) is preferred;
@@ -109,6 +112,7 @@ func LoadConfigFromEnv() Config {
 		DatabaseURL:                strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		JWTSigningKey:              strings.TrimSpace(os.Getenv("AGENT_MESH_JWT_SIGNING_KEY")),
 		JWTIssuer:                  envOrDefault("AGENT_MESH_JWT_ISSUER", "agent-mesh-hub"),
+		AllowLoopbackDeviceAuth:    envBool("AGENT_MESH_ALLOW_LOOPBACK_DEVICE_AUTH", false),
 		A2ATicketKey:               strings.TrimSpace(os.Getenv("AGENT_MESH_A2A_TICKET_KEY")),
 		A2ATicketEd25519PrivateKey: strings.TrimSpace(os.Getenv("AGENT_MESH_A2A_TICKET_ED25519_PRIVATE_KEY")),
 		A2ATicketEd25519KeyID:      strings.TrimSpace(os.Getenv("AGENT_MESH_A2A_TICKET_ED25519_KEY_ID")),

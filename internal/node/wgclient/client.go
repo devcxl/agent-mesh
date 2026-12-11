@@ -709,7 +709,18 @@ func (c *Client) HTTPClient(timeout time.Duration) (*http.Client, error) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	return &http.Client{Timeout: timeout}, nil
+	// The Hub control plane is served over the WireGuard internal plane with
+	// cleartext HTTP/2 (h2c). Connect bidi streams such as StreamChat require
+	// HTTP/2, and Go's default transport only negotiates it over TLS.
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		base = &http.Transport{}
+	}
+	tr := base.Clone()
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	tr.Protocols = protocols
+	return &http.Client{Timeout: timeout, Transport: tr}, nil
 }
 
 // Close stops the DNS re-resolver and tears down the active TUN/Netstack dataplane and the

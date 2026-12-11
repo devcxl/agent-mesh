@@ -90,9 +90,15 @@ func TestValidateFallbackPolicy(t *testing.T) {
 }
 
 func TestControlPlaneDirectOnlyClient(t *testing.T) {
-	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	// The production direct control plane is the Hub's cleartext h2c internal
+	// listener; plain HTTP/1.1 would not support bidi StreamChat.
+	health := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	health.Config.Protocols = protocols
+	health.Start()
 	defer health.Close()
 
 	cfg := &Config{HubURL: health.URL, Token: "device-jwt", Workspace: uuid.NewString()}

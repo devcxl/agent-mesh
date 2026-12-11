@@ -388,9 +388,15 @@ func (n *tunnelNetstack) HTTPClient(timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
+	// The Hub control plane is served with cleartext HTTP/2 (h2c) on the
+	// WireGuard internal plane. Connect bidi streams such as StreamChat require
+	// HTTP/2, and Go's default transport only negotiates it over TLS.
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
 	tr := &http.Transport{
 		DialContext:           n.DialContext,
 		ForceAttemptHTTP2:     true,
+		Protocols:             protocols,
 		MaxIdleConns:          32,
 		IdleConnTimeout:       60 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,

@@ -143,10 +143,15 @@ func TestUserspaceTransportHTTPOverTunnel(t *testing.T) {
 		t.Fatalf("server netstack listen: %v", err)
 	}
 	var hits int
-	httpServer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits++
-		_, _ = w.Write([]byte("mesh-ok"))
-	})}
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	httpServer := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits++
+			_, _ = w.Write([]byte("mesh-ok"))
+		}),
+		Protocols: protocols,
+	}
 	go func() { _ = httpServer.Serve(listener) }()
 	t.Cleanup(func() { _ = httpServer.Close() })
 

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,9 +57,33 @@ func (i *authInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc
 
 func newHTTPClient(cfg *Config) (*http.Client, func(), error) {
 	if !cfg.WGEnabled {
-		return &http.Client{Timeout: 60 * time.Second}, func() {}, nil
+		var transport http.RoundTripper
+		if tr := controlPlaneHTTPTransport(cfg.HubURL); tr != nil {
+			transport = tr
+		}
+		return &http.Client{Timeout: 60 * time.Second, Transport: transport}, func() {}, nil
 	}
 	return newWireGuardHTTPClient(cfg)
+}
+
+// controlPlaneHTTPTransport enables cleartext HTTP/2 (h2c) when the Hub is
+// reached over the WireGuard internal plane. Connect bidi streams such as
+// StreamChat require HTTP/2; Go's default transport only negotiates HTTP/2
+// over TLS. HTTPS URLs keep the default transport so TLS/ALPN still applies.
+func controlPlaneHTTPTransport(hubURL string) *http.Transport {
+	parsed, err := url.Parse(strings.TrimSpace(hubURL))
+	if err != nil || parsed.Scheme != "http" {
+		return nil
+	}
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		base = &http.Transport{}
+	}
+	tr := base.Clone()
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	tr.Protocols = protocols
+	return tr
 }
 
 // ---- lease adapter ---------------------------------------------------------
