@@ -27,6 +27,7 @@ type Tab string
 const (
 	TabBoard     Tab = "board"
 	TabSessions  Tab = "sessions"
+	TabFiles     Tab = "files"
 	TabApprovals Tab = "approvals"
 	TabTags      Tab = "tags"
 	TabSettings  Tab = "settings"
@@ -241,6 +242,69 @@ type TaskGraphState struct {
 	LoadedAt     time.Time
 }
 
+// FilesState is the workspace file browser: the live attachment list, the
+// quota snapshot, and the current filter/delete/upload state.
+type FilesState struct {
+	Items       []hubclient.Attachment
+	Total       int64
+	Usage       hubclient.StorageUsage
+	UsageLoaded bool
+	// Filter is "all", "images" or "documents".
+	Filter string
+	// DeleteConfirm is the attachment id waiting for the delete confirmation.
+	DeleteConfirm string
+	Loading       bool
+	Uploading     bool
+	UploadName    string
+	DeletingID    string
+	DownloadingID string
+	PreviewingID  string
+	Err           string
+	Notice        string
+	Source        Source
+	LoadedAt      time.Time
+}
+
+// File filter values exposed by the Files toolbar.
+const (
+	FileFilterAll       = "all"
+	FileFilterImages    = "images"
+	FileFilterDocuments = "documents"
+)
+
+// Visible returns the attachments matching the active filter. Filtering is a
+// pure projection of the loaded page; it never fabricates rows.
+func (s FilesState) Visible() []hubclient.Attachment {
+	if s.Filter == "" || s.Filter == FileFilterAll {
+		return s.Items
+	}
+	out := make([]hubclient.Attachment, 0, len(s.Items))
+	for _, item := range s.Items {
+		image := item.IsImage()
+		switch s.Filter {
+		case FileFilterImages:
+			if image {
+				out = append(out, item)
+			}
+		case FileFilterDocuments:
+			if !image {
+				out = append(out, item)
+			}
+		}
+	}
+	return out
+}
+
+// AttachmentPreview is the modal payload for PreviewAttachment. Data is the
+// downloaded bytes; Image reports whether the MIME type is inline-previewable.
+type AttachmentPreview struct {
+	Attachment hubclient.Attachment
+	Data       []byte
+	Image      bool
+	Loading    bool
+	Err        string
+}
+
 // TagsReadOnly reports that tag writes are disabled: offline, or showing a
 // cached vocabulary. A fresh workspace starts at SourceNone, which is still
 // writable once loaded.
@@ -295,6 +359,18 @@ type SessionState struct {
 	CheckpointCreating  bool
 	Restore             *RestoreDialog
 	LoadedAt            time.Time
+	// Attachments maps attachment_id to metadata for the focused session. It is
+	// loaded from ListAttachments and lets transcript attachment blocks render
+	// real names/sizes instead of a bare id.
+	Attachments          map[string]hubclient.Attachment
+	AttachmentsSessionID string
+	AttachmentsLoading   bool
+	AttachmentsErr       string
+	// History is the backward ListMessages pager for older transcript pages.
+	HistoryLoading   bool
+	HistoryErr       string
+	HistoryExhausted bool
+	HistoryPageToken string
 }
 
 // CheckpointRef is a checkpoint the panel can offer for restore. References
@@ -403,11 +479,15 @@ type State struct {
 	Board                BoardState
 	Session              SessionState
 	Sessions             SessionsState
-	Passkeys             PasskeysState
-	Approvals            ApprovalsState
-	Tags                 TagsState
-	TaskGraph            TaskGraphState
-	UpdatedAt            time.Time
+	Files                FilesState
+	// Preview is the shared attachment preview modal, opened from Files or a
+	// session attachment block.
+	Preview   *AttachmentPreview
+	Passkeys  PasskeysState
+	Approvals ApprovalsState
+	Tags      TagsState
+	TaskGraph TaskGraphState
+	UpdatedAt time.Time
 }
 
 // PendingApprovalCount returns the number of pending approvals.
@@ -444,6 +524,13 @@ func cloneState(s State) State {
 	out.Account.Memberships = append([]Membership(nil), s.Account.Memberships...)
 	out.Passkeys.Items = append([]Passkey(nil), s.Passkeys.Items...)
 	out.Sessions.Items = append([]hubclient.SessionSummary(nil), s.Sessions.Items...)
+	out.Files.Items = append([]hubclient.Attachment(nil), s.Files.Items...)
+	if s.Preview != nil {
+		preview := *s.Preview
+		// Data is immutable after the action stores it; share the slice so a
+		// 32 MiB preview is not copied on every render-frame State() call.
+		out.Preview = &preview
+	}
 	out.Board.Snapshot.Columns = append([]hubclient.BoardColumn(nil), s.Board.Snapshot.Columns...)
 	out.Board.Snapshot.Tasks = append([]hubclient.BoardTask(nil), s.Board.Snapshot.Tasks...)
 	out.Board.Snapshot.Tags = append([]hubclient.TaskTag(nil), s.Board.Snapshot.Tags...)
@@ -464,6 +551,13 @@ func cloneState(s State) State {
 	out.Session.Messages = append([]sessions.Message(nil), s.Session.Messages...)
 	out.Session.Checkpoints = append([]CheckpointRef(nil), s.Session.Checkpoints...)
 	out.Session.CheckpointList = append([]CheckpointRef(nil), s.Session.CheckpointList...)
+	if len(s.Session.Attachments) > 0 {
+		attachments := make(map[string]hubclient.Attachment, len(s.Session.Attachments))
+		for id, attachment := range s.Session.Attachments {
+			attachments[id] = attachment
+		}
+		out.Session.Attachments = attachments
+	}
 	if s.Session.Restore != nil {
 		restore := *s.Session.Restore
 		out.Session.Restore = &restore

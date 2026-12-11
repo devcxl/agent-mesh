@@ -55,7 +55,7 @@ test("uploads, previews, downloads, deletes and persists attachments", async ({ 
       message: "both uploads should be counted as verified",
     })
     .toBeGreaterThanOrEqual(2);
-  expect(Number(await usage.getAttribute("data-quota-bytes"))).toBe(8 << 20);
+  expect(Number(await usage.getAttribute("data-quota-bytes"))).toBe(64 << 20);
   expect(Number(await usage.getAttribute("data-total-bytes"))).toBeGreaterThan(0);
 
   // Filters apply to the real MIME types returned by the Hub.

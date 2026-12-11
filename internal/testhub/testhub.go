@@ -21,7 +21,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,7 +32,6 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
-	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/approval"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
@@ -64,18 +62,11 @@ type Options struct {
 	// a session without a device grant keep their historical behaviour; suites
 	// that assert dispatch must opt in and seed a device.
 	EnableTaskDispatch bool
-	// EnableStorage mounts the local-filesystem StorageService and /objects
-	// upload/download endpoints on the public plane. Objects live in a temp dir
-	// that is removed with the test.
-	EnableStorage bool
-	// StorageQuotaBytes sets the storage quota for the test workspace. Zero
-	// keeps the production default (unlimited).
-	StorageQuotaBytes int64
-	// EnablePasskey configures WebAuthn for the test origin. The RP ID is derived
-	// from the public listener; the browser must reach it as localhost so the RP
-	// ID is a registrable domain suffix (IP literals are rejected by Chromium).
+	// EnablePasskey configures WebAuthn for the test origin. The RP ID is
+	// derived from the public listener; the browser must reach it as localhost
+	// so the RP ID is a registrable domain suffix (Chromium rejects IP literals).
 	EnablePasskey bool
-	// PasskeyRPName is the WebAuthn display name; empty uses "Agent Mesh".
+	// PasskeyRPName is the WebAuthn display name; empty uses "Agent Mesh E2E".
 	PasskeyRPName string
 }
 
@@ -171,58 +162,14 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		t.Fatalf("testhub: seed agent fixtures: %v", err)
 	}
 
-	// Start the public listener before the service graph so locally hosted
-	// storage can sign URLs for the real origin (the port is only known after
-	// the listener binds). The proxy handler is replaced after construction.
-	publicHandler := &atomic.Value{}
-	publicHandler.Store(http.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "hub is starting", http.StatusServiceUnavailable)
-	})))
-	public := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		publicHandler.Load().(http.Handler).ServeHTTP(w, r)
-	}))
-	public.Start()
-
-	publicURL := public.URL
+	// The public listener must exist before passkeys and local storage can bind
+	// to the real origin. It starts with the real handler after construction.
+	publicUnstarted := httptest.NewUnstartedServer(nil)
+	publicURL := "http://" + publicUnstarted.Listener.Addr().String()
 	if opts.EnablePasskey {
 		// Chromium rejects IP-literal RP IDs, so the browser-visible origin must
 		// be localhost even though httptest binds 127.0.0.1.
-		publicURL = loopbackPublicURL(t, public.URL)
-	}
-
-	var storageHandler http.Handler
-	var storageSvc hubv1connect.StorageServiceHandler
-	if opts.EnableStorage {
-		secret := make([]byte, 32)
-		if _, err := rand.Read(secret); err != nil {
-			t.Fatalf("testhub: generate storage signing secret: %v", err)
-		}
-		backend, err := storage.NewLocalBackend(storage.LocalConfig{
-			RootDir:       t.TempDir(),
-			BaseURL:       publicURL,
-			SigningSecret: secret,
-		})
-		if err != nil {
-			t.Fatalf("testhub: init local storage backend: %v", err)
-		}
-		service, err := storage.NewService(storage.ServiceConfig{
-			Pool:                appPool,
-			Backend:             backend,
-			BackendType:         "local",
-			WorkspaceQuotaBytes: opts.StorageQuotaBytes,
-			ScopeResolver: func(ctx context.Context) (db.Scope, error) {
-				scope, ok := auth.ScopeFromContext(ctx)
-				if !ok {
-					return db.Scope{}, errors.New("missing authenticated scope")
-				}
-				return scope, nil
-			},
-		})
-		if err != nil {
-			t.Fatalf("testhub: init storage service: %v", err)
-		}
-		storageSvc = service
-		storageHandler = backend
+		publicURL = loopbackPublicURL(t, publicURL)
 	}
 
 	jwtKey := make([]byte, 32)
@@ -371,6 +318,37 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		}
 	}
 
+	// Storage: the desktop Files view uploads/downloads through these real
+	// RPCs, and the local backend serves the presigned bytes from /objects.
+	signingSecret := make([]byte, 32)
+	if _, err := rand.Read(signingSecret); err != nil {
+		t.Fatalf("testhub: storage signing secret: %v", err)
+	}
+	localBackend, err := storage.NewLocalBackend(storage.LocalConfig{
+		RootDir:       t.TempDir(),
+		BaseURL:       publicURL,
+		SigningSecret: signingSecret,
+	})
+	if err != nil {
+		t.Fatalf("testhub: init local storage backend: %v", err)
+	}
+	storageSvc, err := storage.NewService(storage.ServiceConfig{
+		Pool:        appPool,
+		Backend:     localBackend,
+		BackendType: "local",
+		ScopeResolver: func(ctx context.Context) (db.Scope, error) {
+			scope, ok := auth.ScopeFromContext(ctx)
+			if !ok {
+				return db.Scope{}, errors.New("missing authenticated scope")
+			}
+			return scope, nil
+		},
+		WorkspaceQuotaBytes: 64 << 20,
+	})
+	if err != nil {
+		t.Fatalf("testhub: init storage service: %v", err)
+	}
+
 	dualPlane, err := gateway.NewDualPlaneServer(
 		gateway.DualPlaneConfig{
 			AllowInsecurePublicHTTP: true,
@@ -379,9 +357,9 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		},
 		gateway.ServerDeps{
 			AuthService:                authSvc,
-			StorageService:             storageSvc,
-			LocalStorageHandler:        storageHandler,
 			VaultService:               vaultHandler,
+			StorageService:             storageSvc,
+			LocalStorageHandler:        localBackend,
 			HubControlService:          gwServer,
 			CheckpointService:          gwServer,
 			ApprovalService:            approvalSvc,
@@ -406,7 +384,9 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		}
 	}()
 
-	publicHandler.Store(dualPlane.PublicHandler())
+	publicUnstarted.Config.Handler = dualPlane.PublicHandler()
+	publicUnstarted.Start()
+	public := publicUnstarted
 	internal := httptest.NewServer(dualPlane.InternalHandler())
 
 	hub := &Hub{

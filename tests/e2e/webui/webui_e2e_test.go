@@ -66,11 +66,7 @@ func TestWebUIRealHub(t *testing.T) {
 		OwnerPassword:      "webui-e2e-password-" + uuid.NewString(),
 		OwnerName:          "Web UI E2E Owner",
 		EnableTaskDispatch: true,
-		EnableStorage:      true,
-		// A finite quota makes the usage bar assert real numbers instead of a
-		// placeholder; the seeded uploads stay far below it.
-		StorageQuotaBytes: 8 << 20,
-		EnablePasskey:     true,
+		EnablePasskey:      true,
 	})
 
 	workspaceID := hub.Bootstrap.WorkspaceID
