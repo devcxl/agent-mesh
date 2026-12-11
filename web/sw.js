@@ -136,60 +136,89 @@ self.addEventListener("push", (event) => {
 });
 
 self.addEventListener("notificationclick", (event) => {
-  event.notification.close();
-  const target = toSameOrigin(event.notification.data && event.notification.data.url);
-
-  event.waitUntil(
-    (async () => {
-      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      const sameOrigin = windows.filter(
-        (client) => new URL(client.url).origin === self.location.origin,
-      );
-      for (const client of sameOrigin) {
-        // Prefer the tab already showing the target; only navigate when the
-        // deep link actually points somewhere else.
-        const current = new URL(client.url, self.registration.scope).href;
-        if (current === target) {
-          await client.focus();
-          return;
-        }
-      }
-      const focused = sameOrigin[0];
-      if (focused) {
-        await focused.focus();
-        if (typeof focused.navigate === "function") {
-          const navigated = await focused.navigate(target).catch(() => null);
-          if (navigated) return;
-        }
-      }
-      await self.clients.openWindow(target);
-    })(),
-  );
+  event.waitUntil(handleNotificationClick(event.notification, self.clients));
 });
+
+// handleNotificationClick focuses an existing same-origin tab or opens the
+// deep link. Kept as a named function (exposed below) so the browser E2E suite
+// can drive it directly: Chromium/Playwright cannot synthesize a real
+// NotificationEvent, so the only way to cover click routing is to invoke this
+// handler from the service worker context.
+async function handleNotificationClick(notification, clients) {
+  if (notification && typeof notification.close === "function") notification.close();
+  const target = toSameOrigin(notification && notification.data && notification.data.url);
+
+  const windows = await clients.matchAll({ type: "window", includeUncontrolled: true });
+  const sameOrigin = windows.filter(
+    (client) => new URL(client.url).origin === self.location.origin,
+  );
+  for (const client of sameOrigin) {
+    // Prefer the tab already showing the target; only navigate when the
+    // deep link actually points somewhere else.
+    const current = new URL(client.url, self.registration.scope).href;
+    if (current === target) {
+      try {
+        await client.focus();
+        return target;
+      } catch {
+        // The client may have closed between matchAll and focus; fall through
+        // so the deep link is still delivered via openWindow below.
+      }
+    }
+  }
+  const focused = sameOrigin[0];
+  if (focused) {
+    try {
+      await focused.focus();
+      if (typeof focused.navigate === "function") {
+        const navigated = await focused.navigate(target).catch(() => null);
+        if (navigated) return target;
+      }
+    } catch {
+      // Focus/navigate can reject for a client that is going away; opening a
+      // new window is the safe fallback instead of dropping the click.
+    }
+  }
+  await clients.openWindow(target);
+  return target;
+}
 
 // Browsers may rotate the push subscription. Re-subscribe with the same VAPID
 // key and let open tabs re-register the new endpoint with the Hub.
 self.addEventListener("pushsubscriptionchange", (event) => {
   event.waitUntil(
-    (async () => {
-      try {
-        const config = await fetch("/config.json", { cache: "no-store" }).then((r) => r.json());
-        const key = (config.vapidPublicKey || config.vapid_public_key || "").trim();
-        if (!key) return;
-        const subscription = await self.registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToKey(key),
-        });
-        const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-        for (const client of clients) {
-          client.postMessage({ type: "PUSH_SUBSCRIPTION_CHANGED", subscription: subscription.toJSON() });
-        }
-      } catch {
-        // The next app visit re-registers through the normal enable flow.
-      }
-    })(),
+    handlePushSubscriptionChange({
+      pushManager: self.registration.pushManager,
+      clients: self.clients,
+      loadConfig: () => fetch("/config.json", { cache: "no-store" }).then((r) => r.json()),
+    }),
   );
 });
+
+// handlePushSubscriptionChange re-subscribes with the Hub VAPID key and notifies
+// open windows. Dependencies are injected so the E2E suite can cover the
+// rotation path without contacting a real push service (Chromium's
+// pushManager.subscribe requires network access to the browser's push
+// service, which is unavailable in CI).
+async function handlePushSubscriptionChange({ pushManager, clients, loadConfig }) {
+  try {
+    const config = await loadConfig();
+    const key = (config.vapidPublicKey || config.vapid_public_key || "").trim();
+    if (!key) return null;
+    const subscription = await pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToKey(key),
+    });
+    const all = await clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of all) {
+      client.postMessage({ type: "PUSH_SUBSCRIPTION_CHANGED", subscription: subscription.toJSON() });
+    }
+    return subscription;
+  } catch {
+    // The next app visit re-registers through the normal enable flow.
+    return null;
+  }
+}
 
 function urlBase64ToKey(base64) {
   const padded = (base64 + "=".repeat((4 - (base64.length % 4)) % 4))
@@ -233,3 +262,12 @@ function toSameOrigin(raw) {
     return home;
   }
 }
+
+// Test seam for web/e2e. These references expose no data or secrets; they let
+// the Playwright suite invoke click/rotation handlers that CDP cannot trigger
+// natively (NotificationEvent construction is unavailable in a service worker).
+self.__agentMeshSW = {
+  handleNotificationClick,
+  handlePushSubscriptionChange,
+  toSameOrigin,
+};

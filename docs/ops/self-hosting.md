@@ -437,6 +437,21 @@ journalctl -u agent-hub -n 50 --no-pager
 
 **备份/DR**：[pgbackrest.conf](../../deploy/backup/pgbackrest.conf)、[wal-g.env.example](../../deploy/backup/wal-g.env.example)、[restore-drill.sh](../../deploy/backup/restore-drill.sh)；完整步骤见 [dr-runbook.md](dr-runbook.md) 与 [backup-secrets.md](backup-secrets.md)。
 
+### 6.4 Web Push 浏览器 E2E
+
+PWA 的 Service Worker（`web/sw.js`）推送投递与点击路由由 `web/e2e/` 下的独立 Playwright 工程验证，不依赖外部推送服务或仓库内的 VAPID 私钥：
+
+```sh
+cd web/e2e
+npm ci
+npx playwright install --with-deps chromium
+npx playwright test
+```
+
+覆盖：Service Worker 注册/激活与页面托管、通知权限、通过 CDP `ServiceWorker.deliverPushMessage` 注入真实 `push` 事件、通知标题/正文/tag/深链映射、`notificationclick` 的聚焦/导航/新窗口行为与 `/workspace/<id>/...` 前缀、`pushsubscriptionchange` 轮换逻辑（注入 `pushManager`，使用固定 dummy 公钥）。CI 工作流 `.github/workflows/web-push-e2e.yml` 仅在 `web/**` 变更时触发。
+
+不覆盖：到 FCM/autopush 的真实加密推送与 VAPID JWT 签名（由 Hub 的 Go `httptest` 覆盖），也不会保存或使用 VAPID 私钥。
+
 ## 7. 故障排查
 
 | 现象 | 可能原因 | 处理 |
