@@ -19,7 +19,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +33,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
+	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/approval"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
@@ -38,6 +41,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
 	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
 	"github.com/devcxl/agent-mesh/internal/hub/reaper"
+	"github.com/devcxl/agent-mesh/internal/hub/storage"
 	"github.com/devcxl/agent-mesh/internal/hub/tagging"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -60,6 +64,19 @@ type Options struct {
 	// a session without a device grant keep their historical behaviour; suites
 	// that assert dispatch must opt in and seed a device.
 	EnableTaskDispatch bool
+	// EnableStorage mounts the local-filesystem StorageService and /objects
+	// upload/download endpoints on the public plane. Objects live in a temp dir
+	// that is removed with the test.
+	EnableStorage bool
+	// StorageQuotaBytes sets the storage quota for the test workspace. Zero
+	// keeps the production default (unlimited).
+	StorageQuotaBytes int64
+	// EnablePasskey configures WebAuthn for the test origin. The RP ID is derived
+	// from the public listener; the browser must reach it as localhost so the RP
+	// ID is a registrable domain suffix (IP literals are rejected by Chromium).
+	EnablePasskey bool
+	// PasskeyRPName is the WebAuthn display name; empty uses "Agent Mesh".
+	PasskeyRPName string
 }
 
 // Hub is a fully wired in-process Hub reachable over two httptest servers.
@@ -154,6 +171,60 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		t.Fatalf("testhub: seed agent fixtures: %v", err)
 	}
 
+	// Start the public listener before the service graph so locally hosted
+	// storage can sign URLs for the real origin (the port is only known after
+	// the listener binds). The proxy handler is replaced after construction.
+	publicHandler := &atomic.Value{}
+	publicHandler.Store(http.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "hub is starting", http.StatusServiceUnavailable)
+	})))
+	public := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		publicHandler.Load().(http.Handler).ServeHTTP(w, r)
+	}))
+	public.Start()
+
+	publicURL := public.URL
+	if opts.EnablePasskey {
+		// Chromium rejects IP-literal RP IDs, so the browser-visible origin must
+		// be localhost even though httptest binds 127.0.0.1.
+		publicURL = loopbackPublicURL(t, public.URL)
+	}
+
+	var storageHandler http.Handler
+	var storageSvc hubv1connect.StorageServiceHandler
+	if opts.EnableStorage {
+		secret := make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			t.Fatalf("testhub: generate storage signing secret: %v", err)
+		}
+		backend, err := storage.NewLocalBackend(storage.LocalConfig{
+			RootDir:       t.TempDir(),
+			BaseURL:       publicURL,
+			SigningSecret: secret,
+		})
+		if err != nil {
+			t.Fatalf("testhub: init local storage backend: %v", err)
+		}
+		service, err := storage.NewService(storage.ServiceConfig{
+			Pool:                appPool,
+			Backend:             backend,
+			BackendType:         "local",
+			WorkspaceQuotaBytes: opts.StorageQuotaBytes,
+			ScopeResolver: func(ctx context.Context) (db.Scope, error) {
+				scope, ok := auth.ScopeFromContext(ctx)
+				if !ok {
+					return db.Scope{}, errors.New("missing authenticated scope")
+				}
+				return scope, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("testhub: init storage service: %v", err)
+		}
+		storageSvc = service
+		storageHandler = backend
+	}
+
 	jwtKey := make([]byte, 32)
 	if _, err := rand.Read(jwtKey); err != nil {
 		t.Fatalf("testhub: generate jwt key: %v", err)
@@ -162,7 +233,31 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	if err != nil {
 		t.Fatalf("testhub: init jwt manager: %v", err)
 	}
-	authSvc, err := auth.NewService(appPool, jwtMgr)
+	authOpts := []auth.ServiceOption{}
+	if opts.EnablePasskey {
+		parsed, err := url.Parse(publicURL)
+		if err != nil {
+			t.Fatalf("testhub: parse public URL: %v", err)
+		}
+		rpName := strings.TrimSpace(opts.PasskeyRPName)
+		if rpName == "" {
+			rpName = "Agent Mesh E2E"
+		}
+		verifier, err := auth.NewWebAuthnVerifier(auth.WebAuthnVerifierConfig{
+			RPID:    parsed.Hostname(),
+			RPName:  rpName,
+			Origins: []string{publicURL},
+		})
+		if err != nil {
+			t.Fatalf("testhub: init WebAuthn verifier: %v", err)
+		}
+		authOpts = append(authOpts, auth.WithPasskey(
+			verifier,
+			auth.NewDBPasskeyStore(appPool),
+			auth.PasskeyRelyingParty{ID: parsed.Hostname(), DisplayName: rpName, AllowedOrigin: publicURL},
+		))
+	}
+	authSvc, err := auth.NewService(appPool, jwtMgr, authOpts...)
 	if err != nil {
 		t.Fatalf("testhub: init auth service: %v", err)
 	}
@@ -284,6 +379,8 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		},
 		gateway.ServerDeps{
 			AuthService:                authSvc,
+			StorageService:             storageSvc,
+			LocalStorageHandler:        storageHandler,
 			VaultService:               vaultHandler,
 			HubControlService:          gwServer,
 			CheckpointService:          gwServer,
@@ -309,11 +406,11 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		}
 	}()
 
-	public := httptest.NewServer(dualPlane.PublicHandler())
+	publicHandler.Store(dualPlane.PublicHandler())
 	internal := httptest.NewServer(dualPlane.InternalHandler())
 
 	hub := &Hub{
-		PublicURL:     public.URL,
+		PublicURL:     publicURL,
 		InternalURL:   internal.URL,
 		SysPool:       sysPool,
 		AppPool:       appPool,
@@ -480,4 +577,20 @@ func authenticateHTTPViaJWT(r *http.Request, jwtMgr *auth.JWTManager, pool *pgxp
 		UserID:      &uid,
 		WorkspaceID: wsID,
 	}, nil
+}
+
+// loopbackPublicURL rewrites an httptest 127.0.0.1/[::1] origin to localhost.
+// WebAuthn RP IDs must be domain names, and Chromium treats localhost as a
+// secure context even over plain HTTP.
+func loopbackPublicURL(t *testing.T, raw string) string {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("testhub: parse listener URL: %v", err)
+	}
+	switch parsed.Hostname() {
+	case "127.0.0.1", "::1":
+		parsed.Host = "localhost:" + parsed.Port()
+	}
+	return parsed.String()
 }

@@ -48,9 +48,28 @@ enabled) serves `index.html` for the app shell and every SPA deep link.
 - **Sessions**: real `HubControlService/ListSessions` (status filter, 50-row
   pagination, "load more"), and a transcript backed by the SSE stream plus
   `HubControlService/ListMessages` for older history. Text, thinking, tool calls,
-  tool results, and attachment links render without HTML injection.
+  tool results, and attachment links render without HTML injection. The inspector
+  lists real `CheckpointService/ListCheckpoints` rows, restores a branch with
+  `RestoreCheckpoint` (reloading the transcript from the new head), and creates
+  manual checkpoints with `CreateCheckpoint`.
+- **Files**: `files.js` owns the view; `file-upload.js` runs SHA-256 and the
+  signed PUT, `file-dialogs.js` owns preview/delete, and `file-transfer.js`
+  holds the shared MIME/size/digest helpers. Real `StorageService` attachments. Uploads hash the bytes with
+  `crypto.subtle.digest`, call `CreateUploadURL`, PUT with `XMLHttpRequest`
+  progress, then `ConfirmUpload`. The list pages `ListAttachments` (50 per page),
+  filters images/documents, previews images and PDFs from same-origin blobs,
+  downloads through `CreateDownloadURL`, deletes with confirmation, and renders
+  `GetStorageUsage` counts/quota. The local backend's `/objects/...` URLs stay
+  same-origin; S3/R2/MinIO are not exercised by the browser suite.
 - **Settings**: language, appearance, account (`GetMe`), Web Push status/toggle/
-  test, Hub origin/workspace facts, and a disabled passkey seam for the next lane.
+  test, Hub origin/workspace facts, and passkey management through
+  `ListPasskeys`/`BeginPasskeyRegistration`/`FinishPasskeyRegistration`/
+  `DeletePasskey`. The login form also offers account-addressed
+  `BeginPasskeyLogin`/`FinishPasskeyLogin` using the same device fingerprint as
+  password login.
+- **Type**: self-hosted Archivo (variable Latin) and IBM Plex Mono (400/500)
+  woff2 files under `web/fonts/`, with OFL license files and `font-display: swap`.
+  CJK falls back to system fonts.
 - **PWA**: `manifest.webmanifest`, app-shell service worker, offline fallback,
   Web Push subscribe flow (`NotificationChannelService/CreateNotificationChannel`
   with `NOTIFICATION_CHANNEL_TYPE_WEB_PUSH`), and notification click routing.
@@ -171,7 +190,7 @@ touching `web/**` or the workflow itself.
 `web/embed.go` exports:
 
 ```go
-//go:embed index.html app.js api.js board.js chrome.js commands.js deeplink.js dom.js inbox.js mesh.js palette.js pwa.js session.js session-format.js session-history.js sessions.js settings.js sse.js task-inspector.js theme-init.js theme.js views.js styles.css sw.js manifest.webmanifest icon.svg config.json i18n/index.js i18n/en.js i18n/zh-CN.js
+//go:embed index.html app.js api.js board.js board-drag.js board-render.js chrome.js commands.js deeplink.js dialog-kit.js dom.js inbox.js mesh.js palette.js pwa.js session.js session-format.js session-history.js sessions.js settings.js sse.js tag-manager.js task-actions.js task-api.js task-deps.js task-dialogs.js task-inspector.js task-tags.js theme-init.js theme.js views.js styles.css sw.js manifest.webmanifest icon.svg config.json i18n/index.js i18n/en.js i18n/zh-CN.js checkpoints.js file-dialogs.js file-transfer.js file-upload.js files.js passkey.js fonts/archivo-latin-var.woff2 fonts/ibm-plex-mono-latin-400.woff2 fonts/ibm-plex-mono-latin-500.woff2 fonts/OFL-Archivo.txt fonts/OFL-IBMPlexMono.txt
 var Assets embed.FS
 
 func Handler() http.Handler // embedded app shell + SPA fallback

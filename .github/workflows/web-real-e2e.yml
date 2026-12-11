@@ -1,9 +1,11 @@
 name: Web UI Real Hub E2E
 
 # Real-browser proof that the built PWA works end to end against a real Hub and
-# PostgreSQL: password login, workspace/board rendering, task create/move
-# persistence, tags, approvals, session view, and token refresh. Hub RPCs are
-# never mocked. Only web changes pay for the suite, so the main CI stays fast.
+# PostgreSQL: password and passkey login, workspace/board rendering, task
+# create/move persistence, tags, approvals, session view, checkpoints,
+# attachments (upload/preview/download/delete), self-hosted fonts, and token
+# refresh. Hub RPCs are never mocked. Only web changes pay for the suite, so the
+# main CI stays fast.
 on:
   pull_request:
     paths:

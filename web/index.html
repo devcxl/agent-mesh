@@ -6,7 +6,7 @@
     <title>Agent Mesh · Sign in</title>
     <meta
       name="description"
-      content="Review approvals, track the board, and follow live agent sessions."
+      content="Follow live agent sessions, approve tool calls, and manage workspace files from the Hub."
       data-i18n-attr="content:meta.description"
     />
     <meta name="theme-color" content="#eef1f4" />
@@ -132,14 +132,14 @@
         <div class="lb-body">
           <p class="lb-eyebrow">
             <span class="dot is-online is-live" aria-hidden="true"></span>
-            <span data-i18n="login.eyebrow">Light client</span>
+            <span data-i18n="login.eyebrow">Browser client</span>
           </p>
           <h1 id="login-title" class="lb-title" data-testid="login-title" data-i18n="login.title">
-            Mission control, in your pocket.
+            Agents run on your machines. You approve from here.
           </h1>
           <p class="lb-sub" data-i18n="login.lede">
-            Approve agent actions across workspaces, follow live sessions, and keep an eye on the
-            board — without the desktop.
+            This browser shows the board, live session transcripts, files and pending approvals from
+            the Hub you sign in to.
           </p>
 
           <div class="lb-strip" aria-label="Transport">
@@ -163,7 +163,7 @@
         <div class="lb-foot">
           <span>Agent Mesh</span>
           <span>·</span>
-          <span data-i18n="login.footNote">Read-only mesh console</span>
+          <span data-i18n="login.footNote">Web control plane for your mesh</span>
         </div>
       </section>
 
@@ -247,6 +247,21 @@
               Sign in
             </button>
           </form>
+
+          <div class="lp-divider"><span data-i18n="login.or">or</span></div>
+
+          <button
+            id="login-passkey"
+            class="btn btn--block"
+            type="button"
+            data-testid="login-passkey"
+            data-i18n="login.passkey"
+          >
+            Sign in with passkey
+          </button>
+          <p class="lp-foot" data-testid="login-passkey-hint" data-i18n="login.passkeyHint">
+            Passkey sign-in uses the email above and this device's authenticator.
+          </p>
 
           <p class="lp-foot" data-testid="login-note" data-i18n="login.note">
             Sessions are kept in this browser. Sign out on shared devices.
@@ -340,6 +355,20 @@
               <svg class="nav-ico" width="16" height="16" aria-hidden="true"><use href="#i-session" /></svg>
               <span class="nav-label" data-i18n="nav.sessions">Sessions</span>
               <span class="nav-count" id="session-nav-count">0</span>
+            </button>
+            <button
+              id="tab-files"
+              class="nav-item"
+              type="button"
+              role="tab"
+              data-view="files"
+              data-testid="tab-files"
+              aria-selected="false"
+              aria-controls="view-files"
+              tabindex="-1"
+            >
+              <svg class="nav-ico" width="16" height="16" aria-hidden="true"><use href="#i-file" /></svg>
+              <span class="nav-label" data-i18n="nav.files">Files</span>
             </button>
             <button
               id="tab-inbox"
@@ -679,12 +708,116 @@
                 </div>
                 <footer class="transcript-foot">
                   <span class="dot" id="transcript-foot-dot" aria-hidden="true"></span>
-                  <span data-i18n="sessions.readOnly">Live follow · this browser is read-only</span>
+                  <span data-i18n="sessions.readOnly">Live follow · transcript is read-only; multi-turn send is not supported yet</span>
                   <button class="btn btn--sm btn--primary" type="button" data-view-target="inbox" data-i18n="sessions.review">
                     Review approval
                   </button>
                 </footer>
               </div>
+            </div>
+          </section>
+
+          <!-- Files -->
+          <section id="view-files" class="view" role="tabpanel" aria-labelledby="tab-files" data-testid="view-files" data-view="files" hidden>
+            <div class="files" id="files-root" data-testid="files-root">
+              <div class="files-head">
+                <div class="files-head-copy">
+                  <h1 data-i18n="files.title">Files</h1>
+                  <p class="muted small" data-i18n="files.sub">
+                    Attachments stored by the Hub for this workspace.
+                  </p>
+                </div>
+                <div class="files-usage" id="files-usage" data-testid="files-usage">
+                  <div class="usage-row">
+                    <progress
+                      id="files-usage-bar"
+                      class="usage-bar"
+                      data-testid="files-usage-bar"
+                      max="100"
+                      value="0"
+                      aria-label="Storage usage"
+                      data-i18n-attr="aria-label:files.usage.label"
+                    ></progress>
+                    <span class="mono" id="files-usage-text" data-testid="files-usage-text">—</span>
+                  </div>
+                  <div class="files-counts" id="files-counts" data-testid="files-counts">—</div>
+                </div>
+              </div>
+
+              <div class="files-toolbar">
+                <div class="files-filters" id="files-filters" data-testid="files-filters">
+                  <button class="filter-chip is-on" type="button" data-files-filter="all" aria-pressed="true" data-testid="files-filter-all" data-i18n="files.filter.all">
+                    All
+                  </button>
+                  <button class="filter-chip" type="button" data-files-filter="images" aria-pressed="false" data-testid="files-filter-images" data-i18n="files.filter.images">
+                    Images
+                  </button>
+                  <button class="filter-chip" type="button" data-files-filter="documents" aria-pressed="false" data-testid="files-filter-documents" data-i18n="files.filter.documents">
+                    Documents
+                  </button>
+                </div>
+                <span class="ctx-spacer"></span>
+                <button
+                  id="files-upload-btn"
+                  class="btn btn--sm btn--primary"
+                  type="button"
+                  data-testid="files-upload-btn"
+                  data-i18n="files.upload"
+                >
+                  Upload files
+                </button>
+                <input
+                  id="files-input"
+                  class="sr-only"
+                  type="file"
+                  multiple
+                  data-testid="files-input"
+                  hidden
+                  aria-hidden="true"
+                  tabindex="-1"
+                />
+              </div>
+
+              <div
+                class="files-dropzone"
+                id="files-dropzone"
+                data-testid="files-dropzone"
+                role="button"
+                tabindex="0"
+                aria-labelledby="files-drop-label"
+                data-i18n-attr="aria-label:files.drop"
+              >
+                <svg width="20" height="20" aria-hidden="true"><use href="#i-file" /></svg>
+                <p id="files-drop-label" data-i18n="files.drop">Drop files here, or choose files.</p>
+                <p class="muted small" data-i18n="files.dropHint">
+                  Uploads are hashed in this browser and verified by the Hub before they appear.
+                </p>
+              </div>
+
+              <div
+                class="files-progress"
+                id="files-progress"
+                data-testid="files-progress"
+                role="status"
+                aria-live="polite"
+                aria-atomic="false"
+              ></div>
+
+              <div class="files-list" id="files-list" data-testid="files-list"></div>
+
+              <div class="files-foot">
+                <button
+                  id="files-load-more"
+                  class="btn btn--sm btn--block"
+                  type="button"
+                  data-testid="files-load-more"
+                  hidden
+                >
+                  Load more
+                </button>
+              </div>
+
+              <p class="sr-only" id="files-status" role="status" aria-live="polite" data-testid="files-status"></p>
             </div>
           </section>
 
@@ -892,26 +1025,49 @@
                     <div class="set-copy">
                       <div class="set-title" data-i18n="settings.passkeys">Passkeys</div>
                       <div class="set-desc" data-i18n="settings.passkeysDesc">
-                        Passkey sign-in is planned for a later release.
+                        Sign in without a password using this device's authenticator.
                       </div>
+                      <div class="set-desc" id="passkey-hint" data-testid="passkey-hint">—</div>
                     </div>
                     <div class="set-control">
+                      <span class="chip" id="passkey-status" data-testid="passkey-status">—</span>
+                    </div>
+                  </div>
+                  <div class="set-row">
+                    <label class="set-copy" for="passkey-label">
+                      <span class="set-title" data-i18n="passkey.label">Passkey label</span>
+                      <span class="set-desc" data-i18n="passkey.labelHint">
+                        A name you will recognise, for example “Laptop Touch ID”.
+                      </span>
+                    </label>
+                    <div class="set-control">
+                      <input
+                        id="passkey-label"
+                        class="input"
+                        type="text"
+                        maxlength="64"
+                        autocomplete="off"
+                        placeholder="Passkey"
+                        data-testid="passkey-label"
+                        data-i18n-attr="placeholder:passkey.defaultLabel"
+                      />
                       <button
+                        id="passkey-add"
                         class="btn btn--sm"
                         type="button"
                         data-testid="passkey-add"
-                        disabled
-                        data-i18n="settings.passkeySoon"
+                        data-i18n="passkey.add"
                       >
-                        Coming soon
+                        Add passkey
                       </button>
                     </div>
                   </div>
+                  <div id="settings-passkeys" data-testid="settings-passkeys"></div>
                 </div>
               </div>
 
               <p class="set-note settings-foot" data-i18n="settings.footNote">
-                Files, tags and task editing arrive in a later release.
+                Worktree file restore stays on the desktop app.
               </p>
             </div>
           </section>
@@ -928,6 +1084,10 @@
       <button class="bn-item" type="button" data-view="session" data-testid="bn-session">
         <svg width="18" height="18" aria-hidden="true"><use href="#i-session" /></svg>
         <span data-i18n="nav.sessions">Sessions</span>
+      </button>
+      <button class="bn-item" type="button" data-view="files" data-testid="bn-files">
+        <svg width="18" height="18" aria-hidden="true"><use href="#i-file" /></svg>
+        <span data-i18n="nav.files">Files</span>
       </button>
       <button class="bn-item" type="button" data-view="inbox" data-testid="bn-inbox">
         <svg width="18" height="18" aria-hidden="true"><use href="#i-approval" /></svg>

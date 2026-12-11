@@ -1,7 +1,7 @@
 // Pure formatting/parsing helpers for the session transcript.
 
 import { isUUID } from "./dom.js";
-import { enumLabel, t } from "./i18n/index.js";
+import { enumLabel, formatNumber, t } from "./i18n/index.js";
 
 const BLOCK_TYPES = ["", "text", "thinking", "tool_use", "tool_result", "attachment"];
 
@@ -98,4 +98,31 @@ export function scrollToBottom(node) {
 function cursorSeq(cursor) {
   const seq = Number(String(cursor || "").split(":")[0]);
   return Number.isFinite(seq) ? seq : -1;
+}
+
+export function budgetLabel(session) {
+  const spent = normalizeUsd(session.spentUsd ?? session.spent_usd);
+  const max = normalizeUsd(session.maxBudgetUsd ?? session.max_budget_usd);
+  if (max > 0) {
+    return t("sessions.budget", { spent: usd(spent), budget: usd(max) });
+  }
+  return t("sessions.noBudget", { spent: usd(spent) });
+}
+
+function normalizeUsd(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
+}
+
+function usd(value) {
+  try {
+    return formatNumber(value, {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 4,
+    });
+  } catch {
+    return `$${value.toFixed(2)}`;
+  }
 }

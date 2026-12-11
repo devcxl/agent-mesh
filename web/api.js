@@ -102,6 +102,12 @@ export async function loginLocal(email, password) {
   return response;
 }
 
+// deviceFingerprint exposes the stable browser identity used by password and
+// passkey logins, so both bind the Hub session to the same device record.
+export function deviceFingerprint() {
+  return ensureDeviceFingerprint();
+}
+
 export function refreshAccessToken() {
   if (!refreshInFlight) {
     refreshInFlight = doRefresh().finally(() => {

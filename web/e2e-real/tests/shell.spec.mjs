@@ -16,6 +16,10 @@ test("the rail reaches every view and the context bar reflects real state", asyn
   await expect(page.getByTestId("view-session")).toBeVisible();
   await expect(page.getByTestId("session-status")).toBeVisible();
 
+  await page.getByTestId("tab-files").click();
+  await expect(page.getByTestId("view-files")).toBeVisible();
+  await expect(page.getByTestId("files-list")).toBeVisible();
+
   await page.getByTestId("tab-inbox").click();
   await expect(page.getByTestId("view-inbox")).toBeVisible();
   await expect(page.getByTestId("approvals-list")).toBeVisible();
@@ -110,6 +114,10 @@ test.describe("mobile viewport", () => {
 
     await page.getByTestId("bn-session").click();
     await expect(page.getByTestId("view-session")).toBeVisible();
+
+    await page.getByTestId("bn-files").click();
+    await expect(page.getByTestId("view-files")).toBeVisible();
+    await expect(page.getByTestId("files-list")).toBeVisible();
 
     await page.getByTestId("bn-inbox").click();
     await expect(page.getByTestId("view-inbox")).toBeVisible();

@@ -2,9 +2,11 @@
 // pagination, and the transcript pane (delegated to SessionTranscript).
 
 import { describeError, rpc } from "./api.js";
+import { CheckpointPanel } from "./checkpoints.js";
 import { clear, el, formatTime, humanizeEnum, shortID } from "./dom.js";
-import { formatNumber, formatRelativeTime, t, tn } from "./i18n/index.js";
+import { formatRelativeTime, t, tn } from "./i18n/index.js";
 import { SessionTranscript } from "./session.js";
+import { budgetLabel } from "./session-format.js";
 
 const LIST_SESSIONS_PATH = "/hub.v1.HubControlService/ListSessions";
 const PAGE_SIZE = 50;
@@ -81,6 +83,14 @@ export class SessionsView {
       showToast: this.showToast,
       onApprovalRequired: this.onApprovalRequired,
       onSessionOpened: (id) => this.onSessionOpened(id),
+    });
+    this.checkpoints = new CheckpointPanel({
+      showToast: this.showToast,
+      getWorkspaceId: () => this.workspaceId,
+      getHeadMessageId: () => this.transcript.currentHeadMessageId(),
+      onRestored: ({ sessionId, session }) => {
+        this.transcript.open(sessionId, this.workspaceId, { title: session?.title || "" });
+      },
     });
     this.inspectorButton = document.querySelector('[data-action="session-inspector"]');
     this.setInspectorEnabled(false);
@@ -446,6 +456,7 @@ export class SessionsView {
       );
     }
 
+    body.appendChild(this.checkpoints.section(session));
     container.appendChild(body);
     container.classList.add("is-open");
     container.setAttribute("aria-hidden", "false");
@@ -454,6 +465,7 @@ export class SessionsView {
 
   closeInspector() {
     const container = document.getElementById("task-detail");
+    this.checkpoints.close();
     if (!container) return;
     container.classList.remove("is-open");
     container.setAttribute("aria-hidden", "true");
@@ -466,31 +478,4 @@ function detailItem(label, value, mono) {
     el("div", { class: "meta-label", text: label }),
     el("div", { class: "meta-value" + (mono ? " mono" : ""), text: value || "—" }),
   ]);
-}
-
-function budgetLabel(session) {
-  const spent = normalizeUsd(session.spentUsd ?? session.spent_usd);
-  const max = normalizeUsd(session.maxBudgetUsd ?? session.max_budget_usd);
-  if (max > 0) {
-    return t("sessions.budget", { spent: usd(spent), budget: usd(max) });
-  }
-  return t("sessions.noBudget", { spent: usd(spent) });
-}
-
-function normalizeUsd(value) {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : 0;
-}
-
-function usd(value) {
-  try {
-    return formatNumber(value, {
-      style: "currency",
-      currency: "USD",
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 4,
-    });
-  } catch {
-    return `$${value.toFixed(2)}`;
-  }
 }

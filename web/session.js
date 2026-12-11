@@ -54,6 +54,7 @@ export class SessionTranscript {
     this.messageEls = new Map();
     this.blockEls = new Map();
     this.lastCursor = "";
+    this.headMessageId = "";
     this.earliestId = "";
     this.historyExhausted = false;
     this.historyLoading = false;
@@ -76,6 +77,7 @@ export class SessionTranscript {
     this.title = String(meta.title || "");
     this.snapshotStatus = "";
     this.lastCursor = "";
+    this.headMessageId = "";
     this.earliestId = "";
     this.historyExhausted = false;
     this.historyLoading = false;
@@ -135,6 +137,7 @@ export class SessionTranscript {
     this.transportStatus = "disconnected";
     this.messageEls.clear();
     this.blockEls.clear();
+    this.headMessageId = "";
     this.earliestId = "";
     this.historyButton = null;
     this.snapshotRendered = false;
@@ -203,9 +206,16 @@ export class SessionTranscript {
     return document.getElementById("session-id-input")?.value || "";
   }
 
+  // currentHeadMessageId is the newest message the transcript has applied. The
+  // checkpoint form uses it so a created checkpoint points at real content.
+  currentHeadMessageId() {
+    return this.headMessageId;
+  }
+
   resetLog() {
     this.messageEls.clear();
     this.blockEls.clear();
+    this.headMessageId = "";
     this.earliestId = "";
     this.historyExhausted = false;
     this.historyLoading = false;
@@ -323,6 +333,7 @@ export class SessionTranscript {
 
     const status = snapshot.status || "";
     this.snapshotStatus = status;
+    this.headMessageId = snapshot.headMessageId || snapshot.head_message_id || "";
     if (this.refs.badge) {
       this.refs.badge.dataset.state = statusLabelsAsState(status, this.transportStatus);
       this.refs.badge.textContent = humanizeEnum(status, "SESSION_STATUS_") || t("session.badge.live");
@@ -494,6 +505,7 @@ export class SessionTranscript {
     if (!delta) return;
     const nearBottom = isNearBottom(this.refs.scroll);
     const messageId = delta.messageId || delta.message_id || "";
+    if (messageId) this.headMessageId = messageId;
     const seq = Number(delta.seqIndex ?? delta.seq_index ?? 0);
     const type = blockTypeName(delta.blockType ?? delta.block_type);
     const key = blockKey(messageId, seq);
@@ -538,6 +550,9 @@ export class SessionTranscript {
   applyStatusChange(change) {
     if (!change) return;
     const next = change.newStatus ?? change.new_status;
+    if (change.headMessageId || change.head_message_id) {
+      this.headMessageId = change.headMessageId || change.head_message_id;
+    }
     this.snapshotStatus = next;
     const label = humanizeEnum(next, "SESSION_STATUS_");
     if (this.refs.badge && label) {
