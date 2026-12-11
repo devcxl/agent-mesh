@@ -72,6 +72,9 @@ func (a *App) clearSession(banner string) {
 		s.Tags = TagsState{Source: SourceNone}
 		s.TaskGraph = TaskGraphState{}
 		s.Session = SessionState{Source: SourceNone, FollowEnd: true}
+		s.Sessions = SessionsState{Filter: hubclient.SessionFilterAll, PageSize: defaultSessionPageSize, Source: SourceNone}
+		s.Account = Account{}
+		s.Passkeys = PasskeysState{}
 		s.Banner = banner
 	})
 }
@@ -122,6 +125,8 @@ func (a *App) SelectWorkspace(ctx context.Context, workspaceID string) error {
 	a.state.Tags = TagsState{Source: SourceNone}
 	a.state.TaskGraph = TaskGraphState{}
 	a.state.Session = SessionState{Source: SourceNone, FollowEnd: true}
+	a.state.Sessions = SessionsState{Filter: hubclient.SessionFilterAll, PageSize: defaultSessionPageSize, Source: SourceNone}
+	a.state.Passkeys = PasskeysState{}
 	a.state.Tab = TabBoard
 	a.state.UpdatedAt = a.now()
 	a.mu.Unlock()
@@ -174,6 +179,12 @@ func (a *App) SetTab(tab Tab) {
 	}
 	if tab == TabTags {
 		a.RefreshTagsAsync()
+	}
+	if tab == TabSessions {
+		a.RefreshSessionsAsync()
+	}
+	if tab == TabSettings {
+		a.RefreshPasskeysAsync()
 	}
 }
 

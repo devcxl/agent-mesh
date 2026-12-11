@@ -2,6 +2,7 @@ package views
 
 import (
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/command"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
@@ -37,6 +38,21 @@ type Actions interface {
 	SelectWorkspace(id string)
 	SelectTab(tab app.Tab)
 	Refresh()
+
+	// Settings preferences. SetLocale accepts "system", "zh-CN" or "en";
+	// SetTheme accepts "system", "light" or "dark".
+	SetLocale(preference string) error
+	SetTheme(preference string)
+	SetNotifications(enabled bool)
+	RefreshAccount()
+	RefreshPasskeys()
+	DeletePasskey(id string)
+
+	// Session browser.
+	RefreshSessions()
+	SetSessionFilter(filter string)
+	SessionsPrevPage()
+	SessionsNextPage()
 
 	// Board actions.
 	RefreshBoard()
@@ -117,6 +133,10 @@ type Shell struct {
 
 	boardLists map[string]*ui.ListState
 
+	palette        command.State
+	sessionsList   *ui.ListState
+	settingsNotice string
+
 	sessionList     *ui.ListState
 	thinkingOpen    map[string]*bool
 	diffs           map[string]*diffEntry
@@ -179,6 +199,7 @@ func (s *Shell) state() app.State {
 // memory or show another workspace's expanded blocks.
 func (s *Shell) resetWorkspaceScoped() {
 	s.boardLists = nil
+	s.sessionsList = nil
 	s.sessionList = nil
 	s.thinkingOpen = nil
 	s.diffs = nil

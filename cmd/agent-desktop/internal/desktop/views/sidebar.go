@@ -2,36 +2,12 @@ package views
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
-
-func (s *Shell) sidebar(c *ui.Context, st app.State) {
-	t := c.Theme()
-	ui.Column(c).Width(248).FillHeight().PaddingY(12).Background(t.Surface).Children(func() {
-		ui.Text(c, i18n.T("app.name")).FontSize(15).Bold().PaddingX(16)
-		ui.Text(c, i18n.T("sidebar.tagline")).FontSize(11).TextColor(t.TextMuted).PaddingX(16).MarginBottom(10)
-		if st.UserName != "" {
-			ui.Text(c, st.UserName).FontSize(12).PaddingX(16).MarginBottom(8)
-		}
-		selected := "ws:" + st.CurrentWorkspace
-		ui.Sidebar(c, &selected, func() {
-			for _, ws := range st.Workspaces {
-				ui.SidebarItem(c, "ws:"+ws.ID, nil, ws.Name)
-			}
-		}).Label(i18n.T("sidebar.workspaces"))
-		if selected != "ws:"+st.CurrentWorkspace && strings.HasPrefix(selected, "ws:") && s.Actions != nil {
-			s.Actions.SelectWorkspace(strings.TrimPrefix(selected, "ws:"))
-		}
-		ui.Box(c).Grow(1)
-		s.nodeStatus(c, st.Node)
-		ui.Text(c, i18n.T("sidebar.footer")).FontSize(10).TextColor(t.TextMuted).PaddingX(16)
-	})
-}
 
 func (s *Shell) nodeStatus(c *ui.Context, node app.NodeState) {
 	t := c.Theme()
