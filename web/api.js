@@ -17,7 +17,9 @@ const LOGOUT_PATH = "/auth.v1.AuthService/Logout";
 
 export class ConnectError extends Error {
   constructor(code, message, httpStatus = 0) {
-    super(message || code || "request failed");
+    // No localized default here: describeError renders the code mapping, and
+    // an empty message keeps unknown server text out of the UI.
+    super(message || "");
     this.name = "ConnectError";
     this.code = String(code || "unknown").toLowerCase();
     this.httpStatus = httpStatus;
