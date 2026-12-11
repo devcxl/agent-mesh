@@ -42,7 +42,7 @@ covered the surface. Local commands were run against a disposable
 | Board create/move, tags filter, approval inbox from the real views | real desktop UI + DB integration | same as above | PASS 2026-12-12 local (`TestUIE2ELoginBoardCreateMoveTagsApprovals`). |
 | Desktop rendering/state unit suite (sidebar, session, tags graph, task graph, login buffer) | unit | `cd cmd/agent-desktop && GOWORK=off go test -race ./...` | PASS 2026-12-12 local: all packages ok; `gofmt -l`, `go build`, `go vet` clean. |
 | Desktop cross-platform build (Linux, Windows, macOS) | unit (compile) | CI `go build` for `GOOS=windows` and `GOOS=darwin` (desktop module step) | PASS CI run [48824956722](https://github.com/devcxl/agent-mesh/actions/runs/48824956722). Not a runtime/visual check. |
-| Packaged Linux desktop artifact: typed credentials + real Hub login (#110) | packaged binary | `gh workflow run desktop-release-smoke.yml -f version=<tag>` (downloads draft asset, verifies SHA256SUMS, Xvfb + xdotool, asserts refresh-token row) | PASS for beta.5 run [48822157712](https://github.com/devcxl/agent-mesh/actions/runs/48822157712) on `1c5b6b0`. beta.6 result recorded in the release notes run. |
+| Packaged Linux desktop artifact: typed credentials + real Hub login (#110) | packaged binary | `gh workflow run desktop-release-smoke.yml -f version=<tag>` (downloads the release asset, verifies SHA256SUMS, Xvfb + xdotool, asserts refresh-token row) | PASS 2026-12-12 for **beta.6** run [48830429471](https://github.com/devcxl/agent-mesh/actions/runs/48830429471): `desktop_version=0.0.1-beta.6`, Hub asset `5d7f8df8…`, `login_evidence=auth_refresh_tokens row`, post-login liveness 5s. beta.5 precedent: run [48822157712](https://github.com/devcxl/agent-mesh/actions/runs/48822157712). |
 | MyGo desktop spike (build/vet/headless tests/launch smoke) on Linux, macOS, Windows | unit, real binary (automated only) | `.github/workflows/desktop-spike.yml` | PASS run [48740092829](https://github.com/devcxl/agent-mesh/actions/runs/48740092829) on `a750930`. Automated only; no human visual acceptance (#4). |
 | Visual polish / native window behaviour on macOS and Windows | manual | — | Not automated. Tracked by #4 and #87. |
 
@@ -79,11 +79,11 @@ covered the surface. Local commands were run against a disposable
 | --- | --- | --- | --- |
 | Root default suite (unit + package DB integration) | unit, DB integration | `DATABASE_URL=... go test -race -count=1 ./...` | PASS 2026-12-12 local: every package `ok`; real E2E suites skip without opt-in env. CI run [48824956722](https://github.com/devcxl/agent-mesh/actions/runs/48824956722). |
 | Schema migrations v1→v13 and down-to-0 / up round-trip | DB integration | `goose -dir sql/migrations postgres "$URL" up` / `down-to 0` / `up`; CI migration upgrade tests | PASS 2026-12-12 local: up → 13, down → 0, up → 13. CI also runs the seeded upgrade suite. |
-| Release artifact build + SHA256SUMS + draft release | packaged binary (build) | `.github/workflows/release.yml` on a `v*` tag | PASS for beta.5 run [48752558883](https://github.com/devcxl/agent-mesh/actions/runs/48752558883); 16 assets incl. `SHA256SUMS`. beta.6 tracked in the release run. |
+| Release artifact build + SHA256SUMS + draft release | packaged binary (build) | `.github/workflows/release.yml` on a `v*` tag | PASS 2026-12-12 for beta.6 run [48829293529](https://github.com/devcxl/agent-mesh/actions/runs/48829293529); 16 assets incl. `SHA256SUMS`, published as a prerelease. beta.5 precedent: run [48752558883](https://github.com/devcxl/agent-mesh/actions/runs/48752558883). |
 | Docs site build | unit (build) | `cd docs && npm ci && npm run docs:build`; CI `.github/workflows/docs.yml` | PASS 2026-12-12 local (vitepress 9.6s). CI run [48824956807](https://github.com/devcxl/agent-mesh/actions/runs/48824956807). |
 | Prometheus rules | unit (validation) | `promtool check rules deploy/observability/prometheus-rules.yaml` | PASS 2026-12-12 local: 14 rules. |
 | OpenTelemetry collector config | unit (validation) | `otelcol validate --config=deploy/observability/otel-collector.yaml` | PASS 2026-12-12 local (contrib 0.140.0). |
-| Hub production deploy (Aliyun ECS, Cloud Assistant) | manual (production) | backup DB + binary, verify SHA-256, atomic swap, restart, probe `/healthz`/`/readyz`, `agent-cli me`, legacy login | Performed for beta.6; see the deploy report. Rollback: `/usr/local/bin/agent-hub.bak-beta.4` + `/root/backups/agent_mesh_pre_beta6_<UTC>.dump`. |
+| Hub production deploy (Aliyun ECS, Cloud Assistant) | manual (production) | backup DB + binary, verify SHA-256, atomic swap, restart, probe `/healthz`/`/readyz`, `agent-cli me`, legacy login | PASS 2026-12-12: `0.0.1-beta.6`, schema 13, `/healthz` + `/readyz` 200, legacy non-UUID `LoginLocal` + `RefreshToken` 200, served `app.js` SHA-256 matches `web/app.js`. DB backup `/root/backups/agent_mesh_pre_beta6_20261211T165615Z.dump` (853 TOC entries); rollback binary `/usr/local/bin/agent-hub.bak-beta.4`. |
 
 ## Explicit exclusions
 
@@ -123,3 +123,13 @@ layer above; do not read a green matrix as covering them.
 | Desktop checkpoint restore and worktree handoff (#84, #85) | Product wiring incomplete; no automated end-to-end path yet. |
 | Outbound trace propagation (#88) | Feature not implemented; no assertion to make. |
 | Real OIDC tenant, vendor LLM keys, FCM/autopush, real WireGuard peers | External accounts/hardware; covered by stubs or unit contracts. |
+
+## Release record
+
+| Field | Value |
+| --- | --- |
+| Tag | `v0.0.1-beta.6` (commit `36605ad`) |
+| Release | <https://github.com/devcxl/agent-mesh/releases/tag/v0.0.1-beta.6> — prerelease, 16 assets + `SHA256SUMS` |
+| Release workflow | [48829293529](https://github.com/devcxl/agent-mesh/actions/runs/48829293529) |
+| Packaged desktop smoke | [48830429471](https://github.com/devcxl/agent-mesh/actions/runs/48830429471) |
+| Production | Aliyun ECS `i-bp1fmdemew955xmtbg3h`, Hub `0.0.1-beta.6`, schema 13 |
