@@ -138,3 +138,59 @@ func TestValidateServeMemoryExtractor(t *testing.T) {
 		t.Fatal("unsupported extractor must be rejected")
 	}
 }
+
+func clearOIDCEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"AGENT_MESH_OIDC_ISSUER",
+		"AGENT_MESH_OIDC_CLIENT_ID",
+		"AGENT_MESH_OIDC_CLIENT_SECRET",
+		"AGENT_MESH_OIDC_AUDIENCE",
+		"AGENT_MESH_OIDC_REDIRECT_URL",
+		"AGENT_MESH_OIDC_SCOPES",
+		"AGENT_MESH_OIDC_PROVIDER_ALIAS",
+		"AGENT_MESH_OIDC_DISPLAY_NAME",
+		"AGENT_MESH_OIDC_DISCOVERY_TIMEOUT",
+	} {
+		t.Setenv(key, "")
+	}
+}
+
+func TestValidateServeOIDCFailClosed(t *testing.T) {
+	clearOIDCEnv(t)
+	base := Config{
+		DatabaseURL:    "postgres://example.invalid/db",
+		JWTSigningKey:  strings.Repeat("k", 32),
+		StorageBackend: "local",
+	}
+	if err := base.ValidateServe(); err != nil {
+		t.Fatalf("no OIDC config must be allowed (disabled): %v", err)
+	}
+
+	// A lone client secret must fail startup with an actionable error.
+	t.Setenv("AGENT_MESH_OIDC_CLIENT_SECRET", "secret")
+	cfg := LoadConfigFromEnv()
+	if err := cfg.ValidateServe(); err == nil {
+		t.Fatal("partial OIDC config must fail ValidateServe")
+	}
+}
+
+func TestLoadConfigOIDCEnabled(t *testing.T) {
+	clearOIDCEnv(t)
+	t.Setenv("AGENT_MESH_OIDC_ISSUER", "https://id.example.com")
+	t.Setenv("AGENT_MESH_OIDC_CLIENT_ID", "agent-mesh")
+	t.Setenv("AGENT_MESH_OIDC_REDIRECT_URL", "https://hub.example.com/auth/oidc/callback")
+	t.Setenv("DATABASE_URL", "postgres://example.invalid/db")
+	t.Setenv("AGENT_MESH_JWT_SIGNING_KEY", strings.Repeat("k", 32))
+
+	cfg := LoadConfigFromEnv()
+	if !cfg.OIDC.Enabled() {
+		t.Fatalf("OIDC should be enabled: %+v", cfg.OIDC)
+	}
+	if cfg.OIDC.Audience != "agent-mesh" {
+		t.Fatalf("audience default = %q", cfg.OIDC.Audience)
+	}
+	if err := cfg.ValidateServe(); err != nil {
+		t.Fatalf("valid OIDC config rejected: %v", err)
+	}
+}
