@@ -62,9 +62,10 @@ func TestWebUIRealHub(t *testing.T) {
 	t.Setenv("DATABASE_URL", dbDSN)
 
 	hub := testhub.New(t, testhub.Options{
-		OwnerEmail:    "webui-e2e-" + uuid.NewString() + "@example.invalid",
-		OwnerPassword: "webui-e2e-password-" + uuid.NewString(),
-		OwnerName:     "Web UI E2E Owner",
+		OwnerEmail:         "webui-e2e-" + uuid.NewString() + "@example.invalid",
+		OwnerPassword:      "webui-e2e-password-" + uuid.NewString(),
+		OwnerName:          "Web UI E2E Owner",
+		EnableTaskDispatch: true,
 	})
 
 	workspaceID := hub.Bootstrap.WorkspaceID

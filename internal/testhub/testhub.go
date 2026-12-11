@@ -54,6 +54,12 @@ type Options struct {
 	// serving. It is off by default because the shared CI database hosts other
 	// packages' fixtures concurrently.
 	RunStartupReconcile bool
+	// EnableTaskDispatch wires the board's dependency/dispatch gate, so
+	// StartTaskSession routes to an eligible device and persists queued sessions
+	// exactly like cmd/agent-hub. It stays opt-in so existing fixtures that start
+	// a session without a device grant keep their historical behaviour; suites
+	// that assert dispatch must opt in and seed a device.
+	EnableTaskDispatch bool
 }
 
 // Hub is a fully wired in-process Hub reachable over two httptest servers.
@@ -200,14 +206,16 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	if err != nil {
 		t.Fatalf("testhub: init deps service: %v", err)
 	}
-	// StartTaskSession must gate on dependencies and route to an offline device
-	// exactly like cmd/agent-hub; without this option it skips PrepareTaskStart
-	// and claims the caller's web device instead.
-	boardSvc, err := orchestrator.NewBoardService(
-		appPool,
+	boardOpts := []orchestrator.BoardServiceOption{
 		orchestrator.WithBoardEventPublisher(boardPublisher),
-		orchestrator.WithBoardDependencyService(depsSvc),
-	)
+	}
+	if opts.EnableTaskDispatch {
+		// Gate start on dependencies and route to an eligible device exactly like
+		// cmd/agent-hub; without it StartTaskSession skips PrepareTaskStart and
+		// claims the caller's device.
+		boardOpts = append(boardOpts, orchestrator.WithBoardDependencyService(depsSvc))
+	}
+	boardSvc, err := orchestrator.NewBoardService(appPool, boardOpts...)
 	if err != nil {
 		t.Fatalf("testhub: init board service: %v", err)
 	}
