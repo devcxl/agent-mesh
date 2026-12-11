@@ -15,6 +15,10 @@ service TaggingService {
   rpc ListTagSuggestions(ListTagSuggestionsRequest) returns (ListTagSuggestionsResponse);
   rpc AcceptTagSuggestion(AcceptTagSuggestionRequest) returns (AcceptTagSuggestionResponse);
   rpc DismissTagSuggestion(DismissTagSuggestionRequest) returns (DismissTagSuggestionResponse);
+  // Manual task-tag operations used by Web/Desktop without the classifier.
+  // Both are workspace-scoped, tenant-isolated and audited as task events.
+  rpc AddTaskTag(AddTaskTagRequest) returns (AddTaskTagResponse);
+  rpc RemoveTaskTag(RemoveTaskTagRequest) returns (RemoveTaskTagResponse);
   rpc ListTags(ListTagsRequest) returns (ListTagsResponse);
   rpc UpsertTag(UpsertTagRequest) returns (UpsertTagResponse);
   rpc ArchiveTag(ArchiveTagRequest) returns (ArchiveTagResponse);
@@ -94,6 +98,37 @@ message DismissTagSuggestionRequest {
 message DismissTagSuggestionResponse {
   bool dismissed = 1;
   bool classifier_link_removed = 2;
+}
+
+// AddTaskTag links an existing vocabulary tag to a task as a manual action.
+// Idempotent on (task_id, tag_id) and on idempotency_key; archived tags are
+// rejected with FailedPrecondition.
+message AddTaskTagRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  string tag_id = 3;
+  string idempotency_key = 4;
+}
+
+message AddTaskTagResponse {
+  task.v1.TaskTagLink link = 1;
+  // True when this call created the link or promoted it to source=user.
+  bool created = 2;
+}
+
+// RemoveTaskTag unlinks a tag from a task as a manual action. Removing an
+// absent link is a successful no-op with removed=false.
+message RemoveTaskTagRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  string tag_id = 3;
+  string idempotency_key = 4;
+}
+
+message RemoveTaskTagResponse {
+  string task_id = 1;
+  string tag_id = 2;
+  bool removed = 3;
 }
 
 message ListTagsRequest {

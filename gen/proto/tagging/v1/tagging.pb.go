@@ -565,6 +565,260 @@ func (x *DismissTagSuggestionResponse) GetClassifierLinkRemoved() bool {
 	return false
 }
 
+// AddTaskTag links an existing vocabulary tag to a task as a manual action.
+// Idempotent on (task_id, tag_id) and on idempotency_key; archived tags are
+// rejected with FailedPrecondition.
+type AddTaskTagRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	TaskId         string                 `protobuf:"bytes,2,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	TagId          string                 `protobuf:"bytes,3,opt,name=tag_id,json=tagId,proto3" json:"tag_id,omitempty"`
+	IdempotencyKey string                 `protobuf:"bytes,4,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *AddTaskTagRequest) Reset() {
+	*x = AddTaskTagRequest{}
+	mi := &file_tagging_v1_tagging_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddTaskTagRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddTaskTagRequest) ProtoMessage() {}
+
+func (x *AddTaskTagRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_tagging_v1_tagging_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddTaskTagRequest.ProtoReflect.Descriptor instead.
+func (*AddTaskTagRequest) Descriptor() ([]byte, []int) {
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *AddTaskTagRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *AddTaskTagRequest) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *AddTaskTagRequest) GetTagId() string {
+	if x != nil {
+		return x.TagId
+	}
+	return ""
+}
+
+func (x *AddTaskTagRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type AddTaskTagResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Link  *v1.TaskTagLink        `protobuf:"bytes,1,opt,name=link,proto3" json:"link,omitempty"`
+	// True when this call created the link or promoted it to source=user.
+	Created       bool `protobuf:"varint,2,opt,name=created,proto3" json:"created,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddTaskTagResponse) Reset() {
+	*x = AddTaskTagResponse{}
+	mi := &file_tagging_v1_tagging_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddTaskTagResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddTaskTagResponse) ProtoMessage() {}
+
+func (x *AddTaskTagResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_tagging_v1_tagging_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddTaskTagResponse.ProtoReflect.Descriptor instead.
+func (*AddTaskTagResponse) Descriptor() ([]byte, []int) {
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *AddTaskTagResponse) GetLink() *v1.TaskTagLink {
+	if x != nil {
+		return x.Link
+	}
+	return nil
+}
+
+func (x *AddTaskTagResponse) GetCreated() bool {
+	if x != nil {
+		return x.Created
+	}
+	return false
+}
+
+// RemoveTaskTag unlinks a tag from a task as a manual action. Removing an
+// absent link is a successful no-op with removed=false.
+type RemoveTaskTagRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	TaskId         string                 `protobuf:"bytes,2,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	TagId          string                 `protobuf:"bytes,3,opt,name=tag_id,json=tagId,proto3" json:"tag_id,omitempty"`
+	IdempotencyKey string                 `protobuf:"bytes,4,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *RemoveTaskTagRequest) Reset() {
+	*x = RemoveTaskTagRequest{}
+	mi := &file_tagging_v1_tagging_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RemoveTaskTagRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RemoveTaskTagRequest) ProtoMessage() {}
+
+func (x *RemoveTaskTagRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_tagging_v1_tagging_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RemoveTaskTagRequest.ProtoReflect.Descriptor instead.
+func (*RemoveTaskTagRequest) Descriptor() ([]byte, []int) {
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *RemoveTaskTagRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *RemoveTaskTagRequest) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *RemoveTaskTagRequest) GetTagId() string {
+	if x != nil {
+		return x.TagId
+	}
+	return ""
+}
+
+func (x *RemoveTaskTagRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type RemoveTaskTagResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	TagId         string                 `protobuf:"bytes,2,opt,name=tag_id,json=tagId,proto3" json:"tag_id,omitempty"`
+	Removed       bool                   `protobuf:"varint,3,opt,name=removed,proto3" json:"removed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RemoveTaskTagResponse) Reset() {
+	*x = RemoveTaskTagResponse{}
+	mi := &file_tagging_v1_tagging_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RemoveTaskTagResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RemoveTaskTagResponse) ProtoMessage() {}
+
+func (x *RemoveTaskTagResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_tagging_v1_tagging_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RemoveTaskTagResponse.ProtoReflect.Descriptor instead.
+func (*RemoveTaskTagResponse) Descriptor() ([]byte, []int) {
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *RemoveTaskTagResponse) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *RemoveTaskTagResponse) GetTagId() string {
+	if x != nil {
+		return x.TagId
+	}
+	return ""
+}
+
+func (x *RemoveTaskTagResponse) GetRemoved() bool {
+	if x != nil {
+		return x.Removed
+	}
+	return false
+}
+
 type ListTagsRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	WorkspaceId     string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
@@ -575,7 +829,7 @@ type ListTagsRequest struct {
 
 func (x *ListTagsRequest) Reset() {
 	*x = ListTagsRequest{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[7]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -587,7 +841,7 @@ func (x *ListTagsRequest) String() string {
 func (*ListTagsRequest) ProtoMessage() {}
 
 func (x *ListTagsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[7]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -600,7 +854,7 @@ func (x *ListTagsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTagsRequest.ProtoReflect.Descriptor instead.
 func (*ListTagsRequest) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{7}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ListTagsRequest) GetWorkspaceId() string {
@@ -626,7 +880,7 @@ type ListTagsResponse struct {
 
 func (x *ListTagsResponse) Reset() {
 	*x = ListTagsResponse{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[8]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -638,7 +892,7 @@ func (x *ListTagsResponse) String() string {
 func (*ListTagsResponse) ProtoMessage() {}
 
 func (x *ListTagsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[8]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -651,7 +905,7 @@ func (x *ListTagsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTagsResponse.ProtoReflect.Descriptor instead.
 func (*ListTagsResponse) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{8}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ListTagsResponse) GetTags() []*v1.TaskTag {
@@ -678,7 +932,7 @@ type UpsertTagRequest struct {
 
 func (x *UpsertTagRequest) Reset() {
 	*x = UpsertTagRequest{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[9]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -690,7 +944,7 @@ func (x *UpsertTagRequest) String() string {
 func (*UpsertTagRequest) ProtoMessage() {}
 
 func (x *UpsertTagRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[9]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -703,7 +957,7 @@ func (x *UpsertTagRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertTagRequest.ProtoReflect.Descriptor instead.
 func (*UpsertTagRequest) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{9}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *UpsertTagRequest) GetWorkspaceId() string {
@@ -772,7 +1026,7 @@ type UpsertTagResponse struct {
 
 func (x *UpsertTagResponse) Reset() {
 	*x = UpsertTagResponse{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[10]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -784,7 +1038,7 @@ func (x *UpsertTagResponse) String() string {
 func (*UpsertTagResponse) ProtoMessage() {}
 
 func (x *UpsertTagResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[10]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -797,7 +1051,7 @@ func (x *UpsertTagResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertTagResponse.ProtoReflect.Descriptor instead.
 func (*UpsertTagResponse) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{10}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *UpsertTagResponse) GetTag() *v1.TaskTag {
@@ -826,7 +1080,7 @@ type ArchiveTagRequest struct {
 
 func (x *ArchiveTagRequest) Reset() {
 	*x = ArchiveTagRequest{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[11]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -838,7 +1092,7 @@ func (x *ArchiveTagRequest) String() string {
 func (*ArchiveTagRequest) ProtoMessage() {}
 
 func (x *ArchiveTagRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[11]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -851,7 +1105,7 @@ func (x *ArchiveTagRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArchiveTagRequest.ProtoReflect.Descriptor instead.
 func (*ArchiveTagRequest) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{11}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ArchiveTagRequest) GetWorkspaceId() string {
@@ -891,7 +1145,7 @@ type ArchiveTagResponse struct {
 
 func (x *ArchiveTagResponse) Reset() {
 	*x = ArchiveTagResponse{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[12]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -903,7 +1157,7 @@ func (x *ArchiveTagResponse) String() string {
 func (*ArchiveTagResponse) ProtoMessage() {}
 
 func (x *ArchiveTagResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[12]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -916,7 +1170,7 @@ func (x *ArchiveTagResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArchiveTagResponse.ProtoReflect.Descriptor instead.
 func (*ArchiveTagResponse) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{12}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ArchiveTagResponse) GetTag() *v1.TaskTag {
@@ -963,7 +1217,7 @@ type TaggingPolicy struct {
 
 func (x *TaggingPolicy) Reset() {
 	*x = TaggingPolicy{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[13]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -975,7 +1229,7 @@ func (x *TaggingPolicy) String() string {
 func (*TaggingPolicy) ProtoMessage() {}
 
 func (x *TaggingPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[13]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -988,7 +1242,7 @@ func (x *TaggingPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaggingPolicy.ProtoReflect.Descriptor instead.
 func (*TaggingPolicy) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{13}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *TaggingPolicy) GetId() string {
@@ -1133,7 +1387,7 @@ type GetTaggingPolicyRequest struct {
 
 func (x *GetTaggingPolicyRequest) Reset() {
 	*x = GetTaggingPolicyRequest{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[14]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1145,7 +1399,7 @@ func (x *GetTaggingPolicyRequest) String() string {
 func (*GetTaggingPolicyRequest) ProtoMessage() {}
 
 func (x *GetTaggingPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[14]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1158,7 +1412,7 @@ func (x *GetTaggingPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTaggingPolicyRequest.ProtoReflect.Descriptor instead.
 func (*GetTaggingPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{14}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *GetTaggingPolicyRequest) GetWorkspaceId() string {
@@ -1177,7 +1431,7 @@ type GetTaggingPolicyResponse struct {
 
 func (x *GetTaggingPolicyResponse) Reset() {
 	*x = GetTaggingPolicyResponse{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[15]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1189,7 +1443,7 @@ func (x *GetTaggingPolicyResponse) String() string {
 func (*GetTaggingPolicyResponse) ProtoMessage() {}
 
 func (x *GetTaggingPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[15]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1202,7 +1456,7 @@ func (x *GetTaggingPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTaggingPolicyResponse.ProtoReflect.Descriptor instead.
 func (*GetTaggingPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{15}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GetTaggingPolicyResponse) GetPolicy() *TaggingPolicy {
@@ -1223,7 +1477,7 @@ type ListTaggingPoliciesRequest struct {
 
 func (x *ListTaggingPoliciesRequest) Reset() {
 	*x = ListTaggingPoliciesRequest{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[16]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1235,7 +1489,7 @@ func (x *ListTaggingPoliciesRequest) String() string {
 func (*ListTaggingPoliciesRequest) ProtoMessage() {}
 
 func (x *ListTaggingPoliciesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[16]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1248,7 +1502,7 @@ func (x *ListTaggingPoliciesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTaggingPoliciesRequest.ProtoReflect.Descriptor instead.
 func (*ListTaggingPoliciesRequest) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{16}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ListTaggingPoliciesRequest) GetWorkspaceId() string {
@@ -1282,7 +1536,7 @@ type ListTaggingPoliciesResponse struct {
 
 func (x *ListTaggingPoliciesResponse) Reset() {
 	*x = ListTaggingPoliciesResponse{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[17]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1294,7 +1548,7 @@ func (x *ListTaggingPoliciesResponse) String() string {
 func (*ListTaggingPoliciesResponse) ProtoMessage() {}
 
 func (x *ListTaggingPoliciesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[17]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1307,7 +1561,7 @@ func (x *ListTaggingPoliciesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTaggingPoliciesResponse.ProtoReflect.Descriptor instead.
 func (*ListTaggingPoliciesResponse) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{17}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ListTaggingPoliciesResponse) GetPolicies() []*TaggingPolicy {
@@ -1353,7 +1607,7 @@ type UpsertTaggingPolicyRequest struct {
 
 func (x *UpsertTaggingPolicyRequest) Reset() {
 	*x = UpsertTaggingPolicyRequest{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[18]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1365,7 +1619,7 @@ func (x *UpsertTaggingPolicyRequest) String() string {
 func (*UpsertTaggingPolicyRequest) ProtoMessage() {}
 
 func (x *UpsertTaggingPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[18]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1378,7 +1632,7 @@ func (x *UpsertTaggingPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertTaggingPolicyRequest.ProtoReflect.Descriptor instead.
 func (*UpsertTaggingPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{18}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *UpsertTaggingPolicyRequest) GetWorkspaceId() string {
@@ -1503,7 +1757,7 @@ type UpsertTaggingPolicyResponse struct {
 
 func (x *UpsertTaggingPolicyResponse) Reset() {
 	*x = UpsertTaggingPolicyResponse{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[19]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1515,7 +1769,7 @@ func (x *UpsertTaggingPolicyResponse) String() string {
 func (*UpsertTaggingPolicyResponse) ProtoMessage() {}
 
 func (x *UpsertTaggingPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[19]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1528,7 +1782,7 @@ func (x *UpsertTaggingPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertTaggingPolicyResponse.ProtoReflect.Descriptor instead.
 func (*UpsertTaggingPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{19}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *UpsertTaggingPolicyResponse) GetPolicy() *TaggingPolicy {
@@ -1559,7 +1813,7 @@ type ReclassifyTaskRequest struct {
 
 func (x *ReclassifyTaskRequest) Reset() {
 	*x = ReclassifyTaskRequest{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[20]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1571,7 +1825,7 @@ func (x *ReclassifyTaskRequest) String() string {
 func (*ReclassifyTaskRequest) ProtoMessage() {}
 
 func (x *ReclassifyTaskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[20]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1584,7 +1838,7 @@ func (x *ReclassifyTaskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReclassifyTaskRequest.ProtoReflect.Descriptor instead.
 func (*ReclassifyTaskRequest) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{20}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ReclassifyTaskRequest) GetWorkspaceId() string {
@@ -1627,7 +1881,7 @@ type ReclassifyTaskResponse struct {
 
 func (x *ReclassifyTaskResponse) Reset() {
 	*x = ReclassifyTaskResponse{}
-	mi := &file_tagging_v1_tagging_proto_msgTypes[21]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1639,7 +1893,7 @@ func (x *ReclassifyTaskResponse) String() string {
 func (*ReclassifyTaskResponse) ProtoMessage() {}
 
 func (x *ReclassifyTaskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_tagging_v1_tagging_proto_msgTypes[21]
+	mi := &file_tagging_v1_tagging_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1652,7 +1906,7 @@ func (x *ReclassifyTaskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReclassifyTaskResponse.ProtoReflect.Descriptor instead.
 func (*ReclassifyTaskResponse) Descriptor() ([]byte, []int) {
-	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{21}
+	return file_tagging_v1_tagging_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ReclassifyTaskResponse) GetRunId() string {
@@ -1729,7 +1983,24 @@ const file_tagging_v1_tagging_proto_rawDesc = "" +
 	"\rproposed_name\x18\a \x01(\tR\fproposedName\"t\n" +
 	"\x1cDismissTagSuggestionResponse\x12\x1c\n" +
 	"\tdismissed\x18\x01 \x01(\bR\tdismissed\x126\n" +
-	"\x17classifier_link_removed\x18\x02 \x01(\bR\x15classifierLinkRemoved\"_\n" +
+	"\x17classifier_link_removed\x18\x02 \x01(\bR\x15classifierLinkRemoved\"\x8f\x01\n" +
+	"\x11AddTaskTagRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x17\n" +
+	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x15\n" +
+	"\x06tag_id\x18\x03 \x01(\tR\x05tagId\x12'\n" +
+	"\x0fidempotency_key\x18\x04 \x01(\tR\x0eidempotencyKey\"X\n" +
+	"\x12AddTaskTagResponse\x12(\n" +
+	"\x04link\x18\x01 \x01(\v2\x14.task.v1.TaskTagLinkR\x04link\x12\x18\n" +
+	"\acreated\x18\x02 \x01(\bR\acreated\"\x92\x01\n" +
+	"\x14RemoveTaskTagRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x17\n" +
+	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x15\n" +
+	"\x06tag_id\x18\x03 \x01(\tR\x05tagId\x12'\n" +
+	"\x0fidempotency_key\x18\x04 \x01(\tR\x0eidempotencyKey\"a\n" +
+	"\x15RemoveTaskTagResponse\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x15\n" +
+	"\x06tag_id\x18\x02 \x01(\tR\x05tagId\x12\x18\n" +
+	"\aremoved\x18\x03 \x01(\bR\aremoved\"_\n" +
 	"\x0fListTagsRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12)\n" +
 	"\x10include_archived\x18\x02 \x01(\bR\x0fincludeArchived\"8\n" +
@@ -1820,11 +2091,14 @@ const file_tagging_v1_tagging_proto_rawDesc = "" +
 	"\x16ReclassifyTaskResponse\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x16\n" +
 	"\x06queued\x18\x02 \x01(\bR\x06queued\x12\x16\n" +
-	"\x06status\x18\x03 \x01(\tR\x06status2\xae\a\n" +
+	"\x06status\x18\x03 \x01(\tR\x06status2\xd1\b\n" +
 	"\x0eTaggingService\x12c\n" +
 	"\x12ListTagSuggestions\x12%.tagging.v1.ListTagSuggestionsRequest\x1a&.tagging.v1.ListTagSuggestionsResponse\x12f\n" +
 	"\x13AcceptTagSuggestion\x12&.tagging.v1.AcceptTagSuggestionRequest\x1a'.tagging.v1.AcceptTagSuggestionResponse\x12i\n" +
-	"\x14DismissTagSuggestion\x12'.tagging.v1.DismissTagSuggestionRequest\x1a(.tagging.v1.DismissTagSuggestionResponse\x12E\n" +
+	"\x14DismissTagSuggestion\x12'.tagging.v1.DismissTagSuggestionRequest\x1a(.tagging.v1.DismissTagSuggestionResponse\x12K\n" +
+	"\n" +
+	"AddTaskTag\x12\x1d.tagging.v1.AddTaskTagRequest\x1a\x1e.tagging.v1.AddTaskTagResponse\x12T\n" +
+	"\rRemoveTaskTag\x12 .tagging.v1.RemoveTaskTagRequest\x1a!.tagging.v1.RemoveTaskTagResponse\x12E\n" +
 	"\bListTags\x12\x1b.tagging.v1.ListTagsRequest\x1a\x1c.tagging.v1.ListTagsResponse\x12H\n" +
 	"\tUpsertTag\x12\x1c.tagging.v1.UpsertTagRequest\x1a\x1d.tagging.v1.UpsertTagResponse\x12K\n" +
 	"\n" +
@@ -1849,7 +2123,7 @@ func file_tagging_v1_tagging_proto_rawDescGZIP() []byte {
 	return file_tagging_v1_tagging_proto_rawDescData
 }
 
-var file_tagging_v1_tagging_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
+var file_tagging_v1_tagging_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_tagging_v1_tagging_proto_goTypes = []any{
 	(*TagSuggestion)(nil),                // 0: tagging.v1.TagSuggestion
 	(*ListTagSuggestionsRequest)(nil),    // 1: tagging.v1.ListTagSuggestionsRequest
@@ -1858,65 +2132,74 @@ var file_tagging_v1_tagging_proto_goTypes = []any{
 	(*AcceptTagSuggestionResponse)(nil),  // 4: tagging.v1.AcceptTagSuggestionResponse
 	(*DismissTagSuggestionRequest)(nil),  // 5: tagging.v1.DismissTagSuggestionRequest
 	(*DismissTagSuggestionResponse)(nil), // 6: tagging.v1.DismissTagSuggestionResponse
-	(*ListTagsRequest)(nil),              // 7: tagging.v1.ListTagsRequest
-	(*ListTagsResponse)(nil),             // 8: tagging.v1.ListTagsResponse
-	(*UpsertTagRequest)(nil),             // 9: tagging.v1.UpsertTagRequest
-	(*UpsertTagResponse)(nil),            // 10: tagging.v1.UpsertTagResponse
-	(*ArchiveTagRequest)(nil),            // 11: tagging.v1.ArchiveTagRequest
-	(*ArchiveTagResponse)(nil),           // 12: tagging.v1.ArchiveTagResponse
-	(*TaggingPolicy)(nil),                // 13: tagging.v1.TaggingPolicy
-	(*GetTaggingPolicyRequest)(nil),      // 14: tagging.v1.GetTaggingPolicyRequest
-	(*GetTaggingPolicyResponse)(nil),     // 15: tagging.v1.GetTaggingPolicyResponse
-	(*ListTaggingPoliciesRequest)(nil),   // 16: tagging.v1.ListTaggingPoliciesRequest
-	(*ListTaggingPoliciesResponse)(nil),  // 17: tagging.v1.ListTaggingPoliciesResponse
-	(*UpsertTaggingPolicyRequest)(nil),   // 18: tagging.v1.UpsertTaggingPolicyRequest
-	(*UpsertTaggingPolicyResponse)(nil),  // 19: tagging.v1.UpsertTaggingPolicyResponse
-	(*ReclassifyTaskRequest)(nil),        // 20: tagging.v1.ReclassifyTaskRequest
-	(*ReclassifyTaskResponse)(nil),       // 21: tagging.v1.ReclassifyTaskResponse
-	(v1.TagSource)(0),                    // 22: task.v1.TagSource
-	(*timestamppb.Timestamp)(nil),        // 23: google.protobuf.Timestamp
-	(*v1.TaskTagLink)(nil),               // 24: task.v1.TaskTagLink
-	(*v1.TaskTag)(nil),                   // 25: task.v1.TaskTag
+	(*AddTaskTagRequest)(nil),            // 7: tagging.v1.AddTaskTagRequest
+	(*AddTaskTagResponse)(nil),           // 8: tagging.v1.AddTaskTagResponse
+	(*RemoveTaskTagRequest)(nil),         // 9: tagging.v1.RemoveTaskTagRequest
+	(*RemoveTaskTagResponse)(nil),        // 10: tagging.v1.RemoveTaskTagResponse
+	(*ListTagsRequest)(nil),              // 11: tagging.v1.ListTagsRequest
+	(*ListTagsResponse)(nil),             // 12: tagging.v1.ListTagsResponse
+	(*UpsertTagRequest)(nil),             // 13: tagging.v1.UpsertTagRequest
+	(*UpsertTagResponse)(nil),            // 14: tagging.v1.UpsertTagResponse
+	(*ArchiveTagRequest)(nil),            // 15: tagging.v1.ArchiveTagRequest
+	(*ArchiveTagResponse)(nil),           // 16: tagging.v1.ArchiveTagResponse
+	(*TaggingPolicy)(nil),                // 17: tagging.v1.TaggingPolicy
+	(*GetTaggingPolicyRequest)(nil),      // 18: tagging.v1.GetTaggingPolicyRequest
+	(*GetTaggingPolicyResponse)(nil),     // 19: tagging.v1.GetTaggingPolicyResponse
+	(*ListTaggingPoliciesRequest)(nil),   // 20: tagging.v1.ListTaggingPoliciesRequest
+	(*ListTaggingPoliciesResponse)(nil),  // 21: tagging.v1.ListTaggingPoliciesResponse
+	(*UpsertTaggingPolicyRequest)(nil),   // 22: tagging.v1.UpsertTaggingPolicyRequest
+	(*UpsertTaggingPolicyResponse)(nil),  // 23: tagging.v1.UpsertTaggingPolicyResponse
+	(*ReclassifyTaskRequest)(nil),        // 24: tagging.v1.ReclassifyTaskRequest
+	(*ReclassifyTaskResponse)(nil),       // 25: tagging.v1.ReclassifyTaskResponse
+	(v1.TagSource)(0),                    // 26: task.v1.TagSource
+	(*timestamppb.Timestamp)(nil),        // 27: google.protobuf.Timestamp
+	(*v1.TaskTagLink)(nil),               // 28: task.v1.TaskTagLink
+	(*v1.TaskTag)(nil),                   // 29: task.v1.TaskTag
 }
 var file_tagging_v1_tagging_proto_depIdxs = []int32{
-	22, // 0: tagging.v1.TagSuggestion.source:type_name -> task.v1.TagSource
-	23, // 1: tagging.v1.TagSuggestion.classified_at:type_name -> google.protobuf.Timestamp
+	26, // 0: tagging.v1.TagSuggestion.source:type_name -> task.v1.TagSource
+	27, // 1: tagging.v1.TagSuggestion.classified_at:type_name -> google.protobuf.Timestamp
 	0,  // 2: tagging.v1.ListTagSuggestionsResponse.suggestions:type_name -> tagging.v1.TagSuggestion
-	24, // 3: tagging.v1.AcceptTagSuggestionResponse.link:type_name -> task.v1.TaskTagLink
-	25, // 4: tagging.v1.AcceptTagSuggestionResponse.tag:type_name -> task.v1.TaskTag
-	25, // 5: tagging.v1.ListTagsResponse.tags:type_name -> task.v1.TaskTag
-	25, // 6: tagging.v1.UpsertTagResponse.tag:type_name -> task.v1.TaskTag
-	25, // 7: tagging.v1.ArchiveTagResponse.tag:type_name -> task.v1.TaskTag
-	23, // 8: tagging.v1.TaggingPolicy.created_at:type_name -> google.protobuf.Timestamp
-	23, // 9: tagging.v1.TaggingPolicy.updated_at:type_name -> google.protobuf.Timestamp
-	13, // 10: tagging.v1.GetTaggingPolicyResponse.policy:type_name -> tagging.v1.TaggingPolicy
-	13, // 11: tagging.v1.ListTaggingPoliciesResponse.policies:type_name -> tagging.v1.TaggingPolicy
-	13, // 12: tagging.v1.UpsertTaggingPolicyResponse.policy:type_name -> tagging.v1.TaggingPolicy
-	1,  // 13: tagging.v1.TaggingService.ListTagSuggestions:input_type -> tagging.v1.ListTagSuggestionsRequest
-	3,  // 14: tagging.v1.TaggingService.AcceptTagSuggestion:input_type -> tagging.v1.AcceptTagSuggestionRequest
-	5,  // 15: tagging.v1.TaggingService.DismissTagSuggestion:input_type -> tagging.v1.DismissTagSuggestionRequest
-	7,  // 16: tagging.v1.TaggingService.ListTags:input_type -> tagging.v1.ListTagsRequest
-	9,  // 17: tagging.v1.TaggingService.UpsertTag:input_type -> tagging.v1.UpsertTagRequest
-	11, // 18: tagging.v1.TaggingService.ArchiveTag:input_type -> tagging.v1.ArchiveTagRequest
-	14, // 19: tagging.v1.TaggingService.GetTaggingPolicy:input_type -> tagging.v1.GetTaggingPolicyRequest
-	18, // 20: tagging.v1.TaggingService.UpsertTaggingPolicy:input_type -> tagging.v1.UpsertTaggingPolicyRequest
-	16, // 21: tagging.v1.TaggingService.ListTaggingPolicies:input_type -> tagging.v1.ListTaggingPoliciesRequest
-	20, // 22: tagging.v1.TaggingService.ReclassifyTask:input_type -> tagging.v1.ReclassifyTaskRequest
-	2,  // 23: tagging.v1.TaggingService.ListTagSuggestions:output_type -> tagging.v1.ListTagSuggestionsResponse
-	4,  // 24: tagging.v1.TaggingService.AcceptTagSuggestion:output_type -> tagging.v1.AcceptTagSuggestionResponse
-	6,  // 25: tagging.v1.TaggingService.DismissTagSuggestion:output_type -> tagging.v1.DismissTagSuggestionResponse
-	8,  // 26: tagging.v1.TaggingService.ListTags:output_type -> tagging.v1.ListTagsResponse
-	10, // 27: tagging.v1.TaggingService.UpsertTag:output_type -> tagging.v1.UpsertTagResponse
-	12, // 28: tagging.v1.TaggingService.ArchiveTag:output_type -> tagging.v1.ArchiveTagResponse
-	15, // 29: tagging.v1.TaggingService.GetTaggingPolicy:output_type -> tagging.v1.GetTaggingPolicyResponse
-	19, // 30: tagging.v1.TaggingService.UpsertTaggingPolicy:output_type -> tagging.v1.UpsertTaggingPolicyResponse
-	17, // 31: tagging.v1.TaggingService.ListTaggingPolicies:output_type -> tagging.v1.ListTaggingPoliciesResponse
-	21, // 32: tagging.v1.TaggingService.ReclassifyTask:output_type -> tagging.v1.ReclassifyTaskResponse
-	23, // [23:33] is the sub-list for method output_type
-	13, // [13:23] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	28, // 3: tagging.v1.AcceptTagSuggestionResponse.link:type_name -> task.v1.TaskTagLink
+	29, // 4: tagging.v1.AcceptTagSuggestionResponse.tag:type_name -> task.v1.TaskTag
+	28, // 5: tagging.v1.AddTaskTagResponse.link:type_name -> task.v1.TaskTagLink
+	29, // 6: tagging.v1.ListTagsResponse.tags:type_name -> task.v1.TaskTag
+	29, // 7: tagging.v1.UpsertTagResponse.tag:type_name -> task.v1.TaskTag
+	29, // 8: tagging.v1.ArchiveTagResponse.tag:type_name -> task.v1.TaskTag
+	27, // 9: tagging.v1.TaggingPolicy.created_at:type_name -> google.protobuf.Timestamp
+	27, // 10: tagging.v1.TaggingPolicy.updated_at:type_name -> google.protobuf.Timestamp
+	17, // 11: tagging.v1.GetTaggingPolicyResponse.policy:type_name -> tagging.v1.TaggingPolicy
+	17, // 12: tagging.v1.ListTaggingPoliciesResponse.policies:type_name -> tagging.v1.TaggingPolicy
+	17, // 13: tagging.v1.UpsertTaggingPolicyResponse.policy:type_name -> tagging.v1.TaggingPolicy
+	1,  // 14: tagging.v1.TaggingService.ListTagSuggestions:input_type -> tagging.v1.ListTagSuggestionsRequest
+	3,  // 15: tagging.v1.TaggingService.AcceptTagSuggestion:input_type -> tagging.v1.AcceptTagSuggestionRequest
+	5,  // 16: tagging.v1.TaggingService.DismissTagSuggestion:input_type -> tagging.v1.DismissTagSuggestionRequest
+	7,  // 17: tagging.v1.TaggingService.AddTaskTag:input_type -> tagging.v1.AddTaskTagRequest
+	9,  // 18: tagging.v1.TaggingService.RemoveTaskTag:input_type -> tagging.v1.RemoveTaskTagRequest
+	11, // 19: tagging.v1.TaggingService.ListTags:input_type -> tagging.v1.ListTagsRequest
+	13, // 20: tagging.v1.TaggingService.UpsertTag:input_type -> tagging.v1.UpsertTagRequest
+	15, // 21: tagging.v1.TaggingService.ArchiveTag:input_type -> tagging.v1.ArchiveTagRequest
+	18, // 22: tagging.v1.TaggingService.GetTaggingPolicy:input_type -> tagging.v1.GetTaggingPolicyRequest
+	22, // 23: tagging.v1.TaggingService.UpsertTaggingPolicy:input_type -> tagging.v1.UpsertTaggingPolicyRequest
+	20, // 24: tagging.v1.TaggingService.ListTaggingPolicies:input_type -> tagging.v1.ListTaggingPoliciesRequest
+	24, // 25: tagging.v1.TaggingService.ReclassifyTask:input_type -> tagging.v1.ReclassifyTaskRequest
+	2,  // 26: tagging.v1.TaggingService.ListTagSuggestions:output_type -> tagging.v1.ListTagSuggestionsResponse
+	4,  // 27: tagging.v1.TaggingService.AcceptTagSuggestion:output_type -> tagging.v1.AcceptTagSuggestionResponse
+	6,  // 28: tagging.v1.TaggingService.DismissTagSuggestion:output_type -> tagging.v1.DismissTagSuggestionResponse
+	8,  // 29: tagging.v1.TaggingService.AddTaskTag:output_type -> tagging.v1.AddTaskTagResponse
+	10, // 30: tagging.v1.TaggingService.RemoveTaskTag:output_type -> tagging.v1.RemoveTaskTagResponse
+	12, // 31: tagging.v1.TaggingService.ListTags:output_type -> tagging.v1.ListTagsResponse
+	14, // 32: tagging.v1.TaggingService.UpsertTag:output_type -> tagging.v1.UpsertTagResponse
+	16, // 33: tagging.v1.TaggingService.ArchiveTag:output_type -> tagging.v1.ArchiveTagResponse
+	19, // 34: tagging.v1.TaggingService.GetTaggingPolicy:output_type -> tagging.v1.GetTaggingPolicyResponse
+	23, // 35: tagging.v1.TaggingService.UpsertTaggingPolicy:output_type -> tagging.v1.UpsertTaggingPolicyResponse
+	21, // 36: tagging.v1.TaggingService.ListTaggingPolicies:output_type -> tagging.v1.ListTaggingPoliciesResponse
+	25, // 37: tagging.v1.TaggingService.ReclassifyTask:output_type -> tagging.v1.ReclassifyTaskResponse
+	26, // [26:38] is the sub-list for method output_type
+	14, // [14:26] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_tagging_v1_tagging_proto_init() }
@@ -1930,7 +2213,7 @@ func file_tagging_v1_tagging_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_tagging_v1_tagging_proto_rawDesc), len(file_tagging_v1_tagging_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   22,
+			NumMessages:   26,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

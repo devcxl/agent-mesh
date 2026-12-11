@@ -42,6 +42,12 @@ const (
 	// TaggingServiceDismissTagSuggestionProcedure is the fully-qualified name of the TaggingService's
 	// DismissTagSuggestion RPC.
 	TaggingServiceDismissTagSuggestionProcedure = "/tagging.v1.TaggingService/DismissTagSuggestion"
+	// TaggingServiceAddTaskTagProcedure is the fully-qualified name of the TaggingService's AddTaskTag
+	// RPC.
+	TaggingServiceAddTaskTagProcedure = "/tagging.v1.TaggingService/AddTaskTag"
+	// TaggingServiceRemoveTaskTagProcedure is the fully-qualified name of the TaggingService's
+	// RemoveTaskTag RPC.
+	TaggingServiceRemoveTaskTagProcedure = "/tagging.v1.TaggingService/RemoveTaskTag"
 	// TaggingServiceListTagsProcedure is the fully-qualified name of the TaggingService's ListTags RPC.
 	TaggingServiceListTagsProcedure = "/tagging.v1.TaggingService/ListTags"
 	// TaggingServiceUpsertTagProcedure is the fully-qualified name of the TaggingService's UpsertTag
@@ -69,6 +75,10 @@ type TaggingServiceClient interface {
 	ListTagSuggestions(context.Context, *connect.Request[v1.ListTagSuggestionsRequest]) (*connect.Response[v1.ListTagSuggestionsResponse], error)
 	AcceptTagSuggestion(context.Context, *connect.Request[v1.AcceptTagSuggestionRequest]) (*connect.Response[v1.AcceptTagSuggestionResponse], error)
 	DismissTagSuggestion(context.Context, *connect.Request[v1.DismissTagSuggestionRequest]) (*connect.Response[v1.DismissTagSuggestionResponse], error)
+	// Manual task-tag operations used by Web/Desktop without the classifier.
+	// Both are workspace-scoped, tenant-isolated and audited as task events.
+	AddTaskTag(context.Context, *connect.Request[v1.AddTaskTagRequest]) (*connect.Response[v1.AddTaskTagResponse], error)
+	RemoveTaskTag(context.Context, *connect.Request[v1.RemoveTaskTagRequest]) (*connect.Response[v1.RemoveTaskTagResponse], error)
 	ListTags(context.Context, *connect.Request[v1.ListTagsRequest]) (*connect.Response[v1.ListTagsResponse], error)
 	UpsertTag(context.Context, *connect.Request[v1.UpsertTagRequest]) (*connect.Response[v1.UpsertTagResponse], error)
 	ArchiveTag(context.Context, *connect.Request[v1.ArchiveTagRequest]) (*connect.Response[v1.ArchiveTagResponse], error)
@@ -111,6 +121,18 @@ func NewTaggingServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			httpClient,
 			baseURL+TaggingServiceDismissTagSuggestionProcedure,
 			connect.WithSchema(taggingServiceMethods.ByName("DismissTagSuggestion")),
+			connect.WithClientOptions(opts...),
+		),
+		addTaskTag: connect.NewClient[v1.AddTaskTagRequest, v1.AddTaskTagResponse](
+			httpClient,
+			baseURL+TaggingServiceAddTaskTagProcedure,
+			connect.WithSchema(taggingServiceMethods.ByName("AddTaskTag")),
+			connect.WithClientOptions(opts...),
+		),
+		removeTaskTag: connect.NewClient[v1.RemoveTaskTagRequest, v1.RemoveTaskTagResponse](
+			httpClient,
+			baseURL+TaggingServiceRemoveTaskTagProcedure,
+			connect.WithSchema(taggingServiceMethods.ByName("RemoveTaskTag")),
 			connect.WithClientOptions(opts...),
 		),
 		listTags: connect.NewClient[v1.ListTagsRequest, v1.ListTagsResponse](
@@ -163,6 +185,8 @@ type taggingServiceClient struct {
 	listTagSuggestions   *connect.Client[v1.ListTagSuggestionsRequest, v1.ListTagSuggestionsResponse]
 	acceptTagSuggestion  *connect.Client[v1.AcceptTagSuggestionRequest, v1.AcceptTagSuggestionResponse]
 	dismissTagSuggestion *connect.Client[v1.DismissTagSuggestionRequest, v1.DismissTagSuggestionResponse]
+	addTaskTag           *connect.Client[v1.AddTaskTagRequest, v1.AddTaskTagResponse]
+	removeTaskTag        *connect.Client[v1.RemoveTaskTagRequest, v1.RemoveTaskTagResponse]
 	listTags             *connect.Client[v1.ListTagsRequest, v1.ListTagsResponse]
 	upsertTag            *connect.Client[v1.UpsertTagRequest, v1.UpsertTagResponse]
 	archiveTag           *connect.Client[v1.ArchiveTagRequest, v1.ArchiveTagResponse]
@@ -185,6 +209,16 @@ func (c *taggingServiceClient) AcceptTagSuggestion(ctx context.Context, req *con
 // DismissTagSuggestion calls tagging.v1.TaggingService.DismissTagSuggestion.
 func (c *taggingServiceClient) DismissTagSuggestion(ctx context.Context, req *connect.Request[v1.DismissTagSuggestionRequest]) (*connect.Response[v1.DismissTagSuggestionResponse], error) {
 	return c.dismissTagSuggestion.CallUnary(ctx, req)
+}
+
+// AddTaskTag calls tagging.v1.TaggingService.AddTaskTag.
+func (c *taggingServiceClient) AddTaskTag(ctx context.Context, req *connect.Request[v1.AddTaskTagRequest]) (*connect.Response[v1.AddTaskTagResponse], error) {
+	return c.addTaskTag.CallUnary(ctx, req)
+}
+
+// RemoveTaskTag calls tagging.v1.TaggingService.RemoveTaskTag.
+func (c *taggingServiceClient) RemoveTaskTag(ctx context.Context, req *connect.Request[v1.RemoveTaskTagRequest]) (*connect.Response[v1.RemoveTaskTagResponse], error) {
+	return c.removeTaskTag.CallUnary(ctx, req)
 }
 
 // ListTags calls tagging.v1.TaggingService.ListTags.
@@ -227,6 +261,10 @@ type TaggingServiceHandler interface {
 	ListTagSuggestions(context.Context, *connect.Request[v1.ListTagSuggestionsRequest]) (*connect.Response[v1.ListTagSuggestionsResponse], error)
 	AcceptTagSuggestion(context.Context, *connect.Request[v1.AcceptTagSuggestionRequest]) (*connect.Response[v1.AcceptTagSuggestionResponse], error)
 	DismissTagSuggestion(context.Context, *connect.Request[v1.DismissTagSuggestionRequest]) (*connect.Response[v1.DismissTagSuggestionResponse], error)
+	// Manual task-tag operations used by Web/Desktop without the classifier.
+	// Both are workspace-scoped, tenant-isolated and audited as task events.
+	AddTaskTag(context.Context, *connect.Request[v1.AddTaskTagRequest]) (*connect.Response[v1.AddTaskTagResponse], error)
+	RemoveTaskTag(context.Context, *connect.Request[v1.RemoveTaskTagRequest]) (*connect.Response[v1.RemoveTaskTagResponse], error)
 	ListTags(context.Context, *connect.Request[v1.ListTagsRequest]) (*connect.Response[v1.ListTagsResponse], error)
 	UpsertTag(context.Context, *connect.Request[v1.UpsertTagRequest]) (*connect.Response[v1.UpsertTagResponse], error)
 	ArchiveTag(context.Context, *connect.Request[v1.ArchiveTagRequest]) (*connect.Response[v1.ArchiveTagResponse], error)
@@ -265,6 +303,18 @@ func NewTaggingServiceHandler(svc TaggingServiceHandler, opts ...connect.Handler
 		TaggingServiceDismissTagSuggestionProcedure,
 		svc.DismissTagSuggestion,
 		connect.WithSchema(taggingServiceMethods.ByName("DismissTagSuggestion")),
+		connect.WithHandlerOptions(opts...),
+	)
+	taggingServiceAddTaskTagHandler := connect.NewUnaryHandler(
+		TaggingServiceAddTaskTagProcedure,
+		svc.AddTaskTag,
+		connect.WithSchema(taggingServiceMethods.ByName("AddTaskTag")),
+		connect.WithHandlerOptions(opts...),
+	)
+	taggingServiceRemoveTaskTagHandler := connect.NewUnaryHandler(
+		TaggingServiceRemoveTaskTagProcedure,
+		svc.RemoveTaskTag,
+		connect.WithSchema(taggingServiceMethods.ByName("RemoveTaskTag")),
 		connect.WithHandlerOptions(opts...),
 	)
 	taggingServiceListTagsHandler := connect.NewUnaryHandler(
@@ -317,6 +367,10 @@ func NewTaggingServiceHandler(svc TaggingServiceHandler, opts ...connect.Handler
 			taggingServiceAcceptTagSuggestionHandler.ServeHTTP(w, r)
 		case TaggingServiceDismissTagSuggestionProcedure:
 			taggingServiceDismissTagSuggestionHandler.ServeHTTP(w, r)
+		case TaggingServiceAddTaskTagProcedure:
+			taggingServiceAddTaskTagHandler.ServeHTTP(w, r)
+		case TaggingServiceRemoveTaskTagProcedure:
+			taggingServiceRemoveTaskTagHandler.ServeHTTP(w, r)
 		case TaggingServiceListTagsProcedure:
 			taggingServiceListTagsHandler.ServeHTTP(w, r)
 		case TaggingServiceUpsertTagProcedure:
@@ -350,6 +404,14 @@ func (UnimplementedTaggingServiceHandler) AcceptTagSuggestion(context.Context, *
 
 func (UnimplementedTaggingServiceHandler) DismissTagSuggestion(context.Context, *connect.Request[v1.DismissTagSuggestionRequest]) (*connect.Response[v1.DismissTagSuggestionResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("tagging.v1.TaggingService.DismissTagSuggestion is not implemented"))
+}
+
+func (UnimplementedTaggingServiceHandler) AddTaskTag(context.Context, *connect.Request[v1.AddTaskTagRequest]) (*connect.Response[v1.AddTaskTagResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("tagging.v1.TaggingService.AddTaskTag is not implemented"))
+}
+
+func (UnimplementedTaggingServiceHandler) RemoveTaskTag(context.Context, *connect.Request[v1.RemoveTaskTagRequest]) (*connect.Response[v1.RemoveTaskTagResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("tagging.v1.TaggingService.RemoveTaskTag is not implemented"))
 }
 
 func (UnimplementedTaggingServiceHandler) ListTags(context.Context, *connect.Request[v1.ListTagsRequest]) (*connect.Response[v1.ListTagsResponse], error) {

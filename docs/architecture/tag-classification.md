@@ -112,6 +112,8 @@ INSERT INTO tag_classification_policies (
 | `ListTaggingPolicies(workspace_id, page_size, page_token)` | 与建议列表一致的分页读接口（每工作空间最多一行） |
 | `UpsertTaggingPolicy(...)` | 创建或整体替换策略；`expected_version` 非 0 时做乐观并发校验，冲突返回 `Aborted` |
 | `ReclassifyTask(workspace_id, task_id, force, idempotency_key)` | 为单个任务入队/重跑一次分类 |
+| `AddTaskTag(workspace_id, task_id, tag_id, idempotency_key)` | 人工给任务挂一个已存在的标签（`source=user`），无需分类器 |
+| `RemoveTaskTag(workspace_id, task_id, tag_id, idempotency_key)` | 人工解除任务标签关联；不存在时返回 `removed=false` |
 
 `UpsertTaggingPolicy` 的关键字段：
 
@@ -129,6 +131,15 @@ INSERT INTO tag_classification_policies (
 - **内置工具钩子**：`task_create` / `task_update` 内置工具走 Board tx 路径，不会触发 RPC 层的 post-commit 回调；`builtin.Executor` 通过 `TaskChangeHook` 接口在事务提交后通知 Hub，`cmd/agent-hub` 把该接口接到与 RPC 相同的 tagging enqueue。同一 builtin 幂等键重放不会重复触发钩子；最终去重仍由 `(task_id, input_hash)` 保证。
 
 > 00011 迁移会把升级前仍在 `queued/running` 的 run 标记为 `skipped`（`error_code = 'policy_schema_revision_requires_reentry'`），因为策略快照 hash 加入了 `version` 与 `custom_instructions`。升级后用 `ReclassifyTask(force=true)` 显式重跑即可。
+
+#### 手动打标签（不经分类器）
+
+`AddTaskTag` / `RemoveTaskTag` 是 Web/Desktop 的人工打标签入口，与分类器完全解耦：
+
+- 工作空间与租户隔离：任务和标签都必须属于请求的工作空间（RLS + workspace 过滤），跨空间 id 返回 `NotFound`；调用者必须具备写权限（`owner`/`admin`/`member` 或 `execute` 设备），只读成员返回 `PermissionDenied`；请求体 workspace 超出认证 scope 时按既有认证约定拒绝（`X-Workspace-Id` 与请求体不一致返回 `InvalidArgument`，非工作空间成员返回 `PermissionDenied`）；
+- 写入语义：新增链接固定 `source=user`；已存在的 `classifier`/`agent` 链接被提升为 `user` 并清空分类器置信度/run 溯源；再次添加同一 `(task_id, tag_id)` 是幂等空操作（`created=false`）；
+- 归档标签：`AddTaskTag` 返回 `FailedPrecondition`；`RemoveTaskTag` 仍允许清理归档标签遗留的链接；
+- 审计与幂等：真实变更会更新任务 `updated_at`，并写入 `task_events` 的 `tag_added` / `tag_removed`（actor 为当前用户）；`idempotency_key` 重放返回首次响应且不重复写事件；并发 add/remove 由 `(task_id, tag_id)` 主键与单行锁串行化，不会产生重复链接。
 
 ## 4. 请求映射
 

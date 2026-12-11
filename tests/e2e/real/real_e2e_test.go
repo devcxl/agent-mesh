@@ -18,6 +18,7 @@ func TestRealBinariesEndToEnd(t *testing.T) {
 	t.Run("no_tool_turn", func(t *testing.T) { testNoToolTurn(t, f) })
 	t.Run("attachments", func(t *testing.T) { testAttachments(t, f) })
 	t.Run("tagging_policy", func(t *testing.T) { testTaggingPolicy(t, f) })
+	t.Run("manual_task_tags", func(t *testing.T) { testManualTaskTags(t, f) })
 	t.Run("checkpoints", func(t *testing.T) { testCheckpoints(t, f) })
 	t.Run("approval_flow", func(t *testing.T) { testApprovalFlow(t, f) })
 	t.Run("session_listing", func(t *testing.T) { testSessionListing(t, f) })
