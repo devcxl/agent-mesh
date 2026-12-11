@@ -161,3 +161,45 @@ func WithVAPIDPublicKey(base fs.FS, key string) fs.FS // runtime config.json ove
 The gateway takes an injected `fs.FS` (`ServerDeps.WebFS`). Wave 4 consolidation
 wires `web.Assets` into `cmd/agent-hub`; this package deliberately does not edit
 anything outside `web/`.
+
+## Internationalization
+
+The client ships two locales — `en` (default) and `zh-CN` — as flat-key ES
+module catalogs:
+
+- `web/i18n/index.js` — runtime (`t`, `tn`, `getLocale`, `setLocale`,
+  `onLocaleChange`, `formatDate`, `formatRelativeTime`, `formatNumber`,
+  `hasKey`). Locale resolution is
+  `localStorage["agentmesh.locale"]` → `navigator.languages`/`navigator.language`
+  (`zh*` → `zh-CN`, `en*` → `en`) → `en`. `resolveLocale()` takes injected
+  `storage`/`languages` so it is unit-tested without a browser.
+- `web/i18n/en.js`, `web/i18n/zh-CN.js` — identical key sets, verified by
+  `node --test web/i18n/catalog_test.mjs`. Missing keys fall back to English and
+  then to the key itself, warning once per key.
+
+Static HTML carries `data-i18n="key"` (textContent) and
+`data-i18n-attr="attr:key;attr:key"` (attributes). The runtime applies them on
+boot and after every locale switch, and keeps `<html lang>`, `document.title`
+(via `<html data-doc-title>`), and the `meta description` in sync. Dynamic
+views read copy through `t()`/`tn()` and re-render in place on switch; the page
+is never reloaded.
+
+Server error text is never translated blindly. `describeError` maps Connect
+codes plus a small allowlist of known Hub messages to catalog keys and otherwise
+shows the server message verbatim.
+
+The `<select id="locale-select">` in the header (and `#login-locale-select` on
+the login card) is a temporary control; the shell redesign owns its final
+placement. The service worker is a module worker: it imports the same catalogs,
+so notification fallback copy is not duplicated. A service worker cannot read
+`localStorage`, so its locale follows `navigator.language`.
+
+`web/i18n/package.json` only marks the directory as ESM so Node can import the
+catalogs in tests; it is not embedded (the `go:embed` list is explicit) and is
+not servable (`web.Handler` only exposes `.js` modules under `i18n/`).
+
+Browser tests select elements by `data-testid` and pin the locale before app
+scripts run (`page.addInitScript`), so renaming copy never breaks them.
+Intentionally untranslated: the `Agent Mesh` brand, tag/workspace/task names and
+other server data, enum values the catalogs do not know, console/log output, and
+the Web Push channel name registered with the Hub (`Web Push (<platform>)`).

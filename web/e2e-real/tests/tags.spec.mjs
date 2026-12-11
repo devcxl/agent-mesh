@@ -1,18 +1,18 @@
 // Tags. The light client renders tag badges from GetBoard/ListTasks and has no
 // tag editor; the "filter" is the server-side ListTasks(tag_ids) query. This
 // test proves both read paths hit real PostgreSQL tag rows.
-import { expect, test } from "@playwright/test";
-
 import {
+  TAG_ID,
+  TAG_NAME,
   columnByName,
   columnLocator,
   createTask,
+  expect,
   getBoard,
   listTasks,
   openBoard,
   reloadBoard,
-  TAG_ID,
-  TAG_NAME,
+  test,
   uniqueTitle,
 } from "./helpers.mjs";
 
@@ -29,7 +29,9 @@ test("tag rows from the Hub render on a task and filter server-side", async ({ p
   await createTask(page, { title, columnId: backlog.id, tagIds: [TAG_ID] });
 
   await reloadBoard(page);
-  const card = columnLocator(page, "Backlog").locator(".task-card", { hasText: title });
+  const card = columnLocator(page, "Backlog").locator('[data-testid="task-card"]', {
+    hasText: title,
+  });
   await expect(card).toBeVisible();
   await expect(card.locator(".badge-tag", { hasText: TAG_NAME })).toBeVisible();
 

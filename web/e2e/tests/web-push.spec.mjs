@@ -27,9 +27,18 @@ import {
 
 let origin;
 
-test.beforeEach(async ({ context, baseURL }) => {
+test.beforeEach(async ({ context, page, baseURL }) => {
   origin = new URL(baseURL).origin;
   await installHubMocks(context, origin);
+  // Pin the English locale so notification fallback copy and any rendered
+  // labels never depend on the host browser language.
+  await page.addInitScript(() => {
+    try {
+      window.localStorage.setItem("agentmesh.locale", "en");
+    } catch {
+      // Opaque origin before navigation; the app falls back to en.
+    }
+  });
 });
 
 async function activateWorker(page, context) {
