@@ -20,6 +20,7 @@ vault-kek*
 bin/
 dist/
 build/
+artifacts/
 *.exe
 # Go test binaries (`go test -c`) and profiles/coverage dumps.
 *.test
