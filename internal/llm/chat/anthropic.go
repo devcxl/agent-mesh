@@ -3,6 +3,7 @@ package chat
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -62,6 +63,12 @@ type anthropicTool struct {
 	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
 }
 
+type anthropicSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
+}
+
 type anthropicContentBlock struct {
 	Type         string                 `json:"type"`
 	Text         string                 `json:"text,omitempty"`
@@ -73,6 +80,7 @@ type anthropicContentBlock struct {
 	ToolUseID    string                 `json:"tool_use_id,omitempty"`
 	Content      string                 `json:"content,omitempty"`
 	IsError      bool                   `json:"is_error,omitempty"`
+	Source       *anthropicSource       `json:"source,omitempty"`
 	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
 }
 
@@ -97,7 +105,7 @@ func (p *AnthropicProvider) StreamChat(ctx context.Context, req ChatRequest) (<-
 	if strings.TrimSpace(req.ModelCode) == "" {
 		return nil, fmt.Errorf("%w: model_code is required", ErrInvalidRequest)
 	}
-	if err := validateAttachments("anthropic", req.Messages); err != nil {
+	if err := validateAttachments("anthropic", req.Messages, true, true); err != nil {
 		return nil, err
 	}
 
@@ -272,9 +280,18 @@ func buildAnthropicRequest(req ChatRequest) (anthropicRequest, error) {
 					IsError:   b.IsError,
 				})
 			case protocol.BlockTypeAttachment:
-				// Rejected up-front by validateAttachments; never downgrade
-				// image/PDF payloads to a text placeholder.
-				continue
+				src, err := anthropicAttachmentSource(b)
+				if err != nil {
+					return anthropicRequest{}, err
+				}
+				blockType := "image"
+				if kind, _ := ClassifyAttachmentMIME(b.AttachmentMIMEType); kind == AttachmentKindPDF {
+					blockType = "document"
+				}
+				blocks = append(blocks, anthropicContentBlock{
+					Type:   blockType,
+					Source: src,
+				})
 			}
 		}
 		if len(blocks) == 0 {
@@ -292,10 +309,10 @@ func buildAnthropicRequest(req ChatRequest) (anthropicRequest, error) {
 	}
 
 	if req.EnablePromptCache && len(msgs) > 0 {
-		lastMsg := &msgs[len(msgs)-1]
-		if len(lastMsg.Content) > 0 {
-			lastMsg.Content[len(lastMsg.Content)-1].CacheControl = &anthropicCacheControl{Type: "ephemeral"}
-		}
+		// Anthropic rejects cache_control on a trailing thinking block. Attach
+		// the marker to the last cacheable block (text/tool_use/tool_result)
+		// instead, and skip the message entirely when it has none.
+		markAnthropicCacheableBlock(msgs[len(msgs)-1].Content)
 	}
 
 	var tempPtr *float64
@@ -312,6 +329,33 @@ func buildAnthropicRequest(req ChatRequest) (anthropicRequest, error) {
 		Tools:       tools,
 		Temperature: tempPtr,
 		Thinking:    thinkingCfg,
+	}, nil
+}
+
+// markAnthropicCacheableBlock sets cache_control on the last block type
+// Anthropic accepts a cache breakpoint on. Thinking blocks are never cacheable
+// (the API rejects cache_control on them), and a message with only thinking
+// content simply gets no marker.
+func markAnthropicCacheableBlock(blocks []anthropicContentBlock) {
+	for i := len(blocks) - 1; i >= 0; i-- {
+		switch blocks[i].Type {
+		case "text", "tool_use", "tool_result":
+			blocks[i].CacheControl = &anthropicCacheControl{Type: "ephemeral"}
+			return
+		}
+	}
+}
+
+func anthropicAttachmentSource(block ChatBlock) (*anthropicSource, error) {
+	mimeType := NormalizeAttachmentMIMEType(block.AttachmentMIMEType)
+	if _, ok := ClassifyAttachmentMIME(mimeType); !ok {
+		return nil, fmt.Errorf("%w: anthropic cannot forward %s with mime type %q",
+			ErrUnsupportedAttachment, attachmentLabel(block), mimeType)
+	}
+	return &anthropicSource{
+		Type:      "base64",
+		MediaType: mimeType,
+		Data:      base64.StdEncoding.EncodeToString(block.AttachmentData),
 	}, nil
 }
 

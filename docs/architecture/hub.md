@@ -71,7 +71,9 @@ Hub 像一家公司的前台兼档案室：访客登记（新设备入网）、�
 
 - 统一代理 Anthropic / OpenAI / Gemini 等云端模型调用（[ADR-0012](../adr/0012-identity-rbac-and-hub-llm-proxy.md)），入参执行前置密钥脱敏；
 - 内置 429/5xx 指数退避重试、熔断与 Provider Fallback（主供应商失败时切备用供应商）；
-- 基于真实 `usage` 经 `message_cost_settle`（`NUMERIC(18,6)`，`messages.settled_at` 用 CAS（Compare-And-Swap，比较并交换）保证只结算一次）幂等结算；流式 `aborted` 没有 usage 时按已输出内容估算。
+- 基于真实 `usage` 经 `message_cost_settle`（`NUMERIC(18,6)`，`messages.settled_at` 用 CAS（Compare-And-Swap，比较并交换）保证只结算一次）幂等结算；流式 `aborted` 没有 usage 时按已输出内容估算；
+- **多模态附件转发**：调用供应商前通过工作空间隔离的 `AttachmentLoader` 把 `attachment` 块解析为内联字节（仅 `upload_status='verified'` 且未墓碑），再按供应商构造原生部件——OpenAI `image_url` data URL（PDF 需显式启用 `file` + base64 `file_data`）、Anthropic base64 `image` / `document` 块、Gemini `inlineData`（`mimeType` + base64）。Ollama 明确拒绝；不支持的 MIME/角色返回 `ErrUnsupportedAttachment`，绝不降级为文本占位。单附件上限 20 MiB、单轮合计 40 MiB，允许 `image/png|jpeg|gif|webp` 与 `application/pdf`；Hub 在加载后再次校验（与适配器双重限制），错误与日志不包含附件字节或预签名 URL；
+- OpenAI 兼容 P3：`stream_options.include_usage`、`max_completion_tokens`、PDF `file_input` 均按模型 `capabilities` 中的 `stream_options` / `max_completion_tokens` / `file_input` 显式开启，默认关闭以兼容只实现基础 Chat Completions 的代理；`max_tokens` 仅在设置输出上限时发送。Anthropic 的 `cache_control: ephemeral` 只挂在最后一个可缓存的 `text` / `tool_use` / `tool_result` 块，绝不挂在 `thinking` 块。
 
 ### 3.3 `gateway` — 统一 API、实时流扇出与优雅停机
 
@@ -115,7 +117,8 @@ Hub 像一家公司的前台兼档案室：访客登记（新设备入网）、�
 - 触发器维护 `ref_count`，归零置 `pending_delete` 后异步物理删除，防止过期临时附件误删共享对象；
 - `ListAttachments` 支持 `session_id` / `task_id` / `kind` / `upload_status` 过滤与 `(created_at DESC, id DESC)` 复合游标分页（`page_size` 默认 50、上限 200），并发插入不会造成翻页重复或跳过；`total_count` 为过滤后的存活附件总数；
 - `DeleteAttachment` 采用墓碑（`attachments.deleted_at`）而非物理删除：可重复调用且 `idempotency_key` 命中时原样回放；仍被存活 `message_blocks` 引用时返回 `FailedPrecondition`；提交事务后再按 `ref_count = 0` 删除物理对象（失败则留给 GC），避免对象存储 I/O 占用行锁；
-- 附件配额按工作空间统计 `deleted_at IS NULL` 且 `upload_status IN ('pending','uploaded','verified')` 的 `size_bytes`（pending 与 verified 都预占额度）。默认额度由 `AGENT_MESH_ATTACHMENT_WORKSPACE_QUOTA_BYTES` 指定（空或 `0` 为不限额），可在 `workspaces.settings` 中用 `attachment_quota_bytes`（整数或数字字符串）按空间覆盖；`CreateUploadURL` / `ConfirmUpload` 以 `pg_advisory_xact_lock` 串行化同空间配额检查，超限返回 `ResourceExhausted`。`GetStorageUsage` 返回总字节、verified/pending 计数、有效额度与 `over_quota`。幂等重放先命中缓存再检查配额，不会重复计费。
+- 附件配额按工作空间统计 `deleted_at IS NULL` 且 `upload_status IN ('pending','uploaded','verified')` 的 `size_bytes`（pending 与 verified 都预占额度）。默认额度由 `AGENT_MESH_ATTACHMENT_WORKSPACE_QUOTA_BYTES` 指定（空或 `0` 为不限额），可在 `workspaces.settings` 中用 `attachment_quota_bytes`（整数或数字字符串）按空间覆盖；`CreateUploadURL` / `ConfirmUpload` 以 `pg_advisory_xact_lock` 串行化同空间配额检查，超限返回 `ResourceExhausted`。`GetStorageUsage` 返回总字节、verified/pending 计数、有效额度与 `over_quota`。幂等重放先命中缓存再检查配额，不会重复计费；
+- `storage.NewAttachmentLoader` 为 `llmgw` 提供只读字节加载：按 `(workspace_id, attachment_id)` 查询，拒绝墓碑、未 `verified`、后端不匹配与超大对象；通过 `PresignGet` 取回后校验实际长度与 SHA-256。跨工作空间 ID 与不存在的附件等价，避免泄露存在性；加载过程不改写 #97 的附件生命周期/引用计数状态。
 
 ### 3.7 `memory` — 持久化记忆提炼队列与混合检索
 

@@ -437,7 +437,20 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 
 	// 5. Initialize the LLM gateway, task board, and builtin tool executor (Wave 3).
-	llmGw, err := llmgw.NewService(pool, vaultSvc, llmgw.WithScopeExtractor(auth.ScopeFromContext))
+	// Attachment bytes are resolved from object storage inside the authenticated
+	// session workspace so multimodal turns (images/PDFs) reach the provider.
+	attachmentLoader, err := storage.NewAttachmentLoader(storage.AttachmentLoaderConfig{
+		Pool:        pool,
+		Backend:     storageBackend,
+		BackendType: cfg.StorageBackend,
+	})
+	if err != nil {
+		return fmt.Errorf("init attachment loader: %w", err)
+	}
+	llmGw, err := llmgw.NewService(pool, vaultSvc,
+		llmgw.WithScopeExtractor(auth.ScopeFromContext),
+		llmgw.WithAttachmentLoader(attachmentLoader),
+	)
 	if err != nil {
 		return fmt.Errorf("init llm gateway: %w", err)
 	}

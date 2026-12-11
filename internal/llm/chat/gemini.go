@@ -3,6 +3,7 @@ package chat
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -48,12 +49,18 @@ type geminiFunctionResponse struct {
 	Response json.RawMessage `json:"response"`
 }
 
+type geminiInlineData struct {
+	MIMEType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
 type geminiPart struct {
 	Text             string                  `json:"text,omitempty"`
 	Thought          bool                    `json:"thought,omitempty"`
 	ThoughtSignature string                  `json:"thoughtSignature,omitempty"`
 	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFunctionResponse `json:"functionResponse,omitempty"`
+	InlineData       *geminiInlineData       `json:"inlineData,omitempty"`
 }
 
 type geminiContent struct {
@@ -94,11 +101,14 @@ func (p *GeminiProvider) StreamChat(ctx context.Context, req ChatRequest) (<-cha
 	if strings.TrimSpace(req.ModelCode) == "" {
 		return nil, fmt.Errorf("%w: model_code is required", ErrInvalidRequest)
 	}
-	if err := validateAttachments("google", req.Messages); err != nil {
+	if err := validateAttachments("google", req.Messages, true, true); err != nil {
 		return nil, err
 	}
 
-	payload := buildGeminiRequest(req)
+	payload, err := buildGeminiRequest(req)
+	if err != nil {
+		return nil, err
+	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("gemini: marshal request: %w", err)
@@ -173,7 +183,7 @@ func resolveGeminiEndpoint(baseURL, modelCode string) (string, error) {
 	return u.String(), nil
 }
 
-func buildGeminiRequest(req ChatRequest) geminiRequest {
+func buildGeminiRequest(req ChatRequest) (geminiRequest, error) {
 	var sysInstr *geminiContent
 	if req.SystemPrompt != "" {
 		sysInstr = &geminiContent{
@@ -239,9 +249,21 @@ func buildGeminiRequest(req ChatRequest) geminiRequest {
 					},
 				})
 			case protocol.BlockTypeAttachment:
-				// Rejected up-front by validateAttachments; never downgrade
-				// image/PDF payloads to a text placeholder.
-				continue
+				if geminiRole != "user" {
+					return geminiRequest{}, fmt.Errorf("%w: gemini only supports attachments in user messages (message role %q)",
+						ErrUnsupportedAttachment, role)
+				}
+				mimeType := NormalizeAttachmentMIMEType(b.AttachmentMIMEType)
+				if _, ok := ClassifyAttachmentMIME(mimeType); !ok {
+					return geminiRequest{}, fmt.Errorf("%w: gemini cannot forward %s with mime type %q",
+						ErrUnsupportedAttachment, attachmentLabel(b), mimeType)
+				}
+				parts = append(parts, geminiPart{
+					InlineData: &geminiInlineData{
+						MIMEType: mimeType,
+						Data:     base64.StdEncoding.EncodeToString(b.AttachmentData),
+					},
+				})
 			}
 		}
 		if len(parts) == 0 {
@@ -289,7 +311,7 @@ func buildGeminiRequest(req ChatRequest) geminiRequest {
 		Contents:          contents,
 		Tools:             tools,
 		GenerationConfig:  genCfg,
-	}
+	}, nil
 }
 
 func wrapGeminiToolResult(raw string, isError bool) json.RawMessage {

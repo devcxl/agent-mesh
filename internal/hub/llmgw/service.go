@@ -46,6 +46,14 @@ type SecretDecryptor interface {
 // ScopeExtractor retrieves the authenticated db.Scope from a request context.
 type ScopeExtractor func(ctx context.Context) (db.Scope, bool)
 
+// AttachmentLoader resolves inline image/PDF bytes for attachment blocks before
+// an outbound provider request is built. Implementations MUST scope every lookup
+// to workspaceID so an attachment ID from another workspace can never be
+// forwarded (cross-tenant content leak).
+type AttachmentLoader interface {
+	LoadAttachment(ctx context.Context, workspaceID, attachmentID uuid.UUID) (mimeType, filename string, data []byte, err error)
+}
+
 // ProviderFactory builds a streaming chat.Provider from resolved config.
 type ProviderFactory func(cfg chat.ProviderConfig) (chat.Provider, error)
 
@@ -97,6 +105,17 @@ func WithProviderFactory(fn ProviderFactory) ServiceOption {
 	return func(s *Service) {
 		if fn != nil {
 			s.providerFactory = fn
+		}
+	}
+}
+
+// WithAttachmentLoader installs the storage-backed attachment byte loader used
+// to inline image/PDF content before dispatch. Without it, attachment blocks are
+// rejected by the adapters exactly as before (#89).
+func WithAttachmentLoader(loader AttachmentLoader) ServiceOption {
+	return func(s *Service) {
+		if loader != nil {
+			s.attachmentLoader = loader
 		}
 	}
 }
@@ -167,6 +186,7 @@ type Service struct {
 	store                         Store
 	secrets                       SecretDecryptor
 	scopeExtractor                ScopeExtractor
+	attachmentLoader              AttachmentLoader
 	providerFactory               ProviderFactory
 	httpClient                    *http.Client
 	circuitBreaker                *CircuitBreakerRegistry
@@ -372,6 +392,12 @@ func (s *Service) executeTurn(
 	}
 
 	baseChatReq := protoToChatRequest(req)
+	// Inline attachment bytes inside the authenticated session workspace before
+	// any provider request is built. Attachment IDs are never trusted from the
+	// client: the loader filters by preflight.WorkspaceID and by verify state.
+	if err := s.resolveAttachments(turnCtx, preflight.WorkspaceID, &baseChatReq); err != nil {
+		return s.settleFailedTurn(rpcCtx, preflight, messageID, err)
+	}
 
 	var (
 		selectedCand *ModelCandidate
@@ -660,6 +686,72 @@ func (s *Service) executeTurn(
 	return nil
 }
 
+// resolveAttachments replaces attachment ID references with inline bytes loaded
+// from the workspace-scoped storage loader, then re-validates caps/MIME on the
+// loaded payload. Errors deliberately name only the attachment ID (never bytes).
+func (s *Service) resolveAttachments(ctx context.Context, workspaceID uuid.UUID, req *chat.ChatRequest) error {
+	if req == nil {
+		return nil
+	}
+	hasAttachment := false
+	for mi := range req.Messages {
+		for bi := range req.Messages[mi].Blocks {
+			block := &req.Messages[mi].Blocks[bi]
+			if block.Type != protocol.BlockTypeAttachment {
+				continue
+			}
+			hasAttachment = true
+			if len(block.AttachmentData) > 0 {
+				continue
+			}
+			attachmentID := strings.TrimSpace(block.AttachmentID)
+			parsed, err := uuid.Parse(attachmentID)
+			if err != nil || parsed == uuid.Nil {
+				return fmt.Errorf("%w: invalid attachment_id %q", chat.ErrAttachmentInvalid, attachmentID)
+			}
+			if s.attachmentLoader == nil {
+				return fmt.Errorf("%w: attachment %q requires the Hub attachment loader to be configured",
+					chat.ErrUnsupportedAttachment, attachmentID)
+			}
+			if workspaceID == uuid.Nil {
+				return fmt.Errorf("%w: attachment %q has no workspace scope", chat.ErrAttachmentNotFound, attachmentID)
+			}
+			mimeType, filename, data, err := s.attachmentLoader.LoadAttachment(ctx, workspaceID, parsed)
+			if err != nil {
+				return err
+			}
+			block.AttachmentMIMEType = mimeType
+			block.AttachmentFilename = filename
+			block.AttachmentData = data
+			block.AttachmentSize = int64(len(data))
+		}
+	}
+	if !hasAttachment {
+		return nil
+	}
+	// Server-side defense in depth: even a compromised/buggy loader cannot push
+	// an oversized or disallowed payload to a provider.
+	return chat.ValidateAttachmentMessages(req.Messages, chat.DefaultAttachmentLimits())
+}
+
+// settleFailedTurn records a terminal failure before dispatch so a pre-dispatch
+// attachment error never leaves the message row stuck in "streaming".
+func (s *Service) settleFailedTurn(rpcCtx context.Context, preflight *PreflightResult, messageID uuid.UUID, cause error) error {
+	status := "failed"
+	if errors.Is(cause, context.Canceled) {
+		status = "aborted"
+	}
+	settleCtx, cancelSettle := context.WithTimeout(context.WithoutCancel(rpcCtx), 10*time.Second)
+	defer cancelSettle()
+	_, _ = s.store.SettleMessage(settleCtx, &preflight.EffectiveScope, SettleMessageInput{
+		MessageID: messageID,
+		Status:    status,
+		Usage:     UsageRecord{},
+		CostUSD:   0,
+	})
+	return toConnectError(cause)
+}
+
 // PrepareOutboundRequest applies the Hub's cloud egress secret redaction policy to
 // system_prompt and conversation blocks before calling an upstream LLM provider.
 func (s *Service) PrepareOutboundRequest(base chat.ChatRequest, providerType, modelCode string) chat.ChatRequest {
@@ -743,12 +835,36 @@ func (s *Service) buildProviderConfig(ctx context.Context, cand ModelCandidate) 
 	}
 
 	return chat.ProviderConfig{
-		ProviderType: cand.ProviderType,
-		BaseURL:      baseURL,
-		APIKey:       apiKey,
-		ExtraHeaders: headers,
-		HTTPClient:   s.httpClient,
+		ProviderType:  cand.ProviderType,
+		BaseURL:       baseURL,
+		APIKey:        apiKey,
+		ExtraHeaders:  headers,
+		HTTPClient:    s.httpClient,
+		OpenAIOptions: openAIOptionsFromCapabilities(cand.CapabilitiesJSON),
 	}, nil
+}
+
+// openAIOptionsFromCapabilities maps optional OpenAI-compatible protocol
+// features declared on the catalog model onto adapter options. Unknown or
+// malformed capability JSON keeps the conservative defaults so a bad catalog
+// row degrades to baseline compatibility instead of breaking every request.
+func openAIOptionsFromCapabilities(raw []byte) chat.OpenAIOptions {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return chat.OpenAIOptions{}
+	}
+	var caps map[string]any
+	if err := json.Unmarshal(raw, &caps); err != nil {
+		return chat.OpenAIOptions{}
+	}
+	boolCap := func(key string) bool {
+		value, ok := caps[key].(bool)
+		return ok && value
+	}
+	return chat.OpenAIOptions{
+		StreamUsage:         boolCap("stream_options"),
+		MaxCompletionTokens: boolCap("max_completion_tokens"),
+		FileInput:           boolCap("file_input"),
+	}
 }
 
 type pgStore struct {
@@ -1243,14 +1359,19 @@ func toConnectError(err error) error {
 	switch {
 	case errors.Is(err, db.ErrMissingPrincipal), errors.Is(err, db.ErrMissingWorkspaceID), errors.Is(err, db.ErrNilUUID):
 		return connect.NewError(connect.CodeInvalidArgument, err)
-	case errors.Is(err, ErrSessionNotFound), errors.Is(err, ErrMessageNotFound):
+	case errors.Is(err, ErrSessionNotFound), errors.Is(err, ErrMessageNotFound),
+		errors.Is(err, chat.ErrAttachmentNotFound):
 		return connect.NewError(connect.CodeNotFound, err)
-	case errors.Is(err, ErrSessionBudgetExceeded), errors.Is(err, ErrWorkspaceBudgetExceeded):
+	case errors.Is(err, ErrSessionBudgetExceeded), errors.Is(err, ErrWorkspaceBudgetExceeded),
+		errors.Is(err, chat.ErrAttachmentTooLarge):
 		return connect.NewError(connect.CodeResourceExhausted, err)
 	case errors.Is(err, ErrSessionTerminal), errors.Is(err, ErrWorkspaceInactive),
 		errors.Is(err, ErrStaleFencingToken), errors.Is(err, ErrModelUnavailable),
-		errors.Is(err, ErrEndpointUnavailable), errors.Is(err, ErrSettlementFailed):
+		errors.Is(err, ErrEndpointUnavailable), errors.Is(err, ErrSettlementFailed),
+		errors.Is(err, chat.ErrAttachmentUnavailable), errors.Is(err, chat.ErrUnsupportedAttachment):
 		return connect.NewError(connect.CodeFailedPrecondition, err)
+	case errors.Is(err, chat.ErrAttachmentInvalid), errors.Is(err, chat.ErrInvalidRequest):
+		return connect.NewError(connect.CodeInvalidArgument, err)
 	case errors.Is(err, context.Canceled):
 		return connect.NewError(connect.CodeCanceled, err)
 	case errors.Is(err, context.DeadlineExceeded):
