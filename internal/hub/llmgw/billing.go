@@ -193,10 +193,32 @@ func SettleMessage(
 		err := tx.QueryRow(ctx, `
 			SELECT session_id, workspace_id, status, cost_usd, settled_at
 			FROM messages
-			WHERE id = $1
-			FOR UPDATE`, input.MessageID,
+			WHERE id = $1`, input.MessageID,
 		).Scan(&msgSessionID, &msgWSID, &msgStatus, &currentCost, &settledAt)
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrMessageNotFound
+			}
+			return err
+		}
+
+		// Lock the parent session before the message. Streaming preflight holds
+		// the session lock (`FOR UPDATE OF s`) and then inserts/upserts the
+		// message row; taking the message lock first here inverts that order and
+		// deadlocks when the final block and settlement overlap. The SQL
+		// function below re-locks both, which is a no-op inside this tx.
+		var lockedSession uuid.UUID
+		if err := tx.QueryRow(ctx, `
+			SELECT id FROM sessions WHERE id = $1 FOR UPDATE`, msgSessionID,
+		).Scan(&lockedSession); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrSettlementFailed
+			}
+			return err
+		}
+		if err := tx.QueryRow(ctx, `
+			SELECT 1 FROM messages WHERE id = $1 FOR UPDATE`, input.MessageID,
+		).Scan(new(int)); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrMessageNotFound
 			}

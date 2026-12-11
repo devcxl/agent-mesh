@@ -1016,4 +1016,66 @@ func TestLLMGWPostgresRLSAndBillingIntegration(t *testing.T) {
 			t.Fatalf("expected CodeResourceExhausted for session budget, got %v", err)
 		}
 	})
+
+	t.Run("settlement locks the session before the message (no deadlock with streaming upsert)", func(t *testing.T) {
+		msgID := uuid.New()
+		if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `
+				INSERT INTO messages (id, session_id, workspace_id, role, status, cost_usd)
+				VALUES ($1, $2, $3, 'assistant', 'streaming', 0.000000)`,
+				msgID, sessAID, wsAID)
+			return err
+		}); err != nil {
+			t.Fatalf("seed streaming message: %v", err)
+		}
+
+		// Streaming preflight holds the session lock and then upserts the message.
+		// Settlement used to take the message lock first and wait for the session,
+		// which deadlocked against this exact order.
+		sessionLocked := make(chan struct{})
+		releaseUpsert := make(chan struct{})
+		upsertErr := make(chan error, 1)
+		go func() {
+			upsertErr <- db.WithScopeTx(ctx, appPool, bobScopeA, func(ctx context.Context, tx pgx.Tx) error {
+				var id uuid.UUID
+				if err := tx.QueryRow(ctx, `SELECT id FROM sessions WHERE id = $1 FOR UPDATE`, sessAID).Scan(&id); err != nil {
+					return err
+				}
+				close(sessionLocked)
+				<-releaseUpsert
+				_, err := tx.Exec(ctx, `
+					INSERT INTO messages (id, session_id, workspace_id, role, status, cost_usd)
+					VALUES ($1, $2, $3, 'assistant', 'completed', 0.000000)
+					ON CONFLICT (id) DO UPDATE
+					SET status = EXCLUDED.status, cost_usd = EXCLUDED.cost_usd`,
+					msgID, sessAID, wsAID)
+				return err
+			})
+		}()
+
+		<-sessionLocked
+		settleErr := make(chan error, 1)
+		go func() {
+			_, err := llmgw.SettleMessage(ctx, appPool, &bobScopeA, llmgw.SettleMessageInput{
+				MessageID: msgID,
+				Status:    "completed",
+				Usage:     llmgw.UsageRecord{InputTokens: 1, OutputTokens: 1},
+				CostUSD:   0,
+			})
+			settleErr <- err
+		}()
+
+		// Give settlement time to reach its session lock. On the old message-first
+		// order it already holds the message row here, so the upsert below blocks
+		// and PostgreSQL reports a deadlock instead of serializing.
+		time.Sleep(300 * time.Millisecond)
+		close(releaseUpsert)
+
+		if err := <-upsertErr; err != nil {
+			t.Fatalf("streaming upsert: %v", err)
+		}
+		if err := <-settleErr; err != nil {
+			t.Fatalf("settle after concurrent upsert: %v", err)
+		}
+	})
 }
