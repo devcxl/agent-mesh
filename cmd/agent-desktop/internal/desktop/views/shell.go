@@ -109,6 +109,7 @@ type Shell struct {
 
 	loginEmail    string
 	loginPassword string
+	lastPhase     app.Phase
 	hubURL        string
 	setupErr      string
 	lastWorkspace string

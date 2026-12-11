@@ -9,11 +9,9 @@ import (
 // View is the MyGo content function passed to ui.View.
 func (s *Shell) View(c *ui.Context) {
 	st := s.state()
+	s.syncLoginPassword(st.Phase)
 	t := c.Theme()
 	if st.Phase != app.PhaseReady {
-		if s.loginPassword != "" {
-			s.loginPassword = "" // never keep the password after leaving the form
-		}
 		if s.workspaceInit {
 			s.resetWorkspaceScoped()
 			s.workspaceInit = false
@@ -55,6 +53,24 @@ func (s *Shell) View(c *ui.Context) {
 			}
 		})
 	})
+}
+
+// syncLoginPassword decides, once per View, whether the buffered login
+// password may be dropped. The login form is shown in every non-ready phase,
+// so clearing on "not ready" wiped the field mid-edit and made the password
+// impossible to type. The secret is only dropped when it is no longer needed:
+// when authentication succeeds, and when an authenticated session ends
+// (logout/setup). A failed login goes back to the form with the password
+// intact so the user can correct it.
+func (s *Shell) syncLoginPassword(phase app.Phase) {
+	prev := s.lastPhase
+	s.lastPhase = phase
+	if s.loginPassword == "" {
+		return
+	}
+	if phase == app.PhaseReady || prev == app.PhaseReady {
+		s.loginPassword = ""
+	}
 }
 
 func (s *Shell) header(c *ui.Context, st app.State) {
