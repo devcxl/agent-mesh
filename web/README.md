@@ -103,6 +103,36 @@ A small `self.__agentMeshSW` seam in `sw.js` exposes the click/rotation handlers
 because Chromium cannot construct a `NotificationEvent` inside a service
 worker; the seam carries no data or secrets.
 
+## Browser E2E (real Hub)
+
+`web/e2e-real/` is a second, isolated Playwright project that runs the real PWA
+against a real in-process Hub and PostgreSQL. Unlike `web/e2e/`, nothing is
+mocked: the suite logs in through the password form, reads the seeded
+workspace/board over ConnectRPC, and exercises the live SSE endpoint. The Go
+harness in `tests/e2e/webui` owns the database and Hub lifecycle:
+
+```sh
+# Requires a disposable PostgreSQL 16 + pgvector server whose role can CREATE DATABASE.
+cd web/e2e-real && npm ci && npx playwright install --with-deps chromium && cd ../..
+
+AGENT_MESH_WEB_UI_E2E=1 \
+DATABASE_URL='postgres://agent_mesh:agent_mesh@127.0.0.1:5432/agent_mesh_webui?sslmode=disable' \
+go test -count=1 ./tests/e2e/webui/... -v -timeout 12m
+```
+
+Covered: wrong-password rejection; real password login; workspace discovery;
+the 5-column board; task create + move + hard-reload persistence (through the
+real `TaskBoardService`, because the light-client board is read-only by
+design); tag rows and server-side tag filtering; a pending approval from
+PostgreSQL resolved through `ApprovalService`; the session view against the real
+SSE endpoint (including its 404 handling); sign-out and access-token refresh on
+reload.
+
+Not covered: running agent sessions or streaming model output — that needs a
+live Node and remains in [`tests/e2e/real/`](../../tests/e2e/real/README.md).
+CI runs this suite from `.github/workflows/web-real-e2e.yml` on pull requests
+touching `web/**` or the workflow itself.
+
 ## Transport notes
 
 - Browser `EventSource` cannot attach a `Bearer` header, which the Hub's HTTP

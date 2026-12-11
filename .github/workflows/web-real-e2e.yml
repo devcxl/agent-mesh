@@ -1,0 +1,96 @@
+name: Web UI Real Hub E2E
+
+# Real-browser proof that the built PWA works end to end against a real Hub and
+# PostgreSQL: password login, workspace/board rendering, task create/move
+# persistence, tags, approvals, session view, and token refresh. Hub RPCs are
+# never mocked. Only web changes pay for the suite, so the main CI stays fast.
+on:
+  pull_request:
+    paths:
+      - "web/**"
+      - "tests/e2e/webui/**"
+      - ".github/workflows/web-real-e2e.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-real-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Go test uses this only to CREATE/DROP a uniquely named disposable
+  # database; it never points the Hub at this admin connection.
+  DATABASE_URL: postgres://agent_mesh:agent_mesh@127.0.0.1:5432/agent_mesh_webui?sslmode=disable
+  AGENT_MESH_WEB_UI_E2E: "1"
+
+jobs:
+  # The job id is the branch-protection status check context; do not add a
+  # top-level name: here or the required check will never report.
+  web-real-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        # PostgreSQL 16 + pgvector, matching the main CI service image.
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_USER: agent_mesh
+          POSTGRES_PASSWORD: agent_mesh
+          POSTGRES_DB: agent_mesh_webui
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agent_mesh -d agent_mesh_webui"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/e2e-real/package-lock.json
+
+      - name: Install Playwright dependencies
+        working-directory: web/e2e-real
+        run: npm ci
+
+      - name: Install Chromium
+        working-directory: web/e2e-real
+        run: npx playwright install --with-deps chromium
+
+      - name: Verify PostgreSQL and pgvector
+        run: |
+          pg_isready -h 127.0.0.1 -p 5432 -U agent_mesh -d agent_mesh_webui
+          psql "$DATABASE_URL" -X -Atqc \
+            "SELECT default_version FROM pg_available_extensions WHERE name = 'vector'"
+
+      # The test creates a fresh database, runs goose migrations, starts the
+      # real in-process Hub with web.Assets mounted at /, seeds one tag and one
+      # pending approval, then runs Playwright against hub.PublicURL.
+      - name: Run real-Hub Web UI E2E
+        run: go test -count=1 ./tests/e2e/webui/... -v -timeout 12m
+
+      - name: Upload Playwright report and traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-web-real-e2e
+          path: |
+            web/e2e-real/playwright-report
+            web/e2e-real/test-results
+          if-no-files-found: ignore
+          retention-days: 7

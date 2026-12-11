@@ -265,7 +265,13 @@ async function refreshPushState() {
 function wireTabs() {
   const buttons = [...document.querySelectorAll("[data-view]")];
   for (const button of buttons) {
-    button.addEventListener("click", () => switchView(button.dataset.view));
+    // Pass autoWorkspace so opening the Board after sign-in picks the first
+    // readable workspace instead of rendering "Select a workspace" while the
+    // header still shows an unused placeholder. The board is workspace-scoped;
+    // the inbox is the view that intentionally spans all workspaces.
+    button.addEventListener("click", () =>
+      switchView(button.dataset.view, { autoWorkspace: true }),
+    );
   }
   refs.tablist?.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
@@ -275,7 +281,7 @@ function wireTabs() {
     const step = event.key === "ArrowRight" ? 1 : -1;
     const next = (current + step + buttons.length) % buttons.length;
     buttons[next].focus();
-    switchView(buttons[next].dataset.view);
+    switchView(buttons[next].dataset.view, { autoWorkspace: true });
   });
 }
 
