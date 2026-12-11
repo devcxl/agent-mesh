@@ -176,13 +176,13 @@ flowchart LR
 
 ### P2 发布验收缺少真实执行链路
 
-**复核状态（已实现，opt-in；#86 已关闭）。** `tests/e2e/real` 在 `AGENT_MESH_REAL_E2E=1` 时构建当前源码的 `agent-hub`、`agent-node`、`agent-cli`，创建一次性 PostgreSQL 数据库并运行 goose 迁移，按自托管文档创建 `agent_mesh_app`（`NOSUPERUSER NOBYPASSRLS`）角色。测试通过真实 CLI 完成 owner/workspace bootstrap、登录、enrollment token、设备入网与工作树注册，再通过 TaskBoard/HubControl RPC 创建任务、启动会话、写入用户消息，由真实 Node 获取租约、调用本地 OpenAI-compatible 模型替身并完成回合。断言覆盖最终 assistant 消息恰好一次、会话 `completed`、租约释放、临时 Git 工作树无改动，以及已完成会话上再次启动 Node 不重复落库；成功回合的 Hub 与 Node 均以 `0` 退出，已完成会话上的二次启动预期非 `0`。失败时把 Hub/Node 日志复制到 `AGENT_MESH_REAL_E2E_ARTIFACTS` 并由 CI 上传。该用例由 #103 合入并关闭 [#86](https://github.com/devcxl/agent-mesh/issues/86)。[真实二进制用例](../../../tests/e2e/real/real_e2e_test.go) · [说明](../../../tests/e2e/real/README.md) · [工作流](../../../.github/workflows/e2e-real.yml) · [本地脚本](../../../scripts/real-e2e-local.sh)
+**复核状态（已实现，opt-in；#86 已关闭）。** `tests/e2e/real` 在 `AGENT_MESH_REAL_E2E=1` 时构建当前源码的 `agent-hub`、`agent-node`、`agent-cli`，创建一次性 PostgreSQL 数据库并运行 goose 迁移，按自托管文档创建 `agent_mesh_app`（`NOSUPERUSER NOBYPASSRLS`）角色。测试通过真实 CLI 完成 owner/workspace bootstrap、登录、enrollment token、设备入网与工作树注册，共享一个真实 Hub 按功能矩阵跑子测试：无工具回合、附件本地对象存储（Presigned HTTP PUT/GET、校验和、幂等确认、墓碑与配额）、标签策略与手动重分类/建议接受、检查点创建/恢复/终态拒绝，以及模型请求 `write_file` 后由真实 Node 创建审批批次、通过 `ApprovalService` 批准、Node 恢复并落库最终回复。断言覆盖最终 assistant 消息恰好一次、会话终态、租约释放、工作树边界（无工具回合不变、审批后写入预期文件）、已完成会话上再次启动 Node 不重复落库，以及成功回合 Hub/Node 均以 `0` 退出。失败时把 Hub/Node 日志复制到 `AGENT_MESH_REAL_E2E_ARTIFACTS` 并由 CI 上传。该用例由 #103 合入并关闭 [#86](https://github.com/devcxl/agent-mesh/issues/86)，功能矩阵在后续变更中扩展。[真实二进制用例](../../../tests/e2e/real/real_e2e_test.go) · [覆盖矩阵](../../../tests/e2e/real/README.md#coverage-matrix) · [工作流](../../../.github/workflows/e2e-real.yml) · [本地脚本](../../../scripts/real-e2e-local.sh)
 
 落地过程中修复了两处真实链路问题：Hub 在 `--wg-enabled=false` 时不再调用 `wg`/`nft`/`conntrack`（此前无特权部署无法完成 enrollment），Node 的控制面 HTTP transport 在明文内网启用 h2c，使 bidi `StreamChat` 可在 WireGuard 内网明文面工作。测试仅通过显式 `AGENT_MESH_ALLOW_LOOPBACK_DEVICE_AUTH=1` 允许 loopback 设备令牌，默认仍按 WireGuard 源 IP 绑定，文档已标注不得在生产启用。
 
 现有 CI 仍覆盖 PostgreSQL 迁移与升级、RLS 契约、根模块竞态测试和桌面交叉构建；本用例拆到独立工作流，只在手动触发、夜间计划或 PR 标记 `e2e-real` 时运行，默认 CI 不增加耗时。控制面 E2E 与 Desktop E2E 继续使用进程内 Hub/客户端驱动，作为快速回归层保留。[主 CI](../../../.github/workflows/ci.yml#L109-L137) · [控制面 E2E](../../../tests/e2e/control_plane_test.go#L165-L187) · [Desktop E2E](../../../cmd/agent-desktop/internal/desktop/hubclient/e2e_test.go#L20-L24)
 
-**剩余范围。** 未覆盖：Node 回合中途崩溃后的恢复、真实内核 WireGuard/nftables 数据面、macOS/Windows 真机与打包 Desktop 交互、审批/UI 流程。这些仍按发布目标补做；Windows Node 的 AppContainer 行为继续由独立工作流验证。[实施路线图 §2.1](../../architecture/roadmap.md) · [Windows 部署说明 §4.6](../../ops/self-hosting.md)
+**剩余范围。** 未覆盖：Node 回合中途崩溃后的恢复、真实内核 WireGuard/nftables 数据面、macOS/Windows 真机与打包 Desktop 交互、审批的拒绝/修改参数与通知渠道、S3/R2/MinIO 对象存储与存储 GC 收敛。这些仍按发布目标补做；Windows Node 的 AppContainer 行为继续由独立工作流验证。[实施路线图 §2.1](../../architecture/roadmap.md) · [Windows 部署说明 §4.6](../../ops/self-hosting.md)
 
 ### P2 跨进程 Trace 与运维文档不完整
 

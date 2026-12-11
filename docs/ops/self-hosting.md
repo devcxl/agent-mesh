@@ -613,7 +613,7 @@ npx playwright test
 
 ### 6.5 真实二进制 E2E（opt-in）
 
-`tests/e2e/real/` 用构建后的 `agent-hub`、`agent-node`、`agent-cli` 在一次性 PostgreSQL/pgvector 数据库和本地 OpenAI-compatible 模型替身上完成一条真实任务，验证最终回复、会话终态、租约释放与 Node 重启不重复落库。它默认不运行，避免拖慢/波动日常 CI：
+`tests/e2e/real/` 用构建后的 `agent-hub`、`agent-node`、`agent-cli` 在一次性 PostgreSQL/pgvector 数据库和本地 OpenAI-compatible 模型替身上验证功能矩阵：无工具回合、附件本地对象存储（预签名 HTTP 上传/下载、校验和、墓碑与配额）、标签策略与手动重分类/建议接受、检查点创建/恢复/终态拒绝，以及 `write_file` 的人工审批—批准—Node 恢复闭环。断言覆盖最终回复、会话终态、租约释放、工作树边界与 Node 重启不重复落库。它默认不运行，避免拖慢/波动日常 CI：
 
 ```sh
 # 已有一次性数据库（角色需能 CREATE DATABASE）
