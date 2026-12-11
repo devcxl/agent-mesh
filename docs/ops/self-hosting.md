@@ -540,6 +540,37 @@ AGENT_MESH_HUB_URL=https://hub.example.com agent-desktop
 
 深链接：`agentmesh://workspace/<id>`、`agentmesh://workspace/<id>/task/<id>`、`agentmesh://workspace/<id>/session/<id>`、`agentmesh://approval/<id>?workspace=<id>`。Linux 找不到处理器时，需要把 `.desktop` 的 `MimeType=x-scheme-handler/agentmesh` 注册到默认应用。
 
+### 5.1 发布产物桌面冒烟（Linux/Xvfb）
+
+“二进制能启动”不等于“能登录”。`scripts/desktop-release-smoke.sh` 专门验证**发布产物**本身能接收键盘输入的邮箱/密码，并让真实 Hub 收到 `LoginLocal`：
+
+```bash
+# 需要 Xvfb、xdotool、ImageMagick、psql、gh，以及可 CREATE DATABASE 的 pgvector 实例
+export SMOKE_PG_URL='postgres://agent_mesh:agent_mesh@127.0.0.1:5432/postgres?sslmode=disable'
+export GH_TOKEN="$(gh auth token)"          # draft release 资产需要仓库读权限
+scripts/desktop-release-smoke.sh
+```
+
+脚本会：
+
+1. 创建一次性数据库，跑 `sql/migrations`，用 `agent-hub bootstrap` 写入已知 owner/workspace；
+2. 从 `RELEASE_TAG`（默认 `v0.0.1-beta.5`）下载 `agent-desktop-<version>-linux-amd64.tar.gz` 和 `SHA256SUMS`，逐个校验 SHA-256；
+3. 用 release 里的 `agent-hub` 启动真实 Hub（local 存储、loopback 端口、一次性 JWT/KEK）；
+4. 在 Xvfb 中启动解包后的 `agent-desktop --hub-url ...`，用 `xdotool search --name "Agent Mesh"` + 键盘输入 owner 邮箱和密码；
+5. 在 `auth_refresh_tokens` 中查到该 owner 的新增行（Hub 确实收到了 `LoginLocal`），并确认登录后窗口在 5 秒后仍然存活；
+6. 把截图、窗口列表、Hub/desktop 日志（已脱敏）、数据库证据和产物哈希写入 `artifacts/`。
+
+失败条件：没有窗口、桌面进程崩溃、超时仍无 `LoginLocal` 行、登录成功后登录页仍然可见（按主按钮的蓝色像素判定），或 SHA-256 校验失败。数据库、Hub、Xvfb 和临时目录在退出时清理；只有 `SMOKE_KEEP=1` 才保留。
+
+**自动化限制（实测记录）**：
+
+- `xdotool windowactivate` 在无窗口管理器的 Xvfb 中会报 `_NET_ACTIVE_WINDOW` 不支持；脚本改用 `xdotool windowfocus --sync`（XSetInputFocus），这是无 WM 环境下可靠的聚焦方式。
+- `v0.0.1-beta.5` 的密码输入框内按 Enter **不会提交**（截图可见既无 spinner 也无错误）。脚本保留这次 Enter，然后 `Tab` 到已聚焦的“登录”主按钮再按 Enter；仍是同一条 UI 事件路径，没有绕开界面直接调用 RPC。
+- 只覆盖 Linux/Xvfb。Windows/macOS 的安装包、签名、系统凭据库和真机窗口仍需人工验收；本冒烟也不替代 RLS/应用角色权限测试（那由 `tests/e2e/real` 覆盖）。
+- 脚本以数据库管理员角色启动 Hub，便于一次性建库/迁移；不要把它当成生产权限模型。
+
+CI 入口是 `.github/workflows/desktop-release-smoke.yml`（`workflow_dispatch` 与触及桌面/发布脚本的 PR），截图与日志作为 artifact 上传。
+
 ## 6. 日常运维
 
 ### 6.1 升级

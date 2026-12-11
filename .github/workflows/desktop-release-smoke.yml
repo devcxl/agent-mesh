@@ -1,0 +1,133 @@
+name: Desktop Release Smoke
+
+# Opt-in proof that the *packaged* Linux desktop artifact can accept typed
+# credentials and authenticate against a real Hub. A release is not "usable"
+# just because the binary starts; this job downloads the draft asset, verifies
+# SHA256SUMS, drives the real login form under Xvfb with xdotool, and checks
+# that the Hub created a refresh-token row.
+#
+# The beta.5 draft release is the fixed artifact this workflow was introduced
+# for. Bump the default (or pass release_tag on dispatch) when a newer draft
+# should become the smoke target.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to test (the desktop asset is downloaded, not built)"
+        required: false
+        default: v0.0.1-beta.5
+        type: string
+  pull_request:
+    paths:
+      - "cmd/agent-desktop/**"
+      - "cmd/agent-hub/**"
+      - "internal/hub/auth/**"
+      - "sql/migrations/**"
+      - "scripts/desktop-release-smoke.sh"
+      - "scripts/lib/desktop-release-smoke.sh"
+      - "scripts/release-build.sh"
+      - ".github/workflows/desktop-release-smoke.yml"
+      - ".github/workflows/release.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RELEASE_TAG: ${{ github.event.inputs.release_tag || 'v0.0.1-beta.5' }}
+  SMOKE_PG_URL: postgres://smoke:smoke@127.0.0.1:5432/postgres?sslmode=disable
+  # Never leak the generated owner password or KEK into step logs.
+  SMOKE_KEEP: "0"
+
+jobs:
+  desktop-release-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        # PostgreSQL 16 + pgvector; the script creates and drops its own
+        # database inside this disposable service.
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_USER: smoke
+          POSTGRES_PASSWORD: smoke
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U smoke -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install goose
+        run: |
+          go install github.com/pressly/goose/v3/cmd/goose@v3.30.2
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Xvfb, xdotool, GTK and screenshot tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xdotool x11-utils imagemagick postgresql-client \
+            libgtk-3-0 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
+            fonts-noto-cjk curl
+          Xvfb -help >/dev/null 2>&1 || true
+          xdotool --version
+
+      - name: Verify PostgreSQL and pgvector
+        run: |
+          pg_isready -h 127.0.0.1 -p 5432 -U smoke -d postgres
+          psql "$SMOKE_PG_URL" -X -Atqc \
+            "SELECT default_version FROM pg_available_extensions WHERE name = 'vector'"
+
+      # The script downloads agent-desktop and agent-hub from the draft release
+      # with the workflow token. Draft assets are repository-scoped, so a
+      # GITHUB_TOKEN with contents:read is sufficient for same-repository runs.
+      - name: Run packaged desktop smoke
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SMOKE_ARTIFACTS: ${{ runner.temp }}/desktop-release-smoke-artifacts
+        run: ./scripts/desktop-release-smoke.sh
+
+      - name: Publish smoke evidence to job summary
+        if: always()
+        run: |
+          dir="${RUNNER_TEMP}/desktop-release-smoke-artifacts"
+          {
+            echo "## Packaged desktop smoke (${RELEASE_TAG})"
+            echo
+            echo '```'
+            cat "${dir}/summary.txt" 2>/dev/null || echo "no summary (script failed before login)"
+            echo
+            cat "${dir}/release-hashes.txt" 2>/dev/null || true
+            echo '```'
+            echo
+            echo "### LoginLocal database evidence"
+            echo
+            echo '```'
+            cat "${dir}/db-evidence.txt" 2>/dev/null || echo "missing"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-release-smoke-${{ env.RELEASE_TAG }}
+          path: ${{ runner.temp }}/desktop-release-smoke-artifacts
+          if-no-files-found: warn
+          retention-days: 14
