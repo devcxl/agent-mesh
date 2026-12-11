@@ -1,6 +1,7 @@
 # Acceptance matrix
 
-Status as of 2026-12-12, integration release `v0.0.1-beta.6`. This page maps
+Status as of 2026-12-12, integration release `v0.0.1-beta.7` (frontend
+flight-console overhaul). This page maps
 every user-facing surface to the strongest layer that actually exercises it, the
 command or workflow that proves it, and the last recorded result. It is the
 single place to answer "is this shipped behaviour covered, and by what?".
@@ -29,7 +30,7 @@ covered the surface. Local commands were run against a disposable
 | Local password login (`LoginLocal`) + refresh-token rotation | DB integration, real binary, real browser, packaged binary | `go test ./internal/hub/auth/...`; `tests/e2e/real`; `tests/e2e/webui`; `scripts/desktop-release-smoke.sh` | PASS 2026-12-12 local: `internal/hub/auth` ok; Web UI suite logs in and refreshes; beta.5 packaged smoke run [48822157712](https://github.com/devcxl/agent-mesh/actions/runs/48822157712) proved a `LoginLocal` DB row. |
 | Desktop login form keeps typed password while the form is active (#106) | unit + real desktop UI + packaged binary | `GOWORK=off go test ./internal/desktop/views/... -run UI`; packaged smoke | PASS 2026-12-12 local: `TestUIE2ELoginFailureKeepsPassword`, `TestUIE2ELoginBoardCreateMoveTagsApprovals`; packaged smoke above types into the real form. |
 | OIDC authorization-code login (discovery, JWKS, code exchange, unverified-email rejection) | unit, DB integration | `go test ./internal/hub/auth/... ./internal/hub/auth/oidcprovider/...` | PASS 2026-12-12 local (CI run [48824956722](https://github.com/devcxl/agent-mesh/actions/runs/48824956722)). **No real external IdP** is exercised; see exclusions. |
-| Passkey / WebAuthn registration and login (challenge lifecycle, credential CRUD, disabled-user rejection) | unit, DB integration | `go test ./internal/hub/auth/... -run 'Passkey|WebAuthn'` | PASS 2026-12-12 local. Uses a software authenticator, not a hardware security key. |
+| Passkey / WebAuthn registration and login (challenge lifecycle, credential CRUD, disabled-user rejection) | unit, DB integration, real browser | `go test ./internal/hub/auth/... -run 'Passkey|WebAuthn'`; `web/e2e-real/tests/passkey.spec.mjs` | PASS 2026-12-12 local: package tests + Web E2E 29/29 (Chromium virtual authenticator registers and signs in). Desktop native passkey registration is still excluded. |
 | Device enrollment, JWT device auth, revocation, workspace grants | DB integration | `go test ./internal/hub/wgrelay/...`; `tests/e2e/real` enrollment path | PASS 2026-12-12: `TestEnrollmentLifecycleAndNOBYPASSRLSIntegration`; real-binary fixture joins a device and issues an enrollment token. |
 | CLI bootstrap / login / `me` / enrollment token | real binary | `tests/e2e/real` (builds `agent-cli`) | PASS 2026-12-12 local: real-binary matrix 38.4s. |
 | Legacy (pre-UUID) desktop login + refresh compatibility | real binary | `tests/e2e/real` login/refresh path; production verification after deploy | PASS 2026-12-12 local. Production path is re-checked manually on each Hub upgrade (see deploy checklist). |
@@ -38,11 +39,12 @@ covered the surface. Local commands were run against a disposable
 
 | Surface | Layer(s) | Command / workflow | Last result and evidence |
 | --- | --- | --- | --- |
-| Login → workspace discovery → board render against a real Hub (#107) | real desktop UI + DB integration | `AGENT_MESH_DESKTOP_UI_E2E=1 DATABASE_URL=... GOWORK=off go test -race ./internal/desktop/views/... -run UI -v` | PASS 2026-12-12 local: 2 tests, 2.45s. CI run [48817782958](https://github.com/devcxl/agent-mesh/actions/runs/48817782958) on `75556c9`. |
-| Board create/move, tags filter, approval inbox from the real views | real desktop UI + DB integration | same as above | PASS 2026-12-12 local (`TestUIE2ELoginBoardCreateMoveTagsApprovals`). |
-| Desktop rendering/state unit suite (sidebar, session, tags graph, task graph, login buffer) | unit | `cd cmd/agent-desktop && GOWORK=off go test -race ./...` | PASS 2026-12-12 local: all packages ok; `gofmt -l`, `go build`, `go vet` clean. |
-| Desktop cross-platform build (Linux, Windows, macOS) | unit (compile) | CI `go build` for `GOOS=windows` and `GOOS=darwin` (desktop module step) | PASS CI run [48824956722](https://github.com/devcxl/agent-mesh/actions/runs/48824956722). Not a runtime/visual check. |
-| Packaged Linux desktop artifact: typed credentials + real Hub login (#110) | packaged binary | `gh workflow run desktop-release-smoke.yml -f version=<tag>` (downloads the release asset, verifies SHA256SUMS, Xvfb + xdotool, asserts refresh-token row) | PASS 2026-12-12 for **beta.6** run [48830429471](https://github.com/devcxl/agent-mesh/actions/runs/48830429471): `desktop_version=0.0.1-beta.6`, Hub asset `5d7f8df8…`, `login_evidence=auth_refresh_tokens row`, post-login liveness 5s. beta.5 precedent: run [48822157712](https://github.com/devcxl/agent-mesh/actions/runs/48822157712). |
+| Flight-console shell, theme, settings, command palette, sessions browser, login → board against a real Hub (#116, #107) | real desktop UI + DB integration | `AGENT_MESH_DESKTOP_UI_E2E=1 AGENT_MESH_LANG=en DATABASE_URL=... GOWORK=off go test -race ./internal/desktop/views/... -run UI -v` | PASS 2026-12-12 local: 4/4 UI tests, 8.8s (`TestUIE2ELoginBoardCreateMoveTagsApprovals`). CI run [48885990386](https://github.com/devcxl/agent-mesh/actions/runs/48885990386) on `89be8b6`. |
+| Task edit, manual tags, policy/reclassify, checkpoint create (daily loop) (#118) | real desktop UI + DB integration | same as above | PASS 2026-12-12 local (`TestUIE2EDailyLoopEditsTagsPolicyCheckpoint`, 1.97s). |
+| Files/upload/download/delete/preview and session-history paging (#120) | real desktop UI + DB integration | same as above | PASS 2026-12-12 local (`TestUIE2EFilesAndSessionHistory`, 3.23s). |
+| Desktop rendering/state unit suite (shell, sidebar, session, tags graph, task graph, login buffer, i18n) | unit | `cd cmd/agent-desktop && GOWORK=off gofmt -l .`; `go build ./...`; `go vet ./...`; `go test ./...`; `go test -race ./...` | PASS 2026-12-12 local: gofmt clean, build/vet ok, all packages ok (incl. race). |
+| Desktop cross-platform build (Linux, Windows, macOS) | unit (compile) | CI `go build` for `GOOS=windows` and `GOOS=darwin` (desktop module step) | PASS CI run [48885990265](https://github.com/devcxl/agent-mesh/actions/runs/48885990265). Not a runtime/visual check. |
+| Packaged Linux desktop artifact: typed credentials + real Hub login (#110) | packaged binary | `gh workflow run desktop-release-smoke.yml -f version=<tag>` (downloads the release asset, verifies SHA256SUMS, Xvfb + xdotool, asserts refresh-token row) | beta.6 precedent: run [48830429471](https://github.com/devcxl/agent-mesh/actions/runs/48830429471). beta.7 result recorded in the release record below after the tag. |
 | MyGo desktop spike (build/vet/headless tests/launch smoke) on Linux, macOS, Windows | unit, real binary (automated only) | `.github/workflows/desktop-spike.yml` | PASS run [48740092829](https://github.com/devcxl/agent-mesh/actions/runs/48740092829) on `a750930`. Automated only; no human visual acceptance (#4). |
 | Visual polish / native window behaviour on macOS and Windows | manual | — | Not automated. Tracked by #4 and #87. |
 
@@ -50,10 +52,20 @@ covered the surface. Local commands were run against a disposable
 
 | Surface | Layer(s) | Command / workflow | Last result and evidence |
 | --- | --- | --- | --- |
-| Password login, workspace discovery, board auto-select after sign-in (#108 bug fix), task create/move persistence, tags, approvals, session SSE, sign-out, token refresh | real browser + DB integration | `AGENT_MESH_WEB_UI_E2E=1 DATABASE_URL=... go test ./tests/e2e/webui/...`; CI `.github/workflows/web-real-e2e.yml` | PASS 2026-12-12 local: Playwright 9/9 passed (4.0s). CI run [48816294639](https://github.com/devcxl/agent-mesh/actions/runs/48816294639) on `8d13780`. |
-| Board auto-select fix specifically (no "Select a workspace" after login) | real browser | `web/e2e-real/tests/board.spec.mjs` via the command above | PASS 2026-12-12 local: "renders the seeded canonical board from the real Hub". |
-| Service worker, push delivery, notification deep links, `pushsubscriptionchange` | real browser (mocked Hub routes) | `cd web/e2e && npm ci && npx playwright test`; CI `.github/workflows/web-push-e2e.yml` | PASS 2026-12-12 local: 14/14 in 5.1s. CI run [48816294513](https://github.com/devcxl/agent-mesh/actions/runs/48816294513). |
-| Deployed `app.js` contains the board auto-select fix | manual (production asset check) | fetch `https://agent-mesh-hub.laiqiufn.com/app.js` and diff the `switchView(..., { autoWorkspace: true })` logic against `web/app.js` | Checked during the beta.6 deploy; recorded in the deploy report, not CI. |
+| Flight-console shell: rail navigation across every view, context bar, live mesh rail, command palette (`⌘K`/`Ctrl+K`), 390px mobile bottom nav/sheets (#115, #117) | real browser + DB integration | `AGENT_MESH_WEB_UI_E2E=1 DATABASE_URL=... go test -count=1 ./tests/e2e/webui/... -v`; CI `.github/workflows/web-real-e2e.yml` | PASS 2026-12-12 local: Playwright 29/29, 57.7s (`shell.spec.mjs`, `i18n.spec.mjs`). CI run [48886040075](https://github.com/devcxl/agent-mesh/actions/runs/48886040075) on `89be8b6`. |
+| Password login, wrong-password rejection, workspace discovery, board auto-select, sign-out, token refresh (#108) | real browser | `web/e2e-real/tests/login.spec.mjs` via the command above | PASS 2026-12-12 local (4 login tests). |
+| Passkey registration + passkey sign-in (Chromium virtual authenticator) | real browser | `web/e2e-real/tests/passkey.spec.mjs` | PASS 2026-12-12 local. Desktop native registration remains excluded. |
+| Editable board: create, edit, archive/restore, pointer + keyboard drag/drop, WIP override retry, run task (#119) | real browser + DB integration | `web/e2e-real/tests/board-edit.spec.mjs`, `board.spec.mjs` | PASS 2026-12-12 local: 9 board tests, including persistence across reload and queued-session run. |
+| Tags: manual add/remove, inline create, classifier suggestion accept, tag manager create/archive, server-side filter | real browser + DB integration | `web/e2e-real/tests/board-edit.spec.mjs`, `tags.spec.mjs` | PASS 2026-12-12 local. |
+| Task dependencies and WIP limit | real browser + DB integration | `board-edit.spec.mjs` | PASS 2026-12-12 local. |
+| Sessions browser (`ListSessions`), status filter, load-more, live transcript/SSE, history, unknown-session 404 (#113) | real browser + DB integration | `web/e2e-real/tests/shell.spec.mjs`, `sessions.spec.mjs` | PASS 2026-12-12 local. |
+| Approvals inbox: list a real pending approval and resolve it | real browser + DB integration | `sessions.spec.mjs` | PASS 2026-12-12 local. |
+| Files: upload (SHA-256 + signed PUT), preview, download, delete, quota persistence | real browser + DB integration | `web/e2e-real/tests/files.spec.mjs` | PASS 2026-12-12 local. |
+| Checkpoints: list, restore branch, create manual checkpoint | real browser + DB integration | `web/e2e-real/tests/checkpoints.spec.mjs` | PASS 2026-12-12 local. |
+| Settings: theme/language persistence, account profile, system-language resolution | real browser + DB integration | `settings.spec.mjs` | PASS 2026-12-12 local (3 tests). |
+| Self-hosted fonts (Archivo + IBM Plex Mono) load with no external requests | real browser | `fonts.spec.mjs` | PASS 2026-12-12 local. |
+| Service worker, push delivery, notification deep links, `pushsubscriptionchange` | real browser (mocked Hub routes) | `cd web/e2e && npm ci && npx playwright test`; CI `.github/workflows/web-push-e2e.yml` | PASS 2026-12-12 local: 14/14. CI run [48886045443](https://github.com/devcxl/agent-mesh/actions/runs/48886045443) on `89be8b6`. |
+| Deployed Web assets match the repo (`app.js`, `styles.css`, `i18n/*`, fonts) | manual (production asset check) | fetch `https://agent-mesh-hub.laiqiufn.com/...` and compare SHA-256/presence against the checkout | Checked during the beta.6 deploy; re-checked on the beta.7 deploy and recorded in the deploy report. |
 
 ### Hub, Node, CLI, protocol
 
@@ -61,8 +73,8 @@ covered the surface. Local commands were run against a disposable
 | --- | --- | --- | --- |
 | Hub health probes `/healthz`, `/readyz` (DB-backed readiness) | unit, real binary, production | `go test ./internal/hub/gateway/...`; deploy check | PASS 2026-12-12 local. Production `/healthz` + `/readyz` re-checked on deploy. |
 | Task board, sessions, orchestrator, leases, approvals, storage, memory, tagging services | unit, DB integration, real binary | `go test -race -count=1 ./...`; `tests/e2e/real` | PASS 2026-12-12 local: all packages ok; real-binary matrix 7/7 subtests. |
-| Session history listing for clients (`HubControlService.ListSessions` over the public HTTPS/WSS plane): workspace/task/status filters, limit/offset pagination, `created_at DESC, id DESC` ordering, tenant isolation | DB integration, real binary | `go test -race ./internal/hub/gateway/... -run ListSessions`; `tests/e2e/real` `session_listing` subtest | PASS 2026-12-12 local: owner token over the public listener sees the session's task/title/status/budget; a foreign workspace's session is absent and cross-workspace requests are denied. No Web/Desktop UI consumes the RPC yet. |
-| Real-binary feature matrix: no-tool turn, attachments, tagging, manual task tags, checkpoints, approvals, session listing (#109) | real binary + DB integration | `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race -count=1 ./tests/e2e/real/... -v` | PASS 2026-12-12 local: `TestRealBinariesEndToEnd` 36.84s, 7/7 subtests including `manual_task_tags`. CI workflow `.github/workflows/e2e-real.yml` (dispatch/nightly/labeled). |
+| Session history listing for clients (`HubControlService.ListSessions` over the public HTTPS/WSS plane): workspace/task/status filters, limit/offset pagination, `created_at DESC, id DESC` ordering, tenant isolation | DB integration, real binary | `go test -race ./internal/hub/gateway/... -run ListSessions`; `tests/e2e/real` `session_listing` subtest | PASS 2026-12-12 local: owner token over the public listener sees the session's task/title/status/budget; a foreign workspace's session is absent and cross-workspace requests are denied. Web (`shell.spec.mjs`) and Desktop (`TestUIE2EFilesAndSessionHistory`) consume the RPC. |
+| Real-binary feature matrix: no-tool turn, attachments, tagging, manual task tags, checkpoints, approvals, session listing (#109) | real binary + DB integration | `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race -count=1 ./tests/e2e/real/... -v` | PASS 2026-12-12 local: `TestRealBinariesEndToEnd` 36.5s, 7/7 subtests including `manual_task_tags` and `session_listing`. CI run [48886034735](https://github.com/devcxl/agent-mesh/actions/runs/48886034735) on `89be8b6` (`.github/workflows/e2e-real.yml`, dispatch/nightly/labeled). |
 | Attachments: presigned PUT/GET, verified state, idempotent confirm, tombstones, quota | real binary | `tests/e2e/real` `attachments` subtest | PASS 2026-12-12 local. |
 | Tagging policy + classifier rerun + suggestion accept | real binary | `tests/e2e/real` `tagging_policy` subtest | PASS 2026-12-12 local (dominated by the 30s worker poll). |
 | Manual task-tag add/remove (`TaggingService.AddTaskTag` / `RemoveTaskTag`): `source=user` link, idempotent replay, `tag_added`/`tag_removed` events, task `updated_at`, archived-tag, read-only-member and cross-workspace rejection | DB integration, real binary | `go test -race ./internal/hub/tagging/... -run 'TestAPIAddRemoveTaskTag'`; `tests/e2e/real` `manual_task_tags` subtest (public listener) | PASS 2026-12-12 local: `TestAPIAddRemoveTaskTagIntegration`, `...TenantIsolation` (incl. viewer `PermissionDenied`), `...Concurrent`; real-binary `manual_task_tags` adds over the public plane, asserts `ListTasks` (incl. tag filter), audits events, removes, and rejects foreign tag/task (`NotFound`) and non-member workspace (`PermissionDenied`). |
@@ -79,7 +91,7 @@ covered the surface. Local commands were run against a disposable
 
 | Surface | Layer(s) | Command / workflow | Last result and evidence |
 | --- | --- | --- | --- |
-| Root default suite (unit + package DB integration) | unit, DB integration | `DATABASE_URL=... go test -race -count=1 ./...` | PASS 2026-12-12 local: every package `ok`; real E2E suites skip without opt-in env. CI run [48824956722](https://github.com/devcxl/agent-mesh/actions/runs/48824956722). |
+| Root default suite (unit + package DB integration) | unit, DB integration | `DATABASE_URL=... go test -race -count=1 ./...` | PASS 2026-12-12 local: 36 packages `ok`, 0 failures; real E2E suites skip without opt-in env. CI run [48885990265](https://github.com/devcxl/agent-mesh/actions/runs/48885990265). |
 | Schema migrations v1→v13 and down-to-0 / up round-trip | DB integration | `goose -dir sql/migrations postgres "$URL" up` / `down-to 0` / `up`; CI migration upgrade tests | PASS 2026-12-12 local: up → 13, down → 0, up → 13. CI also runs the seeded upgrade suite. |
 | Release artifact build + SHA256SUMS + draft release | packaged binary (build) | `.github/workflows/release.yml` on a `v*` tag | PASS 2026-12-12 for beta.6 run [48829293529](https://github.com/devcxl/agent-mesh/actions/runs/48829293529); 16 assets incl. `SHA256SUMS`, published as a prerelease. beta.5 precedent: run [48752558883](https://github.com/devcxl/agent-mesh/actions/runs/48752558883). |
 | Docs site build | unit (build) | `cd docs && npm ci && npm run docs:build`; CI `.github/workflows/docs.yml` | PASS 2026-12-12 local (vitepress 9.6s). CI run [48824956807](https://github.com/devcxl/agent-mesh/actions/runs/48824956807). |
@@ -115,6 +127,16 @@ layer above; do not read a green matrix as covering them.
   worktree dispatch/handoff (#85)** are not wired end to end.
 - **Outbound trace propagation (#88)** is not implemented; only inbound
   ConnectRPC spans exist.
+- **Desktop native passkey registration.** Passkey registration/login is Web-only
+  (Chromium virtual authenticator in E2E); the desktop client has no native
+  WebAuthn registration UI yet.
+- **Multi-turn follow-up and attachment messages ([#122](https://github.com/devcxl/agent-mesh/issues/122)).**
+  Both clients can read history and live transcripts, but cannot append a user
+  message or attach a file to an existing session.
+- **Admin console ([#123](https://github.com/devcxl/agent-mesh/issues/123)).**
+  Workspaces, members/RBAC, devices, agents, model providers/Vault secrets,
+  notification channels, memory, usage, audit, and A2A delegations remain
+  API-only; no Web/Desktop management surface.
 
 ## Human-only release items
 
@@ -125,13 +147,26 @@ layer above; do not read a green matrix as covering them.
 | Desktop checkpoint restore and worktree handoff (#84, #85) | Product wiring incomplete; no automated end-to-end path yet. |
 | Outbound trace propagation (#88) | Feature not implemented; no assertion to make. |
 | Real OIDC tenant, vendor LLM keys, FCM/autopush, real WireGuard peers | External accounts/hardware; covered by stubs or unit contracts. |
+| Desktop native passkey registration | Web-only in this release; Chromium virtual-authenticator E2E covers the Web path. |
 
 ## Release record
+
+### v0.0.1-beta.7 — frontend flight console
+
+| Field | Value |
+| --- | --- |
+| Tag | `v0.0.1-beta.7` |
+| Highlights | Web + Desktop flight-console shell (rail, context bar, live mesh, command palette, light/dark, zh-CN/en); editable board with WIP/drag/tags/dependencies/run; sessions browser + history + live transcript; approvals; files; checkpoints; Web passkeys; self-hosted fonts; 390px mobile |
+| API additions | `HubControlService.ListSessions` (#113); `TaggingService.AddTaskTag` / `RemoveTaskTag` (#114) |
+| Known limitations | multi-turn/attachment messages (#122); admin console (#123); S3/R2/MinIO; real external OIDC/FCM/vendor LLM; macOS/Windows native install/signing/visual (#4/#87); #84/#85/#88; desktop native passkey registration |
+| Previous | `v0.0.1-beta.6` (16 assets + `SHA256SUMS`; Hub `0.0.1-beta.6` deployed) |
+
+### v0.0.1-beta.6
 
 | Field | Value |
 | --- | --- |
 | Tag | `v0.0.1-beta.6` (commit `36605ad`) |
-| Release | <https://github.com/devcxl/agent-mesh/releases/tag/v0.0.1-beta.6> — prerelease, 16 assets + `SHA256SUMS` |
+| Release | <https://github.com/devcxl/agent-mesh/releases/tag/v0.0.1-beta.6> — 16 assets + `SHA256SUMS` |
 | Release workflow | [48829293529](https://github.com/devcxl/agent-mesh/actions/runs/48829293529) |
 | Packaged desktop smoke | [48830429471](https://github.com/devcxl/agent-mesh/actions/runs/48830429471) |
 | Production | Aliyun ECS `i-bp1fmdemew955xmtbg3h`, Hub `0.0.1-beta.6`, schema 13 |

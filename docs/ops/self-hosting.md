@@ -229,7 +229,25 @@ AGENT_MESH_PASSKEY_ORIGINS=https://hub.example.com
 - 删除 Passkey 只移除该凭据，不会自动吊销已经签发的 Access/Refresh Token；怀疑设备丢失时，请同时执行“登出所有设备”（`Logout` 的 `revoke_all_family`）。
 - 计数器回退（新值非 0 且不大于已存值）会被视为克隆信号并拒绝登录；始终返回 0 的平台认证器不受影响。
 
-**当前实现状态：仅服务端 API**。`proto/auth/v1/auth.proto` 已提供 `BeginPasskeyRegistration` / `FinishPasskeyRegistration` / `BeginPasskeyLogin` / `FinishPasskeyLogin` / `ListPasskeys` / `DeletePasskey`，返回的 `options_json` 可直接交给浏览器的 `PublicKeyCredential.parseCreationOptionsFromJSON()` / `parseRequestOptionsFromJSON()`；完成后再把 `navigator.credentials.create()` / `get()` 得到的 `PublicKeyCredential` JSON 通过 `credential_json` 回传。Web 端与桌面端还没有封装好的 Passkey 按钮和设置页，需等后续前端版本；调用方应先按“本地账号登录 -> 注册 Passkey -> 下次用 Passkey 登录”的顺序验证。
+**当前实现状态：Web 已接入，桌面端暂未接入**。`proto/auth/v1/auth.proto` 提供 `BeginPasskeyRegistration` / `FinishPasskeyRegistration` / `BeginPasskeyLogin` / `FinishPasskeyLogin` / `ListPasskeys` / `DeletePasskey`。Web 登录页提供“使用 Passkey 登录”，设置页提供注册/删除凭据；浏览器 E2E 用 Chromium 虚拟认证器覆盖了注册与登录（`web/e2e-real/tests/passkey.spec.mjs`）。桌面端目前没有原生 Passkey 注册入口，仍使用本地密码登录；这是已知限制，跟踪于 [`v0.0.1-beta.7` 验收矩阵](../dev/architecture/acceptance-matrix.md)。
+
+### 3.6c Web Push VAPID 持久密钥
+
+Web Push 需要一个稳定的 P-256 密钥对；Hub 只保存私钥并对外暴露公钥。未配置时 Alerts 按钮会提示未启用，或（仅开发环境）在 `AGENT_MESH_VAPID_ALLOW_EPHEMERAL=true` 时生成重启即失效的临时密钥。
+
+```bash
+# 1) 生成 P-256 私钥（不要在服务器外传输私钥）
+openssl ecparam -name prime256v1 -genkey -noout -out /etc/agent-mesh/vapid.pem
+chmod 600 /etc/agent-mesh/vapid.pem
+# 2) 提取 32 字节私钥标量（64 位 hex）
+VAPID_HEX=$(openssl ec -in /etc/agent-mesh/vapid.pem -text -noout 2>/dev/null \
+  | awk '/priv:/{f=1;next}/pub:/{f=0}f' | tr -d ' :\n')
+# 3) 写入 hub.env（只写私钥；公钥由 Hub 推导）
+echo "AGENT_MESH_VAPID_PRIVATE_KEY=${VAPID_HEX}" >> /etc/agent-mesh/hub.env
+systemctl restart agent-hub
+```
+
+验证：`https://<hub>/config.json` 的 `vapidPublicKey` 是 base64url 编码且长度 > 80；`/readyz` 仍返回 200；浏览器设置页的 Alerts/Web Push 可以订阅并收到测试通知。`AGENT_MESH_VAPID_PUBLIC_KEY` 可选，设置时必须与推导值一致。私钥不得写进仓库、日志或发布产物。
 
 ### 3.7 Bootstrap、启动与验收
 
@@ -554,7 +572,7 @@ scripts/desktop-release-smoke.sh
 脚本会：
 
 1. 创建一次性数据库，跑 `sql/migrations`，用 `agent-hub bootstrap` 写入已知 owner/workspace；
-2. 从 `RELEASE_TAG`（默认 `v0.0.1-beta.5`）下载 `agent-desktop-<version>-linux-amd64.tar.gz` 和 `SHA256SUMS`，逐个校验 SHA-256；
+2. 从 `RELEASE_TAG`（默认 `v0.0.1-beta.7`）下载 `agent-desktop-<version>-linux-amd64.tar.gz` 和 `SHA256SUMS`，逐个校验 SHA-256；
 3. 用 release 里的 `agent-hub` 启动真实 Hub（local 存储、loopback 端口、一次性 JWT/KEK）；
 4. 在 Xvfb 中启动解包后的 `agent-desktop --hub-url ...`，用 `xdotool search --name "Agent Mesh"` + 键盘输入 owner 邮箱和密码；
 5. 在 `auth_refresh_tokens` 中查到该 owner 的新增行（Hub 确实收到了 `LoginLocal`），并确认登录后窗口在 5 秒后仍然存活；
@@ -572,7 +590,7 @@ scripts/desktop-release-smoke.sh
 CI 入口是 `.github/workflows/desktop-release-smoke.yml`，只支持 `workflow_dispatch`：draft release 资产需要带 push 权限的 token，只读 `GITHUB_TOKEN` 会返回 404（PR #110 实测）；工作流仅为下载资产申请 `contents: write`，因此不挂在 PR 上。出 draft 后在分支上手动触发：
 
 ```bash
-gh workflow run desktop-release-smoke.yml --ref <branch> -f version=v0.0.1-beta.6
+gh workflow run desktop-release-smoke.yml --ref <branch> -f version=v0.0.1-beta.7
 ```
 
 `version` 为当前输入；`release_tag` 仅作为旧 runbook 的兼容别名。脚本与工作流都可指向任意 draft/已发布 tag。截图与日志作为 artifact 上传。
