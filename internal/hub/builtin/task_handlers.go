@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -40,6 +41,20 @@ func agentBoardActor(hctx HandlerContext) orchestrator.BoardActor {
 		DeviceID:  hctx.DeviceID,
 		UserID:    hctx.Scope.UserID,
 	}
+}
+
+// notifyTaskChanged invokes the optional post-commit observer for an
+// agent-created/updated task. It runs in the same scoped workspace as the
+// builtin execution and never propagates errors into the RPC path.
+func notifyTaskChanged(ctx context.Context, hctx HandlerContext, rawTaskID, trigger string) {
+	if hctx.TaskChangeHook == nil {
+		return
+	}
+	taskID, err := uuid.Parse(strings.TrimSpace(rawTaskID))
+	if err != nil || taskID == uuid.Nil {
+		return
+	}
+	hctx.TaskChangeHook.TaskChanged(ctx, hctx.WorkspaceID, taskID, trigger)
 }
 
 func marshalProtoResult(msg proto.Message) (json.RawMessage, error) {
@@ -150,6 +165,7 @@ func handleTaskCreate(ctx context.Context, hctx HandlerContext, argsJSON json.Ra
 		ResultJSON: raw,
 		PostCommit: func(pubCtx context.Context) {
 			board.PublishEvents(pubCtx, hctx.WorkspaceID, pending)
+			notifyTaskChanged(pubCtx, hctx, resp.GetTask().GetId(), TaskChangeTriggerCreated)
 		},
 	}, nil
 }
@@ -215,6 +231,7 @@ func handleTaskUpdate(ctx context.Context, hctx HandlerContext, argsJSON json.Ra
 		ResultJSON: raw,
 		PostCommit: func(pubCtx context.Context) {
 			board.PublishEvents(pubCtx, hctx.WorkspaceID, pending)
+			notifyTaskChanged(pubCtx, hctx, resp.GetTask().GetId(), TaskChangeTriggerUpdated)
 		},
 	}, nil
 }

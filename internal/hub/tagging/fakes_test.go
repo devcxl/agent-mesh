@@ -53,6 +53,7 @@ type fakeStore struct {
 	enqueueErr      error
 	enqueuedTask    uuid.UUID
 	enqueuedTrigger string
+	enqueuedForce   bool
 	enqueueResults  map[string]uuid.UUID
 
 	reconcileCandidates []uuid.UUID
@@ -90,11 +91,12 @@ type fakeStore struct {
 	successCalls   int
 }
 
-func (f *fakeStore) EnqueueRun(_ context.Context, taskID uuid.UUID, trigger string, _ int) (uuid.UUID, error) {
+func (f *fakeStore) EnqueueRun(_ context.Context, taskID uuid.UUID, trigger string, _ int, force bool) (uuid.UUID, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.enqueuedTask = taskID
 	f.enqueuedTrigger = trigger
+	f.enqueuedForce = force
 	if f.enqueueResults != nil {
 		if id, ok := f.enqueueResults[trigger]; ok {
 			return id, f.enqueueErr
@@ -150,6 +152,10 @@ func (f *fakeStore) Complete(_ context.Context, params CompleteParams) (*Complet
 }
 
 func (f *fakeStore) Policy(context.Context, uuid.UUID) (*Policy, error) {
+	return f.policy, f.policyErr
+}
+
+func (f *fakeStore) PolicyByWorkspace(context.Context, uuid.UUID) (*Policy, error) {
 	return f.policy, f.policyErr
 }
 

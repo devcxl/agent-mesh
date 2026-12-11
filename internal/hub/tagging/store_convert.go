@@ -74,6 +74,13 @@ func pgToTimePtr(value pgtype.Timestamptz) *time.Time {
 	return &t
 }
 
+func pgToTime(value pgtype.Timestamptz) time.Time {
+	if !value.Valid {
+		return time.Time{}
+	}
+	return value.Time
+}
+
 func numericFloat(value pgtype.Numeric) (float64, error) {
 	if !value.Valid {
 		return 0, nil

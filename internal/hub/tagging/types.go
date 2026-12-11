@@ -111,15 +111,20 @@ type Policy struct {
 	ClassifierKind         string
 	Strategy               string
 	ModelID                *uuid.UUID
+	ModelProviderID        *uuid.UUID
 	TriggerEvents          []string
 	MinConfidence          float64
 	MaxTags                int
 	AutoApply              bool
 	AllowNewTagSuggestions bool
+	CustomInstructions     string
 	Metadata               []byte
+	Version                int32
 	RequestsPerMinute      int32
 	ConsecutiveFailures    int16
 	CircuitOpenUntil       *time.Time
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
 }
 
 // ModelConfig resolves a models row joined with its model_providers row. It
@@ -244,7 +249,9 @@ type AdapterFactory func(kind classify.Kind, cfg classify.Config) (classify.Adap
 // implementation runs every call in db.WithSystemTx.
 type Store interface {
 	ReconcileCandidates(ctx context.Context, since time.Time, limit int) ([]uuid.UUID, error)
-	EnqueueRun(ctx context.Context, taskID uuid.UUID, trigger string, maxAttempts int) (uuid.UUID, error)
+	// EnqueueRun inserts/reuses the immutable v1 run. force bypasses only the
+	// policy trigger_events allow-list.
+	EnqueueRun(ctx context.Context, taskID uuid.UUID, trigger string, maxAttempts int, force bool) (uuid.UUID, error)
 	ReapClaims(ctx context.Context, limit int) error
 	ClaimRuns(ctx context.Context, workerID string, batchSize, leaseSeconds int) ([]RunView, error)
 	Heartbeat(ctx context.Context, runID, claimToken uuid.UUID, leaseSeconds int) (bool, error)
@@ -252,6 +259,9 @@ type Store interface {
 	Defer(ctx context.Context, params DeferParams) (bool, error)
 	Complete(ctx context.Context, params CompleteParams) (*CompleteResult, error)
 	Policy(ctx context.Context, policyID uuid.UUID) (*Policy, error)
+	// PolicyByWorkspace loads the workspace's single policy row; the worker
+	// uses it behind a short-lived version-aware cache.
+	PolicyByWorkspace(ctx context.Context, workspaceID uuid.UUID) (*Policy, error)
 	Models(ctx context.Context, modelIDs []uuid.UUID) ([]ModelConfig, error)
 	Vocabulary(ctx context.Context, workspaceID uuid.UUID) ([]classify.Tag, error)
 	DismissedTagIDs(ctx context.Context, workspaceID, taskID uuid.UUID) (map[uuid.UUID]struct{}, error)

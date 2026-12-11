@@ -18,6 +18,16 @@ service TaggingService {
   rpc ListTags(ListTagsRequest) returns (ListTagsResponse);
   rpc UpsertTag(UpsertTagRequest) returns (UpsertTagResponse);
   rpc ArchiveTag(ArchiveTagRequest) returns (ArchiveTagResponse);
+  // Workspace-scoped classification policy configuration. The Hub keeps one
+  // policy row per workspace; ListTaggingPolicies exists for clients that want
+  // a uniform list-shaped read surface.
+  rpc GetTaggingPolicy(GetTaggingPolicyRequest) returns (GetTaggingPolicyResponse);
+  rpc UpsertTaggingPolicy(UpsertTaggingPolicyRequest) returns (UpsertTaggingPolicyResponse);
+  rpc ListTaggingPolicies(ListTaggingPoliciesRequest) returns (ListTaggingPoliciesResponse);
+  // ReclassifyTask enqueues one classification run for an existing task. With
+  // force=true the event-type gate (classify_on_create/update) is bypassed; a
+  // terminal run for the same immutable input is requeued in place.
+  rpc ReclassifyTask(ReclassifyTaskRequest) returns (ReclassifyTaskResponse);
 }
 
 // TagSuggestion is one pending classifier proposal for a task. tag_id is set
@@ -121,4 +131,100 @@ message ArchiveTagRequest {
 
 message ArchiveTagResponse {
   task.v1.TaskTag tag = 1;
+}
+
+// TaggingPolicy is the single workspace-scoped classification policy.
+message TaggingPolicy {
+  string id = 1;
+  string workspace_id = 2;
+  bool enabled = 3;
+  // Event gates used by the post-commit task hooks.
+  bool classify_on_create = 4;
+  bool classify_on_update = 5;
+  bool allow_new_tag_suggestions = 6;
+  bool auto_apply = 7;
+  // Fixed-point confidence string in [0.000, 1.000].
+  string min_confidence = 8;
+  int32 max_tags = 9;
+  // Primary model row and its provider; both are derived read-only values.
+  string model_id = 10;
+  string model_provider_id = 11;
+  // Classifier family: typesafe_systemone or llm_structured.
+  string classifier_kind = 12;
+  // Strategy: per_tag_noul, single_choice or json_multi_label.
+  string strategy = 13;
+  // Operator-authored guidance stored with the policy. It participates in the
+  // input hash, so changing it invalidates in-flight classification runs.
+  string custom_instructions = 14;
+  string metadata_json = 15;
+  // Monotonic policy revision, bumped on every successful upsert.
+  int32 version = 16;
+  google.protobuf.Timestamp created_at = 17;
+  google.protobuf.Timestamp updated_at = 18;
+  // Read-only runtime quota.
+  int32 requests_per_minute = 19;
+}
+
+message GetTaggingPolicyRequest {
+  string workspace_id = 1;
+}
+
+message GetTaggingPolicyResponse {
+  TaggingPolicy policy = 1;
+}
+
+message ListTaggingPoliciesRequest {
+  string workspace_id = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+}
+
+message ListTaggingPoliciesResponse {
+  repeated TaggingPolicy policies = 1;
+  string next_page_token = 2;
+}
+
+message UpsertTaggingPolicyRequest {
+  string workspace_id = 1;
+  bool enabled = 2;
+  bool classify_on_create = 3;
+  bool classify_on_update = 4;
+  bool allow_new_tag_suggestions = 5;
+  bool auto_apply = 6;
+  // Fixed-point confidence string in [0.000, 1.000]. Empty preserves the
+  // default (0.600) on create and the current value on update.
+  string min_confidence = 7;
+  int32 max_tags = 8;
+  // Empty clears the model binding on update. model_provider_id is optional and
+  // must agree with model_id when supplied.
+  string model_id = 9;
+  string classifier_kind = 10;
+  string strategy = 11;
+  string custom_instructions = 12;
+  string metadata_json = 13;
+  string idempotency_key = 14;
+  // Optimistic concurrency: non-zero requires the current row to match.
+  int32 expected_version = 15;
+  string model_provider_id = 16;
+}
+
+message UpsertTaggingPolicyResponse {
+  TaggingPolicy policy = 1;
+  bool created = 2;
+}
+
+message ReclassifyTaskRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+  // Bypass classify_on_create/classify_on_update. Policy enabled/archived
+  // guards still apply.
+  bool force = 3;
+  string idempotency_key = 4;
+}
+
+message ReclassifyTaskResponse {
+  string run_id = 1;
+  bool queued = 2;
+  // queued, running, succeeded, failed, skipped, not_applicable.
+  string status = 3;
 }

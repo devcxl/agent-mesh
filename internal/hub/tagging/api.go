@@ -40,6 +40,12 @@ var (
 	ErrTagNotFound = errors.New("tagging api: tag not found")
 	// ErrTagArchived rejects accepting a tag that was archived after classification.
 	ErrTagArchived = errors.New("tagging api: tag is archived")
+	// ErrTagCycle rejects a parent_tag_id that would create an ancestry cycle.
+	ErrTagCycle = errors.New("tagging api: tag hierarchy cycle")
+	// ErrPolicyConflict rejects an upsert whose expected_version is stale.
+	ErrPolicyConflict = errors.New("tagging api: policy version conflict")
+	// ErrTaskNotFound means the task is absent or outside the workspace.
+	ErrTaskNotFound = errors.New("tagging api: task not found")
 )
 
 // APIConfig wires the tagging review RPC surface.
@@ -48,6 +54,9 @@ type APIConfig struct {
 	Publisher      EventPublisher
 	ScopeExtractor func(ctx context.Context) (db.Scope, bool)
 	Now            func() time.Time
+	// Policies is shared with the worker; an upsert invalidates the cached
+	// policy so the next classification uses the new version immediately.
+	Policies *PolicyCache
 }
 
 // API implements taggingv1connect.TaggingServiceHandler on the Hub.
@@ -56,6 +65,7 @@ type API struct {
 	publisher      EventPublisher
 	scopeExtractor func(ctx context.Context) (db.Scope, bool)
 	now            func() time.Time
+	policies       *PolicyCache
 }
 
 // NewAPI validates cfg and applies safe defaults.
@@ -71,7 +81,14 @@ func NewAPI(cfg APIConfig) (*API, error) {
 	if cfg.ScopeExtractor != nil {
 		extractor = cfg.ScopeExtractor
 	}
-	return &API{pool: cfg.Pool, publisher: cfg.Publisher, scopeExtractor: extractor, now: now}, nil
+	policies := cfg.Policies
+	if policies == nil {
+		policies = NewPolicyCache(PolicyCacheConfig{})
+	}
+	return &API{
+		pool: cfg.Pool, publisher: cfg.Publisher, scopeExtractor: extractor,
+		now: now, policies: policies,
+	}, nil
 }
 
 // ListTagSuggestions returns pending classifier proposals, newest first.

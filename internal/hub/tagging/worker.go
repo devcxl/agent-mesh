@@ -153,9 +153,9 @@ func (w *Worker) Reconcile(ctx context.Context, since time.Time, limit int) (int
 		}
 		// Prefer the update trigger; installations whose policy only lists
 		// task.created still recover a lost create hook.
-		runID, err := w.store.EnqueueRun(ctx, taskID, string(TriggerTaskUpdated), DefaultMaxAttempts)
+		runID, err := w.store.EnqueueRun(ctx, taskID, string(TriggerTaskUpdated), DefaultMaxAttempts, false)
 		if err == nil && runID == uuid.Nil {
-			runID, err = w.store.EnqueueRun(ctx, taskID, string(TriggerTaskCreated), DefaultMaxAttempts)
+			runID, err = w.store.EnqueueRun(ctx, taskID, string(TriggerTaskCreated), DefaultMaxAttempts, false)
 		}
 		if err != nil {
 			w.logger.WarnContext(ctx, "tagging reconcile enqueue failed",

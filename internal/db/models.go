@@ -400,7 +400,7 @@ type TagClassificationPolicy struct {
 	ClassifierKind         string             `json:"classifier_kind"`
 	Strategy               string             `json:"strategy"`
 	ModelID                pgtype.UUID        `json:"model_id"`
-	PromptTemplate         *string            `json:"prompt_template"`
+	CustomInstructions     string             `json:"custom_instructions"`
 	OutputSchema           []byte             `json:"output_schema"`
 	TriggerEvents          []string           `json:"trigger_events"`
 	MinConfidence          pgtype.Numeric     `json:"min_confidence"`
@@ -414,6 +414,7 @@ type TagClassificationPolicy struct {
 	MonthlyBudgetUsd       pgtype.Numeric     `json:"monthly_budget_usd"`
 	ConsecutiveFailures    int16              `json:"consecutive_failures"`
 	CircuitOpenUntil       pgtype.Timestamptz `json:"circuit_open_until"`
+	Version                int32              `json:"version"`
 }
 
 type TagClassificationRun struct {
