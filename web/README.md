@@ -24,6 +24,10 @@ enabled) serves `index.html` for the app shell and every SPA deep link.
 
 ## What it does
 
+- **Shell**: a flight-console layout (left rail, context bar, main canvas,
+  inspector drawer, mobile bottom nav) with light/dark/system themes persisted in
+  `localStorage`, a `zh-CN`/`en`/system locale choice, a command palette
+  (Cmd/Ctrl+K), and a live mesh rail fed by real `ListSessions` data.
 - **Auth**: `POST /auth.v1.AuthService/LoginLocal` with Connect-JSON
   (`{"email","password"}`), token storage in `localStorage`, and single-flight
   refresh through `/auth.v1.AuthService/RefreshToken` on any `401`.
@@ -32,11 +36,14 @@ enabled) serves `index.html` for the app shell and every SPA deep link.
   Approve / modify-and-approve / reject call `ResolveApproval` with a fresh
   `idempotency_key` from `crypto.randomUUID()`. Modified arguments are parsed and
   validated as a JSON object before submission.
-- **Board**: `GetBoard`, `ListTasks`, and `ListTaskEvents` rendered read-only.
-- **Live session**: server-sent events from
-  `GET /v1/streams/sessions/{session_id}` (the actual gateway route), with
-  `Last-Event-ID` resume and capped exponential reconnect. Text, thinking, tool
-  calls, and tool results are rendered without HTML injection.
+- **Board**: `GetBoard`, `ListTasks`, and `ListTaskEvents` rendered read-only;
+  selecting a card opens the inspector drawer.
+- **Sessions**: real `HubControlService/ListSessions` (status filter, 50-row
+  pagination, "load more"), and a transcript backed by the SSE stream plus
+  `HubControlService/ListMessages` for older history. Text, thinking, tool calls,
+  tool results, and attachment links render without HTML injection.
+- **Settings**: language, appearance, account (`GetMe`), Web Push status/toggle/
+  test, Hub origin/workspace facts, and a disabled passkey seam for the next lane.
 - **PWA**: `manifest.webmanifest`, app-shell service worker, offline fallback,
   Web Push subscribe flow (`NotificationChannelService/CreateNotificationChannel`
   with `NOTIFICATION_CHANNEL_TYPE_WEB_PUSH`), and notification click routing.
@@ -121,10 +128,13 @@ go test -count=1 ./tests/e2e/webui/... -v -timeout 12m
 ```
 
 Covered: wrong-password rejection; real password login; workspace discovery;
-the 5-column board; task create + move + hard-reload persistence (through the
-real `TaskBoardService`, because the light-client board is read-only by
-design); tag rows and server-side tag filtering; a pending approval from
-PostgreSQL resolved through `ApprovalService`; the session view against the real
+shell navigation across every view; the 5-column board; task create + move +
+hard-reload persistence (through the real `TaskBoardService`, because the
+light-client board is read-only by design); tag rows and server-side tag
+filtering; a pending approval from PostgreSQL resolved through
+`ApprovalService`; the sessions browser listing real `ListSessions` rows and
+opening a live transcript; status filters; settings theme/language persistence;
+the command palette; the mobile 390px shell; the session view against the real
 SSE endpoint (including its 404 handling); sign-out and access-token refresh on
 reload.
 
@@ -151,7 +161,7 @@ touching `web/**` or the workflow itself.
 `web/embed.go` exports:
 
 ```go
-//go:embed index.html app.js ... config.json
+//go:embed index.html app.js api.js board.js chrome.js commands.js deeplink.js dom.js inbox.js mesh.js palette.js pwa.js session.js session-format.js session-history.js sessions.js settings.js sse.js task-inspector.js theme-init.js theme.js views.js styles.css sw.js manifest.webmanifest icon.svg config.json i18n/index.js i18n/en.js i18n/zh-CN.js
 var Assets embed.FS
 
 func Handler() http.Handler // embedded app shell + SPA fallback
@@ -167,12 +177,14 @@ anything outside `web/`.
 The client ships two locales — `en` (default) and `zh-CN` — as flat-key ES
 module catalogs:
 
-- `web/i18n/index.js` — runtime (`t`, `tn`, `getLocale`, `setLocale`,
-  `onLocaleChange`, `formatDate`, `formatRelativeTime`, `formatNumber`,
-  `hasKey`). Locale resolution is
-  `localStorage["agentmesh.locale"]` → `navigator.languages`/`navigator.language`
-  (`zh*` → `zh-CN`, `en*` → `en`) → `en`. `resolveLocale()` takes injected
-  `storage`/`languages` so it is unit-tested without a browser.
+- `web/i18n/index.js` — runtime (`t`, `tn`, `getLocale`, `getLocaleChoice`,
+  `setLocale`, `setLocaleChoice`, `onLocaleChange`, `formatDate`,
+  `formatRelativeTime`, `formatNumber`, `hasKey`). Choice resolution is
+  `localStorage["agentmesh.locale.pref"]` (`system` follows the browser) →
+  `localStorage["agentmesh.locale"]` (legacy explicit choice) →
+  `navigator.languages`/`navigator.language` (`zh*` → `zh-CN`, `en*` → `en`) →
+  `en`. `resolveLocale()` takes injected `storage`/`languages` so it is
+  unit-tested without a browser.
 - `web/i18n/en.js`, `web/i18n/zh-CN.js` — identical key sets, verified by
   `node --test web/i18n/catalog_test.mjs`. Missing keys fall back to English and
   then to the key itself, warning once per key.
@@ -188,11 +200,12 @@ Server error text is never translated blindly. `describeError` maps Connect
 codes plus a small allowlist of known Hub messages to catalog keys and otherwise
 shows the server message verbatim.
 
-The `<select id="locale-select">` in the header (and `#login-locale-select` on
-the login card) is a temporary control; the shell redesign owns its final
-placement. The service worker is a module worker: it imports the same catalogs,
-so notification fallback copy is not duplicated. A service worker cannot read
-`localStorage`, so its locale follows `navigator.language`.
+The language control lives in **Settings → Language** and as a compact
+`<select>` in the context bar (plus `#login-locale-select` on the login panel);
+all three accept `System`, `中文`, and `English`. The service worker is a module
+worker: it imports the same catalogs, so notification fallback copy is not
+duplicated. A service worker cannot read `localStorage`, so its locale follows
+`navigator.language`.
 
 `web/i18n/package.json` only marks the directory as ESM so Node can import the
 catalogs in tests; it is not embedded (the `go:embed` list is explicit) and is

@@ -9,355 +9,944 @@
       content="Review approvals, track the board, and follow live agent sessions."
       data-i18n-attr="content:meta.description"
     />
-    <meta name="theme-color" content="#0b1220" />
+    <meta name="theme-color" content="#eef1f4" />
     <meta name="color-scheme" content="light dark" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icon.svg" />
+    <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/styles.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
-    <main id="login-view" class="login-shell" data-testid="login-view">
-      <section class="login-card" aria-labelledby="login-title">
-        <div class="brand brand-large">
-          <span class="brand-mark" aria-hidden="true"></span>
-          <span data-i18n="app.brand">Agent Mesh</span>
+    <!-- Icons: inline sprite, no external assets. -->
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true" focusable="false">
+      <defs>
+        <symbol id="i-board" viewBox="0 0 16 16">
+          <rect x="1.8" y="2.2" width="3.4" height="11.6" rx="1" />
+          <rect x="6.3" y="2.2" width="3.4" height="8" rx="1" />
+          <rect x="10.8" y="2.2" width="3.4" height="10" rx="1" />
+        </symbol>
+        <symbol id="i-session" viewBox="0 0 16 16">
+          <rect x="1.6" y="2.4" width="12.8" height="11.2" rx="2" />
+          <path d="M4.2 6l2 2-2 2M8.6 10.2h3.2" />
+        </symbol>
+        <symbol id="i-approval" viewBox="0 0 16 16">
+          <path d="M8 1.8l5 1.9v4.2c0 3-2.1 5.4-5 6.3-2.9-.9-5-3.3-5-6.3V3.7z" />
+          <path d="M5.6 7.9l1.7 1.7 3.1-3.2" />
+        </symbol>
+        <symbol id="i-settings" viewBox="0 0 16 16">
+          <path d="M1.8 5h7.1M12.6 5h1.6M1.8 11h1.6M7.1 11h7.1" />
+          <circle cx="10.7" cy="5" r="1.6" />
+          <circle cx="5.3" cy="11" r="1.6" />
+        </symbol>
+        <symbol id="i-search" viewBox="0 0 16 16">
+          <circle cx="7" cy="7" r="4.4" />
+          <path d="M10.3 10.3l3 3" />
+        </symbol>
+        <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></symbol>
+        <symbol id="i-chevron" viewBox="0 0 16 16"><path d="M4 6.2l4 4 4-4" /></symbol>
+        <symbol id="i-chevron-right" viewBox="0 0 16 16"><path d="M6.2 4l4 4-4 4" /></symbol>
+        <symbol id="i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></symbol>
+        <symbol id="i-sun" viewBox="0 0 16 16">
+          <circle cx="8" cy="8" r="3" />
+          <path d="M8 1.4v1.5M8 13.1v1.5M1.4 8h1.5M13.1 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1" />
+        </symbol>
+        <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.2 9.6A5.5 5.5 0 016.4 2.8 5.7 5.7 0 1013.2 9.6z" /></symbol>
+        <symbol id="i-refresh" viewBox="0 0 16 16">
+          <path d="M13.2 8a5.2 5.2 0 11-1.6-3.7" />
+          <path d="M13.4 2.2v3.2h-3.2" />
+        </symbol>
+        <symbol id="i-command" viewBox="0 0 16 16">
+          <path d="M6 3.2a1.8 1.8 0 11-1.8 1.8H6m0 0v6m0-6h4m0 0V3.2A1.8 1.8 0 1111.8 5M10 3.2V5m0 0v6m0 0H6m4 0a1.8 1.8 0 101.8 1.8V11M6 11a1.8 1.8 0 10-1.8 1.8V11" />
+        </symbol>
+        <symbol id="i-globe" viewBox="0 0 16 16">
+          <circle cx="8" cy="8" r="5.6" />
+          <path d="M2.6 8h10.8M8 2.4c1.6 1.7 2.4 3.5 2.4 5.6S9.6 12.3 8 13.6C6.4 12.3 5.6 10.5 5.6 8S6.4 3.7 8 2.4z" />
+        </symbol>
+        <symbol id="i-key" viewBox="0 0 16 16">
+          <circle cx="5.4" cy="10.6" r="3" />
+          <path d="M7.6 8.4l5.4-5.4M10.3 3.8l2 2M8.9 5.2l2 2" />
+        </symbol>
+        <symbol id="i-bell" viewBox="0 0 16 16">
+          <path d="M4 6.8a4 4 0 118 0c0 2.4.8 3.6 1.4 4.2H2.6C3.2 10.4 4 9.2 4 6.8z" />
+          <path d="M6.6 13a1.5 1.5 0 002.8 0" />
+        </symbol>
+        <symbol id="i-file" viewBox="0 0 16 16">
+          <path d="M3.4 1.8h5.2l3.8 3.8v8.6H3.4z" />
+          <path d="M8.4 1.8v4h4" />
+        </symbol>
+        <symbol id="i-paperclip" viewBox="0 0 16 16">
+          <path d="M11.7 7.3l-4.4 4.4a2.5 2.5 0 11-3.6-3.6l5-5a1.9 1.9 0 012.7 2.7l-5 5a1 1 0 11-1.4-1.4l4.2-4.2" />
+        </symbol>
+        <symbol id="i-check" viewBox="0 0 16 16"><path d="M3 8.4l3.2 3.2L13 4.8" /></symbol>
+        <symbol id="i-alert" viewBox="0 0 16 16">
+          <path d="M8 2.2l6 10.6H2z" />
+          <path d="M8 6v3.4M8 11.3v.1" />
+        </symbol>
+        <symbol id="i-panel" viewBox="0 0 16 16">
+          <rect x="1.8" y="2.4" width="12.4" height="11.2" rx="2" />
+          <path d="M9.8 2.4v11.2" />
+        </symbol>
+        <symbol id="i-more" viewBox="0 0 16 16">
+          <circle cx="3.2" cy="8" r="1" fill="currentColor" stroke="none" />
+          <circle cx="8" cy="8" r="1" fill="currentColor" stroke="none" />
+          <circle cx="12.8" cy="8" r="1" fill="currentColor" stroke="none" />
+        </symbol>
+        <symbol id="i-external" viewBox="0 0 16 16">
+          <path d="M6 3.4H3.2v9.4h9.4V10M9.2 2.8h4v4M13 3l-6 6" />
+        </symbol>
+        <symbol id="i-lock" viewBox="0 0 16 16">
+          <rect x="3.2" y="7" width="9.6" height="6.6" rx="1.4" />
+          <path d="M5.2 7V5a2.8 2.8 0 015.6 0v2" />
+        </symbol>
+        <symbol id="i-monitor" viewBox="0 0 16 16">
+          <rect x="2" y="2.8" width="12" height="8.4" rx="1.2" />
+          <path d="M5.6 13.4h4.8M8 11.2v2.2" />
+        </symbol>
+        <symbol id="i-inbox" viewBox="0 0 16 16">
+          <path d="M2 9.2l1.8-5.4h8.4L14 9.2v3.6H2z" />
+          <path d="M2 9.2h3.3l.9 1.6h3.6l.9-1.6H14" />
+        </symbol>
+      </defs>
+    </svg>
+
+    <!-- ============================== Login ============================== -->
+    <main id="login-view" class="login-layer" data-testid="login-view">
+      <section class="login-brand" aria-labelledby="login-title">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <circle cx="4" cy="4" r="1.7" fill="currentColor" />
+              <circle cx="10" cy="4" r="1.7" fill="currentColor" opacity=".55" />
+              <circle cx="4" cy="10" r="1.7" fill="currentColor" opacity=".55" />
+              <circle cx="10" cy="10" r="1.7" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="brand-text">
+            <span class="brand-name" data-i18n="app.brand">Agent Mesh</span>
+            <span class="brand-meta" data-i18n="login.brandMeta">Mesh console</span>
+          </span>
         </div>
-        <p class="eyebrow" data-i18n="login.eyebrow">Light client</p>
-        <h1 id="login-title" data-testid="login-title" data-i18n="login.title">
-          Mission control, in your pocket.
-        </h1>
-        <p class="lede" data-i18n="login.lede">
-          Approve agent actions across workspaces, follow live sessions, and keep an eye on the
-          board — without the desktop.
-        </p>
 
-        <form id="login-form" class="login-form" novalidate data-testid="login-form">
-          <label for="login-email" data-i18n="login.email.label">Email</label>
-          <input
-            id="login-email"
-            name="email"
-            type="email"
-            inputmode="email"
-            autocomplete="username"
-            autocapitalize="none"
-            spellcheck="false"
-            data-testid="login-email"
-            required
-          />
+        <div class="lb-body">
+          <p class="lb-eyebrow">
+            <span class="dot is-online is-live" aria-hidden="true"></span>
+            <span data-i18n="login.eyebrow">Light client</span>
+          </p>
+          <h1 id="login-title" class="lb-title" data-testid="login-title" data-i18n="login.title">
+            Mission control, in your pocket.
+          </h1>
+          <p class="lb-sub" data-i18n="login.lede">
+            Approve agent actions across workspaces, follow live sessions, and keep an eye on the
+            board — without the desktop.
+          </p>
 
-          <label for="login-password" data-i18n="login.password.label">Password</label>
-          <input
-            id="login-password"
-            name="password"
-            type="password"
-            autocomplete="current-password"
-            data-testid="login-password"
-            required
-          />
+          <div class="lb-strip" aria-label="Transport">
+            <div class="lb-strip-label">
+              <span class="dot is-online" aria-hidden="true"></span>
+              <span data-i18n="login.tls">TLS 1.3</span>
+            </div>
+            <div class="lb-device">
+              <svg width="13" height="13" aria-hidden="true"><use href="#i-lock" /></svg>
+              <span data-i18n="login.tokens">Tokens stay in this browser</span>
+              <span class="lat" data-i18n="login.noLogs">No tokens in logs</span>
+            </div>
+            <div class="lb-device">
+              <svg width="13" height="13" aria-hidden="true"><use href="#i-monitor" /></svg>
+              <span data-i18n="login.device">This device</span>
+              <span class="lat mono" id="login-origin">—</span>
+            </div>
+          </div>
+        </div>
 
-          <p id="login-error" class="inline-error" role="alert" data-testid="login-error" hidden></p>
+        <div class="lb-foot">
+          <span>Agent Mesh</span>
+          <span>·</span>
+          <span data-i18n="login.footNote">Read-only mesh console</span>
+        </div>
+      </section>
 
+      <section class="login-panel" aria-labelledby="login-panel-title">
+        <div class="lp-top">
           <button
-            id="login-submit"
-            class="button button-primary button-block"
-            type="submit"
-            data-testid="login-submit"
-            data-i18n="login.submit"
+            class="icon-btn"
+            type="button"
+            data-action="theme"
+            data-testid="login-theme-toggle"
+            aria-label="Theme"
+            data-i18n-attr="aria-label:theme.toggle"
           >
-            Sign in
+            <svg width="15" height="15" class="ico-light" aria-hidden="true"><use href="#i-sun" /></svg>
+            <svg width="15" height="15" class="ico-dark" aria-hidden="true"><use href="#i-moon" /></svg>
           </button>
-        </form>
-
-        <div class="locale-row">
-          <label class="visually-hidden" for="login-locale-select" data-i18n="locale.label">
-            Language
-          </label>
+          <label class="sr-only" for="login-locale-select" data-i18n="locale.label">Language</label>
           <select
             id="login-locale-select"
-            class="select select-compact locale-select"
+            class="select select-compact"
             data-locale-select
             data-testid="login-locale-select"
-            data-i18n-attr="title:locale.label"
             title="Language"
+            data-i18n-attr="title:locale.label"
           >
             <option value="zh-CN">中文</option>
             <option value="en">English</option>
           </select>
         </div>
 
-        <p class="login-note" data-testid="login-note" data-i18n="login.note">
-          Sessions are kept in this browser. Sign out on shared devices. The light client never logs
-          tokens.
-        </p>
+        <div class="lp-body">
+          <h2 id="login-panel-title" class="lp-title" data-i18n="login.signIn">Sign in</h2>
+          <p class="lp-sub" data-i18n="login.signInSub">
+            Use your workspace account. Sessions are kept in this browser.
+          </p>
+
+          <form id="login-form" novalidate data-testid="login-form">
+            <label class="field" for="login-email">
+              <span data-i18n="login.email.label">Email</span>
+              <input
+                id="login-email"
+                class="input"
+                type="email"
+                name="email"
+                inputmode="email"
+                autocomplete="username"
+                autocapitalize="none"
+                spellcheck="false"
+                data-testid="login-email"
+                required
+              />
+            </label>
+            <label class="field" for="login-password">
+              <span data-i18n="login.password.label">Password</span>
+              <input
+                id="login-password"
+                class="input"
+                type="password"
+                name="password"
+                autocomplete="current-password"
+                data-testid="login-password"
+                required
+              />
+            </label>
+
+            <p
+              id="login-error"
+              class="inline-error"
+              role="alert"
+              data-testid="login-error"
+              hidden
+            ></p>
+
+            <button
+              id="login-submit"
+              class="btn btn--primary btn--block"
+              type="submit"
+              data-testid="login-submit"
+              data-i18n="login.submit"
+            >
+              Sign in
+            </button>
+          </form>
+
+          <p class="lp-foot" data-testid="login-note" data-i18n="login.note">
+            Sessions are kept in this browser. Sign out on shared devices.
+          </p>
+        </div>
+
+        <p class="lp-legal"><span data-i18n="login.legal">Sign out on shared devices</span></p>
       </section>
+
       <noscript>
-        <section class="state-card">
+        <section class="state">
           <p class="state-title" data-i18n="noscript.title">JavaScript is required</p>
-          <p class="muted" data-i18n="noscript.body">
+          <p class="state-desc" data-i18n="noscript.body">
             This client is a static, dependency-free JavaScript application.
           </p>
         </section>
       </noscript>
     </main>
 
-    <div id="app-view" class="app-shell" data-testid="app-view" hidden>
-      <header class="app-header">
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true"></span>
-          <span data-i18n="app.brand">Agent Mesh</span>
+    <!-- ============================== App ============================== -->
+    <div id="app-view" class="shell reveal" data-testid="app-view" hidden>
+      <!-- Left rail -->
+      <aside class="rail" aria-label="Workspace navigation" data-i18n-attr="aria-label:nav.rail">
+        <div class="rail-head">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+                <circle cx="4" cy="4" r="1.7" fill="currentColor" />
+                <circle cx="10" cy="4" r="1.7" fill="currentColor" opacity=".55" />
+                <circle cx="4" cy="10" r="1.7" fill="currentColor" opacity=".55" />
+                <circle cx="10" cy="10" r="1.7" fill="currentColor" />
+              </svg>
+            </span>
+            <span class="brand-text">
+              <span class="brand-name" data-i18n="app.brand">Agent Mesh</span>
+              <span class="brand-meta" id="brand-meta" data-testid="brand-meta">—</span>
+            </span>
+          </div>
+
+          <button
+            id="ws-switch"
+            class="ws-switch"
+            type="button"
+            data-action="workspace-menu"
+            data-testid="workspace-switch"
+            aria-haspopup="menu"
+            aria-expanded="false"
+          >
+            <span class="ws-mark" id="ws-mark" aria-hidden="true">AM</span>
+            <span class="ws-text">
+              <span class="ws-name" id="ws-name" data-testid="workspace-name">—</span>
+              <span class="ws-sub" id="ws-sub" data-testid="workspace-sub">—</span>
+            </span>
+            <svg class="chev" width="14" height="14" aria-hidden="true"><use href="#i-chevron" /></svg>
+            <span class="sr-only" data-i18n="workspace.switch">Switch workspace</span>
+          </button>
+          <div id="ws-menu" class="ws-menu" role="menu" data-testid="workspace-menu" hidden></div>
         </div>
 
-        <div class="header-controls">
-          <label class="visually-hidden" for="workspace-select" data-i18n="workspace.label">
-            Workspace
-          </label>
-          <select
-            id="workspace-select"
-            class="select"
-            title="Workspace"
-            data-testid="workspace-select"
-            data-i18n-attr="title:workspace.label"
-          ></select>
+        <div class="rail-section">
+          <div class="rail-label">
+            <span data-i18n="nav.views">Views</span>
+            <span class="mono">⌘K</span>
+          </div>
+          <nav id="tabs" class="rail-nav" aria-label="Primary views" data-testid="tabs" data-i18n-attr="aria-label:nav.label">
+            <button
+              id="tab-board"
+              class="nav-item"
+              type="button"
+              role="tab"
+              data-view="board"
+              data-testid="tab-board"
+              aria-selected="true"
+              aria-controls="view-board"
+            >
+              <svg class="nav-ico" width="16" height="16" aria-hidden="true"><use href="#i-board" /></svg>
+              <span class="nav-label" data-i18n="nav.board">Board</span>
+              <span class="nav-count" id="board-nav-count">0</span>
+            </button>
+            <button
+              id="tab-session"
+              class="nav-item"
+              type="button"
+              role="tab"
+              data-view="session"
+              data-testid="tab-session"
+              aria-selected="false"
+              aria-controls="view-session"
+              tabindex="-1"
+            >
+              <svg class="nav-ico" width="16" height="16" aria-hidden="true"><use href="#i-session" /></svg>
+              <span class="nav-label" data-i18n="nav.sessions">Sessions</span>
+              <span class="nav-count" id="session-nav-count">0</span>
+            </button>
+            <button
+              id="tab-inbox"
+              class="nav-item"
+              type="button"
+              role="tab"
+              data-view="inbox"
+              data-testid="tab-inbox"
+              aria-selected="false"
+              aria-controls="view-inbox"
+              tabindex="-1"
+            >
+              <svg class="nav-ico" width="16" height="16" aria-hidden="true"><use href="#i-approval" /></svg>
+              <span class="nav-label" data-i18n="nav.inbox">Approvals</span>
+              <span class="nav-alert" id="inbox-count" data-testid="inbox-count">0</span>
+            </button>
+            <button
+              id="tab-settings"
+              class="nav-item"
+              type="button"
+              role="tab"
+              data-view="settings"
+              data-testid="tab-settings"
+              aria-selected="false"
+              aria-controls="view-settings"
+              tabindex="-1"
+            >
+              <svg class="nav-ico" width="16" height="16" aria-hidden="true"><use href="#i-settings" /></svg>
+              <span class="nav-label" data-i18n="nav.settings">Settings</span>
+            </button>
+          </nav>
+        </div>
 
+        <!-- Live mesh rail -->
+        <section class="mesh" aria-labelledby="mesh-title">
+          <div class="mesh-head">
+            <span class="mesh-title" id="mesh-title">
+              <span class="dot is-online is-live" aria-hidden="true"></span>
+              <span data-i18n="mesh.title">Mesh</span>
+              <span class="mono" id="mesh-count" data-testid="mesh-count">0</span>
+            </span>
+            <span class="mesh-head-actions">
+              <button
+                class="icon-btn"
+                type="button"
+                data-action="refresh-mesh"
+                data-testid="mesh-refresh"
+                aria-label="Refresh mesh"
+                data-i18n-attr="aria-label:mesh.refresh"
+              >
+                <svg width="14" height="14" aria-hidden="true"><use href="#i-refresh" /></svg>
+              </button>
+            </span>
+          </div>
+
+          <div class="mesh-scroll" id="mesh-list" data-testid="mesh-list" aria-live="polite">
+            <p class="mesh-empty muted small" data-i18n="mesh.empty">No live sessions.</p>
+          </div>
+
+          <div class="mesh-foot">
+            <span id="mesh-synced" data-testid="mesh-synced">—</span>
+            <button class="btn-link" type="button" data-view-target="session" data-i18n="mesh.open">
+              All sessions
+            </button>
+          </div>
+        </section>
+
+        <div class="rail-user">
+          <span class="avatar" id="rail-avatar" aria-hidden="true">AM</span>
+          <span class="ru-text">
+            <span class="ru-name" id="user-label" data-testid="user-label">—</span>
+            <span class="ru-role" id="user-role">—</span>
+          </span>
+          <button
+            class="icon-btn"
+            type="button"
+            data-action="account"
+            data-testid="account-button"
+            aria-label="Account"
+            data-i18n-attr="aria-label:account.open"
+          >
+            <svg width="14" height="14" aria-hidden="true"><use href="#i-more" /></svg>
+          </button>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="ctx">
+          <div class="ctx-title">
+            <h1 id="ctx-title" data-testid="ctx-title">Board</h1>
+            <span class="ctx-count" id="ctx-count" data-testid="ctx-count">0</span>
+          </div>
+          <div class="ctx-spacer"></div>
+
+          <button
+            class="search-trigger"
+            type="button"
+            data-action="palette"
+            data-testid="palette-trigger"
+            aria-label="Search or jump"
+            data-i18n-attr="aria-label:palette.trigger"
+          >
+            <svg width="14" height="14" aria-hidden="true"><use href="#i-search" /></svg>
+            <span class="st-label" data-i18n="ctx.search">Search or jump</span>
+            <span class="kbd">⌘K</span>
+          </button>
+
+          <button
+            id="refresh-btn"
+            class="btn btn--ghost btn--sm"
+            type="button"
+            data-testid="refresh-button"
+            data-i18n-attr="title:action.refresh"
+            title="Refresh"
+          >
+            <svg width="13" height="13" aria-hidden="true"><use href="#i-refresh" /></svg>
+            <span data-i18n="action.refresh">Refresh</span>
+          </button>
+
+          <span class="ctx-sync" id="conn-chip" data-testid="connection-chip">
+            <span class="dot is-online" id="conn-dot" aria-hidden="true"></span>
+            <span id="conn-text" data-i18n="conn.online">Online</span>
+          </span>
+
+          <button
+            class="icon-btn"
+            type="button"
+            data-action="theme"
+            data-testid="theme-toggle"
+            aria-label="Theme"
+            data-i18n-attr="aria-label:theme.toggle"
+          >
+            <svg width="15" height="15" class="ico-light" aria-hidden="true"><use href="#i-sun" /></svg>
+            <svg width="15" height="15" class="ico-dark" aria-hidden="true"><use href="#i-moon" /></svg>
+          </button>
+
+          <label class="sr-only" for="locale-select" data-i18n="locale.label">Language</label>
           <select
             id="locale-select"
-            class="select select-compact locale-select"
-            data-locale-select
+            class="select select-compact mono"
             data-testid="locale-select"
             title="Language"
             data-i18n-attr="title:locale.label"
           >
+            <option value="system" data-i18n="locale.system">System</option>
             <option value="zh-CN">中文</option>
             <option value="en">English</option>
           </select>
 
           <button
-            id="push-btn"
-            class="button button-secondary button-compact"
+            class="icon-btn"
             type="button"
-            aria-pressed="false"
-            data-testid="push-button"
-            data-i18n="push.button"
-            data-i18n-attr="title:push.title.enable"
-            hidden
+            data-action="account"
+            data-testid="ctx-account"
+            aria-label="Account"
+            data-i18n-attr="aria-label:account.open"
           >
-            Alerts
+            <span class="avatar" id="ctx-avatar" aria-hidden="true">AM</span>
           </button>
+        </header>
+
+        <!-- Mobile top bar -->
+        <div class="mobilebar">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none">
+              <circle cx="4" cy="4" r="1.7" fill="currentColor" />
+              <circle cx="10" cy="4" r="1.7" fill="currentColor" opacity=".55" />
+              <circle cx="4" cy="10" r="1.7" fill="currentColor" opacity=".55" />
+              <circle cx="10" cy="10" r="1.7" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="mb-title" id="mb-title" data-testid="mobile-title">Board</span>
+          <span class="ctx-spacer"></span>
           <button
-            id="push-test-btn"
-            class="button button-ghost button-compact"
+            class="icon-btn"
             type="button"
-            data-testid="push-test-button"
-            data-i18n="push.test"
-            data-i18n-attr="title:push.title.test"
-            hidden
+            data-action="palette"
+            data-testid="mobile-palette"
+            aria-label="Search"
+            data-i18n-attr="aria-label:palette.trigger"
           >
-            Test
+            <svg width="16" height="16" aria-hidden="true"><use href="#i-search" /></svg>
           </button>
-          <button
-            id="refresh-btn"
-            class="button button-ghost button-compact"
-            type="button"
-            data-testid="refresh-button"
-            data-i18n="action.refresh"
-          >
-            Refresh
-          </button>
-          <button
-            id="logout-btn"
-            class="button button-ghost button-compact"
-            type="button"
-            data-testid="logout-button"
-            data-i18n="action.signOut"
-          >
-            Sign out
+          <button class="icon-btn" type="button" data-action="account" aria-label="Account" data-i18n-attr="aria-label:account.open">
+            <span class="avatar" id="mb-avatar" aria-hidden="true">AM</span>
           </button>
         </div>
 
-        <p id="user-label" class="user-label" data-testid="user-label"></p>
-      </header>
+        <!-- Mobile mesh strip -->
+        <div class="mesh-strip" id="mesh-strip" data-testid="mesh-strip" aria-label="Live mesh" data-i18n-attr="aria-label:mesh.title">
+          <span class="strip-label">
+            <span class="dot is-online is-live" aria-hidden="true"></span>
+            <span id="mesh-strip-count">0</span>
+          </span>
+        </div>
 
-      <nav
-        id="tabs"
-        class="tabs"
-        role="tablist"
-        data-testid="tabs"
-        data-i18n-attr="aria-label:nav.label"
-        aria-label="Primary views"
-      >
-        <button
-          id="tab-inbox"
-          class="tab"
-          type="button"
-          role="tab"
-          data-view="inbox"
-          data-testid="tab-inbox"
-          aria-selected="true"
-          aria-controls="view-inbox"
-        >
-          <span data-i18n="nav.inbox">Approvals</span>
-          <span id="inbox-count" class="pill" data-testid="inbox-count">0</span>
-        </button>
-        <button
-          id="tab-board"
-          class="tab"
-          type="button"
-          role="tab"
-          data-view="board"
-          data-testid="tab-board"
-          aria-selected="false"
-          aria-controls="view-board"
-          tabindex="-1"
-        >
-          <span data-i18n="nav.board">Board</span>
-        </button>
-        <button
-          id="tab-session"
-          class="tab"
-          type="button"
-          role="tab"
-          data-view="session"
-          data-testid="tab-session"
-          aria-selected="false"
-          aria-controls="view-session"
-          tabindex="-1"
-        >
-          <span data-i18n="nav.session">Live session</span>
-        </button>
-      </nav>
-
-      <main id="main" class="app-main">
-        <section
-          id="view-inbox"
-          class="view"
-          role="tabpanel"
-          aria-labelledby="tab-inbox"
-          tabindex="0"
-          data-testid="view-inbox"
-        >
-          <div class="view-head">
-            <div>
-              <p class="eyebrow" data-i18n="inbox.eyebrow">Cross-workspace</p>
-              <h1 data-testid="inbox-heading" data-i18n="inbox.title">Approval inbox</h1>
-              <p class="muted" data-i18n="inbox.lede">
-                Inspect redacted arguments before approving. Every decision is idempotent.
-              </p>
-            </div>
-          </div>
-          <div
-            id="approvals-list"
-            class="approval-list"
-            aria-live="polite"
-            data-testid="approvals-list"
-          ></div>
-        </section>
-
-        <section
-          id="view-board"
-          class="view"
-          role="tabpanel"
-          aria-labelledby="tab-board"
-          tabindex="0"
-          data-testid="view-board"
-          hidden
-        >
-          <div id="board-meta" class="board-meta" data-testid="board-meta"></div>
-          <div class="board-layout">
-            <div
-              id="board-columns"
-              class="board-columns"
-              aria-live="polite"
-              data-testid="board-columns"
-            ></div>
-            <aside
-              id="task-detail"
-              class="task-detail"
-              data-testid="task-detail"
-              data-i18n-attr="aria-label:board.detail.aria"
-              aria-label="Task details"
-            ></aside>
-          </div>
-        </section>
-
-        <section
-          id="view-session"
-          class="view"
-          role="tabpanel"
-          aria-labelledby="tab-session"
-          tabindex="0"
-          data-testid="view-session"
-          hidden
-        >
-          <div class="view-head session-head">
-            <div>
-              <p class="eyebrow" data-i18n="session.eyebrow">Read-only stream</p>
-              <h1 data-testid="session-heading" data-i18n="session.title">Live session</h1>
-              <p
-                id="session-status-text"
-                class="muted"
-                data-testid="session-status-text"
-                data-i18n="session.status.none"
+        <main class="canvas" id="canvas">
+          <!-- Board -->
+          <section id="view-board" class="view is-active" role="tabpanel" aria-labelledby="tab-board" data-testid="view-board" data-view="board">
+            <div class="board-toolbar">
+              <div id="board-meta" class="board-meta" data-testid="board-meta"></div>
+              <div class="ctx-spacer"></div>
+              <button class="filter-chip is-on" type="button" data-board-filter="all" data-i18n="board.allTasks">
+                All tasks
+              </button>
+              <button
+                id="board-needs-you"
+                class="filter-chip"
+                type="button"
+                data-action="needs-you"
+                data-i18n="board.needsYou"
               >
-                No session selected
+                Needs you
+              </button>
+            </div>
+            <div class="board-scroll">
+              <div id="board-columns" class="board" data-testid="board-columns" aria-live="polite"></div>
+            </div>
+          </section>
+
+          <!-- Sessions -->
+          <section id="view-session" class="view" role="tabpanel" aria-labelledby="tab-session" data-testid="view-session" data-view="session" hidden>
+            <h1 class="sr-only" data-testid="session-heading" data-i18n="sessions.title">Sessions</h1>
+            <div class="split">
+              <div class="session-list">
+                <div class="list-toolbar">
+                  <span class="chip chip--success">
+                    <span class="dot is-running is-live" aria-hidden="true"></span>
+                    <span id="sessions-live" data-testid="sessions-live">0</span>
+                  </span>
+                  <span class="ctx-spacer"></span>
+                  <button
+                    class="icon-btn"
+                    type="button"
+                    data-action="sessions-refresh"
+                    data-testid="sessions-refresh"
+                    aria-label="Refresh sessions"
+                    data-i18n-attr="aria-label:sessions.refresh"
+                  >
+                    <svg width="14" height="14" aria-hidden="true"><use href="#i-refresh" /></svg>
+                  </button>
+                </div>
+                <div class="session-filters" id="session-filters" data-testid="session-filters" role="tablist">
+                  <button class="filter-chip is-on" type="button" data-session-filter="" data-i18n="sessions.filter.all">All</button>
+                  <button class="filter-chip" type="button" data-session-filter="ACTIVE" data-i18n="sessions.filter.active">Active</button>
+                  <button class="filter-chip" type="button" data-session-filter="WAITING_APPROVAL" data-i18n="sessions.filter.waiting">Waiting</button>
+                  <button class="filter-chip" type="button" data-session-filter="QUEUED" data-i18n="sessions.filter.queued">Queued</button>
+                  <button class="filter-chip" type="button" data-session-filter="COMPLETED" data-i18n="sessions.filter.completed">Completed</button>
+                  <button class="filter-chip" type="button" data-session-filter="FAILED" data-i18n="sessions.filter.failed">Failed</button>
+                </div>
+                <div id="sessions-list" class="sessions-list" data-testid="sessions-list" aria-live="polite"></div>
+                <div class="sessions-foot">
+                  <button
+                    id="sessions-load-more"
+                    class="btn btn--sm btn--block"
+                    type="button"
+                    data-testid="sessions-load-more"
+                    data-i18n="sessions.loadMore"
+                    hidden
+                  >
+                    Load more
+                  </button>
+                </div>
+              </div>
+
+              <div class="transcript">
+                <header class="transcript-head">
+                  <span class="dot" id="session-status-dot" aria-hidden="true"></span>
+                  <span class="th-main">
+                    <span class="th-title" id="session-title" data-testid="session-title">—</span>
+                    <span class="th-sub" id="session-status-text" data-testid="session-status-text" data-i18n="session.status.none">
+                      No session selected
+                    </span>
+                  </span>
+                  <span class="ctx-spacer"></span>
+                  <span
+                    class="chip"
+                    id="session-status-badge"
+                    data-state="disconnected"
+                    data-testid="session-status"
+                    data-i18n="session.badge.offline"
+                  >
+                    Offline
+                  </span>
+                  <button
+                    class="icon-btn"
+                    type="button"
+                    data-action="session-inspector"
+                    data-testid="session-inspector"
+                    aria-label="Session detail"
+                    data-i18n-attr="aria-label:session.inspector"
+                  >
+                    <svg width="15" height="15" aria-hidden="true"><use href="#i-panel" /></svg>
+                  </button>
+                </header>
+                <div class="transcript-scroll" id="session-scroll">
+                  <div
+                    class="transcript-inner"
+                    id="session-log"
+                    data-testid="session-log"
+                    role="log"
+                    aria-live="polite"
+                    aria-relevant="additions text"
+                  ></div>
+                </div>
+                <footer class="transcript-foot">
+                  <span class="dot" id="transcript-foot-dot" aria-hidden="true"></span>
+                  <span data-i18n="sessions.readOnly">Live follow · this browser is read-only</span>
+                  <button class="btn btn--sm btn--primary" type="button" data-view-target="inbox" data-i18n="sessions.review">
+                    Review approval
+                  </button>
+                </footer>
+              </div>
+            </div>
+          </section>
+
+          <!-- Approvals -->
+          <section id="view-inbox" class="view" role="tabpanel" aria-labelledby="tab-inbox" data-testid="view-inbox" data-view="inbox" hidden>
+            <h1 class="sr-only" data-testid="inbox-heading" data-i18n="inbox.title">Approval inbox</h1>
+            <div class="approvals">
+              <div class="approval-list" id="approvals-list" data-testid="approvals-list" aria-live="polite">
+                <div class="list-toolbar">
+                  <span class="chip chip--warn">
+                    <span class="dot is-waiting is-live" aria-hidden="true"></span>
+                    <span id="approvals-waiting" data-testid="approvals-waiting">0</span>
+                  </span>
+                  <span class="ctx-spacer"></span>
+                  <span class="set-note" data-i18n="inbox.eyebrow">Cross-workspace</span>
+                </div>
+                <div id="approvals-rows" class="approval-rows" data-testid="approvals-rows"></div>
+              </div>
+              <div class="approval-detail" id="approval-detail" data-testid="approval-detail"></div>
+            </div>
+          </section>
+
+          <!-- Settings -->
+          <section id="view-settings" class="view" role="tabpanel" aria-labelledby="tab-settings" data-testid="view-settings" data-view="settings" hidden>
+            <div class="settings" id="settings-root" data-testid="settings-root">
+              <div class="settings-head">
+                <h1 data-i18n="settings.title">Settings</h1>
+                <p data-i18n="settings.sub">
+                  Preferences apply to this browser and this account.
+                </p>
+              </div>
+
+              <div class="set-section">
+                <h3 data-i18n="settings.language">Language and region</h3>
+                <div class="set-group">
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.language">Language</div>
+                      <div class="set-desc" data-i18n="settings.languageDesc">
+                        Interface language. System follows your browser.
+                      </div>
+                    </div>
+                    <div class="set-control">
+                      <label class="sr-only" for="settings-locale-select" data-i18n="settings.language">Language</label>
+                      <select
+                        id="settings-locale-select"
+                        class="select"
+                        data-testid="settings-locale-select"
+                        title="Language"
+                        data-i18n-attr="title:settings.language"
+                      >
+                        <option value="system" data-i18n="locale.system">System</option>
+                        <option value="zh-CN">中文</option>
+                        <option value="en">English</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="set-section">
+                <h3 data-i18n="settings.appearance">Appearance</h3>
+                <div class="set-group">
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.theme">Theme</div>
+                      <div class="set-desc" data-i18n="settings.themeDesc">
+                        Dark theme is tuned for long sessions, not pure black.
+                      </div>
+                    </div>
+                    <div class="set-control">
+                      <div class="seg" role="group" aria-labelledby="settings-theme-label" data-testid="theme-choices">
+                        <button type="button" data-action="set-theme" data-theme-value="light" aria-pressed="false" data-i18n="settings.light">Light</button>
+                        <button type="button" data-action="set-theme" data-theme-value="dark" aria-pressed="false" data-i18n="settings.dark">Dark</button>
+                        <button type="button" data-action="set-theme" data-theme-value="system" aria-pressed="true" data-i18n="settings.system">System</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="set-section">
+                <h3 data-i18n="settings.account">Account</h3>
+                <div class="set-group">
+                  <div class="set-row">
+                    <span class="avatar" id="settings-avatar" aria-hidden="true">AM</span>
+                    <div class="set-copy">
+                      <div class="set-title" id="settings-account-name" data-testid="settings-account-name">—</div>
+                      <div class="set-desc" id="settings-account-email" data-testid="settings-account-email">—</div>
+                    </div>
+                    <div class="set-control">
+                      <span class="chip" id="settings-account-role" data-testid="settings-account-role">—</span>
+                    </div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.signOut">Sign out</div>
+                      <div class="set-desc" data-i18n="settings.signOutDesc">
+                        Removes the session from this browser.
+                      </div>
+                    </div>
+                    <div class="set-control">
+                      <button
+                        id="logout-btn"
+                        class="btn"
+                        type="button"
+                        data-testid="logout-button"
+                        data-i18n="action.signOut"
+                      >
+                        Sign out
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="set-section">
+                <h3 data-i18n="settings.notifications">Notifications</h3>
+                <div class="set-group">
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.push">Push notifications</div>
+                      <div class="set-desc" data-i18n="settings.pushDesc">
+                        Browser push for approvals and finished sessions.
+                      </div>
+                    </div>
+                    <div class="set-control">
+                      <span class="chip" id="push-status" data-testid="push-status">—</span>
+                      <button
+                        id="push-btn"
+                        class="btn btn--sm"
+                        type="button"
+                        aria-pressed="false"
+                        data-testid="push-button"
+                        data-i18n="push.button"
+                      >
+                        Alerts
+                      </button>
+                      <button
+                        id="push-test-btn"
+                        class="btn btn--sm btn--ghost"
+                        type="button"
+                        data-testid="push-test-button"
+                        data-i18n="push.test"
+                        hidden
+                      >
+                        Test
+                      </button>
+                    </div>
+                  </div>
+                  <div class="set-row" id="push-detail-row">
+                    <div class="set-copy">
+                      <div class="set-desc" id="push-detail" data-testid="push-detail">—</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="set-section">
+                <h3 data-i18n="settings.hub">Hub and workspace</h3>
+                <div class="set-group">
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.defaultWorkspace">Workspace</div>
+                      <div class="set-desc" data-i18n="settings.defaultWorkspaceDesc">
+                        Opened first on sign-in.
+                      </div>
+                    </div>
+                    <div class="set-control">
+                      <label class="sr-only" for="workspace-select" data-i18n="workspace.label">Workspace</label>
+                      <select
+                        id="workspace-select"
+                        class="select"
+                        data-testid="workspace-select"
+                        title="Workspace"
+                        data-i18n-attr="title:workspace.label"
+                      ></select>
+                    </div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.origin">Hub origin</div>
+                      <div class="set-desc mono" id="settings-origin" data-testid="settings-origin">—</div>
+                    </div>
+                    <div class="set-control">
+                      <span class="set-note" id="settings-version" data-testid="settings-version">—</span>
+                    </div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.workspaceId">Workspace ID</div>
+                      <div class="set-desc mono" id="settings-workspace-id" data-testid="settings-workspace-id">—</div>
+                    </div>
+                    <div class="set-control">
+                      <span class="chip" id="settings-workspace-name" data-testid="settings-workspace-name">—</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="set-section">
+                <h3 data-i18n="settings.security">Security</h3>
+                <div class="set-group">
+                  <div class="set-row">
+                    <div class="set-copy">
+                      <div class="set-title" data-i18n="settings.passkeys">Passkeys</div>
+                      <div class="set-desc" data-i18n="settings.passkeysDesc">
+                        Passkey sign-in is planned for a later release.
+                      </div>
+                    </div>
+                    <div class="set-control">
+                      <button
+                        class="btn btn--sm"
+                        type="button"
+                        data-testid="passkey-add"
+                        disabled
+                        data-i18n="settings.passkeySoon"
+                      >
+                        Coming soon
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <p class="set-note settings-foot" data-i18n="settings.footNote">
+                Files, tags and task editing arrive in a later release.
               </p>
             </div>
-            <span
-              id="session-status-badge"
-              class="status-badge"
-              data-state="disconnected"
-              data-testid="session-status"
-              data-i18n="session.badge.offline"
-            >
-              Offline
-            </span>
-          </div>
-
-          <form id="session-form" class="session-form" novalidate data-testid="session-form">
-            <label class="visually-hidden" for="session-id-input" data-i18n="session.input.label">
-              Session id or link
-            </label>
-            <input
-              id="session-id-input"
-              class="input"
-              type="text"
-              inputmode="text"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="Paste a session UUID or session link"
-              data-testid="session-input"
-              data-i18n-attr="placeholder:session.input.placeholder"
-              required
-            />
-            <button
-              id="session-connect"
-              class="button button-primary"
-              type="submit"
-              data-testid="session-connect"
-              data-i18n="session.connect"
-            >
-              Follow
-            </button>
-          </form>
-
-          <div id="session-meta" class="session-meta" data-testid="session-meta"></div>
-          <div
-            id="session-log"
-            class="session-log"
-            aria-live="polite"
-            data-testid="session-log"
-          ></div>
-        </section>
-      </main>
+          </section>
+        </main>
+      </div>
     </div>
 
-    <dialog
-      id="modify-dialog"
-      class="dialog"
-      aria-labelledby="modify-title"
-      data-testid="modify-dialog"
-    >
+    <!-- Bottom nav (mobile) -->
+    <nav class="bottomnav" aria-label="Primary views" data-i18n-attr="aria-label:nav.label" data-testid="bottom-nav">
+      <button class="bn-item is-active" type="button" data-view="board" data-testid="bn-board">
+        <svg width="18" height="18" aria-hidden="true"><use href="#i-board" /></svg>
+        <span data-i18n="nav.board">Board</span>
+      </button>
+      <button class="bn-item" type="button" data-view="session" data-testid="bn-session">
+        <svg width="18" height="18" aria-hidden="true"><use href="#i-session" /></svg>
+        <span data-i18n="nav.sessions">Sessions</span>
+      </button>
+      <button class="bn-item" type="button" data-view="inbox" data-testid="bn-inbox">
+        <svg width="18" height="18" aria-hidden="true"><use href="#i-approval" /></svg>
+        <span data-i18n="nav.inbox">Approvals</span>
+        <span class="bn-badge" id="bn-inbox-count" hidden>0</span>
+      </button>
+      <button class="bn-item" type="button" data-view="settings" data-testid="bn-settings">
+        <svg width="18" height="18" aria-hidden="true"><use href="#i-settings" /></svg>
+        <span data-i18n="nav.settings">Settings</span>
+      </button>
+    </nav>
+
+    <!-- Task / session inspector -->
+    <aside
+      id="task-detail"
+      class="inspector"
+      data-testid="task-detail"
+      aria-hidden="true"
+      aria-label="Task detail"
+      data-i18n-attr="aria-label:board.detail.aria"
+    ></aside>
+
+    <!-- Command palette -->
+    <div class="overlay" id="palette" data-testid="palette" hidden>
+      <div class="palette" role="dialog" aria-modal="true" aria-labelledby="palette-label">
+        <span class="sr-only" id="palette-label" data-i18n="palette.label">Command palette</span>
+        <div class="palette-input">
+          <svg width="16" height="16" class="muted" aria-hidden="true"><use href="#i-search" /></svg>
+          <input
+            id="palette-input"
+            data-testid="palette-input"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Search or jump"
+            data-i18n-attr="placeholder:palette.placeholder"
+          />
+          <span class="kbd">esc</span>
+        </div>
+        <div class="palette-body" id="palette-body" data-testid="palette-list"></div>
+        <div class="palette-foot">
+          <span class="hint"><span class="kbd">↑</span><span class="kbd">↓</span> <span data-i18n="palette.move">move</span></span>
+          <span class="hint"><span class="kbd">↵</span> <span data-i18n="palette.open">open</span></span>
+          <span class="spacer"></span>
+          <span class="mono" id="palette-count">0</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modify approval dialog -->
+    <dialog id="modify-dialog" class="dialog" aria-labelledby="modify-title" data-testid="modify-dialog">
       <form id="modify-form" class="dialog-form" novalidate data-testid="modify-form">
         <div class="dialog-head">
           <div>
@@ -366,66 +955,50 @@
               Edit tool arguments
             </h2>
           </div>
+          <button class="icon-btn" type="button" data-testid="modify-close-x" aria-label="Close" data-i18n-attr="aria-label:common.close">
+            <svg width="15" height="15" aria-hidden="true"><use href="#i-close" /></svg>
+          </button>
         </div>
 
-        <p class="muted tool-name"><strong id="modify-tool" data-testid="modify-tool"></strong></p>
-        <p class="muted" data-i18n="approval.modify.body">
-          The Hub re-validates JSON against the tool input schema and policy constraints.
-        </p>
+        <div class="dialog-body">
+          <p class="small muted">
+            <strong id="modify-tool" data-testid="modify-tool"></strong>
+          </p>
+          <p class="small muted" data-i18n="approval.modify.body">
+            The Hub re-validates JSON against the tool input schema and policy constraints.
+          </p>
 
-        <label for="modify-arguments" data-i18n="approval.modify.arguments">Arguments JSON</label>
-        <textarea
-          id="modify-arguments"
-          class="input textarea"
-          spellcheck="false"
-          rows="12"
-          data-testid="modify-arguments"
-          required
-        ></textarea>
-        <p id="modify-error" class="inline-error" role="alert" data-testid="modify-error" hidden></p>
+          <label class="field" for="modify-arguments">
+            <span data-i18n="approval.modify.arguments">Arguments JSON</span>
+            <textarea
+              id="modify-arguments"
+              class="textarea"
+              spellcheck="false"
+              rows="12"
+              data-testid="modify-arguments"
+              required
+            ></textarea>
+          </label>
+          <p id="modify-error" class="inline-error" role="alert" data-testid="modify-error" hidden></p>
 
-        <label for="modify-note">
-          <span data-i18n="approval.modify.note">Decision note</span>
-          <span class="muted" data-i18n="approval.modify.noteOptional">(optional)</span>
-        </label>
-        <input
-          id="modify-note"
-          class="input"
-          type="text"
-          maxlength="1000"
-          data-testid="modify-note"
-        />
+          <label class="field" for="modify-note">
+            <span data-i18n="approval.modify.note">Decision note</span>
+            <input id="modify-note" class="input" type="text" maxlength="1000" data-testid="modify-note" />
+          </label>
+        </div>
 
-        <div class="dialog-actions">
-          <button
-            id="modify-cancel"
-            class="button button-ghost"
-            type="button"
-            data-testid="modify-cancel"
-            data-i18n="approval.modify.cancel"
-          >
+        <div class="dialog-foot">
+          <span class="spacer"></span>
+          <button id="modify-cancel" class="btn" type="button" data-testid="modify-cancel" data-i18n="approval.modify.cancel">
             Cancel
           </button>
-          <button
-            id="modify-submit"
-            class="button button-primary"
-            type="submit"
-            data-testid="modify-submit"
-            data-i18n="approval.modify.apply"
-          >
+          <button id="modify-submit" class="btn btn--primary" type="submit" data-testid="modify-submit" data-i18n="approval.modify.apply">
             Apply changes
           </button>
         </div>
       </form>
     </dialog>
 
-    <div
-      id="toast"
-      class="toast"
-      role="status"
-      aria-live="polite"
-      data-testid="toast"
-      hidden
-    ></div>
+    <div class="toast-stack" id="toasts" aria-live="polite" aria-atomic="false"></div>
   </body>
 </html>

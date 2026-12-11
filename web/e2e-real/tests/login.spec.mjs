@@ -27,6 +27,9 @@ test("the real password signs in and loads the seeded workspace", async ({ page 
 test("sign out returns to the login screen and stays signed out on reload", async ({ page }) => {
   await login(page);
 
+  // Sign out lives in Settings in the flight-console shell.
+  await page.getByTestId("tab-settings").click();
+  await expect(page.getByTestId("view-settings")).toBeVisible();
   await page.getByTestId("logout-button").click();
   await expect(page.getByTestId("login-view")).toBeVisible();
   await expect(page.getByTestId("app-view")).toBeHidden();

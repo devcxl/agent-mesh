@@ -1,12 +1,27 @@
-// Read-only live session viewer backed by the Hub SSE endpoint.
-// Renders text/thinking/tool blocks and reconnects with Last-Event-ID resume.
+// Session transcript renderer.
+//
+// Renders the authoritative SSE snapshot, streams block deltas, and pages older
+// history through HubControlService/ListMessages. The SessionsView owns the
+// list; this module owns one open transcript.
 
-import { getAccessToken, refreshAccessToken } from "./api.js";
+import { describeError, getAccessToken, refreshAccessToken } from "./api.js";
 import { clear, el, formatTime, humanizeEnum, isUUID, shortID } from "./dom.js";
 import { enumLabel, t } from "./i18n/index.js";
+import {
+  attachmentLink,
+  blockKey,
+  blockLabel,
+  blockTypeName,
+  compareCursor,
+  extractSessionId,
+  isNearBottom,
+  prettyPayload,
+  scrollToBottom,
+  statusLabelsAsState,
+  updateBlockContent,
+} from "./session-format.js";
 import { SessionStream } from "./sse.js";
-
-const BLOCK_TYPES = ["", "text", "thinking", "tool_use", "tool_result", "attachment"];
+import { loadInitialHistory, loadOlder, renderHistoryButton } from "./session-history.js";
 
 const STATUS_LABELS = {
   connecting: "session.badge.connecting",
@@ -15,57 +30,69 @@ const STATUS_LABELS = {
   disconnected: "session.badge.offline",
 };
 
-export class SessionView {
+export class SessionTranscript {
   constructor(options = {}) {
     this.showToast = options.showToast || (() => {});
     this.onApprovalRequired = options.onApprovalRequired || (() => {});
     this.onSessionOpened = options.onSessionOpened || (() => {});
     this.refs = {
-      form: document.getElementById("session-form"),
-      input: document.getElementById("session-id-input"),
-      connect: document.getElementById("session-connect"),
-      badge: document.getElementById("session-status-badge"),
-      statusText: document.getElementById("session-status-text"),
-      meta: document.getElementById("session-meta"),
       log: document.getElementById("session-log"),
+      scroll: document.getElementById("session-scroll"),
+      title: document.getElementById("session-title"),
+      statusText: document.getElementById("session-status-text"),
+      badge: document.getElementById("session-status-badge"),
+      dot: document.getElementById("session-status-dot"),
+      footDot: document.getElementById("transcript-foot-dot"),
     };
 
     this.stream = null;
     this.sessionId = "";
     this.workspaceId = "";
+    this.title = "";
+    this.snapshotStatus = "";
+    this.transportStatus = "disconnected";
     this.messageEls = new Map();
     this.blockEls = new Map();
-    this.errorNotified = false;
     this.lastCursor = "";
-    this.status = "disconnected";
-    this.snapshotStatus = "";
-
-    this.refs.form?.addEventListener("submit", (event) => {
-      event.preventDefault();
-      const raw = this.refs.input?.value || "";
-      const sessionId = extractSessionId(raw);
-      if (!sessionId) {
-        this.showToast(t("session.error.invalidId"), "error");
-        return;
-      }
-      if (this.refs.input) this.refs.input.value = sessionId;
-      this.onSessionOpened(sessionId);
-      this.connect(sessionId, this.workspaceId);
-    });
+    this.earliestId = "";
+    this.historyExhausted = false;
+    this.historyLoading = false;
+    this.historyButton = null;
+    this.snapshotRendered = false;
+    this.errorNotified = false;
   }
 
-  connect(sessionId, workspaceId) {
+  // open connects a session and starts both the live stream and a first
+  // ListMessages page, so history is visible even before the snapshot arrives.
+  open(sessionId, workspaceId, meta = {}) {
     const id = String(sessionId || "").trim();
     if (!isUUID(id)) {
       this.showToast(t("session.error.invalidId"), "error");
-      return;
+      return false;
     }
+    if (this.sessionId !== id) this.stop();
     this.sessionId = id;
     this.workspaceId = workspaceId || "";
+    this.title = String(meta.title || "");
+    this.snapshotStatus = "";
+    this.lastCursor = "";
+    this.earliestId = "";
+    this.historyExhausted = false;
+    this.historyLoading = false;
+    this.snapshotRendered = false;
+    this.errorNotified = false;
     this.resetLog();
+    this.renderConnecting();
+    this.onSessionOpened(id);
+    this.connectStream();
+    this.loadInitialHistory();
+    return true;
+  }
+
+  connectStream() {
     this.stream?.stop();
     this.stream = new SessionStream({
-      sessionId: id,
+      sessionId: this.sessionId,
       workspaceId: this.workspaceId,
       getToken: getAccessToken,
       onEvent: (event) => this.handleEvent(event),
@@ -91,142 +118,162 @@ export class SessionView {
   reset() {
     this.sessionId = "";
     this.workspaceId = "";
+    this.title = "";
     this.showIdle();
   }
 
-  // refresh re-localizes the rendered stream chrome (badge, status line, block
-  // labels) without dropping the live stream.
-  refresh() {
-    if (!this.refs.badge) return;
-    if (!this.sessionId) {
-      this.showIdle();
-      return;
-    }
-    // A snapshot carries the authoritative session status; re-localize that
-    // label when present instead of the transport status.
-    if (this.snapshotStatus) {
-      const label = humanizeEnum(this.snapshotStatus, "SESSION_STATUS_");
-      if (label && this.refs.badge) this.refs.badge.textContent = label;
-      this.refs.badge.dataset.state = "live";
-    } else {
-      this.setStatus(this.status);
-    }
-    if (this.refs.statusText) {
-      this.refs.statusText.textContent = t("session.status.session", {
-        id: shortID(this.sessionId, 13),
-      });
-    }
-    for (const block of this.refs.log?.querySelectorAll("[data-block-type]") || []) {
-      const type = block.dataset.blockType;
-      const label = block.querySelector(".block-label");
-      if (label) label.textContent = blockLabel(type);
-      if (type === "thinking") {
-        const summary = block.querySelector("details.thinking > summary");
-        if (summary) summary.textContent = t("session.thinking");
-      }
-      const payloadSummary = block.querySelector("details.block-payload > summary");
-      if (payloadSummary) payloadSummary.textContent = t("common.payload");
-    }
-    const summaryHeading = this.refs.log?.querySelector("details.summary-block > summary");
-    if (summaryHeading) summaryHeading.textContent = t("session.summary");
-    const empty = this.refs.log?.querySelector(".empty-session");
-    if (empty) empty.textContent = t("session.empty");
-    for (const message of this.refs.log?.querySelectorAll("[data-message-id]") || []) {
-      const role = message.querySelector(".message-role");
-      if (role) {
-        role.textContent = enumLabel(message.dataset.roleEnum) || t("session.roleFallback");
-      }
-      const badge = message.querySelector(".message-head .badge");
-      if (badge) {
-        const text = enumLabel(message.dataset.statusEnum);
-        if (text) badge.textContent = text;
-      }
-    }
+  setTitle(title) {
+    this.title = String(title || "");
+    this.renderChrome();
   }
 
   showIdle() {
     this.stop();
+    this.sessionId = "";
+    this.title = "";
+    this.snapshotStatus = "";
+    this.transportStatus = "disconnected";
     this.messageEls.clear();
     this.blockEls.clear();
-    this.errorNotified = false;
-    this.status = "disconnected";
-    this.snapshotStatus = "";
-    if (this.refs.log) {
-      clear(this.refs.log);
-      this.refs.log.appendChild(
-        el(
-          "div",
-          { class: "state-card", attrs: { "data-testid": "session-state" } },
-          [
-            el("p", { class: "state-title", text: t("session.state.title") }),
-            el("p", { class: "muted", text: t("session.state.body") }),
-          ],
-        ),
-      );
-    }
-    if (this.refs.meta) clear(this.refs.meta);
-    if (this.refs.badge) {
-      this.refs.badge.dataset.state = "disconnected";
-      this.refs.badge.textContent = t("session.badge.offline");
-    }
-    if (this.refs.statusText) this.refs.statusText.textContent = t("session.status.none");
-    if (this.refs.input) this.refs.input.value = "";
+    this.earliestId = "";
+    this.historyButton = null;
+    this.snapshotRendered = false;
+    this.renderChrome();
+    if (!this.refs.log) return;
+    clear(this.refs.log);
+
+    const form = el("form", {
+      class: "session-follow-form",
+      attrs: { id: "session-form", "data-testid": "session-form", novalidate: "novalidate" },
+      onSubmit: (event) => {
+        event.preventDefault();
+        const raw = this.inputValue();
+        const id = extractSessionId(raw);
+        if (!id) {
+          this.showToast(t("session.error.invalidId"), "error");
+          return;
+        }
+        this.onSessionOpened(id);
+        this.open(id, this.workspaceId);
+      },
+    });
+    form.appendChild(
+      el("input", {
+        class: "input",
+        type: "text",
+        id: "session-id-input",
+        inputmode: "text",
+        autocomplete: "off",
+        spellcheck: false,
+        placeholder: t("session.input.placeholder"),
+        attrs: {
+          "data-testid": "session-input",
+          "aria-label": t("session.input.label"),
+        },
+      }),
+    );
+    form.appendChild(
+      el("button", {
+        class: "btn btn--primary",
+        type: "submit",
+        text: t("sessions.followAction"),
+        attrs: { id: "session-connect", "data-testid": "session-connect" },
+      }),
+    );
+
+    this.refs.log.appendChild(
+      el(
+        "div",
+        { class: "state", attrs: { "data-testid": "session-state" } },
+        [
+          el("span", { class: "state-mark", attrs: { "aria-hidden": "true" } }, [
+            el("svg", { width: 16, height: 16, attrs: { "aria-hidden": "true" } }, [
+              el("use", { attrs: { href: "#i-session" } }),
+            ]),
+          ]),
+          el("p", { class: "state-title", text: t("sessions.noSelectionTitle") }),
+          el("p", { class: "state-desc", text: t("sessions.noSelectionBody") }),
+          form,
+        ],
+      ),
+    );
+  }
+
+  inputValue() {
+    return document.getElementById("session-id-input")?.value || "";
   }
 
   resetLog() {
     this.messageEls.clear();
     this.blockEls.clear();
+    this.earliestId = "";
+    this.historyExhausted = false;
+    this.historyLoading = false;
+    this.historyButton = null;
+    this.snapshotRendered = false;
     this.errorNotified = false;
-    this.lastCursor = "";
-    this.status = "connecting";
-    this.snapshotStatus = "";
     if (this.refs.log) clear(this.refs.log);
-    if (this.refs.meta) clear(this.refs.meta);
-    if (this.refs.badge) {
-      this.refs.badge.dataset.state = "connecting";
-      this.refs.badge.textContent = t("session.badge.connecting");
+  }
+
+  renderConnecting() {
+    if (!this.refs.log) return;
+    clear(this.refs.log);
+    this.refs.log.appendChild(
+      el("div", { class: "state", attrs: { "data-testid": "session-connecting" } }, [
+        el("p", { class: "state-title", text: t("session.connecting.title") }),
+        el("p", { class: "state-desc", text: t("session.connecting.body") }),
+      ]),
+    );
+    this.transportStatus = "connecting";
+    this.renderChrome();
+  }
+
+  renderChrome() {
+    const id = this.sessionId;
+    if (this.refs.title) {
+      this.refs.title.textContent = id
+        ? this.title || t("sessions.fallbackTitle", { id: shortID(id, 8) })
+        : t("sessions.title");
     }
     if (this.refs.statusText) {
-      this.refs.statusText.textContent = this.sessionId
-        ? t("session.status.session", { id: shortID(this.sessionId, 13) })
+      this.refs.statusText.textContent = id
+        ? t("session.status.session", { id: shortID(id, 13) })
         : t("session.status.none");
     }
-    if (this.refs.input && this.sessionId) this.refs.input.value = this.sessionId;
-    if (this.refs.log) {
-      this.refs.log.appendChild(
-        el(
-          "div",
-          { class: "state-card", attrs: { "data-testid": "session-connecting" } },
-          [
-            el("p", { class: "state-title", text: t("session.connecting.title") }),
-            el("p", { class: "muted", text: t("session.connecting.body") }),
-          ],
-        ),
-      );
+    const status = id ? this.transportStatus : "disconnected";
+    const badge = this.refs.badge;
+    if (badge) {
+      badge.dataset.state = status;
+      const label = STATUS_LABELS[status] ? t(STATUS_LABELS[status]) : status;
+      badge.textContent = label;
+    }
+    const dotClass = status === "live" ? "is-running is-live" : status === "disconnected" ? "is-idle" : "is-waiting is-live";
+    for (const node of [this.refs.dot, this.refs.footDot]) {
+      if (!node) continue;
+      node.className = `dot ${dotClass}`;
     }
   }
 
   setStatus(status) {
-    this.status = status || "disconnected";
-    const label = STATUS_LABELS[status] ? t(STATUS_LABELS[status]) : String(status || "");
-    if (this.refs.badge) {
-      this.refs.badge.dataset.state = status;
-      this.refs.badge.textContent = label;
+    this.transportStatus = status || "disconnected";
+    if (this.transportStatus === "live") this.errorNotified = false;
+    // A snapshot status is more meaningful than the transport badge; keep the
+    // status chip showing the session state once it is known.
+    this.renderChrome();
+    if (this.snapshotStatus && this.refs.badge) {
+      const label = humanizeEnum(this.snapshotStatus, "SESSION_STATUS_");
+      if (label) this.refs.badge.textContent = label;
+      this.refs.badge.dataset.state = statusLabelsAsState(this.snapshotStatus, this.transportStatus);
     }
-    if (status === "live") this.errorNotified = false;
   }
 
   handleStreamError(err) {
     if (!this.errorNotified) {
       this.errorNotified = true;
-      const message = err && err.message ? err.message : t("session.stream.interrupted");
+      const message = describeError(err) || t("session.stream.interrupted");
       this.showToast(t("session.stream.retrying", { message }), "warn");
     }
-    if (this.refs.statusText) {
-      this.refs.statusText.textContent = this.sessionId
-        ? t("session.status.session", { id: shortID(this.sessionId, 13) })
-        : t("session.status.none");
-    }
+    this.renderChrome();
   }
 
   handleEvent(event) {
@@ -234,31 +281,22 @@ export class SessionView {
     const cursor = event.eventId || (event.envelope && event.envelope.id) || "";
     const kind = event.kind;
     if (kind === "snapshot") {
-      // A snapshot is authoritative: always render it and adopt its cursor.
       if (cursor) this.lastCursor = cursor;
       this.renderSnapshot(payload);
       return;
     }
-    // Deduplicate replayed events after a reconnect using the Hub's monotonic
-    // <seq>:<id> cursor; otherwise the same cumulative text would be re-applied.
     if (cursor) {
       if (this.lastCursor && compareCursor(cursor, this.lastCursor) <= 0) return;
       this.lastCursor = cursor;
     }
     switch (kind) {
-      case "delta": {
-        const type = payload && payload.type;
-        if (type === "status_changed") {
-          this.applyStatusChange(payload);
-        } else if (type === "approval_required") {
+      case "delta":
+        if (payload && payload.type === "status_changed") this.applyStatusChange(payload);
+        else if (payload && payload.type === "approval_required") {
           this.showToast(t("session.toast.approvalRequired"), "warn");
           this.onApprovalRequired();
-        } else {
-          this.applyDelta(payload);
-        }
+        } else this.applyDelta(payload);
         break;
-      }
-      // Legacy/alternate wire spellings where kind itself carries the type.
       case "status_changed":
         this.applyStatusChange(payload);
         break;
@@ -276,22 +314,23 @@ export class SessionView {
 
   renderSnapshot(snapshot) {
     if (!snapshot) return;
-    const nearBottom = isNearBottom(this.refs.log);
+    const nearBottom = isNearBottom(this.refs.scroll);
     this.messageEls.clear();
     this.blockEls.clear();
     if (this.refs.log) clear(this.refs.log);
+    this.snapshotRendered = true;
+    this.historyButton = null;
 
     const status = snapshot.status || "";
     this.snapshotStatus = status;
     if (this.refs.badge) {
-      this.refs.badge.dataset.state = "live";
+      this.refs.badge.dataset.state = statusLabelsAsState(status, this.transportStatus);
       this.refs.badge.textContent = humanizeEnum(status, "SESSION_STATUS_") || t("session.badge.live");
     }
-    this.renderMeta(snapshot, status);
 
     if (snapshot.summary) {
       this.refs.log?.appendChild(
-        el("details", { class: "summary-block" }, [
+        el("details", { class: "summary-block block-payload" }, [
           el("summary", { text: t("session.summary") }),
           el("pre", { class: "code", text: snapshot.summary }),
         ]),
@@ -307,47 +346,30 @@ export class SessionView {
           attrs: { "data-testid": "session-empty" },
         }),
       );
+    } else if (messages[0]?.id) {
+      this.earliestId = messages[0].id;
     }
     for (const message of messages) {
       const article = this.ensureMessage(message);
-      const blocks = Array.isArray(message.blocks) ? message.blocks : [];
-      for (const block of blocks) {
-        const type = blockTypeName(block.blockType ?? block.block_type);
-        const seq = Number(block.seqIndex ?? block.seq_index ?? 0);
-        const element = this.createBlockElement(
-          type,
-          seq,
-          block.content || "",
-          block.payloadJson ?? block.payload_json ?? "",
-          block.toolCallId ?? block.tool_call_id ?? "",
-        );
-        this.blockEls.set(blockKey(message.id, seq), element);
-        article.querySelector(".message-blocks")?.appendChild(element);
-      }
+      for (const block of message.blocks || []) this.ensureBlock(article, message, block);
     }
-    if (nearBottom) scrollToBottom(this.refs.log);
+    this.renderHistoryButton();
+    if (nearBottom) scrollToBottom(this.refs.scroll);
   }
 
-  renderMeta(snapshot, status) {
-    if (!this.refs.meta) return;
-    clear(this.refs.meta);
-    this.refs.meta.appendChild(
-      el("div", { class: "session-meta-grid" }, [
-        metaItem(t("session.meta.session"), shortID(snapshot.sessionId || snapshot.session_id, 13)),
-        metaItem(
-          t("session.meta.status"),
-          humanizeEnum(status, "SESSION_STATUS_") || t("session.statusFallback"),
-        ),
-        metaItem(t("session.meta.spent"), snapshot.spentUsd || snapshot.spent_usd || "—"),
-        metaItem(
-          t("session.meta.budget"),
-          snapshot.maxBudgetUsd || snapshot.max_budget_usd || t("session.meta.unlimited"),
-        ),
-      ]),
-    );
+  renderHistoryButton() {
+    renderHistoryButton(this);
   }
 
-  ensureMessage(message) {
+  async loadInitialHistory() {
+    await loadInitialHistory(this);
+  }
+
+  async loadOlder() {
+    await loadOlder(this);
+  }
+
+  ensureMessage(message, options = {}) {
     const id = message.id || `local-${this.messageEls.size + 1}`;
     const existing = this.messageEls.get(id);
     if (existing) return existing;
@@ -355,7 +377,7 @@ export class SessionView {
     const role = humanizeEnum(message.role, "MESSAGE_ROLE_") || t("session.roleFallback");
     const status = humanizeEnum(message.status, "MESSAGE_STATUS_");
     const article = el("article", {
-      class: "message",
+      class: "msg",
       dataset: {
         messageId: id,
         role: role.toLowerCase(),
@@ -365,52 +387,94 @@ export class SessionView {
       attrs: { "data-testid": "session-message" },
     });
     article.appendChild(
-      el("div", { class: "message-head" }, [
-        el("span", { class: "message-role", text: role }),
-        status ? el("span", { class: "badge", text: status }) : null,
-        el("time", {
-          class: "muted",
-          text: formatTime(message.createdAt || message.created_at),
-        }),
+      el("div", { class: "msg-gutter" }, [
+        el("span", { class: "msg-role", text: role }),
+        el("span", { class: "msg-time", text: formatTime(message.createdAt || message.created_at) }),
       ]),
     );
-    article.appendChild(el("div", { class: "message-blocks" }));
+    const body = el("div", { class: "msg-body" });
+    if (status) body.appendChild(el("span", { class: "message-status", text: status }));
+    body.appendChild(el("div", { class: "message-blocks" }));
+    article.appendChild(body);
     this.messageEls.set(id, article);
-    this.refs.log?.appendChild(article);
+    if (options.attach !== false) this.refs.log?.appendChild(article);
     return article;
   }
 
-  createBlockElement(type, seq, content, payload, toolCallId) {
+  ensureBlock(article, message, block, options = {}) {
+    const type = blockTypeName(block.blockType ?? block.block_type);
+    const seq = Number(block.seqIndex ?? block.seq_index ?? 0);
+    const key = blockKey(message.id || article.dataset.messageId, seq);
+    const existing = this.blockEls.get(key);
+    if (existing) {
+      updateBlockContent(existing, block.content || "", block.payloadJson ?? block.payload_json ?? "");
+      return existing;
+    }
+    const element = this.createBlockElement(
+      type,
+      seq,
+      block.content || "",
+      block.payloadJson ?? block.payload_json ?? "",
+      block.toolCallId ?? block.tool_call_id ?? "",
+      block.attachmentId ?? block.attachment_id ?? "",
+    );
+    this.blockEls.set(key, element);
+    const container = article.querySelector(".message-blocks");
+    if (options.attach === false && container) container.appendChild(element);
+    else container?.appendChild(element);
+    return element;
+  }
+
+  createBlockElement(type, seq, content, payload, toolCallId, attachmentId) {
     const wrapper = el("div", {
       class: `block block-${type}`,
       dataset: { seq: String(seq), blockType: type },
       attrs: { "data-testid": "session-block" },
     });
+
+    if (type === "attachment") {
+      const link = attachmentLink(payload);
+      const node = el("div", { class: "block-attachment" }, [
+        el("svg", { width: 15, height: 15, class: "muted", attrs: { "aria-hidden": "true" } }, [
+          el("use", { attrs: { href: "#i-paperclip" } }),
+        ]),
+      ]);
+      const name = attachmentId || content || t("sessions.attachment");
+      if (link) {
+        node.appendChild(
+          el("a", {
+            href: link,
+            text: name,
+            attrs: {
+              target: "_blank",
+              rel: "noopener noreferrer",
+              "data-role": "content",
+              "aria-label": t("sessions.attachmentLink", { id: name }),
+            },
+          }),
+        );
+      } else {
+        node.appendChild(
+          el("span", { class: "attach-name", text: name, attrs: { "data-role": "content" } }),
+        );
+      }
+      wrapper.appendChild(node);
+      return wrapper;
+    }
+
     const label = blockLabel(type);
     wrapper.appendChild(
       el("div", { class: "block-head" }, [
         el("span", { class: "block-label", text: label }),
-        toolCallId ? el("span", { class: "muted", text: shortID(toolCallId, 12) }) : null,
+        toolCallId ? el("span", { class: "muted mono", text: shortID(toolCallId, 12) }) : null,
       ]),
     );
 
-    if (type === "thinking") {
-      const details = el("details", { class: "thinking", open: true }, [
-        el("summary", { text: t("session.thinking") }),
-      ]);
-      details.appendChild(
-        el("pre", { class: "block-content", text: content || "", attrs: { "data-role": "content" } }),
-      );
-      wrapper.appendChild(details);
-    } else {
-      wrapper.appendChild(
-        el("pre", {
-          class: "block-content",
-          text: content || "",
-          attrs: { "data-role": "content" },
-        }),
-      );
-    }
+    const contentNode =
+      type === "thinking"
+        ? el("div", { class: "block-content", text: content || "", attrs: { "data-role": "content" } })
+        : el("pre", { class: "block-content", text: content || "", attrs: { "data-role": "content" } });
+    wrapper.appendChild(contentNode);
 
     if (type === "tool_use" || type === "tool_result") {
       const payloadText = prettyPayload(payload);
@@ -418,11 +482,7 @@ export class SessionView {
         wrapper.appendChild(
           el("details", { class: "block-payload" }, [
             el("summary", { text: t("common.payload") }),
-            el("pre", {
-              class: "code",
-              text: payloadText,
-              attrs: { "data-role": "payload" },
-            }),
+            el("pre", { class: "code", text: payloadText, attrs: { "data-role": "payload" } }),
           ]),
         );
       }
@@ -432,7 +492,7 @@ export class SessionView {
 
   applyDelta(delta) {
     if (!delta) return;
-    const nearBottom = isNearBottom(this.refs.log);
+    const nearBottom = isNearBottom(this.refs.scroll);
     const messageId = delta.messageId || delta.message_id || "";
     const seq = Number(delta.seqIndex ?? delta.seq_index ?? 0);
     const type = blockTypeName(delta.blockType ?? delta.block_type);
@@ -447,6 +507,7 @@ export class SessionView {
         "",
         delta.payloadJson ?? delta.payload_json ?? "",
         delta.toolCallId ?? delta.tool_call_id ?? "",
+        "",
       );
       this.blockEls.set(key, block);
       article.querySelector(".message-blocks")?.appendChild(block);
@@ -457,8 +518,6 @@ export class SessionView {
       const content = block.querySelector('[data-role="content"]');
       if (content) {
         const existing = content.textContent || "";
-        // The Hub publishes the assembled block content (cumulative). Replace
-        // when the new value extends what is rendered; append genuine deltas.
         if (existing && contentDelta !== existing && contentDelta.startsWith(existing)) {
           content.textContent = contentDelta;
         } else if (contentDelta !== existing) {
@@ -467,95 +526,50 @@ export class SessionView {
         block.classList.add("has-content");
       }
     }
-
     const payload = delta.payloadJson ?? delta.payload_json ?? "";
     if (payload) {
       const payloadNode = block.querySelector('[data-role="payload"]');
       if (payloadNode) payloadNode.textContent = prettyPayload(payload);
     }
     if (delta.isFinal || delta.is_final) block.classList.add("is-final");
-    if (nearBottom) scrollToBottom(this.refs.log);
+    if (nearBottom) scrollToBottom(this.refs.scroll);
   }
 
   applyStatusChange(change) {
     if (!change) return;
     const next = change.newStatus ?? change.new_status;
+    this.snapshotStatus = next;
     const label = humanizeEnum(next, "SESSION_STATUS_");
     if (this.refs.badge && label) {
-      this.refs.badge.dataset.state = "live";
+      this.refs.badge.dataset.state = statusLabelsAsState(next, this.transportStatus);
       this.refs.badge.textContent = label;
     }
     if (label) this.showToast(t("session.toast.status", { status: label }));
   }
-}
 
-function blockKey(messageId, seq) {
-  return `${messageId || "unknown"}:${seq}`;
-}
-
-function cursorSeq(cursor) {
-  const seq = Number(String(cursor || "").split(":")[0]);
-  return Number.isFinite(seq) ? seq : -1;
-}
-
-function compareCursor(a, b) {
-  const sa = cursorSeq(a);
-  const sb = cursorSeq(b);
-  if (sa !== sb) return sa - sb;
-  return String(a).localeCompare(String(b));
-}
-
-function blockTypeName(value) {
-  if (typeof value === "number") return BLOCK_TYPES[value] || "text";
-  const raw = String(value || "text");
-  const stripped = raw.replace(/^BLOCK_TYPE_/, "").toLowerCase();
-  return BLOCK_TYPES.includes(stripped) ? stripped : "text";
-}
-
-function blockLabel(type) {
-  const enumValue = `BLOCK_TYPE_${String(type || "").toUpperCase()}`;
-  return enumLabel(enumValue) || t("session.block.fallback");
-}
-
-function prettyPayload(payload) {
-  if (!payload) return "";
-  if (typeof payload === "object") {
-    try {
-      return JSON.stringify(payload, null, 2);
-    } catch {
-      return "";
+  // refresh re-localizes chrome and static block labels without dropping the
+  // live stream or the loaded history.
+  refresh() {
+    this.renderChrome();
+    if (this.snapshotStatus && this.refs.badge && this.sessionId) {
+      const label = humanizeEnum(this.snapshotStatus, "SESSION_STATUS_");
+      if (label) this.refs.badge.textContent = label;
     }
+    for (const block of this.refs.log?.querySelectorAll("[data-block-type]") || []) {
+      const label = block.querySelector(".block-label");
+      if (label) label.textContent = blockLabel(block.dataset.blockType);
+      const payloadSummary = block.querySelector("details.block-payload > summary");
+      if (payloadSummary) payloadSummary.textContent = t("common.payload");
+    }
+    const summary = this.refs.log?.querySelector("details.summary-block > summary");
+    if (summary) summary.textContent = t("session.summary");
+    for (const message of this.refs.log?.querySelectorAll("[data-message-id]") || []) {
+      const role = message.querySelector(".msg-role");
+      if (role) role.textContent = enumLabel(message.dataset.roleEnum) || t("session.roleFallback");
+      const status = message.querySelector(".message-status");
+      if (status) status.textContent = enumLabel(message.dataset.statusEnum) || "";
+    }
+    if (this.historyButton) this.renderHistoryButton();
+    if (!this.sessionId) this.showIdle();
   }
-  try {
-    return JSON.stringify(JSON.parse(payload), null, 2);
-  } catch {
-    return String(payload);
-  }
-}
-
-function metaItem(label, value) {
-  return el("div", { class: "meta-item" }, [
-    el("dt", { text: label }),
-    el("dd", { text: value || "—" }),
-  ]);
-}
-
-function isNearBottom(node) {
-  if (!node) return true;
-  return node.scrollHeight - node.scrollTop - node.clientHeight < 160;
-}
-
-function scrollToBottom(node) {
-  if (!node) return;
-  node.scrollTop = node.scrollHeight;
-}
-
-export function extractSessionId(raw) {
-  const text = String(raw || "").trim();
-  if (!text) return "";
-  if (isUUID(text)) return text;
-  const matches = text.match(
-    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
-  );
-  return matches && matches.length ? matches[matches.length - 1] : "";
 }

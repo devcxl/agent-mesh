@@ -1,10 +1,9 @@
-// Agent Mesh web light client: login, cross-workspace approval inbox,
-// read-only Kanban board, live session viewer, PWA routing.
+// Agent Mesh web client shell: auth, workspaces, view routing, theme/locale,
+// command palette, live mesh, and the flight-console chrome.
 
 import {
   AUTH_REFRESH_KEY,
   clearAuth,
-  currentUser,
   describeError,
   hasSession,
   loadStoredAuth,
@@ -15,6 +14,8 @@ import {
   setAuthLostHandler,
 } from "./api.js";
 import { BoardView } from "./board.js";
+import * as chrome from "./chrome.js";
+import { buildCommands as buildCommandList } from "./commands.js";
 import {
   parseDeepLink,
   readStoredWorkspace,
@@ -22,47 +23,58 @@ import {
   sessionPath,
   storeWorkspace,
 } from "./deeplink.js";
-import { clear, el, shortID } from "./dom.js";
-import { getLocale, onLocaleChange, setDocumentTitle, setLocale, t } from "./i18n/index.js";
+import { getLocale, getLocaleChoice, onLocaleChange, setDocumentTitle, setLocaleChoice, t, tn } from "./i18n/index.js";
 import { InboxView } from "./inbox.js";
-import {
-  disableWebPush,
-  enableWebPush,
-  pushSupported,
-  registerServiceWorker,
-  sendTestWebPush,
-  webPushStatus,
-} from "./pwa.js";
-import { SessionView } from "./session.js";
-
-const TABS = ["inbox", "board", "session"];
+import { MeshRail } from "./mesh.js";
+import { CommandPalette } from "./palette.js";
+import { enableWebPush, registerServiceWorker } from "./pwa.js";
+import { SessionsView } from "./sessions.js";
+import { SettingsView } from "./settings.js";
+import { getThemeChoice, initTheme, onThemeChange, toggleTheme } from "./theme.js";
+import { VIEWS } from "./views.js";
 
 const state = {
-  view: "inbox",
+  view: "board",
   workspaceId: readStoredWorkspace(),
   workspaces: [],
   sessionId: "",
+  approvals: 0,
+  tasks: 0,
+  sessionsTotal: 0,
+  sessionsLive: 0,
 };
 
 const refs = {};
-let toastTimer = null;
 let views = null;
-let pushStatus = { supported: false, subscribed: false, registered: false };
+let palette = null;
+let onlineHandlerBound = false;
 
 function boot() {
+  initTheme();
   cacheRefs();
   if (!refs.appView || !refs.loginView) return;
+  if (refs.localeSelect) refs.localeSelect.value = getLocaleChoice();
 
   views = {
     inbox: new InboxView({
       showToast,
       workspaceLabel: workspaceName,
+      onCount: (count) => {
+        state.approvals = count;
+        renderCounts();
+        updateViewChrome();
+      },
       onResolved: () => {
         if (state.view === "board") views.board.load(state.workspaceId, {});
       },
     }),
     board: new BoardView({
       showToast,
+      onCount: (count) => {
+        state.tasks = count;
+        renderCounts();
+        if (state.view === "board") updateViewChrome();
+      },
       onOpenSession: (sessionId, workspaceId) => openSession(sessionId, workspaceId),
       onUnauthorized: async () => {
         try {
@@ -73,47 +85,51 @@ function boot() {
         }
       },
     }),
-    session: new SessionView({
+    sessions: new SessionsView({
       showToast,
-      onApprovalRequired: () => views.inbox.load(state.workspaceId, { silent: true }),
       onSessionOpened: (sessionId) => {
         state.sessionId = sessionId;
         rewriteSessionURL(sessionId);
       },
+      onSessions: ({ total }) => {
+        state.sessionsTotal = total;
+        renderCounts();
+        if (state.view === "session") updateViewChrome();
+      },
+      onApprovalRequired: () => views.inbox.load(state.workspaceId, { silent: true }),
+    }),
+    settings: new SettingsView({
+      showToast,
+      getState: () => ({ workspaceId: state.workspaceId, workspaces: state.workspaces }),
+      onSignOut: () => signOut(),
+      onWorkspaceChange: (workspaceId) => switchWorkspace(workspaceId),
+    }),
+    mesh: new MeshRail({
+      showToast,
+      onOpenSession: (sessionId) => openSession(sessionId, state.workspaceId),
+      onLive: (live) => {
+        state.sessionsLive = live;
+        renderCounts();
+        if (state.view === "session") updateViewChrome();
+      },
     }),
   };
+  palette = new CommandPalette({ getCommands: buildCommands });
 
   wireLogin();
   wireHeader();
   wireTabs();
   wireLocale();
+  wireTheme();
+  wireWorkspaceMenu();
+  wireGlobalKeys();
   setAuthLostHandler(() => handleAuthLost());
-
-  if (pushSupported()) {
-    refs.pushBtn.hidden = false;
-  } else {
-    refs.pushBtn.hidden = true;
-    if (refs.pushTestBtn) refs.pushTestBtn.hidden = true;
-  }
-
-  registerServiceWorker();
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.addEventListener("message", (event) => {
-      if (!event.data || event.data.type !== "PUSH_SUBSCRIPTION_CHANGED") return;
-      // The browser rotated the endpoint; re-register it with the Hub.
-      enableWebPush({ workspaceId: state.workspaceId })
-        .then(() => refreshPushState())
-        .catch(() => {});
-    });
-  }
+  wireServiceWorker();
 
   window.addEventListener("popstate", () => applyLocation({ fromHistory: true }));
-  // Logging out in one tab removes the refresh token from localStorage; every
-  // other open tab must drop its in-memory session and show the login screen.
   window.addEventListener("storage", (event) => {
     if (event.key !== AUTH_REFRESH_KEY) return;
     if (event.newValue) {
-      // Another tab logged in; adopt the new session on the next request.
       loadStoredAuth();
       return;
     }
@@ -124,12 +140,21 @@ function boot() {
     event.preventDefault();
     showToast(describeError(event.reason), "error");
   });
-
-  if (loadStoredAuth() || hasSession()) {
-    enterApp();
-  } else {
-    showLogin();
+  if (!onlineHandlerBound) {
+    onlineHandlerBound = true;
+    window.addEventListener("online", () => {
+      updateConnection();
+      showToast(t("toast.online"));
+      refreshMesh();
+    });
+    window.addEventListener("offline", () => {
+      updateConnection();
+      showToast(t("toast.offline"), "warn");
+    });
   }
+
+  if (loadStoredAuth() || hasSession()) enterApp();
+  else showLogin();
 }
 
 function cacheRefs() {
@@ -140,19 +165,33 @@ function cacheRefs() {
   refs.loginPassword = document.getElementById("login-password");
   refs.loginError = document.getElementById("login-error");
   refs.loginSubmit = document.getElementById("login-submit");
+  refs.ctxTitle = document.getElementById("ctx-title");
+  refs.ctxCount = document.getElementById("ctx-count");
+  refs.mobileTitle = document.getElementById("mb-title");
+  refs.workspaceSwitch = document.getElementById("ws-switch");
+  refs.workspaceMenu = document.getElementById("ws-menu");
+  refs.workspaceName = document.getElementById("ws-name");
+  refs.workspaceSub = document.getElementById("ws-sub");
+  refs.workspaceMark = document.getElementById("ws-mark");
+  refs.brandMeta = document.getElementById("brand-meta");
+  refs.connChip = document.getElementById("conn-chip");
+  refs.connText = document.getElementById("conn-text");
+  refs.connDot = document.getElementById("conn-dot");
   refs.userLabel = document.getElementById("user-label");
-  refs.workspaceSelect = document.getElementById("workspace-select");
+  refs.userRole = document.getElementById("user-role");
+  refs.railAvatar = document.getElementById("rail-avatar");
+  refs.ctxAvatar = document.getElementById("ctx-avatar");
+  refs.mobileAvatar = document.getElementById("mb-avatar");
+  refs.localeSelect = document.getElementById("locale-select");
+  refs.loginLocale = document.getElementById("login-locale-select");
   refs.refreshBtn = document.getElementById("refresh-btn");
-  refs.pushBtn = document.getElementById("push-btn");
-  refs.pushTestBtn = document.getElementById("push-test-btn");
-  refs.logoutBtn = document.getElementById("logout-btn");
-  refs.tablist = document.getElementById("tabs");
-  refs.toast = document.getElementById("toast");
-  refs.panels = {
-    inbox: document.getElementById("view-inbox"),
-    board: document.getElementById("view-board"),
-    session: document.getElementById("view-session"),
-  };
+  refs.canvas = document.getElementById("canvas");
+  refs.toasts = document.getElementById("toasts");
+  refs.bottomNav = document.getElementById("bottom-nav");
+  refs.tabs = document.getElementById("tabs");
+  refs.panels = Object.fromEntries(
+    Object.entries(VIEWS).map(([name, meta]) => [name, document.getElementById(meta.panel)]),
+  );
 }
 
 function wireLogin() {
@@ -179,168 +218,144 @@ function wireLogin() {
 }
 
 function wireHeader() {
-  refs.workspaceSelect?.addEventListener("change", () => {
-    state.workspaceId = refs.workspaceSelect.value || "";
-    storeWorkspace(state.workspaceId);
-    reloadCurrentView({ autoWorkspace: false });
-    refreshPushState();
-  });
-
-  refs.refreshBtn?.addEventListener("click", async () => {
-    if (refs.refreshBtn) refs.refreshBtn.disabled = true;
-    try {
-      await loadWorkspaces();
-      await reloadCurrentView({ autoWorkspace: true });
-    } catch (err) {
-      showToast(describeError(err), "error");
-    } finally {
-      if (refs.refreshBtn) refs.refreshBtn.disabled = false;
-    }
-  });
-
-  refs.logoutBtn?.addEventListener("click", async () => {
-    views?.session.stop();
-    await logoutLocal();
-    handleAuthLost(true);
-  });
-
-  refs.pushBtn?.addEventListener("click", async () => {
-    if (refs.pushBtn) refs.pushBtn.disabled = true;
-    try {
-      const status = await webPushStatus({ workspaceId: state.workspaceId });
-      if (status.registered) {
-        refs.pushBtn.textContent = t("push.disabling");
-        await disableWebPush({ workspaceId: state.workspaceId });
-        showToast(t("push.toast.disabled"));
-      } else {
-        refs.pushBtn.textContent = t("push.enabling");
-        const result = await enableWebPush({ workspaceId: state.workspaceId });
-        showToast(t(result.created ? "push.toast.enabled" : "push.toast.alreadyEnabled"));
-      }
-    } catch (err) {
-      showToast(describeError(err), "error");
-    } finally {
-      await refreshPushState();
-    }
-  });
-
-  refs.pushTestBtn?.addEventListener("click", async () => {
-    if (refs.pushTestBtn) refs.pushTestBtn.disabled = true;
-    try {
-      await sendTestWebPush({ workspaceId: state.workspaceId });
-      showToast(t("push.toast.testSent"));
-    } catch (err) {
-      showToast(describeError(err), "error");
-    } finally {
-      if (refs.pushTestBtn) refs.pushTestBtn.disabled = false;
-      await refreshPushState();
-    }
-  });
-}
-
-// wireLocale keeps every locale <select> in sync, persists the choice, and
-// re-renders the static shell plus the active view without reloading the page.
-function wireLocale() {
-  const selects = [...document.querySelectorAll("[data-locale-select]")];
-  for (const select of selects) {
-    select.value = getLocale();
-    select.addEventListener("change", () => {
-      setLocale(select.value);
+  for (const button of document.querySelectorAll('[data-action="theme"]')) {
+    button.addEventListener("click", () => toggleTheme());
+  }
+  for (const button of document.querySelectorAll('[data-action="palette"]')) {
+    button.addEventListener("click", () => palette?.toggle());
+  }
+  for (const button of document.querySelectorAll('[data-action="account"]')) {
+    button.addEventListener("click", () => switchView("settings"));
+  }
+  for (const button of document.querySelectorAll('[data-action="needs-you"]')) {
+    button.addEventListener("click", () => switchView("inbox"));
+  }
+  for (const button of document.querySelectorAll('[data-action="refresh-mesh"]')) {
+    button.addEventListener("click", () => refreshMesh());
+  }
+  refs.refreshBtn?.addEventListener("click", () => refreshAll());
+  for (const button of document.querySelectorAll('[data-action="sessions-refresh"]')) {
+    button.addEventListener("click", () => {
+      views.sessions.load(state.workspaceId, { keepSelection: true });
+      refreshMesh();
     });
   }
-  onLocaleChange(() => {
-    for (const select of selects) select.value = getLocale();
-    refreshLocalizedChrome();
-  });
-}
-
-function refreshLocalizedChrome() {
-  renderUser();
-  renderWorkspaceOptions();
-  renderPushButton();
-  if (!refs.appView || refs.appView.hidden || !views) return;
-  if (state.view === "board") views.board.refresh();
-  else if (state.view === "session") views.session.refresh();
-  else views.inbox.refresh();
-}
-
-function renderPushButton() {
-  if (!refs.pushBtn) return;
-  if (!pushSupported()) {
-    refs.pushBtn.hidden = true;
-    if (refs.pushTestBtn) refs.pushTestBtn.hidden = true;
-    return;
+  for (const button of document.querySelectorAll('[data-action="session-inspector"]')) {
+    button.addEventListener("click", () => views.sessions.showInspector());
   }
-  refs.pushBtn.hidden = false;
-  refs.pushBtn.disabled = false;
-  refs.pushBtn.textContent = pushStatus.registered ? t("push.buttonOn") : t("push.button");
-  refs.pushBtn.setAttribute("aria-pressed", pushStatus.registered ? "true" : "false");
-  refs.pushBtn.title = pushStatus.registered ? t("push.title.disable") : t("push.title.enable");
-  if (refs.pushTestBtn) refs.pushTestBtn.hidden = !pushStatus.registered;
-}
-
-async function refreshPushState() {
-  if (!refs.pushBtn) return;
-  if (!pushSupported()) {
-    pushStatus = { supported: false, subscribed: false, registered: false };
-    renderPushButton();
-    return;
-  }
-  try {
-    pushStatus = await webPushStatus({ workspaceId: state.workspaceId });
-  } catch {
-    // Rendering the header must never fail because push state could not load.
-    pushStatus = { supported: true, subscribed: false, registered: false };
-  }
-  renderPushButton();
 }
 
 function wireTabs() {
-  const buttons = [...document.querySelectorAll("[data-view]")];
+  const buttons = [...document.querySelectorAll("button[data-view]")];
+  const tabButtons = [...(refs.tabs?.querySelectorAll("button[data-view]") || [])];
   for (const button of buttons) {
-    // Pass autoWorkspace so opening the Board after sign-in picks the first
-    // readable workspace instead of rendering "Select a workspace" while the
-    // header still shows an unused placeholder. The board is workspace-scoped;
-    // the inbox is the view that intentionally spans all workspaces.
-    button.addEventListener("click", () =>
-      switchView(button.dataset.view, { autoWorkspace: true }),
-    );
+    button.addEventListener("click", () => switchView(button.dataset.view, { autoWorkspace: true }));
   }
-  refs.tablist?.addEventListener("keydown", (event) => {
+  refs.tabs?.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-    const current = buttons.indexOf(document.activeElement);
+    const current = tabButtons.indexOf(document.activeElement);
     if (current < 0) return;
     event.preventDefault();
     const step = event.key === "ArrowRight" ? 1 : -1;
-    const next = (current + step + buttons.length) % buttons.length;
-    buttons[next].focus();
-    switchView(buttons[next].dataset.view, { autoWorkspace: true });
+    const next = (current + step + tabButtons.length) % tabButtons.length;
+    tabButtons[next].focus();
+    switchView(tabButtons[next].dataset.view, { autoWorkspace: true });
+  });
+}
+
+function wireLocale() {
+  refs.localeSelect?.addEventListener("change", () => setLocaleChoice(refs.localeSelect.value));
+  refs.loginLocale?.addEventListener("change", () => setLocaleChoice(refs.loginLocale.value));
+  onLocaleChange(() => refreshLocalizedChrome());
+}
+
+function wireTheme() {
+  onThemeChange(() => {
+    syncThemeButtons();
+    views?.settings.renderTheme();
+  });
+  syncThemeButtons();
+}
+
+function wireWorkspaceMenu() {
+  refs.workspaceSwitch?.addEventListener("click", () => {
+    const open = refs.workspaceMenu?.hidden !== false;
+    if (refs.workspaceMenu) refs.workspaceMenu.hidden = !open;
+    refs.workspaceSwitch.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) renderWorkspaceMenu();
+  });
+  document.addEventListener("click", (event) => {
+    if (!refs.workspaceMenu || refs.workspaceMenu.hidden) return;
+    if (refs.workspaceMenu.contains(event.target) || refs.workspaceSwitch?.contains(event.target)) {
+      return;
+    }
+    refs.workspaceMenu.hidden = true;
+    refs.workspaceSwitch?.setAttribute("aria-expanded", "false");
+  });
+}
+
+function wireGlobalKeys() {
+  document.addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && (event.key === "k" || event.key === "K")) {
+      event.preventDefault();
+      palette?.toggle();
+      return;
+    }
+    if (event.key !== "Escape") return;
+    if (palette?.isOpen) {
+      palette.close();
+      return;
+    }
+    if (views?.inbox.refs.dialog?.open) {
+      views.inbox.closeDialog();
+      return;
+    }
+    if (views?.board.refs.inspector?.classList.contains("is-open")) {
+      views.board.closeInspector();
+    }
+  });
+}
+
+function wireServiceWorker() {
+  registerServiceWorker();
+  if (!("serviceWorker" in navigator)) return;
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    if (!event.data || event.data.type !== "PUSH_SUBSCRIPTION_CHANGED") return;
+    enableWebPush({ workspaceId: state.workspaceId })
+      .then(() => views.settings.refreshPush())
+      .catch(() => {});
   });
 }
 
 async function enterApp() {
   refs.loginView.hidden = true;
   refs.appView.hidden = false;
+  if (refs.bottomNav) refs.bottomNav.hidden = false;
+  // The staggered reveal is a single entrance; drop it so later view switches
+  // and re-renders stay still.
+  window.setTimeout(() => refs.appView?.classList.remove("reveal"), 700);
   setLoginError("");
   renderUser();
+  renderWorkspaceChrome();
+  updateConnection();
 
   try {
     await loadWorkspaces();
   } catch (err) {
     showToast(describeError(err), "error");
   }
+  if (refs.loginView.hidden === false) return;
 
-  if (!refs.loginView.hidden) return; // auth was lost while loading workspaces
-
+  syncThemeButtons();
+  views.settings.render();
   const link = parseDeepLink(window.location.href);
   if (link.hasTarget) {
     await applyLink(link, { rewrite: true });
     return;
   }
-  await switchView(state.view || "inbox", { autoWorkspace: true });
-  // Refresh after auto-workspace selection so the subscribed state matches the
-  // workspace the user is actually looking at.
-  refreshPushState();
+  await switchView(state.view || "board", { autoWorkspace: true });
+  refreshMesh();
+  if (state.workspaceId) views.inbox.load(state.workspaceId, { silent: true }).catch(() => {});
 }
 
 async function loadWorkspaces() {
@@ -360,97 +375,172 @@ async function loadWorkspaces() {
     state.workspaceId = "";
     storeWorkspace("");
   }
-  renderWorkspaceOptions();
+  renderWorkspaceChrome();
+  renderWorkspaceMenu();
+  views.settings.render();
 }
 
-function renderWorkspaceOptions() {
-  if (!refs.workspaceSelect) return;
-  clear(refs.workspaceSelect);
-  refs.workspaceSelect.appendChild(
-    el("option", { value: "", text: t("workspace.all") }),
-  );
-  for (const workspace of state.workspaces) {
-    const label = workspace.name || shortID(workspace.id);
-    refs.workspaceSelect.appendChild(el("option", { value: workspace.id, text: label }));
+function ensureWorkspace() {
+  if (state.workspaceId) return state.workspaceId;
+  const first = state.workspaces[0];
+  if (!first) return "";
+  state.workspaceId = first.id;
+  storeWorkspace(first.id);
+  renderWorkspaceChrome();
+  renderWorkspaceMenu();
+  views.settings.render();
+  return first.id;
+}
+
+async function switchWorkspace(workspaceId) {
+  const next = workspaceId || "";
+  if (next === state.workspaceId) {
+    if (refs.workspaceMenu) refs.workspaceMenu.hidden = true;
+    refs.workspaceSwitch?.setAttribute("aria-expanded", "false");
+    return;
   }
-  refs.workspaceSelect.value = state.workspaceId;
-}
-
-function renderUser() {
-  if (!refs.userLabel) return;
-  const user = currentUser();
-  refs.userLabel.textContent = user?.displayName || user?.email || t("user.signedIn");
+  state.workspaceId = next;
+  storeWorkspace(next);
+  state.sessionId = "";
+  renderWorkspaceChrome();
+  renderWorkspaceMenu();
+  views.sessions.reset();
+  views.board.stopStream();
+  views.inbox.reset();
+  views.settings.render();
+  if (refs.workspaceMenu) refs.workspaceMenu.hidden = true;
+  refs.workspaceSwitch?.setAttribute("aria-expanded", "false");
+  await reloadCurrentView();
+  refreshMesh();
+  if (state.workspaceId) views.inbox.load(state.workspaceId, { silent: true }).catch(() => {});
+  showToast(t("toast.workspaceSwitched"));
 }
 
 async function switchView(view, options = {}) {
-  if (!TABS.includes(view)) view = "inbox";
+  if (!VIEWS[view]) view = "board";
   state.view = view;
 
-  for (const button of document.querySelectorAll("[data-view]")) {
-    const active = button.dataset.view === view;
-    button.setAttribute("aria-selected", active ? "true" : "false");
-    button.tabIndex = active ? 0 : -1;
+  for (const [name, meta] of Object.entries(VIEWS)) {
+    const panel = refs.panels?.[name];
+    if (panel) {
+      panel.hidden = name !== view;
+      panel.classList.toggle("is-active", name === view);
+    }
+    const tab = document.getElementById(meta.tab);
+    if (tab) {
+      tab.setAttribute("aria-selected", name === view ? "true" : "false");
+      tab.tabIndex = name === view ? 0 : -1;
+    }
   }
-  for (const [name, panel] of Object.entries(refs.panels || {})) {
-    if (panel) panel.hidden = name !== view;
+  for (const button of document.querySelectorAll(".bn-item[data-view]")) {
+    button.classList.toggle("is-active", button.dataset.view === view);
   }
 
-  if (view !== "session") views?.session.stop();
-  setDocumentTitle(`app.title.${view}`);
+  if (view !== "session") {
+    views.sessions.stop();
+    views.sessions.closeInspector();
+  }
+  if (view !== "board") views.board.stopStream();
+  if (view !== "board") views.board.closeInspector();
+  setDocumentTitle(VIEWS[view].title);
+  updateViewChrome();
 
   if (view === "inbox") {
-    await views.inbox.load(state.workspaceId, {
-      pendingApprovalId: options.pendingApprovalId || "",
-    });
+    await views.inbox.load(state.workspaceId, { pendingApprovalId: options.pendingApprovalId || "" });
     return;
   }
-
+  if (view === "settings") {
+    views.settings.open();
+    return;
+  }
   if (view === "board") {
-    let workspaceId = state.workspaceId;
-    if (!workspaceId && options.autoWorkspace && state.workspaces.length > 0) {
-      workspaceId = state.workspaces[0].id;
-      state.workspaceId = workspaceId;
-      storeWorkspace(workspaceId);
-      renderWorkspaceOptions();
-    }
-    await views.board.load(workspaceId, { pendingTaskId: options.pendingTaskId || "" });
+    if (!state.workspaceId && options.autoWorkspace) ensureWorkspace();
+    await views.board.load(state.workspaceId, { pendingTaskId: options.pendingTaskId || "" });
     return;
   }
-
   if (view === "session") {
+    if (!state.workspaceId && options.autoWorkspace) ensureWorkspace();
+    await views.sessions.load(state.workspaceId, { selectId: "" });
     if (options.sessionId) {
       state.sessionId = options.sessionId;
-      views.session.connect(options.sessionId, state.workspaceId);
-    } else if (state.sessionId) {
-      views.session.connect(state.sessionId, state.workspaceId);
-    } else {
-      views.session.showIdle();
-      document.getElementById("session-id-input")?.focus();
+      views.sessions.openExternal(options.sessionId);
+      rewriteSessionURL(options.sessionId);
+    } else if (state.sessionId && views.sessions.sessions.some((s) => s.id === state.sessionId)) {
+      views.sessions.openExternal(state.sessionId);
     }
   }
 }
 
-async function reloadCurrentView(options = {}) {
+async function reloadCurrentView() {
   if (state.view === "inbox") {
     await views.inbox.load(state.workspaceId, {});
     return;
   }
-  if (state.view === "board") {
-    let workspaceId = state.workspaceId;
-    if (!workspaceId && options.autoWorkspace && state.workspaces.length > 0) {
-      workspaceId = state.workspaces[0].id;
-      state.workspaceId = workspaceId;
-      storeWorkspace(workspaceId);
-      renderWorkspaceOptions();
-    }
-    await views.board.load(workspaceId, {});
+  if (state.view === "settings") {
+    views.settings.open();
     return;
   }
-  if (state.sessionId) {
-    views.session.connect(state.sessionId, state.workspaceId);
-  } else {
-    showToast(t("app.toast.sessionIdRequired"), "warn");
-    document.getElementById("session-id-input")?.focus();
+  if (state.view === "session") {
+    await views.sessions.load(state.workspaceId, {});
+    if (state.sessionId) views.sessions.openExternal(state.sessionId);
+    return;
+  }
+  if (!state.workspaceId) ensureWorkspace();
+  await views.board.load(state.workspaceId, {});
+}
+
+function updateViewChrome() {
+  const meta = VIEWS[state.view];
+  if (!meta) return;
+  const title = t(meta.label);
+  if (refs.ctxTitle) refs.ctxTitle.textContent = title;
+  if (refs.mobileTitle) refs.mobileTitle.textContent = title;
+  let count = "";
+  if (state.view === "board") count = tn("board.stats.tasks", state.tasks);
+  else if (state.view === "session") count = t("sessions.liveCount", { count: state.sessionsLive });
+  else if (state.view === "inbox") count = t("inbox.waitingCount", { count: state.approvals });
+  if (refs.ctxCount) {
+    refs.ctxCount.textContent = count;
+    refs.ctxCount.hidden = !count;
+  }
+  renderCounts();
+}
+
+function refreshLocalizedChrome() {
+  if (refs.localeSelect) refs.localeSelect.value = getLocaleChoice();
+  renderUser();
+  renderWorkspaceChrome();
+  renderWorkspaceMenu();
+  views?.settings.render();
+  updateViewChrome();
+  if (!refs.appView || refs.appView.hidden || !views) return;
+  if (state.view === "board") views.board.refresh();
+  else if (state.view === "session") views.sessions.refresh();
+  else if (state.view === "inbox") views.inbox.refresh();
+  refreshMesh();
+  palette?.render(palette.refs.input?.value || "");
+}
+
+async function refreshMesh() {
+  await views?.mesh.refresh(state.workspaceId, { workspaceCount: state.workspaces.length });
+}
+
+async function refreshAll() {
+  if (refs.refreshBtn) refs.refreshBtn.disabled = true;
+  try {
+    await loadWorkspaces();
+    if (!state.workspaceId) ensureWorkspace();
+    await reloadCurrentView();
+    await refreshMesh();
+    if (state.view !== "inbox" && state.workspaceId) {
+      views.inbox.load(state.workspaceId, { silent: true }).catch(() => {});
+    }
+    views.settings.refreshPush().catch(() => {});
+    showToast(t("toast.refreshed"));
+  } catch (err) {
+    showToast(describeError(err), "error");
+  } finally {
+    if (refs.refreshBtn) refs.refreshBtn.disabled = false;
   }
 }
 
@@ -458,15 +548,17 @@ function openSession(sessionId, workspaceId) {
   if (workspaceId && workspaceId !== state.workspaceId) {
     state.workspaceId = workspaceId;
     storeWorkspace(workspaceId);
-    renderWorkspaceOptions();
+    renderWorkspaceChrome();
+    renderWorkspaceMenu();
+    views.settings.render();
   }
   state.sessionId = sessionId;
   rewriteSessionURL(sessionId);
-  switchView("session", { sessionId });
+  switchView("session", { sessionId, autoWorkspace: true });
 }
 
 function rewriteSessionURL(sessionId) {
-  if (!state.workspaceId) return;
+  if (!state.workspaceId || !sessionId) return;
   window.history.replaceState({}, "", sessionPath(state.workspaceId, sessionId));
 }
 
@@ -480,14 +572,13 @@ async function applyLink(link, options = {}) {
   if (link.workspaceId) {
     state.workspaceId = link.workspaceId;
     storeWorkspace(state.workspaceId);
-    renderWorkspaceOptions();
+    renderWorkspaceChrome();
+    renderWorkspaceMenu();
   }
-  if (link.sessionId) {
-    state.sessionId = link.sessionId;
-  }
+  if (link.sessionId) state.sessionId = link.sessionId;
 
   if (link.sessionId) {
-    await switchView("session", { sessionId: link.sessionId });
+    await switchView("session", { sessionId: link.sessionId, autoWorkspace: true });
   } else if (link.approvalId) {
     await switchView("inbox", { pendingApprovalId: link.approvalId });
   } else if (link.taskId) {
@@ -495,27 +586,40 @@ async function applyLink(link, options = {}) {
   } else {
     await switchView("board", { autoWorkspace: true });
   }
-
   if (options.rewrite && link.fromAgentMesh) rewriteDeepLink(link);
-  refreshPushState();
+}
+
+async function signOut() {
+  views?.sessions.stop();
+  views?.board.stopStream();
+  await logoutLocal();
+  handleAuthLost(true);
 }
 
 function handleAuthLost(manual = false) {
-  views?.session.stop();
-  views?.inbox.reset();
+  views?.sessions.reset();
   views?.board.reset();
-  views?.session.reset();
+  views?.inbox.reset();
+  views?.inbox.closeDialog();
+  views?.settings.reset();
+  views?.mesh.reset();
+  palette?.close();
   state.workspaces = [];
   state.sessionId = "";
-  state.view = "inbox";
+  state.view = "board";
+  state.approvals = 0;
+  state.tasks = 0;
+  state.sessionsTotal = 0;
+  state.sessionsLive = 0;
   showLogin(manual ? "" : t("app.sessionExpired"));
 }
 
 function showLogin(message = "") {
   if (refs.appView) refs.appView.hidden = true;
   if (refs.loginView) refs.loginView.hidden = false;
+  if (refs.bottomNav) refs.bottomNav.hidden = true;
   setLoginError(message);
-  renderWorkspaceOptions();
+  renderWorkspaceChrome();
   setDocumentTitle("app.title.signin");
   window.setTimeout(() => refs.loginEmail?.focus(), 0);
 }
@@ -526,20 +630,47 @@ function setLoginError(message) {
   refs.loginError.hidden = !message;
 }
 
-function showToast(message, tone = "info") {
-  if (!refs.toast) return;
-  refs.toast.textContent = String(message || "");
-  refs.toast.dataset.tone = tone;
-  refs.toast.hidden = false;
-  if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    if (refs.toast) refs.toast.hidden = true;
-  }, tone === "error" ? 8000 : 5000);
+// Thin adapters keep the routing code above declarative while the rendering
+// helpers live in chrome.js and the command list in commands.js.
+function showToast(message, tone) {
+  chrome.showToast(refs, message, tone);
+}
+
+function renderUser() {
+  chrome.renderUser(refs);
+}
+
+function renderWorkspaceChrome() {
+  chrome.renderWorkspaceChrome(refs, state);
+}
+
+function renderWorkspaceMenu() {
+  chrome.renderWorkspaceMenu(refs, state, switchWorkspace);
+}
+
+function renderCounts() {
+  chrome.renderCounts(refs, state);
+}
+
+function updateConnection() {
+  chrome.updateConnection(refs);
+}
+
+function syncThemeButtons() {
+  chrome.syncThemeButtons();
 }
 
 function workspaceName(workspaceId) {
-  const workspace = state.workspaces.find((item) => item.id === workspaceId);
-  return workspace ? workspace.name || shortID(workspace.id) : shortID(workspaceId);
+  return chrome.workspaceName(state, workspaceId);
+}
+
+function buildCommands() {
+  return buildCommandList({
+    state,
+    getLocale,
+    getThemeChoice,
+    actions: { switchView, switchWorkspace, refreshAll, toggleTheme, setLocaleChoice, signOut },
+  });
 }
 
 boot();

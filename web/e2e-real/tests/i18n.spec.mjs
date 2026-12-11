@@ -58,8 +58,8 @@ test("zh-CN localizes login, tabs, board, and empty states; en restores them", a
   await login(page);
 
   // Tab labels and the inbox heading are Chinese in the app shell.
-  await expect(page.getByTestId("tab-board")).toHaveText(zh["nav.board"]);
-  await expect(page.getByTestId("tab-session")).toHaveText(zh["nav.session"]);
+  await expect(page.getByTestId("tab-board")).toContainText(zh["nav.board"]);
+  await expect(page.getByTestId("tab-session")).toContainText(zh["nav.sessions"]);
   await expect(page.getByTestId("inbox-heading")).toHaveText(zh["inbox.title"]);
   await expect(page.getByTestId("refresh-button")).toHaveText(zh["action.refresh"]);
 
@@ -75,7 +75,7 @@ test("zh-CN localizes login, tabs, board, and empty states; en restores them", a
 
   // The session viewer's empty state is Chinese too.
   await page.getByTestId("tab-session").click();
-  await expect(page.getByTestId("session-state")).toContainText(zh["session.state.title"]);
+  await expect(page.getByTestId("session-state")).toContainText(zh["sessions.noSelectionTitle"]);
   await expect(page.getByTestId("session-status")).toHaveText(zh["session.badge.offline"]);
 
   // Hidden views are localized as well (static markers apply on switch).
@@ -83,7 +83,7 @@ test("zh-CN localizes login, tabs, board, and empty states; en restores them", a
 
   // Switching back to English re-renders the active view without a reload.
   await page.getByTestId("locale-select").selectOption("en");
-  await expect(page.getByTestId("tab-board")).toHaveText(en["nav.board"]);
+  await expect(page.getByTestId("tab-board")).toContainText(en["nav.board"]);
   await expect(page.getByTestId("session-status")).toHaveText(en["session.badge.offline"]);
   await expect(page.getByTestId("inbox-heading")).toHaveText(en["inbox.title"]);
   expect(await page.evaluate(() => document.documentElement.lang)).toBe("en");
