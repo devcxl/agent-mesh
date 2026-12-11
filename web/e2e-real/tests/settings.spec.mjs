@@ -39,7 +39,10 @@ test("the account section reflects the signed-in GetMe profile", async ({ page }
   expect(email).toContain("@");
   await expect(page.getByTestId("settings-account-name")).not.toHaveText("—");
   await expect(page.getByTestId("settings-account-role")).not.toHaveText("—");
-  await expect(page.getByTestId("passkey-add")).toBeDisabled();
+  // Passkeys are configured on the test Hub; the browser is Chromium on
+  // localhost, so the add control is live rather than a "coming soon" stub.
+  await expect(page.getByTestId("passkey-status")).toHaveAttribute("data-state", "ready");
+  await expect(page.getByTestId("passkey-add")).toBeEnabled();
 });
 
 test("follow-the-system language resolves to the browser locale", async ({ page }) => {

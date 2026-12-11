@@ -8,7 +8,7 @@
 
 import { t } from "./i18n/index.js";
 
-const CACHE = "agentmesh-shell-v6";
+const CACHE = "agentmesh-shell-v7";
 const SHELL = [
   "./",
   "./index.html",
@@ -18,14 +18,20 @@ const SHELL = [
   "./board.js",
   "./board-drag.js",
   "./board-render.js",
+  "./checkpoints.js",
   "./chrome.js",
   "./commands.js",
   "./deeplink.js",
   "./dialog-kit.js",
   "./dom.js",
+  "./file-dialogs.js",
+  "./file-transfer.js",
+  "./file-upload.js",
+  "./files.js",
   "./inbox.js",
   "./mesh.js",
   "./palette.js",
+  "./passkey.js",
   "./pwa.js",
   "./session.js",
   "./session-format.js",
@@ -49,6 +55,9 @@ const SHELL = [
   "./manifest.webmanifest",
   "./config.json",
   "./icon.svg",
+  "./fonts/archivo-latin-var.woff2",
+  "./fonts/ibm-plex-mono-latin-400.woff2",
+  "./fonts/ibm-plex-mono-latin-500.woff2",
 ];
 
 const INDEX_URL = new URL("./index.html", self.registration.scope).href;

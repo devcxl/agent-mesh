@@ -44,6 +44,13 @@ func TestNewWebHandlerSetsSecurityAndCacheHeaders(t *testing.T) {
 		if !strings.Contains(h.Get("Content-Security-Policy"), "default-src 'self'") {
 			t.Fatalf("%s: missing CSP", tc.path)
 		}
+		// File previews render same-origin blob URLs and fonts are self-hosted.
+		csp := h.Get("Content-Security-Policy")
+		if !strings.Contains(csp, "img-src 'self' data: blob:") ||
+			!strings.Contains(csp, "frame-src 'self' blob:") ||
+			!strings.Contains(csp, "font-src 'self'") {
+			t.Fatalf("%s: CSP missing preview/font directives: %q", tc.path, csp)
+		}
 		if tc.wantNoCache && h.Get("Cache-Control") != "no-cache" {
 			t.Fatalf("%s: Cache-Control = %q, want no-cache", tc.path, h.Get("Cache-Control"))
 		}

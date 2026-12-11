@@ -23,7 +23,7 @@ import (
 // this package are never embedded: the gateway mounts Assets directly on the
 // public plane and any embedded file is reachable by URL.
 //
-//go:embed index.html app.js api.js board.js board-drag.js board-render.js chrome.js commands.js deeplink.js dialog-kit.js dom.js inbox.js mesh.js palette.js pwa.js session.js session-format.js session-history.js sessions.js settings.js sse.js tag-manager.js task-actions.js task-api.js task-deps.js task-dialogs.js task-inspector.js task-tags.js theme-init.js theme.js views.js styles.css sw.js manifest.webmanifest icon.svg config.json i18n/index.js i18n/en.js i18n/zh-CN.js
+//go:embed index.html app.js api.js board.js board-drag.js board-render.js chrome.js commands.js deeplink.js dialog-kit.js dom.js inbox.js mesh.js palette.js pwa.js session.js session-format.js session-history.js sessions.js settings.js sse.js tag-manager.js task-actions.js task-api.js task-deps.js task-dialogs.js task-inspector.js task-tags.js theme-init.js theme.js views.js styles.css sw.js manifest.webmanifest icon.svg config.json i18n/index.js i18n/en.js i18n/zh-CN.js checkpoints.js file-dialogs.js file-transfer.js file-upload.js files.js passkey.js fonts/archivo-latin-var.woff2 fonts/ibm-plex-mono-latin-400.woff2 fonts/ibm-plex-mono-latin-500.woff2 fonts/OFL-Archivo.txt fonts/OFL-IBMPlexMono.txt
 var Assets embed.FS
 
 func init() {
@@ -125,7 +125,7 @@ func Handler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; frame-src 'self' blob:; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -199,13 +199,19 @@ func isPublicAsset(name string) bool {
 		return true // let FileServer resolve the root to index.html
 	}
 	if strings.Contains(clean, "/") {
-		// The app bundle is flat except for the i18n catalogs: nested paths are
-		// SPA routes, and only JavaScript modules under i18n/ are public assets.
+		// The app bundle is flat except for i18n catalogs and self-hosted fonts:
+		// nested paths are SPA routes, and only those asset directories are public.
 		dir, file := path.Split(clean)
-		if dir != "i18n/" || !strings.HasSuffix(file, ".js") || strings.HasPrefix(file, ".") {
+		if strings.HasPrefix(file, ".") {
 			return false
 		}
-		return true
+		if dir == "i18n/" && strings.HasSuffix(file, ".js") {
+			return true
+		}
+		if dir == "fonts/" && (strings.HasSuffix(file, ".woff2") || strings.HasSuffix(file, ".txt")) {
+			return true
+		}
+		return false
 	}
 	base := path.Base(clean)
 	if strings.HasPrefix(base, ".") || strings.HasSuffix(base, ".go") {

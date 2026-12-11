@@ -1,9 +1,11 @@
-// Settings view: language/theme preferences, account identity, Web Push, Hub
-// and workspace facts. Passkeys are a labelled seam for a later release.
+// Settings view: language/theme preferences, account identity, Web Push,
+// passkeys, Hub and workspace facts.
 
-import { currentUser, describeError, rpc } from "./api.js";
-import { clear, el, humanizeEnum } from "./dom.js";
+import { ConnectError, currentUser, describeError, newIdempotencyKey, rpc } from "./api.js";
+import { mountDialog } from "./dialog-kit.js";
+import { clear, el, formatTime, humanizeEnum } from "./dom.js";
 import { getLocaleChoice, setLocaleChoice, t } from "./i18n/index.js";
+import { describePasskeyError, deletePasskey, listPasskeys, passkeySupport, registerPasskey } from "./passkey.js";
 import { getThemeChoice, setTheme } from "./theme.js";
 import {
   disableWebPush,
@@ -39,11 +41,20 @@ export class SettingsView {
       pushDetail: document.getElementById("push-detail"),
       pushButton: document.getElementById("push-btn"),
       pushTest: document.getElementById("push-test-btn"),
+      passkeyList: document.getElementById("settings-passkeys"),
+      passkeyAdd: document.getElementById("passkey-add"),
+      passkeyLabel: document.getElementById("passkey-label"),
+      passkeyStatus: document.getElementById("passkey-status"),
+      passkeyHint: document.getElementById("passkey-hint"),
     };
     this.profile = null;
     this.profileRequested = false;
     this.pushState = { supported: false, subscribed: false, registered: false, blocked: false, configured: false };
     this.pushBusy = false;
+    this.passkeys = [];
+    this.passkeyState = "loading";
+    this.passkeyError = "";
+    this.passkeyBusy = false;
     this.bind();
   }
 
@@ -64,6 +75,7 @@ export class SettingsView {
     this.refs.logout?.addEventListener("click", () => this.onSignOut());
     this.refs.pushButton?.addEventListener("click", () => this.togglePush());
     this.refs.pushTest?.addEventListener("click", () => this.testPush());
+    this.refs.passkeyAdd?.addEventListener("click", () => this.addPasskey());
   }
 
   // open is called whenever the Settings tab becomes visible. Profile and push
@@ -72,6 +84,7 @@ export class SettingsView {
     this.render();
     this.loadProfile().catch(() => {});
     this.refreshPush().catch(() => {});
+    this.refreshPasskeys().catch(() => {});
   }
 
   render() {
@@ -99,6 +112,7 @@ export class SettingsView {
     }
     this.renderAccount(state);
     this.renderPush();
+    this.renderPasskeys();
   }
 
   renderTheme() {
@@ -161,6 +175,194 @@ export class SettingsView {
     if (this.refs.accountRole) this.refs.accountRole.textContent = role || t("settings.role");
     const initials = initialsOf(name);
     if (this.refs.avatar) this.refs.avatar.textContent = initials;
+  }
+
+  async refreshPasskeys() {
+    const support = passkeySupport();
+    if (!support.supported) {
+      this.passkeyState = support.reason === "insecure" ? "insecure" : "unsupported";
+      this.passkeys = [];
+      this.renderPasskeys();
+      return;
+    }
+    this.passkeyState = this.passkeys.length > 0 ? "ready" : "loading";
+    this.renderPasskeys();
+    try {
+      this.passkeys = await listPasskeys();
+      this.passkeyState = "ready";
+      this.passkeyError = "";
+    } catch (err) {
+      this.passkeys = [];
+      if (err instanceof ConnectError && err.code === "failed_precondition") {
+        this.passkeyState = "disabled";
+      } else {
+        this.passkeyState = "error";
+        this.passkeyError = describeError(err);
+      }
+    }
+    this.renderPasskeys();
+  }
+
+  renderPasskeys() {
+    const state = this.passkeyState;
+    const canAdd = state !== "unsupported" && state !== "insecure" && state !== "disabled";
+    if (this.refs.passkeyAdd) {
+      this.refs.passkeyAdd.disabled = !canAdd || this.passkeyBusy;
+      this.refs.passkeyAdd.textContent = this.passkeyBusy
+        ? t("passkey.registering")
+        : t("passkey.add");
+    }
+    if (this.refs.passkeyLabel) {
+      this.refs.passkeyLabel.disabled = !canAdd || this.passkeyBusy;
+    }
+    if (this.refs.passkeyStatus) {
+      this.refs.passkeyStatus.textContent = t(`passkey.state.${state}`);
+      this.refs.passkeyStatus.dataset.state = state;
+    }
+    if (this.refs.passkeyHint) {
+      this.refs.passkeyHint.textContent =
+        state === "error" ? this.passkeyError : t(`passkey.hint.${state}`);
+    }
+
+    const list = this.refs.passkeyList;
+    if (!list) return;
+    clear(list);
+    if (state === "loading") {
+      list.appendChild(el("div", { class: "set-row" }, [
+        el("div", { class: "set-copy" }, [
+          el("div", { class: "set-desc", text: t("passkey.loading") }),
+        ]),
+      ]));
+      return;
+    }
+    if (this.passkeys.length === 0) {
+      list.appendChild(el("div", { class: "set-row" }, [
+        el("div", { class: "set-copy" }, [
+          el("div", { class: "set-desc", text: t("passkey.empty") }),
+        ]),
+      ]));
+      return;
+    }
+    for (const credential of this.passkeys) {
+      list.appendChild(this.passkeyRow(credential));
+    }
+  }
+
+  passkeyRow(credential) {
+    const label = credential.label || t("passkey.defaultLabel");
+    const created = formatTime(credential.createdAt);
+    const lastUsed = credential.lastUsedAt ? formatTime(credential.lastUsedAt) : "";
+    const row = el("div", {
+      class: "set-row passkey-row",
+      attrs: { "data-testid": "passkey-row" },
+    });
+    const copy = el("div", { class: "set-copy" }, [
+      el("div", { class: "set-title", text: label, attrs: { "data-testid": "passkey-row-label" } }),
+      el("div", { class: "set-desc", text: t("passkey.meta.created", { time: created }) }),
+    ]);
+    if (lastUsed) {
+      copy.appendChild(el("div", { class: "set-desc", text: t("passkey.meta.lastUsed", { time: lastUsed }) }));
+    }
+    row.appendChild(copy);
+
+    const backup = el("span", {
+      class: "chip",
+      text: credential.backupState
+        ? t("passkey.backup.synced")
+        : credential.backupEligible
+          ? t("passkey.backup.eligible")
+          : t("passkey.backup.deviceBound"),
+      attrs: { "data-testid": "passkey-backup" },
+    });
+    row.appendChild(backup);
+    row.appendChild(
+      el("button", {
+        class: "btn btn--sm btn--ghost btn--danger-ghost",
+        type: "button",
+        text: t("passkey.delete"),
+        attrs: { "data-testid": "passkey-delete" },
+        onClick: () => this.confirmDeletePasskey(credential),
+      }),
+    );
+    return row;
+  }
+
+  async addPasskey() {
+    if (this.passkeyBusy) return;
+    const label = String(this.refs.passkeyLabel?.value || "").trim() || t("passkey.defaultLabel");
+    this.passkeyBusy = true;
+    this.renderPasskeys();
+    try {
+      await registerPasskey(label);
+      if (this.refs.passkeyLabel) this.refs.passkeyLabel.value = "";
+      this.showToast(t("passkey.toast.added"));
+      await this.refreshPasskeys();
+    } catch (err) {
+      this.showToast(describePasskeyError(err), "error");
+    } finally {
+      this.passkeyBusy = false;
+      this.renderPasskeys();
+    }
+  }
+
+  confirmDeletePasskey(credential) {
+    const { dialog, close } = mountDialog("passkey-delete-dialog");
+    dialog.appendChild(
+      el("div", { class: "dialog-head" }, [
+        el("h2", { text: t("passkey.delete.title"), attrs: { tabindex: "-1" } }),
+        el("button", {
+          class: "icon-btn",
+          type: "button",
+          attrs: { "data-testid": "passkey-delete-cancel-x", "aria-label": t("common.close") },
+          onClick: () => close(),
+        }, [
+          el("svg", { width: 15, height: 15, attrs: { "aria-hidden": "true" } }, [
+            el("use", { attrs: { href: "#i-close" } }),
+          ]),
+        ]),
+      ]),
+    );
+    dialog.appendChild(
+      el("div", { class: "dialog-body" }, [
+        el("p", {
+          class: "state-desc",
+          text: t("passkey.delete.body", { name: credential.label || t("passkey.defaultLabel") }),
+        }),
+      ]),
+    );
+    dialog.appendChild(
+      el("div", { class: "dialog-foot" }, [
+        el("span", { class: "spacer" }),
+        el("button", {
+          class: "btn",
+          type: "button",
+          text: t("common.cancel"),
+          attrs: { "data-testid": "passkey-delete-cancel" },
+          onClick: () => close(),
+        }),
+        el("button", {
+          class: "btn btn--danger",
+          type: "button",
+          text: t("passkey.delete.confirm"),
+          attrs: { "data-testid": "passkey-delete-confirm" },
+          onClick: async (event) => {
+            event.currentTarget.disabled = true;
+            try {
+              await deletePasskey(credential.id, newIdempotencyKey());
+              close();
+              this.showToast(t("passkey.toast.deleted"));
+              await this.refreshPasskeys();
+            } catch (err) {
+              event.currentTarget.disabled = false;
+              this.showToast(describePasskeyError(err), "error");
+            }
+          },
+        }),
+      ]),
+    );
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    dialog.querySelector("h2")?.focus();
   }
 
   async refreshPush() {
@@ -277,6 +479,10 @@ export class SettingsView {
     this.profile = null;
     this.profileRequested = false;
     this.pushState = { supported: false, subscribed: false, registered: false, blocked: false, configured: false };
+    this.passkeys = [];
+    this.passkeyState = "loading";
+    this.passkeyError = "";
+    this.passkeyBusy = false;
   }
 }
 

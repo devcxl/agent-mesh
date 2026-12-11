@@ -30,6 +30,10 @@ func TestHandlerServesShellAndSPAFallback(t *testing.T) {
 		// Test and packaging sources under i18n/ must never be reachable.
 		{"/i18n/catalog_test.mjs", http.StatusOK, "<title>Agent Mesh", "node --test"},
 		{"/i18n/package.json", http.StatusOK, "<title>Agent Mesh", "agent-mesh-web-i18n"},
+		// Self-hosted type and its OFL license are public assets, not SPA routes.
+		{"/fonts/archivo-latin-var.woff2", http.StatusOK, "wOF2", ""},
+		{"/fonts/ibm-plex-mono-latin-400.woff2", http.StatusOK, "wOF2", ""},
+		{"/fonts/OFL-Archivo.txt", http.StatusOK, "SIL OPEN FONT LICENSE", ""},
 	}
 
 	for _, tc := range cases {

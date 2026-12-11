@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +62,12 @@ type Options struct {
 	// a session without a device grant keep their historical behaviour; suites
 	// that assert dispatch must opt in and seed a device.
 	EnableTaskDispatch bool
+	// EnablePasskey configures WebAuthn for the test origin. The RP ID is
+	// derived from the public listener; the browser must reach it as localhost
+	// so the RP ID is a registrable domain suffix (Chromium rejects IP literals).
+	EnablePasskey bool
+	// PasskeyRPName is the WebAuthn display name; empty uses "Agent Mesh E2E".
+	PasskeyRPName string
 }
 
 // Hub is a fully wired in-process Hub reachable over two httptest servers.
@@ -155,6 +162,16 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		t.Fatalf("testhub: seed agent fixtures: %v", err)
 	}
 
+	// The public listener must exist before passkeys and local storage can bind
+	// to the real origin. It starts with the real handler after construction.
+	publicUnstarted := httptest.NewUnstartedServer(nil)
+	publicURL := "http://" + publicUnstarted.Listener.Addr().String()
+	if opts.EnablePasskey {
+		// Chromium rejects IP-literal RP IDs, so the browser-visible origin must
+		// be localhost even though httptest binds 127.0.0.1.
+		publicURL = loopbackPublicURL(t, publicURL)
+	}
+
 	jwtKey := make([]byte, 32)
 	if _, err := rand.Read(jwtKey); err != nil {
 		t.Fatalf("testhub: generate jwt key: %v", err)
@@ -163,7 +180,31 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	if err != nil {
 		t.Fatalf("testhub: init jwt manager: %v", err)
 	}
-	authSvc, err := auth.NewService(appPool, jwtMgr)
+	authOpts := []auth.ServiceOption{}
+	if opts.EnablePasskey {
+		parsed, err := url.Parse(publicURL)
+		if err != nil {
+			t.Fatalf("testhub: parse public URL: %v", err)
+		}
+		rpName := strings.TrimSpace(opts.PasskeyRPName)
+		if rpName == "" {
+			rpName = "Agent Mesh E2E"
+		}
+		verifier, err := auth.NewWebAuthnVerifier(auth.WebAuthnVerifierConfig{
+			RPID:    parsed.Hostname(),
+			RPName:  rpName,
+			Origins: []string{publicURL},
+		})
+		if err != nil {
+			t.Fatalf("testhub: init WebAuthn verifier: %v", err)
+		}
+		authOpts = append(authOpts, auth.WithPasskey(
+			verifier,
+			auth.NewDBPasskeyStore(appPool),
+			auth.PasskeyRelyingParty{ID: parsed.Hostname(), DisplayName: rpName, AllowedOrigin: publicURL},
+		))
+	}
+	authSvc, err := auth.NewService(appPool, jwtMgr, authOpts...)
 	if err != nil {
 		t.Fatalf("testhub: init auth service: %v", err)
 	}
@@ -279,10 +320,6 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 
 	// Storage: the desktop Files view uploads/downloads through these real
 	// RPCs, and the local backend serves the presigned bytes from /objects.
-	// The public URL must be known before the backend signs URLs, so the public
-	// httptest server is created unstarted and started after construction.
-	publicUnstarted := httptest.NewUnstartedServer(nil)
-	publicURL := "http://" + publicUnstarted.Listener.Addr().String()
 	signingSecret := make([]byte, 32)
 	if _, err := rand.Read(signingSecret); err != nil {
 		t.Fatalf("testhub: storage signing secret: %v", err)
@@ -353,7 +390,7 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	internal := httptest.NewServer(dualPlane.InternalHandler())
 
 	hub := &Hub{
-		PublicURL:     public.URL,
+		PublicURL:     publicURL,
 		InternalURL:   internal.URL,
 		SysPool:       sysPool,
 		AppPool:       appPool,
@@ -520,4 +557,20 @@ func authenticateHTTPViaJWT(r *http.Request, jwtMgr *auth.JWTManager, pool *pgxp
 		UserID:      &uid,
 		WorkspaceID: wsID,
 	}, nil
+}
+
+// loopbackPublicURL rewrites an httptest 127.0.0.1/[::1] origin to localhost.
+// WebAuthn RP IDs must be domain names, and Chromium treats localhost as a
+// secure context even over plain HTTP.
+func loopbackPublicURL(t *testing.T, raw string) string {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("testhub: parse listener URL: %v", err)
+	}
+	switch parsed.Hostname() {
+	case "127.0.0.1", "::1":
+		parsed.Host = "localhost:" + parsed.Port()
+	}
+	return parsed.String()
 }

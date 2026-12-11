@@ -27,6 +27,8 @@ import { getLocale, getLocaleChoice, onLocaleChange, setDocumentTitle, setLocale
 import { InboxView } from "./inbox.js";
 import { MeshRail } from "./mesh.js";
 import { CommandPalette } from "./palette.js";
+import { FilesView } from "./files.js";
+import { describePasskeyError, loginWithPasskey, passkeySupport } from "./passkey.js";
 import { enableWebPush, registerServiceWorker } from "./pwa.js";
 import { SessionsView } from "./sessions.js";
 import { SettingsView } from "./settings.js";
@@ -99,6 +101,11 @@ function boot() {
       },
       onApprovalRequired: () => views.inbox.load(state.workspaceId, { silent: true }),
     }),
+    files: new FilesView({
+      showToast,
+      getWorkspaceId: () => state.workspaceId,
+      onOpenSession: (sessionId, workspaceId) => openSession(sessionId, workspaceId),
+    }),
     settings: new SettingsView({
       showToast,
       getState: () => ({ workspaceId: state.workspaceId, workspaces: state.workspaces }),
@@ -166,6 +173,7 @@ function cacheRefs() {
   refs.loginPassword = document.getElementById("login-password");
   refs.loginError = document.getElementById("login-error");
   refs.loginSubmit = document.getElementById("login-submit");
+  refs.loginPasskey = document.getElementById("login-passkey");
   refs.ctxTitle = document.getElementById("ctx-title");
   refs.ctxCount = document.getElementById("ctx-count");
   refs.mobileTitle = document.getElementById("mb-title");
@@ -214,6 +222,32 @@ function wireLogin() {
       setLoginError(describeError(err));
     } finally {
       if (refs.loginSubmit) refs.loginSubmit.disabled = false;
+    }
+  });
+
+  refs.loginPasskey?.addEventListener("click", async () => {
+    setLoginError("");
+    const email = refs.loginEmail?.value.trim() || "";
+    if (!email) {
+      setLoginError(t("login.passkeyEmailRequired"));
+      refs.loginEmail?.focus();
+      return;
+    }
+    const support = passkeySupport();
+    if (!support.supported) {
+      setLoginError(t(`passkey.error.${support.reason}`));
+      return;
+    }
+    refs.loginPasskey.disabled = true;
+    refs.loginPasskey.textContent = t("login.passkeyWorking");
+    try {
+      await loginWithPasskey(email);
+      await enterApp();
+    } catch (err) {
+      setLoginError(describePasskeyError(err));
+    } finally {
+      refs.loginPasskey.disabled = false;
+      refs.loginPasskey.textContent = t("login.passkey");
     }
   });
 }
@@ -410,6 +444,7 @@ async function switchWorkspace(workspaceId) {
   renderWorkspaceMenu();
   views.sessions.reset();
   views.board.stopStream();
+  views.files.reset();
   views.inbox.reset();
   views.settings.render();
   if (refs.workspaceMenu) refs.workspaceMenu.hidden = true;
@@ -457,6 +492,11 @@ async function switchView(view, options = {}) {
     views.settings.open();
     return;
   }
+  if (view === "files") {
+    if (!state.workspaceId && options.autoWorkspace) ensureWorkspace();
+    await views.files.load(state.workspaceId, {});
+    return;
+  }
   if (view === "board") {
     if (!state.workspaceId && options.autoWorkspace) ensureWorkspace();
     await views.board.load(state.workspaceId, { pendingTaskId: options.pendingTaskId || "" });
@@ -482,6 +522,11 @@ async function reloadCurrentView() {
   }
   if (state.view === "settings") {
     views.settings.open();
+    return;
+  }
+  if (state.view === "files") {
+    if (!state.workspaceId) ensureWorkspace();
+    await views.files.load(state.workspaceId, {});
     return;
   }
   if (state.view === "session") {
@@ -521,6 +566,7 @@ function refreshLocalizedChrome() {
   if (state.view === "board") views.board.refresh();
   else if (state.view === "session") views.sessions.refresh();
   else if (state.view === "inbox") views.inbox.refresh();
+  else if (state.view === "files") views.files.refresh();
   refreshMesh();
   palette?.render(palette.refs.input?.value || "");
 }
@@ -605,6 +651,7 @@ function handleAuthLost(manual = false) {
   views?.board.reset();
   views?.inbox.reset();
   views?.inbox.closeDialog();
+  views?.files.reset();
   views?.settings.reset();
   views?.mesh.reset();
   palette?.close();

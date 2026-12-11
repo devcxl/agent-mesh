@@ -34,6 +34,13 @@ export const TAG_NAME = requiredEnv("TAG_NAME");
 export const APPROVAL_TOOL_NAME = requiredEnv("APPROVAL_TOOL_NAME");
 export const SUGGESTION_TASK_ID = requiredEnv("SUGGESTION_TASK_ID");
 export const SUGGESTION_TASK_TITLE = requiredEnv("SUGGESTION_TASK_TITLE");
+export const CHECKPOINT_SESSION_ID = requiredEnv("CHECKPOINT_SESSION_ID");
+export const CHECKPOINT_ID = requiredEnv("CHECKPOINT_ID");
+export const CHECKPOINT_TITLE = requiredEnv("CHECKPOINT_TITLE");
+export const CHECKPOINT_LABEL = requiredEnv("CHECKPOINT_LABEL");
+export const CHECKPOINT_BEFORE_TEXT = requiredEnv("CHECKPOINT_BEFORE_TEXT");
+export const CHECKPOINT_AFTER_TEXT = requiredEnv("CHECKPOINT_AFTER_TEXT");
+export const HUB_URL = requiredEnv("HUB_URL");
 
 function requiredEnv(name) {
   const value = process.env[name];
@@ -85,6 +92,20 @@ export async function reloadBoard(page) {
   await waitForWorkspaces(page);
   await page.getByTestId("tab-board").click();
   await expect(page.locator('[data-testid="board-column"]')).toHaveCount(5);
+}
+
+// openFiles signs in and opens the Files view, then waits for the real list
+// request to settle (the empty or loading state is replaced by rows/empty copy).
+export async function openFiles(page) {
+  await login(page);
+  await page.getByTestId("tab-files").click();
+  await expect(page.getByTestId("view-files")).toBeVisible();
+  await expect(page.getByTestId("files-list")).toContainText(/./, { timeout: 15_000 });
+}
+
+// fileRow locates one attachment row by its exact filename.
+export function fileRow(page, filename) {
+  return page.locator('[data-testid="files-row"]', { hasText: filename });
 }
 
 // hubRPC posts Connect-JSON to the real Hub using the token the login form

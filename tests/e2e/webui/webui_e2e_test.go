@@ -66,6 +66,7 @@ func TestWebUIRealHub(t *testing.T) {
 		OwnerPassword:      "webui-e2e-password-" + uuid.NewString(),
 		OwnerName:          "Web UI E2E Owner",
 		EnableTaskDispatch: true,
+		EnablePasskey:      true,
 	})
 
 	workspaceID := hub.Bootstrap.WorkspaceID
@@ -79,8 +80,9 @@ func TestWebUIRealHub(t *testing.T) {
 	// active and the UI asserts the queued state.
 	worktreeID := seedOfflineWorker(t, hub.SysPool, workspaceID, hub.Bootstrap.UserID)
 	suggestion := seedTagSuggestion(t, hub.SysPool, workspaceID, hub.Bootstrap.BoardID, tagID, worktreeID)
+	checkpoint := seedCheckpointSession(t, hub.SysPool, workspaceID, hub.AgentID)
 
-	runPlaywright(t, root, hub, tagID, suggestion)
+	runPlaywright(t, root, hub, tagID, suggestion, checkpoint)
 }
 
 // repoRoot walks up from this file until it finds go.mod.
@@ -395,6 +397,7 @@ func runPlaywright(
 	hub *testhub.Hub,
 	tagID uuid.UUID,
 	suggestion suggestionFixture,
+	checkpoint checkpointFixture,
 ) {
 	t.Helper()
 
@@ -421,6 +424,12 @@ func runPlaywright(
 		"APPROVAL_TOOL_NAME="+approvalTool,
 		"SUGGESTION_TASK_ID="+suggestion.TaskID.String(),
 		"SUGGESTION_TASK_TITLE="+suggestion.Title,
+		"CHECKPOINT_SESSION_ID="+checkpoint.SessionID.String(),
+		"CHECKPOINT_ID="+checkpoint.CheckpointID.String(),
+		"CHECKPOINT_TITLE="+checkpoint.Title,
+		"CHECKPOINT_LABEL="+checkpoint.Label,
+		"CHECKPOINT_BEFORE_TEXT="+checkpoint.BeforeText,
+		"CHECKPOINT_AFTER_TEXT="+checkpoint.AfterText,
 	)
 	if artifacts := strings.TrimSpace(os.Getenv(artifactsEnv)); artifacts != "" {
 		cmd.Env = append(cmd.Env, "WEB_UI_E2E_ARTIFACTS="+artifacts)
@@ -433,4 +442,98 @@ func runPlaywright(
 	if err != nil {
 		t.Fatalf("real-Hub Web UI E2E failed: %v", err)
 	}
+}
+
+// checkpointFixture is a real active session with a two-message branch and one
+// checkpoint on the earlier message. Restoring through the UI must drop the
+// later message from the transcript without deleting it.
+type checkpointFixture struct {
+	SessionID    uuid.UUID
+	CheckpointID uuid.UUID
+	Title        string
+	Label        string
+	BeforeText   string
+	AfterText    string
+}
+
+func seedCheckpointSession(t *testing.T, pool *pgxpool.Pool, workspaceID, agentID uuid.UUID) checkpointFixture {
+	t.Helper()
+
+	suffix := uuid.NewString()[:8]
+	fixture := checkpointFixture{
+		SessionID:    uuid.New(),
+		CheckpointID: uuid.New(),
+		Title:        "Web UI E2E checkpoint " + suffix,
+		Label:        "before restore " + suffix,
+		BeforeText:   "transcript before checkpoint " + suffix,
+		AfterText:    "transcript after checkpoint " + suffix,
+	}
+	firstMessage := uuid.New()
+	secondMessage := uuid.New()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin checkpoint seed tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// A null execution_fencing_token marks a user-only session with no active
+	// device epoch, so RestoreCheckpoint does not require a fencing token the
+	// web client cannot obtain from the public API.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO sessions (id, workspace_id, agent_id, title, max_budget_usd, status)
+		VALUES ($1, $2, $3, $4, 5.000000, 'active')`,
+		fixture.SessionID, workspaceID, agentID, fixture.Title,
+	); err != nil {
+		t.Fatalf("seed checkpoint session: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO messages (id, session_id, role, status, created_at)
+		VALUES ($1, $2, 'assistant', 'completed', now() - interval '2 minutes')`,
+		firstMessage, fixture.SessionID,
+	); err != nil {
+		t.Fatalf("seed first message: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO message_blocks (id, message_id, seq_index, block_type, content)
+		VALUES ($1, $2, 0, 'text', $3)`,
+		uuid.New(), firstMessage, fixture.BeforeText,
+	); err != nil {
+		t.Fatalf("seed first message block: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO messages (id, session_id, parent_id, role, status, created_at)
+		VALUES ($1, $2, $3, 'user', 'completed', now() - interval '1 minute')`,
+		secondMessage, fixture.SessionID, firstMessage,
+	); err != nil {
+		t.Fatalf("seed second message: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO message_blocks (id, message_id, seq_index, block_type, content)
+		VALUES ($1, $2, 0, 'text', $3)`,
+		uuid.New(), secondMessage, fixture.AfterText,
+	); err != nil {
+		t.Fatalf("seed second message block: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id = $2 WHERE id = $1`,
+		fixture.SessionID, secondMessage,
+	); err != nil {
+		t.Fatalf("seed checkpoint session head: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO checkpoints (
+			id, workspace_id, session_id, message_id, label, git_branch_name, git_head_sha, git_tree_sha
+		) VALUES ($1, $2, $3, $4, $5, 'e2e/checkpoint', $6, $7)`,
+		fixture.CheckpointID, workspaceID, fixture.SessionID, firstMessage, fixture.Label,
+		strings.Repeat("b", 40), strings.Repeat("c", 40),
+	); err != nil {
+		t.Fatalf("seed checkpoint: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit checkpoint seed: %v", err)
+	}
+	return fixture
 }

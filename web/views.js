@@ -1,6 +1,6 @@
-// Single source of truth for the four working views: panel/testid, nav label,
-// document title, and palette icon. Adding Files/Tags later means adding an
-// entry here plus a panel in index.html.
+// Single source of truth for the working views: panel/testid, nav label,
+// document title, and palette icon. Adding a view means adding an entry here
+// plus a panel in index.html.
 
 export const VIEWS = {
   board: {
@@ -23,6 +23,13 @@ export const VIEWS = {
     title: "app.title.inbox",
     label: "nav.inbox",
     icon: "#i-approval",
+  },
+  files: {
+    panel: "view-files",
+    tab: "tab-files",
+    title: "app.title.files",
+    label: "nav.files",
+    icon: "#i-file",
   },
   settings: {
     panel: "view-settings",
