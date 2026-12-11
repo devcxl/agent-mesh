@@ -50,3 +50,28 @@ func TestExtractTraceContextIgnoresInvalidHeader(t *testing.T) {
 		t.Fatalf("invalid header produced valid span context: %+v", sc)
 	}
 }
+
+func TestExtractTraceContextRejectsReservedVersionFF(t *testing.T) {
+	t.Parallel()
+
+	header := http.Header{}
+	header.Set("traceparent", "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	if sc := trace.SpanContextFromContext(extractTraceContext(context.Background(), header)); sc.IsValid() {
+		t.Fatalf("traceparent version ff must be rejected, got %+v", sc)
+	}
+}
+
+func TestExtractTraceContextAcceptsFutureVersion(t *testing.T) {
+	t.Parallel()
+
+	header := http.Header{}
+	header.Set("traceparent", "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	ctx := extractTraceContext(context.Background(), header)
+	sc := trace.SpanContextFromContext(ctx)
+	if !sc.IsValid() {
+		t.Fatal("future traceparent version must remain accepted")
+	}
+	if sc.TraceID().String() != "4bf92f3577b34da6a3ce929d0e0e4736" {
+		t.Fatalf("trace id = %s", sc.TraceID())
+	}
+}

@@ -28,11 +28,14 @@ groups:
         expr: sum by (lease_kind) (rate(agent_mesh_lease_expirations_total[5m]))
 
       - record: agent_mesh:queue_backlog:max
-        expr: max by (queue) (agent_mesh_queue_backlog)
+        # Backlog is active work only (queued+running). failed/dead_letter are
+        # terminal and would otherwise look like a permanent backlog spike.
+        expr: max by (queue) (agent_mesh_queue_backlog{state=~"queued|running"})
 
-      # Only tag_classification emits state="dead_letter" today; memory
-      # extraction reporting is tracked separately (P1-16). The series is
-      # primed at 0 by internal/obs so this rule stays valid while idle.
+      # Queue gauges are refreshed from PostgreSQL every
+      # AGENT_MESH_QUEUE_METRICS_INTERVAL (default 30s) by cmd/agent-hub, so
+      # these series exist even when a worker is stalled. dead_letter counts
+      # memory-extraction rows plus gateway delegations that exhausted retries.
       - record: agent_mesh:queue_dead_letter:max
         expr: max by (queue) (agent_mesh_queue_backlog{state="dead_letter"})
 
@@ -154,15 +157,16 @@ groups:
   # --------------------------------------------------------------------------
   - name: agent_mesh_pipeline
     rules:
-      # internal/obs primes zero-valued queue/lease series at startup, so a
-      # healthy but idle Hub keeps these metrics present. absent() therefore
-      # only fires when the process or the export pipeline is actually gone.
+      # agent_mesh_hub_up is primed to 1 at startup and refreshed by the
+      # queue-depth collector on every tick. A healthy but idle Hub therefore
+      # keeps a heartbeat series, and absent() only fires when the process or
+      # the whole export pipeline is actually gone.
       - alert: AgentMeshTelemetryAbsent
-        expr: absent(agent_mesh_queue_backlog) or absent(agent_mesh_lease_expirations_total)
+        expr: absent(agent_mesh_hub_up)
         for: 10m
         labels:
           severity: warning
           component: observability
         annotations:
-          summary: "agent-mesh metrics absent"
-          description: "No agent_mesh metrics for 10m. The Hub may be down or the OTel/collector pipeline is broken."
+          summary: "agent-mesh Hub heartbeat absent"
+          description: "No agent_mesh_hub_up heartbeat for 10m. The Hub may be down, the collector is not scraping/exporting, or the metrics pipeline is broken."

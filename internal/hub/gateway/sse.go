@@ -157,6 +157,14 @@ func (s *Server) HandleSessionSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A device JWT binds to the session's workspace and must hold an explicit
+	// device_workspaces grant. Users keep the existing user/RLS path.
+	scope, err = s.bindDeviceSessionScope(r.Context(), scope, sessionID)
+	if err != nil {
+		writeHTTPDBError(w, err)
+		return
+	}
+
 	lastEventID := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 	if lastEventID == "" {
 		lastEventID = strings.TrimSpace(r.URL.Query().Get("last_event_id"))
@@ -268,6 +276,11 @@ func (s *Server) HandleWorkspaceBoardSSE(w http.ResponseWriter, r *http.Request)
 	}
 	if scope.WorkspaceID != nil && *scope.WorkspaceID != wsID {
 		http.Error(w, "workspace_id does not match authenticated scope", http.StatusForbidden)
+		return
+	}
+	scope, err = s.bindDeviceWorkspaceScope(r.Context(), scope, wsID)
+	if err != nil {
+		writeHTTPDBError(w, err)
 		return
 	}
 	scope.WorkspaceID = &wsID
@@ -489,6 +502,66 @@ func (s *Server) withSessionReadScope(
 	return db.WithScopeReadOnlyTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		return fn(ctx, tx, scope)
 	})
+}
+
+// bindDeviceSessionScope resolves the workspace for a device JWT on the session
+// SSE path and enforces the `device_workspaces` grant. The join returns no row
+// both for a missing session and for a device without access, so the endpoint
+// cannot be used to enumerate sessions across workspaces.
+func (s *Server) bindDeviceSessionScope(ctx context.Context, scope db.Scope, sessionID uuid.UUID) (db.Scope, error) {
+	if scope.DeviceID == nil {
+		return scope, nil
+	}
+	var wsID uuid.UUID
+	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT s.workspace_id
+			FROM sessions s
+			JOIN device_workspaces dw
+			  ON dw.workspace_id = s.workspace_id AND dw.device_id = $2
+			WHERE s.id = $1`, sessionID, *scope.DeviceID).Scan(&wsID)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return scope, connect.NewError(connect.CodePermissionDenied, errors.New("device does not have access to session"))
+	}
+	if err != nil {
+		return scope, connect.NewError(connect.CodeInternal, err)
+	}
+	if scope.WorkspaceID != nil && *scope.WorkspaceID != wsID {
+		return scope, connect.NewError(connect.CodePermissionDenied, errors.New("workspace_id does not match session workspace"))
+	}
+	scope.WorkspaceID = &wsID
+	return scope, nil
+}
+
+// bindDeviceWorkspaceScope enforces a device's `device_workspaces` grant for a
+// board SSE stream and fills in the workspace when the request did not carry
+// X-Workspace-Id.
+func (s *Server) bindDeviceWorkspaceScope(ctx context.Context, scope db.Scope, wsID uuid.UUID) (db.Scope, error) {
+	if scope.DeviceID == nil {
+		return scope, nil
+	}
+	if scope.WorkspaceID != nil {
+		if *scope.WorkspaceID != wsID {
+			return scope, connect.NewError(connect.CodePermissionDenied, errors.New("workspace_id does not match authenticated scope"))
+		}
+		return scope, nil
+	}
+	var accessMode string
+	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx,
+			`SELECT access_mode FROM device_workspaces WHERE device_id = $1 AND workspace_id = $2`,
+			*scope.DeviceID, wsID,
+		).Scan(&accessMode)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return scope, connect.NewError(connect.CodePermissionDenied, errors.New("device does not have access to workspace"))
+	}
+	if err != nil {
+		return scope, connect.NewError(connect.CodeInternal, err)
+	}
+	scope.WorkspaceID = &wsID
+	return scope, nil
 }
 
 func loadSessionSnapshotTx(ctx context.Context, tx pgx.Tx, sessionID uuid.UUID) (*hubv1.SessionSnapshot, error) {

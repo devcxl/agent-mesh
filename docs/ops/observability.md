@@ -59,6 +59,23 @@ defer func() {
 - `Shutdown(ctx)` 先停 meter 再停 tracer，`sync.Once` 保证幂等；SIGTERM 时带 5s 超时调用。
 - `SetGlobalLogger` 把 slog 的 handler 包一层 trace 关联（见 §4），并设为 `slog.Default()`。
 
+### 1.1 健康检查：`/healthz` 与 `/readyz` 的区别
+
+这两个端点很容易被运维配置混用，记住一句话：
+
+- **`/healthz` = 活体检查（liveness）**：只回答“进程还活着吗”。它不碰数据库、不查下游，永远快速返回 `200 {"status":"ok"}`。如果它失败，通常说明进程真的卡死了，编排器可以重启。
+- **`/readyz` = 就绪检查（readiness）**：回答“现在能接业务流量吗”。它会用**很短的超时**（默认 2s）对 PostgreSQL 做一次 `Ping`；成功返回 `200 {"status":"ok"}`，失败返回 `503` 并带组件名，例如：
+
+```json
+{"status":"unready","components":{"database":"unavailable"}}
+```
+
+为什么要分开？数据库短暂抖动时，进程本身没坏；如果让 `/healthz` 也查库，编排器会因为几秒钟的数据库抖动反复重启 Hub，反而放大故障。正确做法是：**`/healthz` 决定“要不要重启”，`/readyz` 决定“要不要把流量摘掉”**。
+
+两个平面（公网 `:443` 与内网 `10.66.0.1:7443`）都挂载了 `/healthz` 和 `/readyz`。`/readyz` 的错误响应**只暴露组件名，不回显底层错误**，避免把数据库地址、账号等信息泄露到公网。
+
+> 代码入口：`internal/hub/gateway/dualplane.go` 的 `newReadinessHandler`；`cmd/agent-hub/readiness.go` 提供 `dbReadinessChecker`（只有一次 `Ping`），由 `ServerDeps.Readiness` 注入，**没有全局单例**。
+
 ## 2. 标准指标（`internal/obs/instruments.go`）
 
 OTel instrument 名用点分；经 Prometheus exporter 映射为下划线（counter 加 `_total`，
@@ -68,8 +85,9 @@ histogram 加 `_seconds_*`）。三种常见指标类型：counter = 只增不�
 |---|---|---|---|---|
 | `agent_mesh.lease.expirations` | `agent_mesh_lease_expirations_total` | counter | `lease_kind`(worktree/session), `reason` | 到期被回收的租约数（Hub reaper：`session` + `reconcile`） |
 | `agent_mesh.lease.active` | `agent_mesh_lease_active` | gauge | `lease_kind`(worktree) | 本进程当前持有(1)/释放(0)租约；节点 guard acquire/renew/release 时更新 |
-| `agent_mesh.queue.backlog` | `agent_mesh_queue_backlog` | gauge | `queue`(session_dispatch/tag_classification), `state`(queued/running/dead_letter) | 队列积压：调度器领取前的 queued 会话数；tagging 每轮领取的 running 数；`dead_letter` 目前只预置为 0，等 worker 上报 |
-| `agent_mesh.classification.cost_usd` | `agent_mesh_classification_cost_usd_total` | counter(float) | `model`, `outcome`(succeeded/failed/skipped) | 分类花费（USD，6 位小数语义；由 token_usage × pricing_per_1m 固定点计算）。unit 用 `{USD}` 注解，避免 exporter 再追加一次 `_USD` |
+| `agent_mesh.queue.backlog` | `agent_mesh_queue_backlog` | gauge | `queue`(session_dispatch/tag_classification/memory_extraction/delegation), `state`(queued/running/failed/dead_letter) | 队列深度：由 `cmd/agent-hub` 的采集器每 30s 从 PostgreSQL 统计；`failed` 是终态失败数，`dead_letter` 是死信数（memory extraction 与 gateway delegation） |
+| `agent_mesh.hub.up` | `agent_mesh_hub_up` | gauge | 无 | 进程心跳：启动时置 1，采集器每轮刷新；`AgentMeshTelemetryAbsent` 用它判断“Hub 或采集链路是否消失” |
+| `agent_mesh.classification.cost_usd` | `agent_mesh_classification_cost_usd_total` | counter(float) | `model`, `outcome`(succeeded/failed/skipped) | 分类花费（USD，6 位小数语义；由 token_usage × pricing_per_1m 固定点计算）。单位设为无量纲 `1`，因为名字里已有 `_usd`；否则 Prometheus exporter 会再追加 `_USD` |
 | `agent_mesh.classification.runs` | `agent_mesh_classification_runs_total` | counter | `model`, `outcome`(succeeded/failed/skipped/deferred/lease_lost) | 分类 run 数；无 pricing 时仍可观测调用量 |
 | `agent_mesh.approval.latency` | `agent_mesh_approval_latency_seconds_{bucket,sum,count}` | histogram(s) | `decision`(approved/rejected/expired/cancelled) | 审批请求→决策延迟（ResolveApproval 时按 created_at→decided_at 计算） |
 | `agent_mesh.approval.pending` | `agent_mesh_approval_pending` | gauge | 无 | 请求面上观察到的待审批数：创建批次的条数、列表返回条数、决议后批次剩余数 |
@@ -80,6 +98,7 @@ histogram 加 `_seconds_*`）。三种常见指标类型：counter = 只增不�
 inst.RecordLeaseExpirations(ctx, "session", "reconcile", 3)
 inst.RecordActiveLeases(ctx, "worktree", 1)
 inst.RecordQueueBacklog(ctx, "session_dispatch", "queued", 42)
+inst.RecordHubUp(ctx, 1)
 inst.RecordClassificationRun(ctx, "gemini-2.5-flash", "succeeded")
 inst.RecordClassificationCost(ctx, "gemini-2.5-flash", "succeeded", 0.000125)
 inst.RecordApprovalLatency(ctx, "approved", 12.5)
@@ -93,8 +112,25 @@ inst.RecordApprovalPending(ctx, 7)
 > 以 exporter 实际输出的 `_seconds` / `_total` 为准（见 `prometheus-rules.yaml` 中的
 > 记录规则）。新增信号时同步更新本表、规则和看板，避免三处漂移。
 
-provider 启动时会给上表的队列/租约/待审批序列写入 0 值（`primeZeroSeries`），这样
+provider 启动时会给上表的队列/租约/待审批序列写入 0 值（`primeZeroSeries`），并给 `agent_mesh_hub_up` 写入 1，这样
 **空闲但健康**的 Hub 也有指标可查，`AgentMeshTelemetryAbsent` 不会因为“没有流量”而误报。
+
+### 2.0 队列深度采集器（`cmd/agent-hub/queue_metrics.go`）
+
+worker 只能上报“本轮领到了多少”，如果 worker 停摆、根本没领任务，它无法上报“还有多少没领”。所以 Hub 启动了一个后台采集器：
+
+- 每 `AGENT_MESH_QUEUE_METRICS_INTERVAL`（默认 30s，设为 `0` 可关闭）在**一个系统事务**里统计一次；
+- 有界超时 5s，查询失败只打 `Warn` 日志，下一轮继续，**绝不让采集失败拖垮 Hub**；
+- 统计内容：
+  - `tag_classification_runs`：`queued` / `running` / `failed`
+  - `memory_extraction_runs`：`queued` / `running` / `failed` / `dead_letter`
+  - `sessions`：`queued`（等待调度器领取的离线会话）
+  - `agent_delegations`：`failed` / `timed_out`（gateway 跨设备委派耗尽重试后的死信）
+- 同一个采集器每轮把 `agent_mesh_hub_up` 刷新为 1，作为进程心跳。
+
+**为什么用系统事务？** 队列是跨工作空间的运维视图，不能只看到某个租户的行；系统事务 `app.rls_mode='system'` 是内部后台任务的专用通道，查询里没有任何用户输入。
+
+**为什么 `failed` 不会触发积压告警？** 告警的 backlog 记录规则只取 `state=~"queued|running"`（还在排队的活），终态失败/死信由单独的 `AgentMeshQueueDeadLetter` 告警负责。
 
 ### 2.1 派生信号（recording rules）
 
@@ -112,12 +148,12 @@ provider 启动时会给上表的队列/租约/待审批序列写入 0 值（`pr
 | `AgentMeshLeaseExpiryBurst` | 续租回收速率 > 0.2/s 持续 10m | warning | 查节点崩溃循环 / 续租失败 |
 | `AgentMeshLeaseExpiryStorm` | > 2/s 持续 2m | critical | Hub/DB 或网络分区，立即介入 |
 | `AgentMeshQueueBacklogHigh` | backlog > 500 持续 15m | warning | worker 卡住 / DB 负载 |
-| `AgentMeshQueueDeadLetter` | dead_letter > 0 持续 5m | warning | 检查 `error_code`，按需重放 |
+| `AgentMeshQueueDeadLetter` | 任一 `dead_letter` > 0 持续 5m | warning | 检查 `error_code`，按需重放/清理；memory 与 delegation 死信均计入 |
 | `AgentMeshClassificationCostSpike` | > $5/h 持续 30m | warning | 重试风暴 / 触发策略过激 |
 | `AgentMeshClassificationCostDailyBudget` | 24h > $50 | info | 预算复核 |
 | `AgentMeshApprovalLatencySLOBreach` | P95 > 300s 持续 15m | warning | 推送通道 / 待审批扇出 |
 | `AgentMeshApprovalBacklogUnresolved` | 1h 内 expired/cancelled > 20 | info | 通道与 TTL 配置 |
-| `AgentMeshTelemetryAbsent` | 指标消失 10m | warning | Hub 宕机或采集链路断 |
+| `AgentMeshTelemetryAbsent` | `absent(agent_mesh_hub_up)` 持续 10m | warning | Hub 宕机或采集链路断 |
 
 ### 2.3 看板
 
@@ -145,6 +181,9 @@ provider 启动时会给上表的队列/租约/待审批序列写入 0 值（`pr
 - **入口**：ConnectRPC 请求由 `gateway.NewTracingInterceptor` 手工创建 server span
   （span = 调用链中的一段，像行车记录仪里的一段视频；`hub.rpc.<Method>`），并解析 `traceparent` 重建远端上下文；HTTP/SSE 可继续用
   `obs.SpanContextFromID(traceID, spanID)` 从 W3C 头重建。
+- **拦截器顺序**：`TracingInterceptor` 必须排在认证拦截器**外层**。这样认证失败/拒绝的请求也会留下
+  span，排查“为什么 401/403”时不会只看到一片空白。顺序调整只影响观测，不改变认证语义（认证仍先于业务处理器执行）。
+- **W3C 校验**：`traceparent` 版本 `ff` 是保留/非法值，必须拒绝；其他未来版本按现有字段布局接受。
 - **关键 span**：`hub.rpc.*`（所有 Connect 入口）、`hub.llm.stream_chat`、
   `hub.reaper.reconcile`、`hub.tagging.classify`（带 run/task/policy 低基数属性）。
 - **跨设备**：Hub 的入站 ConnectRPC 在公网 443 与内网 `10.66.0.1:7443` 都会提取 W3C
@@ -154,8 +193,12 @@ provider 启动时会给上表的队列/租约/待审批序列写入 0 值（`pr
 - **命名约定**：span 使用低基数、动词化名称（如 `hub.session.claim`、
   `hub.llm.stream_chat`、`node.tool.exec`）；模型/工具/工作空间等维度放 span
   attribute，**不要**拼进 span name（避免基数爆炸）。
-- **采样**：collector 端 `probabilistic_sampler` 对根流量采样；错误与慢请求应在 SDK 侧
-  强制保留（`ParentBased` + 业务侧 `record error`）。
+- **采样**：`OTEL_TRACES_SAMPLER` 优先于 `OTEL_TRACES_SAMPLER_ARG`；未设置 sampler 名时，`OTEL_TRACES_SAMPLER_ARG` 直接决定根 span 比例：
+  - 未设置：使用 `Config.SampleRatio`（`agent-hub` 默认 0.1）；
+  - `0`：**0%**，绝不静默变成 100%；
+  - `0.5`：约 50%；`1`：100%；
+  - 非法值：显式 `traceidratio` 时按 OTel 默认比例 100%；未设置 sampler 名时退回 `Config.SampleRatio`，进程保持可用。
+  collector 端还有一层 `probabilistic_sampler`；错误与慢请求应在 SDK 侧强制保留（`ParentBased` + 业务侧 `record error`）。
 - **目标验收（接线后）**：一次用户提问应能在 trace 中看到 hub 入口 → `StreamChat` →
   子 Agent → `ExecuteBuiltin` → 工具结果的父子关系。
 
@@ -188,10 +231,18 @@ logger.InfoContext(ctx, "lease acquired", slog.String("worktree_id", id))
 ## 5. 采集与运维
 
 - Collector 默认只监听 `127.0.0.1:4317/4318`；跨机采集需 TLS 与鉴权，本文件不展开。
+- **默认不导出到后端**：collector 的接收端自己就监听 `127.0.0.1:4317`，而 OTLP exporter 在
+  endpoint 为空时会回退到同一个地址，形成“自己发给自己”的无限环路。因此
+  `otel-collector.yaml` 默认把 `otlp/backend` **整段注释掉**，只保留 Prometheus 抓取和 debug
+  输出。需要远端后端时：取消注释并在 `EnvironmentFile` 设置 `OTEL_BACKEND_ENDPOINT`，再把
+  `otlp/backend` 加进各 pipeline 的 `exporters` 列表；**不要**把它指回
+  `127.0.0.1:4317`。
 - `memory_limiter` 防止大 flush 打爆内存；`attributes/scrub` 删除 IP/`db.statement`
   等高敏/高基数属性。
 - `exporters` 均为占位符：用 `EnvironmentFile` 注入 `OTEL_BACKEND_ENDPOINT` 等，
   不把后端凭据写进 YAML。
+- 告警规则改动后务必跑 `promtool check rules deploy/observability/prometheus-rules.yaml`，
+  避免拼写错误导致规则永远不触发。
 - 告警与 drill 联动：见 [`dr-runbook.md`](dr-runbook.md) §6。
 
 ## 6. 常见错误
@@ -206,18 +257,16 @@ logger.InfoContext(ctx, "lease acquired", slog.String("worktree_id", id))
 
 ## 7. 已知缺口（按 issue 跟踪）
 
-- **`/readyz`**：目前只有 `/healthz`（固定 200，不查数据库），还没有带 DB `Ping`
-  的 `/readyz`；网关 readiness 探测暂不可用。
-- **队列深度**：`session_dispatch/queued` 与 `tag_classification/running` 由各自 worker
-  在每轮领取时上报；`memory_extraction` 与真正的 `dead_letter` 计数尚未接线，规则/看板
-  先预置 0 序列避免误报。周期性的数据库队列深度采集是后续任务。
 - **出站 Trace**：见 §3，只有入站 span，跨进程全链路待 [#88](https://github.com/devcxl/agent-mesh/issues/88)。
-- **Collector 自环**：`otel-collector.yaml` 不再默认把 backend 指回 `127.0.0.1:4317`；
-  未设置 `OTEL_BACKEND_ENDPOINT` 时 collector 会启动失败，而不是静默自环。
+- **HTTP/SSE/WSS span**：目前只有 ConnectRPC 入站自动建 span；纯 HTTP SSE 与 WSS 隧道还没有独立的 server span。
+- **队列深度频率**：默认 30s 一次快照，极端短促的积压峰值可能落在两次采样之间；需要更高精度时调小
+  `AGENT_MESH_QUEUE_METRICS_INTERVAL`，但要注意数据库负载。
+- **死信处置**：`dead_letter` 告警会一直保持到对应行被重放/清理；这是有意的“未处理工作”信号，不是误报。
 
 ## 8. 怎么确认成功
 
+- `GET /healthz` 始终快速返回 200；`GET /readyz` 在数据库可用时返回 200，数据库不可用时在 2s 内返回 503；
 - 进程启动时调用了 `obs.NewFromEnv`，且日志没有 exporter 配置 warning；
-- 配置 endpoint 后，Prometheus 能查到 `agent_mesh_*` 指标（空闲时也应看到 0 值序列），
-  Grafana 看板有曲线；
+- 配置 endpoint 后，Prometheus 能查到 `agent_mesh_*` 指标（空闲时也应看到 0 值队列序列与
+  `agent_mesh_hub_up=1`），Grafana 看板有曲线；
 - 一次请求的日志里带 `trace_id` / `span_id`，且能在 trace 后端按同一 ID 找到入站 span。

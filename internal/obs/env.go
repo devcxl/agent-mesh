@@ -42,15 +42,14 @@ func NewFromEnv(ctx context.Context, cfg Config, opts ...Option) (*Provider, []s
 	if sampler, ok := samplerFromEnv(); ok {
 		// The standard OTEL_TRACES_SAMPLER setting wins over Config.SampleRatio.
 		opts = append(opts, WithSampler(sampler))
-	} else if cfg.SampleRatio == 0 {
-		if ratio, ok := parseFloatEnv("OTEL_TRACES_SAMPLER_ARG"); ok {
-			if ratio <= 0 {
-				// OTEL_TRACES_SAMPLER_ARG=0 means "never sample"; the Config
-				// zero value means "unset" and would otherwise always-sample.
-				opts = append(opts, WithSampler(sdktrace.NeverSample()))
-			} else {
-				cfg.SampleRatio = math.Min(ratio, 1)
-			}
+	} else if ratio, ok := parseFloatEnv("OTEL_TRACES_SAMPLER_ARG"); ok {
+		// An explicit ARG always wins over the caller default, including 0:
+		// OTEL_TRACES_SAMPLER_ARG=0 means "never sample", while the Config zero
+		// value means "unset" and would otherwise always-sample.
+		if ratio <= 0 {
+			opts = append(opts, WithSampler(sdktrace.NeverSample()))
+		} else {
+			cfg.SampleRatio = math.Min(ratio, 1)
 		}
 	}
 

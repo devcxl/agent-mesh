@@ -118,9 +118,15 @@ func TestInstrumentsPrimeZeroSeries(t *testing.T) {
 
 	backlog := requireMetric[metricdata.Gauge[int64]](t, metrics, MetricQueueBacklog)
 	wantSeries := map[string]bool{
-		"session_dispatch/queued":        false,
-		"tag_classification/running":     false,
-		"tag_classification/dead_letter": false,
+		"session_dispatch/queued":       false,
+		"tag_classification/queued":     false,
+		"tag_classification/running":    false,
+		"tag_classification/failed":     false,
+		"memory_extraction/queued":      false,
+		"memory_extraction/running":     false,
+		"memory_extraction/failed":      false,
+		"memory_extraction/dead_letter": false,
+		"delegation/dead_letter":        false,
 	}
 	for _, point := range backlog.DataPoints {
 		attrs := point.Attributes.ToSlice()
@@ -136,6 +142,11 @@ func TestInstrumentsPrimeZeroSeries(t *testing.T) {
 		if !seen {
 			t.Errorf("primed queue series %s missing: %+v", key, backlog.DataPoints)
 		}
+	}
+
+	hubUp := requireMetric[metricdata.Gauge[int64]](t, metrics, MetricHubUp)
+	if len(hubUp.DataPoints) != 1 || hubUp.DataPoints[0].Value != 1 {
+		t.Fatalf("hub up = %+v, want one point value 1", hubUp.DataPoints)
 	}
 
 	pending := requireMetric[metricdata.Gauge[int64]](t, metrics, MetricApprovalPending)

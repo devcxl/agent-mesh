@@ -80,6 +80,8 @@ type Config struct {
 	ShutdownTimeout         time.Duration
 	// QueueDispatchInterval drives the offline queued-session dispatcher. Zero disables it.
 	QueueDispatchInterval time.Duration
+	// QueueMetricsInterval drives the DB queue-depth gauge collector. Zero disables it.
+	QueueMetricsInterval time.Duration
 
 	// Long-term memory extraction (Issue #46). Extractor is deterministic or llm;
 	// the llm path resolves a model catalog row and decrypts its provider secret.
@@ -137,6 +139,7 @@ func LoadConfigFromEnv() Config {
 		StorageGCInterval:          envDurationAllowZero("AGENT_MESH_STORAGE_GC_INTERVAL", time.Minute),
 		ReaperInterval:             envDuration("AGENT_MESH_REAPER_INTERVAL", reaper.DefaultInterval),
 		QueueDispatchInterval:      envDurationAllowZero("AGENT_MESH_QUEUE_DISPATCH_INTERVAL", orchestrator.DefaultQueueDispatchInterval),
+		QueueMetricsInterval:       envDurationAllowZero("AGENT_MESH_QUEUE_METRICS_INTERVAL", defaultQueueMetricsInterval),
 		ReaperLimit:                int32(envInt("AGENT_MESH_REAPER_LIMIT", int(reaper.DefaultLimit))),
 		ReaperLeaseGraceSeconds:    int32(envInt("AGENT_MESH_REAPER_LEASE_GRACE_SECONDS", int(reaper.DefaultLeaseGraceSeconds))),
 		BlockFlushInterval:         envDuration("AGENT_MESH_BLOCK_FLUSH_INTERVAL", 750*time.Millisecond),

@@ -2,13 +2,13 @@
 # OpenTelemetry Collector — agent-mesh Hub + Node telemetry pipeline
 # ----------------------------------------------------------------------------
 # Receives OTLP gRPC/HTTP from agent-hub and agent-node (see internal/obs),
-# batches and enriches it, and forwards to the configured backends.
+# batches and enriches it, and either exposes it for Prometheus scraping or
+# forwards it to an explicit OTLP backend.
 #
 # Run as a systemd service on the Hub VPS (localhost only) or as a sidecar.
-# Exporters below are placeholders: replace ${env:...} values via the collector
-# EnvironmentFile. The collector intentionally keeps no durable queue by
-# default (single-VPS, bounded memory); enable `sending_queue` only with a disk
-# spool if the backend is remote and lossy.
+# The collector intentionally keeps no durable queue by default (single-VPS,
+# bounded memory); enable `sending_queue` only with a disk spool if the backend
+# is remote and lossy.
 # ============================================================================
 
 receivers:
@@ -58,20 +58,26 @@ processors:
     hash_seed: 22
 
 exporters:
-  # OTLP/gRPC to the trace/metrics backend. There is deliberately no loopback
-  # default: this receiver also listens on 127.0.0.1:4317, so falling back to
-  # that address would make the collector export to itself forever. Leave
-  # OTEL_BACKEND_ENDPOINT unset only if you remove otlp/backend from the
-  # pipelines; an unset value makes the collector fail fast instead of looping.
-  otlp/backend:
-    endpoint: ${env:OTEL_BACKEND_ENDPOINT}
-    tls:
-      insecure: ${env:OTEL_BACKEND_INSECURE:-false}
-    timeout: 10s
+  # OPTIONAL OTLP/gRPC backend export.
+  #
+  # Disabled by default on purpose: OTEL_BACKEND_ENDPOINT unset expands to an
+  # empty string, and the OTLP exporter then falls back to localhost:4317 —
+  # which is this collector's own receiver, causing an infinite export loop.
+  #
+  # To enable a backend:
+  #   1. uncomment the block below and set OTEL_BACKEND_ENDPOINT in the
+  #      collector EnvironmentFile;
+  #   2. add `otlp/backend` to the `exporters` list of the traces/metrics/logs
+  #      pipelines at the bottom of this file.
+  #
+  # otlp/backend:
+  #   endpoint: ${env:OTEL_BACKEND_ENDPOINT}
+  #   tls:
+  #     insecure: ${env:OTEL_BACKEND_INSECURE:-false}
+  #   timeout: 10s
 
-  # Placeholder: Prometheus scrape endpoint for the Hub's own dashboard/rules.
-  # The agent-mesh Go process can also expose /metrics directly; this exporter
-  # is for collector-derived metrics (e.g. servicegraph).
+  # Prometheus scrape endpoint for the Hub's own dashboard/rules. This is the
+  # default metrics path (no external backend required).
   prometheus:
     endpoint: ${env:OTEL_PROM_ENDPOINT:-127.0.0.1:9464}
     resource_to_telemetry_conversion:
@@ -103,14 +109,14 @@ service:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, resourcedetection, attributes/scrub, probabilistic_sampler, batch]
-      exporters: [otlp/backend, debug]
+      exporters: [debug]
 
     metrics:
       receivers: [otlp]
       processors: [memory_limiter, resourcedetection, attributes/scrub, batch]
-      exporters: [otlp/backend, prometheus]
+      exporters: [prometheus]
 
     logs:
       receivers: [otlp]
       processors: [memory_limiter, resourcedetection, batch]
-      exporters: [otlp/backend, debug]
+      exporters: [debug]

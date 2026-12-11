@@ -38,9 +38,18 @@ const (
 	DefaultRateLimitBurst    = 100
 	DefaultMaxBodyBytes      = 4 << 20 // 4 MiB
 	DefaultReadHeaderTimeout = 10 * time.Second
+	DefaultReadinessTimeout  = 2 * time.Second
 	DefaultMaxLimiterEntries = 10000
 	DefaultLimiterTTL        = 10 * time.Minute
 )
+
+// ReadinessChecker reports whether the process can serve traffic. Implementations
+// must be cheap and bounded: the gateway enforces its own timeout and treats a
+// nil error as ready. A non-nil error marks the process unready with component
+// detail in the response body.
+type ReadinessChecker interface {
+	Check(ctx context.Context) error
+}
 
 // ServerDeps holds the ConnectRPC handlers and HTTP dependencies mounted by DualPlaneServer.
 type ServerDeps struct {
@@ -68,6 +77,10 @@ type ServerDeps struct {
 	// WSSTunnelConfig optionally overrides tunnel defaults. Backend and Authenticator are
 	// always set by the dual-plane server.
 	WSSTunnelConfig *TunnelConfig
+	// Readiness is pinged by /readyz. It should only cover cheap, critical
+	// dependencies (for example the database Ping). /healthz never calls it.
+	// A nil checker makes /readyz report 503 (readiness is not configured).
+	Readiness ReadinessChecker
 }
 
 // DualPlaneConfig configures the internal WireGuard plane and public HTTPS/TLS plane.
@@ -84,6 +97,7 @@ type DualPlaneConfig struct {
 	RateLimitBurst          int
 	MaxBodyBytes            int64
 	ReadHeaderTimeout       time.Duration
+	ReadinessTimeout        time.Duration
 	MaxLimiterEntries       int
 	LimiterTTL              time.Duration
 	TrustedProxyHeaders     bool
@@ -116,6 +130,9 @@ func (c DualPlaneConfig) withDefaults() DualPlaneConfig {
 	}
 	if c.ReadHeaderTimeout <= 0 {
 		c.ReadHeaderTimeout = DefaultReadHeaderTimeout
+	}
+	if c.ReadinessTimeout <= 0 {
+		c.ReadinessTimeout = DefaultReadinessTimeout
 	}
 	if c.MaxLimiterEntries <= 0 {
 		c.MaxLimiterEntries = DefaultMaxLimiterEntries
@@ -194,6 +211,10 @@ func NewDualPlaneServer(cfg DualPlaneConfig, deps ServerDeps) (*DualPlaneServer,
 	})
 	internalMux.Handle("/healthz", healthHandler)
 	publicMux.Handle("/healthz", healthHandler)
+
+	readinessHandler := newReadinessHandler(deps.Readiness, cfg.ReadinessTimeout)
+	internalMux.Handle("/readyz", readinessHandler)
+	publicMux.Handle("/readyz", readinessHandler)
 
 	mountBoth := func(path string, h http.Handler) {
 		internalMux.Handle(path, h)
@@ -340,6 +361,39 @@ func (d *DualPlaneServer) InternalHandler() http.Handler {
 // PublicHandler returns the HTTP handler for the public plane with rate/body/WG-only guards (useful for httptest).
 func (d *DualPlaneServer) PublicHandler() http.Handler {
 	return d.publicHandler
+}
+
+// newReadinessHandler builds the /readyz handler. It is deliberately separate
+// from /healthz: liveness must stay cheap even while PostgreSQL is degraded, so
+// probes can restart a wedged process without flapping on a transient DB blip.
+// The response never echoes the underlying error (the public plane serves this
+// endpoint too); it names the failed component instead.
+func newReadinessHandler(check ReadinessChecker, timeout time.Duration) http.Handler {
+	if timeout <= 0 {
+		timeout = DefaultReadinessTimeout
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", http.MethodGet)
+			writeConnectJSONError(w, http.StatusMethodNotAllowed, "invalid_argument", "method not allowed")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if check == nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"unready","components":{"readiness":"not_configured"}}`))
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		if err := check.Check(ctx); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"unready","components":{"database":"unavailable"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
 }
 
 // Start binds and serves both the internal WireGuard listener and the public HTTPS/HTTP listener
