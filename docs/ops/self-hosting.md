@@ -325,6 +325,7 @@ PersistentKeepalive = 25
 - **Hub 地址重解析**：`hubEndpoint` 是域名时，每 30 秒在宿主机解析一次（仅用于解析；隧道包仍走用户态设备），解析结果变化会立即改写 live peer endpoint，无需重启。
 - 私钥与 PSK 不写入日志；wireguard-go 的设备日志已静音。
 - 用户态设备不会出现在 `wg show` / `ip link` 中，诊断请查看 `agent-node` 启动错误与 `journalctl -u agent-node`。
+- 已知限制：`/v1/status` 的 `wg_handshake_at` 通过 `wg show <iface> latest-handshakes` 采样；用户态模式没有系统网卡，因此该字段在该模式下**始终为空**，不代表隧道失败。隧道是否可用看 Hub RPC 是否成功、以及启动时首次握手是否通过。
 
 内网平面仍是**明文 h2c**，两种方式都必须用 `http://10.66.0.1:7443`；`https://10.66.0.1:7443` 会握手失败。
 
@@ -504,6 +505,7 @@ npx playwright test
 | `wg show wg0` 无 peer / 节点握手失败 | Hub 未设置 `AGENT_MESH_HUB_WG_*`，443/UDP 被防火墙拦截，或 Node 未 join | 检查 `--wg-enabled`、公钥/Endpoint；放行 443/UDP；重新 join |
 | `--wg-enabled` 启动报 `wireguard handshake failed` | UDP 443 不可达、Hub 公钥不匹配、assigned IP 冲突或 PrivateKey 不是本次 join 的节点密钥 | 按报错检查 `AGENT_MESH_WG_HUB_ENDPOINT`/`_HUB_PUBLIC_KEY`/`_ASSIGNED_IP`；`nc -u -v <hub> 443` 验证 UDP；确认 Hub 侧 peer 公钥与 `--wg-private-key` 对应 |
 | 用户态隧道启动后 `wg show` / `ip link` 看不到设备 | `--wg-enabled` 使用进程内 wireguard-go + gVisor，不创建系统网卡 | 属正常现象；排查看 `journalctl -u agent-node` 与启动错误，不要依赖 `wg show` |
+| 用户态隧道下 `/v1/status` 的 `wg_handshake_at` 为空 | 该字段通过 `wg show <iface> latest-handshakes` 采样，而用户态设备没有系统网卡，命令取不到值 | 已知限制，不是隧道故障；以 Hub RPC 是否正常与启动时首次握手是否通过为准 |
 | Node 显示 `queued`/`offline` | Node 进程已退出（一会话一进程）或租约未续 | 为每个会话启动新进程；检查 `journalctl -u agent-node` 的 lease 错误 |
 | `missing access token` / `invalid or expired access token` | CLI 未登录、token 过期、设备被 revoke | `agent-cli login`；重新 `node join` 并更新 token 文件 |
 | `sha256sum` 校验失败 | 下载不完整或被篡改 | 删除重下；核对 `SHA256SUMS` 与 Release 页面 |
