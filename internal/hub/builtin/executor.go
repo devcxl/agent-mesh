@@ -64,6 +64,37 @@ type ScopeExtractor func(ctx context.Context) (db.Scope, bool)
 // PrincipalExtractor resolves the authenticated auth.Principal from ctx.
 type PrincipalExtractor func(ctx context.Context) (auth.Principal, bool)
 
+// TaskChangeTrigger mirrors the board service trigger vocabulary.
+const (
+	TaskChangeTriggerCreated = "task.created"
+	TaskChangeTriggerUpdated = "task.updated"
+)
+
+// TaskChangeHook observes a successfully committed task_create/task_update
+// builtin. Implementations must be non-blocking (the Hub adapter detaches and
+// bounds the work); the interface deliberately does not name tagging so builtin
+// stays decoupled from a concrete classification implementation.
+type TaskChangeHook interface {
+	TaskChanged(ctx context.Context, workspaceID, taskID uuid.UUID, trigger string)
+}
+
+// TaskChangeHookFunc adapts a function to TaskChangeHook.
+type TaskChangeHookFunc func(ctx context.Context, workspaceID, taskID uuid.UUID, trigger string)
+
+// TaskChanged calls f.
+func (f TaskChangeHookFunc) TaskChanged(ctx context.Context, workspaceID, taskID uuid.UUID, trigger string) {
+	f(ctx, workspaceID, taskID, trigger)
+}
+
+// WithTaskChangeHook installs the post-commit task change observer.
+func WithTaskChangeHook(hook TaskChangeHook) ExecutorOption {
+	return func(e *Executor) {
+		if hook != nil {
+			e.taskChangeHook = hook
+		}
+	}
+}
+
 // AgentToolGrant represents an active tool permission granted to an agent in agent_tools.
 type AgentToolGrant struct {
 	ToolID         uuid.UUID
@@ -89,7 +120,9 @@ type HandlerContext struct {
 	AllowedTools       map[uuid.UUID]AgentToolGrant
 	AllowedBuiltinKeys map[string]AgentToolGrant
 	Board              *orchestrator.BoardService
-	Now                func() time.Time
+	// TaskChangeHook is invoked by task handlers after their Tx commits.
+	TaskChangeHook TaskChangeHook
+	Now            func() time.Time
 }
 
 // HandlerResult captures the JSON response and optional post-commit hook produced by a Handler.
@@ -156,6 +189,7 @@ type Executor struct {
 	board              *orchestrator.BoardService
 	scopeExtractor     ScopeExtractor
 	principalExtractor PrincipalExtractor
+	taskChangeHook     TaskChangeHook
 	now                func() time.Time
 	skipDefaults       bool
 
@@ -372,6 +406,7 @@ func (e *Executor) ExecuteBuiltin(
 			AllowedTools:       allowedTools,
 			AllowedBuiltinKeys: allowedKeys,
 			Board:              e.board,
+			TaskChangeHook:     e.taskChangeHook,
 			Now:                e.now,
 		}
 

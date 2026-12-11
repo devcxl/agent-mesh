@@ -105,6 +105,12 @@ func (a *API) UpsertTag(
 			}
 		}
 		q := db.New(tx)
+		// Serialise hierarchy mutations per workspace so two concurrent
+		// parent updates cannot each pass the recursive ancestry check and
+		// commit A -> B -> A.
+		if err := q.TaggingLockPolicy(ctx, "agent_mesh.tagging.vocab:"+workspaceID.String()); err != nil {
+			return err
+		}
 		if parentTagID != nil {
 			if _, err := q.TaggingTagByID(ctx, db.TaggingTagByIDParams{
 				ID: uuidToPG(*parentTagID), WorkspaceID: uuidToPG(workspaceID),
@@ -119,6 +125,22 @@ func (a *API) UpsertTag(
 		var created bool
 		var tag db.TaskTag
 		updateExisting := func(id uuid.UUID) error {
+			if parentTagID != nil {
+				// Reject any cycle, not only direct self-reference: setting
+				// parent P on tag T is invalid when T appears in P's ancestry
+				// (T -> ... -> P -> T). The recursive walk runs in this tx.
+				cycle, err := q.TaggingTagAncestryContains(ctx, db.TaggingTagAncestryContainsParams{
+					ParentID:    uuidToPG(*parentTagID),
+					WorkspaceID: uuidToPG(workspaceID),
+					AncestorID:  uuidToPG(id),
+				})
+				if err != nil {
+					return err
+				}
+				if cycle {
+					return ErrTagCycle
+				}
+			}
 			updated, err := q.TaggingUpdateTag(ctx, db.TaggingUpdateTagParams{
 				Name:        name,
 				Description: description,

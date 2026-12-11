@@ -181,12 +181,16 @@ func mapTaggingError(err error) error {
 		return connect.NewError(connect.CodeUnauthenticated, err)
 	case errors.Is(err, ErrWorkspaceMismatch):
 		return connect.NewError(connect.CodePermissionDenied, err)
-	case errors.Is(err, ErrSuggestionNotFound), errors.Is(err, ErrTagNotFound):
+	case errors.Is(err, ErrSuggestionNotFound), errors.Is(err, ErrTagNotFound), errors.Is(err, ErrTaskNotFound):
 		return connect.NewError(connect.CodeNotFound, err)
-	case errors.Is(err, ErrInvalidInput):
+	case errors.Is(err, ErrInvalidInput), errors.Is(err, ErrTagCycle):
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	case errors.Is(err, ErrTagArchived):
 		return connect.NewError(connect.CodeFailedPrecondition, err)
+	case errors.Is(err, ErrPolicyConflict):
+		return connect.NewError(connect.CodeAborted, err)
+	case errors.Is(err, ErrPolicyNotFound):
+		return connect.NewError(connect.CodeNotFound, err)
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {

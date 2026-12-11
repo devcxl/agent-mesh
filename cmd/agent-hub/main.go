@@ -484,7 +484,16 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("init board service: %w", err)
 	}
-	builtinExec, err := builtin.NewExecutor(pool, boardSvc)
+	builtinExec, err := builtin.NewExecutor(pool, boardSvc,
+		// Agent-created/updated tasks call the board Tx path directly, which
+		// bypasses the RPC task-change hook. Adapt the same post-commit enqueue
+		// so builtin task_create/task_update feed classification too.
+		builtin.WithTaskChangeHook(builtin.TaskChangeHookFunc(func(ctx context.Context, _ uuid.UUID, taskID uuid.UUID, trigger string) {
+			if tagEnqueue != nil {
+				tagEnqueue(ctx, taskID, trigger)
+			}
+		})),
+	)
 	if err != nil {
 		return fmt.Errorf("init builtin tool executor: %w", err)
 	}
@@ -493,6 +502,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	// The worker is fail-open and drains tag_classification_runs in the
 	// background; create/update hooks enqueue runs after commit.
 	tagStore := tagging.NewStore(pool)
+	tagPolicyCache := tagging.NewPolicyCache(tagging.PolicyCacheConfig{})
 	tagSvc, err := tagging.NewService(tagging.ServiceConfig{
 		Store:     tagStore,
 		Secrets:   vaultSvc,
@@ -500,6 +510,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		Logger:    logger,
 		Metrics:   obsTaggingMetrics{instruments: instruments},
 		Tracer:    tracer,
+		Policies:  tagPolicyCache,
 	})
 	if err != nil {
 		return fmt.Errorf("init tagging service: %w", err)
@@ -516,6 +527,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		Pool:           pool,
 		Publisher:      boardPublisher,
 		ScopeExtractor: auth.ScopeFromContext,
+		Policies:       tagPolicyCache,
 	})
 	if err != nil {
 		return fmt.Errorf("init tagging api: %w", err)

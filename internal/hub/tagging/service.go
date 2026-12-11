@@ -33,6 +33,9 @@ type ServiceConfig struct {
 	Logger     *slog.Logger
 	Metrics    Metrics
 	Tracer     trace.Tracer
+	// Policies is shared with the API so a policy upsert invalidates the
+	// worker's cache immediately. Nil uses a private default cache.
+	Policies *PolicyCache
 
 	// LeaseSeconds must match the worker lease so admission extends the same
 	// lease it was claimed with.
@@ -53,6 +56,7 @@ type Service struct {
 	logger       *slog.Logger
 	metrics      Metrics
 	tracer       trace.Tracer
+	policies     *PolicyCache
 	leaseSeconds int
 	sleep        func(ctx context.Context, d time.Duration) error
 }
@@ -88,6 +92,10 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if sleep == nil {
 		sleep = sleepWithContext
 	}
+	policies := cfg.Policies
+	if policies == nil {
+		policies = NewPolicyCache(PolicyCacheConfig{})
+	}
 	return &Service{
 		store:        cfg.Store,
 		secrets:      cfg.Secrets,
@@ -98,6 +106,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		logger:       logger,
 		metrics:      cfg.Metrics,
 		tracer:       cfg.Tracer,
+		policies:     policies,
 		leaseSeconds: leaseSeconds,
 		sleep:        sleep,
 	}, nil
@@ -118,7 +127,7 @@ func (s *Service) Enqueue(ctx context.Context, taskID uuid.UUID, trigger Trigger
 	if err := trigger.Validate(); err != nil {
 		return EnqueueResult{}, err
 	}
-	runID, err := s.store.EnqueueRun(ctx, taskID, string(trigger), DefaultMaxAttempts)
+	runID, err := s.store.EnqueueRun(ctx, taskID, string(trigger), DefaultMaxAttempts, false)
 	if err != nil {
 		return EnqueueResult{}, err
 	}
@@ -158,12 +167,18 @@ func (s *Service) ClassifyRun(ctx context.Context, run RunView) (outcome Outcome
 	if err != nil {
 		return s.failRun(ctx, run, "invalid_input_snapshot", err, false, log)
 	}
-	policy, err := s.store.Policy(ctx, run.PolicyID)
+	policy, err := s.policies.Get(ctx, run.WorkspaceID, s.store.PolicyByWorkspace)
 	if err != nil {
 		if errors.Is(err, ErrPolicyNotFound) {
 			return s.failRun(ctx, run, "policy_missing", err, false, log)
 		}
 		return OutcomeFailed, err
+	}
+	// A policy row is unique per workspace. A different id means the run was
+	// built against a policy that no longer exists; settle it as stale instead
+	// of classifying against the replacement policy.
+	if policy.ID != run.PolicyID {
+		return s.completeEmpty(ctx, run, log)
 	}
 	if err := policy.validate(); err != nil {
 		return s.failRun(ctx, run, "classifier_config_invalid", err, false, log)

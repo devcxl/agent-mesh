@@ -44,10 +44,12 @@ ORDER BY t.updated_at DESC, t.id
 LIMIT sqlc.arg(limit_count)::integer;
 
 -- name: TaggingEnqueueRun :one
+-- force bypasses only the trigger_events allow-list (manual reclassification).
 SELECT enqueue_tag_classification_run(
     sqlc.arg(task_id)::uuid,
     sqlc.arg(trigger_event)::text,
-    sqlc.arg(max_attempts)::integer
+    sqlc.arg(max_attempts)::integer,
+    sqlc.arg(force)::boolean
 )::uuid AS run_id;
 
 -- reap_tag_classification_claims returns VOID; :exec discards the row.
@@ -184,23 +186,196 @@ WHERE id = sqlc.arg(policy_id)::uuid;
 
 -- name: TaggingPolicyByID :one
 SELECT
-    id,
-    workspace_id,
-    is_enabled,
-    classifier_kind,
-    strategy,
-    model_id,
-    trigger_events,
-    min_confidence,
-    max_tags,
-    auto_apply,
-    allow_new_tag_suggestions,
-    metadata,
-    requests_per_minute,
-    consecutive_failures,
-    circuit_open_until
-FROM tag_classification_policies
-WHERE id = sqlc.arg(id)::uuid;
+    p.id,
+    p.workspace_id,
+    p.is_enabled,
+    p.classifier_kind,
+    p.strategy,
+    p.model_id,
+    m.provider_id AS model_provider_id,
+    p.trigger_events,
+    p.min_confidence,
+    p.max_tags,
+    p.auto_apply,
+    p.allow_new_tag_suggestions,
+    p.metadata,
+    p.custom_instructions,
+    p.version,
+    p.created_at,
+    p.updated_at,
+    p.requests_per_minute,
+    p.consecutive_failures,
+    p.circuit_open_until
+FROM tag_classification_policies p
+LEFT JOIN models m ON m.id = p.model_id
+WHERE p.id = sqlc.arg(id)::uuid;
+
+-- name: TaggingPolicyByWorkspace :one
+SELECT
+    p.id,
+    p.workspace_id,
+    p.is_enabled,
+    p.classifier_kind,
+    p.strategy,
+    p.model_id,
+    m.provider_id AS model_provider_id,
+    p.trigger_events,
+    p.min_confidence,
+    p.max_tags,
+    p.auto_apply,
+    p.allow_new_tag_suggestions,
+    p.metadata,
+    p.custom_instructions,
+    p.version,
+    p.created_at,
+    p.updated_at,
+    p.requests_per_minute,
+    p.consecutive_failures,
+    p.circuit_open_until
+FROM tag_classification_policies p
+LEFT JOIN models m ON m.id = p.model_id
+WHERE p.workspace_id = sqlc.arg(workspace_id)::uuid;
+
+-- name: TaggingPolicyByWorkspaceForUpdate :one
+-- Serialises concurrent upserts for one workspace and enables optimistic
+-- version checks. The LEFT JOIN is not locked; only the policy row is.
+SELECT
+    p.id,
+    p.workspace_id,
+    p.is_enabled,
+    p.classifier_kind,
+    p.strategy,
+    p.model_id,
+    p.trigger_events,
+    p.min_confidence,
+    p.max_tags,
+    p.auto_apply,
+    p.allow_new_tag_suggestions,
+    p.metadata,
+    p.custom_instructions,
+    p.version,
+    p.created_at,
+    p.updated_at,
+    p.requests_per_minute,
+    p.consecutive_failures,
+    p.circuit_open_until
+FROM tag_classification_policies p
+WHERE p.workspace_id = sqlc.arg(workspace_id)::uuid
+FOR UPDATE OF p;
+
+-- name: TaggingListPolicies :many
+SELECT
+    p.id,
+    p.workspace_id,
+    p.is_enabled,
+    p.classifier_kind,
+    p.strategy,
+    p.model_id,
+    m.provider_id AS model_provider_id,
+    p.trigger_events,
+    p.min_confidence,
+    p.max_tags,
+    p.auto_apply,
+    p.allow_new_tag_suggestions,
+    p.metadata,
+    p.custom_instructions,
+    p.version,
+    p.created_at,
+    p.updated_at,
+    p.requests_per_minute
+FROM tag_classification_policies p
+LEFT JOIN models m ON m.id = p.model_id
+WHERE p.workspace_id = sqlc.arg(workspace_id)::uuid
+ORDER BY p.created_at, p.id
+LIMIT sqlc.arg(row_limit)::integer
+OFFSET sqlc.arg(row_offset)::integer;
+
+-- name: TaggingInsertPolicy :exec
+INSERT INTO tag_classification_policies (
+    id, workspace_id, is_enabled, classifier_kind, strategy, model_id,
+    trigger_events, min_confidence, max_tags, auto_apply,
+    allow_new_tag_suggestions, metadata, custom_instructions, requests_per_minute
+) VALUES (
+    sqlc.arg(id)::uuid,
+    sqlc.arg(workspace_id)::uuid,
+    sqlc.arg(is_enabled)::boolean,
+    sqlc.arg(classifier_kind)::text,
+    sqlc.arg(strategy)::text,
+    sqlc.narg(model_id)::uuid,
+    sqlc.arg(trigger_events)::text[],
+    sqlc.arg(min_confidence)::numeric,
+    sqlc.arg(max_tags)::integer,
+    sqlc.arg(auto_apply)::boolean,
+    sqlc.arg(allow_new_tag_suggestions)::boolean,
+    sqlc.arg(metadata)::jsonb,
+    sqlc.arg(custom_instructions)::text,
+    sqlc.arg(requests_per_minute)::integer
+);
+
+-- name: TaggingUpdatePolicy :execrows
+-- version = version + 1 is the cache/optimistic-concurrency revision. Runtime
+-- circuit columns are updated by TaggingRecordPolicyFailure and do not bump it.
+UPDATE tag_classification_policies
+SET is_enabled = sqlc.arg(is_enabled)::boolean,
+    classifier_kind = sqlc.arg(classifier_kind)::text,
+    strategy = sqlc.arg(strategy)::text,
+    model_id = sqlc.narg(model_id)::uuid,
+    trigger_events = sqlc.arg(trigger_events)::text[],
+    min_confidence = sqlc.arg(min_confidence)::numeric,
+    max_tags = sqlc.arg(max_tags)::integer,
+    auto_apply = sqlc.arg(auto_apply)::boolean,
+    allow_new_tag_suggestions = sqlc.arg(allow_new_tag_suggestions)::boolean,
+    metadata = sqlc.arg(metadata)::jsonb,
+    custom_instructions = sqlc.arg(custom_instructions)::text,
+    requests_per_minute = sqlc.arg(requests_per_minute)::integer,
+    version = version + 1,
+    updated_at = now()
+WHERE workspace_id = sqlc.arg(workspace_id)::uuid
+  AND (sqlc.arg(expected_version)::integer = 0 OR version = sqlc.arg(expected_version)::integer);
+
+-- name: TaggingRunStatus :one
+SELECT id, status
+FROM tag_classification_runs
+WHERE id = sqlc.arg(id)::uuid
+  AND workspace_id = sqlc.arg(workspace_id)::uuid;
+
+-- name: TaggingRequeueTerminalRun :execrows
+-- Explicit operator re-run reuses the immutable (task_id, input_hash) row: a
+-- terminal run is reset in place, never duplicated. Running/queued rows are
+-- left alone so concurrent workers are not disturbed.
+UPDATE tag_classification_runs
+SET status = 'queued',
+    attempt_count = 0,
+    finished_at = NULL,
+    claim_token = NULL,
+    claimed_by = NULL,
+    claimed_at = NULL,
+    claim_expires_at = NULL,
+    last_heartbeat_at = NULL,
+    error = NULL,
+    error_code = NULL,
+    next_retry_at = now()
+WHERE id = sqlc.arg(id)::uuid
+  AND workspace_id = sqlc.arg(workspace_id)::uuid
+  AND status IN ('succeeded', 'failed', 'skipped');
+
+-- name: TaggingTagAncestryContains :one
+-- Recursive ancestor walk for cycle prevention: would parent_tag_id=parent_id
+-- put ancestor_id (the tag being edited) back into its own ancestry?
+WITH RECURSIVE ancestry AS (
+    SELECT t.id, t.parent_tag_id
+    FROM task_tags t
+    WHERE t.id = sqlc.arg(parent_id)::uuid
+      AND t.workspace_id = sqlc.arg(workspace_id)::uuid
+    UNION ALL
+    SELECT t.id, t.parent_tag_id
+    FROM task_tags t
+    JOIN ancestry a ON t.id = a.parent_tag_id
+    WHERE t.workspace_id = sqlc.arg(workspace_id)::uuid
+)
+SELECT EXISTS (
+    SELECT 1 FROM ancestry WHERE id = sqlc.arg(ancestor_id)::uuid
+)::boolean AS contains_ancestor;
 
 -- name: TaggingModelConfigs :many
 -- Resolves the primary model plus the ordered fallback chain in one round trip.

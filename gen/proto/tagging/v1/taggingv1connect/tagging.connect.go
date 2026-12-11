@@ -50,6 +50,18 @@ const (
 	// TaggingServiceArchiveTagProcedure is the fully-qualified name of the TaggingService's ArchiveTag
 	// RPC.
 	TaggingServiceArchiveTagProcedure = "/tagging.v1.TaggingService/ArchiveTag"
+	// TaggingServiceGetTaggingPolicyProcedure is the fully-qualified name of the TaggingService's
+	// GetTaggingPolicy RPC.
+	TaggingServiceGetTaggingPolicyProcedure = "/tagging.v1.TaggingService/GetTaggingPolicy"
+	// TaggingServiceUpsertTaggingPolicyProcedure is the fully-qualified name of the TaggingService's
+	// UpsertTaggingPolicy RPC.
+	TaggingServiceUpsertTaggingPolicyProcedure = "/tagging.v1.TaggingService/UpsertTaggingPolicy"
+	// TaggingServiceListTaggingPoliciesProcedure is the fully-qualified name of the TaggingService's
+	// ListTaggingPolicies RPC.
+	TaggingServiceListTaggingPoliciesProcedure = "/tagging.v1.TaggingService/ListTaggingPolicies"
+	// TaggingServiceReclassifyTaskProcedure is the fully-qualified name of the TaggingService's
+	// ReclassifyTask RPC.
+	TaggingServiceReclassifyTaskProcedure = "/tagging.v1.TaggingService/ReclassifyTask"
 )
 
 // TaggingServiceClient is a client for the tagging.v1.TaggingService service.
@@ -60,6 +72,16 @@ type TaggingServiceClient interface {
 	ListTags(context.Context, *connect.Request[v1.ListTagsRequest]) (*connect.Response[v1.ListTagsResponse], error)
 	UpsertTag(context.Context, *connect.Request[v1.UpsertTagRequest]) (*connect.Response[v1.UpsertTagResponse], error)
 	ArchiveTag(context.Context, *connect.Request[v1.ArchiveTagRequest]) (*connect.Response[v1.ArchiveTagResponse], error)
+	// Workspace-scoped classification policy configuration. The Hub keeps one
+	// policy row per workspace; ListTaggingPolicies exists for clients that want
+	// a uniform list-shaped read surface.
+	GetTaggingPolicy(context.Context, *connect.Request[v1.GetTaggingPolicyRequest]) (*connect.Response[v1.GetTaggingPolicyResponse], error)
+	UpsertTaggingPolicy(context.Context, *connect.Request[v1.UpsertTaggingPolicyRequest]) (*connect.Response[v1.UpsertTaggingPolicyResponse], error)
+	ListTaggingPolicies(context.Context, *connect.Request[v1.ListTaggingPoliciesRequest]) (*connect.Response[v1.ListTaggingPoliciesResponse], error)
+	// ReclassifyTask enqueues one classification run for an existing task. With
+	// force=true the event-type gate (classify_on_create/update) is bypassed; a
+	// terminal run for the same immutable input is requeued in place.
+	ReclassifyTask(context.Context, *connect.Request[v1.ReclassifyTaskRequest]) (*connect.Response[v1.ReclassifyTaskResponse], error)
 }
 
 // NewTaggingServiceClient constructs a client for the tagging.v1.TaggingService service. By
@@ -109,6 +131,30 @@ func NewTaggingServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(taggingServiceMethods.ByName("ArchiveTag")),
 			connect.WithClientOptions(opts...),
 		),
+		getTaggingPolicy: connect.NewClient[v1.GetTaggingPolicyRequest, v1.GetTaggingPolicyResponse](
+			httpClient,
+			baseURL+TaggingServiceGetTaggingPolicyProcedure,
+			connect.WithSchema(taggingServiceMethods.ByName("GetTaggingPolicy")),
+			connect.WithClientOptions(opts...),
+		),
+		upsertTaggingPolicy: connect.NewClient[v1.UpsertTaggingPolicyRequest, v1.UpsertTaggingPolicyResponse](
+			httpClient,
+			baseURL+TaggingServiceUpsertTaggingPolicyProcedure,
+			connect.WithSchema(taggingServiceMethods.ByName("UpsertTaggingPolicy")),
+			connect.WithClientOptions(opts...),
+		),
+		listTaggingPolicies: connect.NewClient[v1.ListTaggingPoliciesRequest, v1.ListTaggingPoliciesResponse](
+			httpClient,
+			baseURL+TaggingServiceListTaggingPoliciesProcedure,
+			connect.WithSchema(taggingServiceMethods.ByName("ListTaggingPolicies")),
+			connect.WithClientOptions(opts...),
+		),
+		reclassifyTask: connect.NewClient[v1.ReclassifyTaskRequest, v1.ReclassifyTaskResponse](
+			httpClient,
+			baseURL+TaggingServiceReclassifyTaskProcedure,
+			connect.WithSchema(taggingServiceMethods.ByName("ReclassifyTask")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -120,6 +166,10 @@ type taggingServiceClient struct {
 	listTags             *connect.Client[v1.ListTagsRequest, v1.ListTagsResponse]
 	upsertTag            *connect.Client[v1.UpsertTagRequest, v1.UpsertTagResponse]
 	archiveTag           *connect.Client[v1.ArchiveTagRequest, v1.ArchiveTagResponse]
+	getTaggingPolicy     *connect.Client[v1.GetTaggingPolicyRequest, v1.GetTaggingPolicyResponse]
+	upsertTaggingPolicy  *connect.Client[v1.UpsertTaggingPolicyRequest, v1.UpsertTaggingPolicyResponse]
+	listTaggingPolicies  *connect.Client[v1.ListTaggingPoliciesRequest, v1.ListTaggingPoliciesResponse]
+	reclassifyTask       *connect.Client[v1.ReclassifyTaskRequest, v1.ReclassifyTaskResponse]
 }
 
 // ListTagSuggestions calls tagging.v1.TaggingService.ListTagSuggestions.
@@ -152,6 +202,26 @@ func (c *taggingServiceClient) ArchiveTag(ctx context.Context, req *connect.Requ
 	return c.archiveTag.CallUnary(ctx, req)
 }
 
+// GetTaggingPolicy calls tagging.v1.TaggingService.GetTaggingPolicy.
+func (c *taggingServiceClient) GetTaggingPolicy(ctx context.Context, req *connect.Request[v1.GetTaggingPolicyRequest]) (*connect.Response[v1.GetTaggingPolicyResponse], error) {
+	return c.getTaggingPolicy.CallUnary(ctx, req)
+}
+
+// UpsertTaggingPolicy calls tagging.v1.TaggingService.UpsertTaggingPolicy.
+func (c *taggingServiceClient) UpsertTaggingPolicy(ctx context.Context, req *connect.Request[v1.UpsertTaggingPolicyRequest]) (*connect.Response[v1.UpsertTaggingPolicyResponse], error) {
+	return c.upsertTaggingPolicy.CallUnary(ctx, req)
+}
+
+// ListTaggingPolicies calls tagging.v1.TaggingService.ListTaggingPolicies.
+func (c *taggingServiceClient) ListTaggingPolicies(ctx context.Context, req *connect.Request[v1.ListTaggingPoliciesRequest]) (*connect.Response[v1.ListTaggingPoliciesResponse], error) {
+	return c.listTaggingPolicies.CallUnary(ctx, req)
+}
+
+// ReclassifyTask calls tagging.v1.TaggingService.ReclassifyTask.
+func (c *taggingServiceClient) ReclassifyTask(ctx context.Context, req *connect.Request[v1.ReclassifyTaskRequest]) (*connect.Response[v1.ReclassifyTaskResponse], error) {
+	return c.reclassifyTask.CallUnary(ctx, req)
+}
+
 // TaggingServiceHandler is an implementation of the tagging.v1.TaggingService service.
 type TaggingServiceHandler interface {
 	ListTagSuggestions(context.Context, *connect.Request[v1.ListTagSuggestionsRequest]) (*connect.Response[v1.ListTagSuggestionsResponse], error)
@@ -160,6 +230,16 @@ type TaggingServiceHandler interface {
 	ListTags(context.Context, *connect.Request[v1.ListTagsRequest]) (*connect.Response[v1.ListTagsResponse], error)
 	UpsertTag(context.Context, *connect.Request[v1.UpsertTagRequest]) (*connect.Response[v1.UpsertTagResponse], error)
 	ArchiveTag(context.Context, *connect.Request[v1.ArchiveTagRequest]) (*connect.Response[v1.ArchiveTagResponse], error)
+	// Workspace-scoped classification policy configuration. The Hub keeps one
+	// policy row per workspace; ListTaggingPolicies exists for clients that want
+	// a uniform list-shaped read surface.
+	GetTaggingPolicy(context.Context, *connect.Request[v1.GetTaggingPolicyRequest]) (*connect.Response[v1.GetTaggingPolicyResponse], error)
+	UpsertTaggingPolicy(context.Context, *connect.Request[v1.UpsertTaggingPolicyRequest]) (*connect.Response[v1.UpsertTaggingPolicyResponse], error)
+	ListTaggingPolicies(context.Context, *connect.Request[v1.ListTaggingPoliciesRequest]) (*connect.Response[v1.ListTaggingPoliciesResponse], error)
+	// ReclassifyTask enqueues one classification run for an existing task. With
+	// force=true the event-type gate (classify_on_create/update) is bypassed; a
+	// terminal run for the same immutable input is requeued in place.
+	ReclassifyTask(context.Context, *connect.Request[v1.ReclassifyTaskRequest]) (*connect.Response[v1.ReclassifyTaskResponse], error)
 }
 
 // NewTaggingServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -205,6 +285,30 @@ func NewTaggingServiceHandler(svc TaggingServiceHandler, opts ...connect.Handler
 		connect.WithSchema(taggingServiceMethods.ByName("ArchiveTag")),
 		connect.WithHandlerOptions(opts...),
 	)
+	taggingServiceGetTaggingPolicyHandler := connect.NewUnaryHandler(
+		TaggingServiceGetTaggingPolicyProcedure,
+		svc.GetTaggingPolicy,
+		connect.WithSchema(taggingServiceMethods.ByName("GetTaggingPolicy")),
+		connect.WithHandlerOptions(opts...),
+	)
+	taggingServiceUpsertTaggingPolicyHandler := connect.NewUnaryHandler(
+		TaggingServiceUpsertTaggingPolicyProcedure,
+		svc.UpsertTaggingPolicy,
+		connect.WithSchema(taggingServiceMethods.ByName("UpsertTaggingPolicy")),
+		connect.WithHandlerOptions(opts...),
+	)
+	taggingServiceListTaggingPoliciesHandler := connect.NewUnaryHandler(
+		TaggingServiceListTaggingPoliciesProcedure,
+		svc.ListTaggingPolicies,
+		connect.WithSchema(taggingServiceMethods.ByName("ListTaggingPolicies")),
+		connect.WithHandlerOptions(opts...),
+	)
+	taggingServiceReclassifyTaskHandler := connect.NewUnaryHandler(
+		TaggingServiceReclassifyTaskProcedure,
+		svc.ReclassifyTask,
+		connect.WithSchema(taggingServiceMethods.ByName("ReclassifyTask")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/tagging.v1.TaggingService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case TaggingServiceListTagSuggestionsProcedure:
@@ -219,6 +323,14 @@ func NewTaggingServiceHandler(svc TaggingServiceHandler, opts ...connect.Handler
 			taggingServiceUpsertTagHandler.ServeHTTP(w, r)
 		case TaggingServiceArchiveTagProcedure:
 			taggingServiceArchiveTagHandler.ServeHTTP(w, r)
+		case TaggingServiceGetTaggingPolicyProcedure:
+			taggingServiceGetTaggingPolicyHandler.ServeHTTP(w, r)
+		case TaggingServiceUpsertTaggingPolicyProcedure:
+			taggingServiceUpsertTaggingPolicyHandler.ServeHTTP(w, r)
+		case TaggingServiceListTaggingPoliciesProcedure:
+			taggingServiceListTaggingPoliciesHandler.ServeHTTP(w, r)
+		case TaggingServiceReclassifyTaskProcedure:
+			taggingServiceReclassifyTaskHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -250,4 +362,20 @@ func (UnimplementedTaggingServiceHandler) UpsertTag(context.Context, *connect.Re
 
 func (UnimplementedTaggingServiceHandler) ArchiveTag(context.Context, *connect.Request[v1.ArchiveTagRequest]) (*connect.Response[v1.ArchiveTagResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("tagging.v1.TaggingService.ArchiveTag is not implemented"))
+}
+
+func (UnimplementedTaggingServiceHandler) GetTaggingPolicy(context.Context, *connect.Request[v1.GetTaggingPolicyRequest]) (*connect.Response[v1.GetTaggingPolicyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("tagging.v1.TaggingService.GetTaggingPolicy is not implemented"))
+}
+
+func (UnimplementedTaggingServiceHandler) UpsertTaggingPolicy(context.Context, *connect.Request[v1.UpsertTaggingPolicyRequest]) (*connect.Response[v1.UpsertTaggingPolicyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("tagging.v1.TaggingService.UpsertTaggingPolicy is not implemented"))
+}
+
+func (UnimplementedTaggingServiceHandler) ListTaggingPolicies(context.Context, *connect.Request[v1.ListTaggingPoliciesRequest]) (*connect.Response[v1.ListTaggingPoliciesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("tagging.v1.TaggingService.ListTaggingPolicies is not implemented"))
+}
+
+func (UnimplementedTaggingServiceHandler) ReclassifyTask(context.Context, *connect.Request[v1.ReclassifyTaskRequest]) (*connect.Response[v1.ReclassifyTaskResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("tagging.v1.TaggingService.ReclassifyTask is not implemented"))
 }

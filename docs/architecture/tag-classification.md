@@ -102,6 +102,34 @@ INSERT INTO tag_classification_policies (
 
 > **常见误解**：`auto_apply = false` 不是“分类没生效”，而是“只给建议、等人确认”。这是默认值，也是推荐的初始值。
 
+### 3.3 策略 CRUD、手动重跑与自动钩子（API-only）
+
+当前没有桌面/Web 配置界面，策略管理与手动重跑只通过 `tagging.v1.TaggingService` 提供；UI 落地前请用 `buf curl`/Connect 客户端或 CLI 调用：
+
+| RPC | 语义 |
+|---|---|
+| `GetTaggingPolicy(workspace_id)` | 读取工作空间唯一策略；未创建返回 `NotFound` |
+| `ListTaggingPolicies(workspace_id, page_size, page_token)` | 与建议列表一致的分页读接口（每工作空间最多一行） |
+| `UpsertTaggingPolicy(...)` | 创建或整体替换策略；`expected_version` 非 0 时做乐观并发校验，冲突返回 `Aborted` |
+| `ReclassifyTask(workspace_id, task_id, force, idempotency_key)` | 为单个任务入队/重跑一次分类 |
+
+`UpsertTaggingPolicy` 的关键字段：
+
+- `enabled`、`classify_on_create`、`classify_on_update`：映射到 `is_enabled` 与 `trigger_events`（`task.created` / `task.updated`）；两个事件都为 false 时自动钩子不再入队，但手动 `force` 重跑仍可用；
+- `allow_new_tag_suggestions`、`auto_apply`、`min_confidence`、`max_tags`：与完成结算使用的阈值一致；
+- `classifier_kind` / `strategy` / `model_id` / `model_provider_id`：不传时沿用当前值（新建默认 `llm_structured` + `json_multi_label`）；`model_provider_id` 必须与解析出的模型供应商一致；
+- `custom_instructions`：操作者提示词，存入策略并参与 v1 `input_hash`；修改它会让在途 run 变成 `stale_input`，不会静默复用旧快照；
+- `idempotency_key`：同一 key + 同一请求体重放不会再次递增 `version`。
+
+语义与安全约束：
+
+- **一工作空间一策略**：`tag_classification_policies.workspace_id` 唯一，RLS/复合外键/workspace 不可变触发器与 00008 保持一致；
+- **版本**：每次成功 upsert 显式 `version = version + 1`（运行态熔断/限流列不递增版本）；worker 通过 `PolicyCache` 读取策略，缓存条目记录版本并在同进程 upsert 时立即失效，跨进程最迟 5 秒（`DefaultPolicyCacheTTL`）刷新——不是进程内静态配置；
+- **手动重跑**：`force=true` 只绕过事件类型门（`classify_on_create/update`），任务归档、策略禁用仍会拒绝入队；由于 v1 唯一键是 `(task_id, input_hash)`，终态 run 会原地重置为 `queued`（`attempt_count=0`）而不是创建重复行；`queued/running` 行不动，避免干扰并发 worker；
+- **内置工具钩子**：`task_create` / `task_update` 内置工具走 Board tx 路径，不会触发 RPC 层的 post-commit 回调；`builtin.Executor` 通过 `TaskChangeHook` 接口在事务提交后通知 Hub，`cmd/agent-hub` 把该接口接到与 RPC 相同的 tagging enqueue。同一 builtin 幂等键重放不会重复触发钩子；最终去重仍由 `(task_id, input_hash)` 保证。
+
+> 00011 迁移会把升级前仍在 `queued/running` 的 run 标记为 `skipped`（`error_code = 'policy_schema_revision_requires_reentry'`），因为策略快照 hash 加入了 `version` 与 `custom_instructions`。升级后用 `ReclassifyTask(force=true)` 显式重跑即可。
+
 ## 4. 请求映射
 
 ### 4.1 多标签：每标签一个 `noul`
@@ -215,7 +243,7 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
 
 ## 7. 安全与隐私
 
-- 发送给第三方分类器的内容仅限任务标题/描述、看板列语义与标签词表，**不发送**代码、凭证、附件、会话全文，也不把策略的 `prompt_template` / `output_schema` / `metadata` 原样传给供应商；
+- 发送给第三方分类器的内容仅限任务标题/描述、看板列语义与标签词表，**不发送**代码、凭证、附件、会话全文，也不把策略的 `custom_instructions` / `output_schema` / `metadata` 原样传给供应商（`custom_instructions` 仅进入策略 hash）；
 - 调用前做密钥模式脱敏；工作空间可关闭外部分类（`is_enabled=false`），改用本地规则或纯人工标签；
 - 优先选择零留存供应商；免费模型的隐私条款可能不同（如部分免费模型会收集反馈数据），需在 UI 明示；
 - 分类结果与原始输入保留审计，但按工作空间的数据保留策略定期清理 `tag_classification_runs.suggestions` 与 `input_snapshot`（二者都可能含任务文本）。
@@ -243,11 +271,12 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
 - **hash 覆盖**：`input_hash` 是输入快照的 SHA-256 摘要（`lower(hex(sha256(convert_to(input_snapshot::text, 'UTF8'))))`），使用 PostgreSQL 内置 `sha256`，不依赖 `pgcrypto`。`input_snapshot` 由
   `tag_classification_input_snapshot(task_id, policy_id)` 生成：
   - `task`：`title`、`description`、`priority`、看板列 `id/name/category`、`archived` 以及 `task_id/workspace_id`；
-  - `policy`：策略整行的 **hash**（去掉 `created_at/updated_at`）加完成写库所需的标量
+  - `policy`：策略整行的 **hash**（去掉 `created_at/updated_at` 与运行态配额/熔断列；00011 起
+    `version` 与 `custom_instructions` 也参与 hash）加完成写库所需的标量
     `classifier_kind/strategy/model_id/min_confidence/max_tags/auto_apply/allow_new_tag_suggestions`；
   - `vocabulary_hash`：工作空间内未归档 `task_tags` 的 `id/name/description/parent_tag_id` 摘要；
   - `schema = "tag-classification-input.v1"`。
-- **不存原始策略 metadata**：`prompt_template`、`output_schema`、`metadata` 只进入 `policy` hash，
+- **不存原始策略 metadata**：`custom_instructions`、`output_schema`、`metadata` 只进入 `policy` hash，
   不复制到 `input_snapshot`，也不由队列层原样发送给外部供应商。任务 title/description 是
   分类输入，会保存在快照中；按数据保留策略清理。
 - **不参与 hash**：`updated_at`、`position`、`active_session_id`、当前 `task_tag_links`、模型 token/延迟。
@@ -257,9 +286,9 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
 
 ### 9.2 入队
 
-`enqueue_tag_classification_run(task_id, trigger_event, max_attempts DEFAULT 3)`：
+`enqueue_tag_classification_run(task_id, trigger_event, max_attempts, force)`（00011 起；兼容重载 `(task_id, trigger_event, max_attempts)` 固定传 `force=false`）：
 
-1. 一次查询校验任务未归档、策略启用且事件在 `trigger_events` 中；
+1. 一次查询校验任务未归档、策略启用，且 `force` 或事件在 `trigger_events` 中；
 2. 基于冻结快照计算 `input_hash`；
 3. 单条 `INSERT ... ON CONFLICT (task_id, input_hash) WHERE input_hash_version = 1
    DO UPDATE SET input_hash_version = EXCLUDED.input_hash_version RETURNING id`；
@@ -329,7 +358,12 @@ stateDiagram-v2
     queued --> skipped: pre-00007 legacy migration
     succeeded --> succeeded: enqueue same v1 hash
     failed --> failed: enqueue same v1 hash (no new run)
+    succeeded --> queued: ReclassifyTask(force=true) resets same row
+    failed --> queued: ReclassifyTask(force=true) resets same row
+    skipped --> queued: ReclassifyTask(force=true) resets same row
 ```
+
+> 自动事件不会重跑同一 v1 输入；只有显式 `ReclassifyTask(force=true)` 会把终态行原地重置为 `queued`。
 
 ### 9.6 历史数据升级（00007 Up）
 

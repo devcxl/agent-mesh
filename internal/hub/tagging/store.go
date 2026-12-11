@@ -58,13 +58,14 @@ func (s *pgStore) ReconcileCandidates(ctx context.Context, since time.Time, limi
 	return out, err
 }
 
-func (s *pgStore) EnqueueRun(ctx context.Context, taskID uuid.UUID, trigger string, maxAttempts int) (uuid.UUID, error) {
+func (s *pgStore) EnqueueRun(ctx context.Context, taskID uuid.UUID, trigger string, maxAttempts int, force bool) (uuid.UUID, error) {
 	var runID uuid.UUID
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		got, qErr := db.New(tx).TaggingEnqueueRun(ctx, db.TaggingEnqueueRunParams{
 			TaskID:       uuidToPG(taskID),
 			TriggerEvent: trigger,
 			MaxAttempts:  int32(maxAttempts),
+			Force:        force,
 		})
 		if qErr != nil {
 			if errors.Is(qErr, pgx.ErrNoRows) {
@@ -242,15 +243,64 @@ func (s *pgStore) Policy(ctx context.Context, policyID uuid.UUID) (*Policy, erro
 			ClassifierKind:         row.ClassifierKind,
 			Strategy:               row.Strategy,
 			ModelID:                pgToUUIDPtr(row.ModelID),
+			ModelProviderID:        pgToUUIDPtr(row.ModelProviderID),
 			TriggerEvents:          row.TriggerEvents,
 			MinConfidence:          minConfidence,
 			MaxTags:                int(row.MaxTags),
 			AutoApply:              row.AutoApply,
 			AllowNewTagSuggestions: row.AllowNewTagSuggestions,
+			CustomInstructions:     row.CustomInstructions,
 			Metadata:               row.Metadata,
+			Version:                row.Version,
 			RequestsPerMinute:      row.RequestsPerMinute,
 			ConsecutiveFailures:    row.ConsecutiveFailures,
 			CircuitOpenUntil:       pgToTimePtr(row.CircuitOpenUntil),
+			CreatedAt:              pgToTime(row.CreatedAt),
+			UpdatedAt:              pgToTime(row.UpdatedAt),
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return policy, nil
+}
+
+func (s *pgStore) PolicyByWorkspace(ctx context.Context, workspaceID uuid.UUID) (*Policy, error) {
+	var policy *Policy
+	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		row, qErr := db.New(tx).TaggingPolicyByWorkspace(ctx, uuidToPG(workspaceID))
+		if qErr != nil {
+			if errors.Is(qErr, pgx.ErrNoRows) {
+				return ErrPolicyNotFound
+			}
+			return qErr
+		}
+		minConfidence, err := numericFloat(row.MinConfidence)
+		if err != nil {
+			return err
+		}
+		policy = &Policy{
+			ID:                     pgToUUID(row.ID),
+			WorkspaceID:            pgToUUID(row.WorkspaceID),
+			Enabled:                row.IsEnabled,
+			ClassifierKind:         row.ClassifierKind,
+			Strategy:               row.Strategy,
+			ModelID:                pgToUUIDPtr(row.ModelID),
+			ModelProviderID:        pgToUUIDPtr(row.ModelProviderID),
+			TriggerEvents:          row.TriggerEvents,
+			MinConfidence:          minConfidence,
+			MaxTags:                int(row.MaxTags),
+			AutoApply:              row.AutoApply,
+			AllowNewTagSuggestions: row.AllowNewTagSuggestions,
+			CustomInstructions:     row.CustomInstructions,
+			Metadata:               row.Metadata,
+			Version:                row.Version,
+			RequestsPerMinute:      row.RequestsPerMinute,
+			ConsecutiveFailures:    row.ConsecutiveFailures,
+			CircuitOpenUntil:       pgToTimePtr(row.CircuitOpenUntil),
+			CreatedAt:              pgToTime(row.CreatedAt),
+			UpdatedAt:              pgToTime(row.UpdatedAt),
 		}
 		return nil
 	})

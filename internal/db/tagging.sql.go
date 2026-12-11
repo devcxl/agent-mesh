@@ -350,7 +350,8 @@ const taggingEnqueueRun = `-- name: TaggingEnqueueRun :one
 SELECT enqueue_tag_classification_run(
     $1::uuid,
     $2::text,
-    $3::integer
+    $3::integer,
+    $4::boolean
 )::uuid AS run_id
 `
 
@@ -358,10 +359,17 @@ type TaggingEnqueueRunParams struct {
 	TaskID       pgtype.UUID `json:"task_id"`
 	TriggerEvent string      `json:"trigger_event"`
 	MaxAttempts  int32       `json:"max_attempts"`
+	Force        bool        `json:"force"`
 }
 
+// force bypasses only the trigger_events allow-list (manual reclassification).
 func (q *Queries) TaggingEnqueueRun(ctx context.Context, arg TaggingEnqueueRunParams) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, taggingEnqueueRun, arg.TaskID, arg.TriggerEvent, arg.MaxAttempts)
+	row := q.db.QueryRow(ctx, taggingEnqueueRun,
+		arg.TaskID,
+		arg.TriggerEvent,
+		arg.MaxAttempts,
+		arg.Force,
+	)
 	var run_id pgtype.UUID
 	err := row.Scan(&run_id)
 	return run_id, err
@@ -422,6 +430,66 @@ func (q *Queries) TaggingHeartbeatRun(ctx context.Context, arg TaggingHeartbeatR
 	var claim_expires_at pgtype.Timestamptz
 	err := row.Scan(&claim_expires_at)
 	return claim_expires_at, err
+}
+
+const taggingInsertPolicy = `-- name: TaggingInsertPolicy :exec
+INSERT INTO tag_classification_policies (
+    id, workspace_id, is_enabled, classifier_kind, strategy, model_id,
+    trigger_events, min_confidence, max_tags, auto_apply,
+    allow_new_tag_suggestions, metadata, custom_instructions, requests_per_minute
+) VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::boolean,
+    $4::text,
+    $5::text,
+    $6::uuid,
+    $7::text[],
+    $8::numeric,
+    $9::integer,
+    $10::boolean,
+    $11::boolean,
+    $12::jsonb,
+    $13::text,
+    $14::integer
+)
+`
+
+type TaggingInsertPolicyParams struct {
+	ID                     pgtype.UUID    `json:"id"`
+	WorkspaceID            pgtype.UUID    `json:"workspace_id"`
+	IsEnabled              bool           `json:"is_enabled"`
+	ClassifierKind         string         `json:"classifier_kind"`
+	Strategy               string         `json:"strategy"`
+	ModelID                pgtype.UUID    `json:"model_id"`
+	TriggerEvents          []string       `json:"trigger_events"`
+	MinConfidence          pgtype.Numeric `json:"min_confidence"`
+	MaxTags                int32          `json:"max_tags"`
+	AutoApply              bool           `json:"auto_apply"`
+	AllowNewTagSuggestions bool           `json:"allow_new_tag_suggestions"`
+	Metadata               []byte         `json:"metadata"`
+	CustomInstructions     string         `json:"custom_instructions"`
+	RequestsPerMinute      int32          `json:"requests_per_minute"`
+}
+
+func (q *Queries) TaggingInsertPolicy(ctx context.Context, arg TaggingInsertPolicyParams) error {
+	_, err := q.db.Exec(ctx, taggingInsertPolicy,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.IsEnabled,
+		arg.ClassifierKind,
+		arg.Strategy,
+		arg.ModelID,
+		arg.TriggerEvents,
+		arg.MinConfidence,
+		arg.MaxTags,
+		arg.AutoApply,
+		arg.AllowNewTagSuggestions,
+		arg.Metadata,
+		arg.CustomInstructions,
+		arg.RequestsPerMinute,
+	)
+	return err
 }
 
 const taggingInsertTag = `-- name: TaggingInsertTag :one
@@ -525,6 +593,100 @@ func (q *Queries) TaggingLinkByTaskTag(ctx context.Context, arg TaggingLinkByTas
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const taggingListPolicies = `-- name: TaggingListPolicies :many
+SELECT
+    p.id,
+    p.workspace_id,
+    p.is_enabled,
+    p.classifier_kind,
+    p.strategy,
+    p.model_id,
+    m.provider_id AS model_provider_id,
+    p.trigger_events,
+    p.min_confidence,
+    p.max_tags,
+    p.auto_apply,
+    p.allow_new_tag_suggestions,
+    p.metadata,
+    p.custom_instructions,
+    p.version,
+    p.created_at,
+    p.updated_at,
+    p.requests_per_minute
+FROM tag_classification_policies p
+LEFT JOIN models m ON m.id = p.model_id
+WHERE p.workspace_id = $1::uuid
+ORDER BY p.created_at, p.id
+LIMIT $3::integer
+OFFSET $2::integer
+`
+
+type TaggingListPoliciesParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	RowOffset   int32       `json:"row_offset"`
+	RowLimit    int32       `json:"row_limit"`
+}
+
+type TaggingListPoliciesRow struct {
+	ID                     pgtype.UUID        `json:"id"`
+	WorkspaceID            pgtype.UUID        `json:"workspace_id"`
+	IsEnabled              bool               `json:"is_enabled"`
+	ClassifierKind         string             `json:"classifier_kind"`
+	Strategy               string             `json:"strategy"`
+	ModelID                pgtype.UUID        `json:"model_id"`
+	ModelProviderID        pgtype.UUID        `json:"model_provider_id"`
+	TriggerEvents          []string           `json:"trigger_events"`
+	MinConfidence          pgtype.Numeric     `json:"min_confidence"`
+	MaxTags                int16              `json:"max_tags"`
+	AutoApply              bool               `json:"auto_apply"`
+	AllowNewTagSuggestions bool               `json:"allow_new_tag_suggestions"`
+	Metadata               []byte             `json:"metadata"`
+	CustomInstructions     string             `json:"custom_instructions"`
+	Version                int32              `json:"version"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	RequestsPerMinute      int32              `json:"requests_per_minute"`
+}
+
+func (q *Queries) TaggingListPolicies(ctx context.Context, arg TaggingListPoliciesParams) ([]TaggingListPoliciesRow, error) {
+	rows, err := q.db.Query(ctx, taggingListPolicies, arg.WorkspaceID, arg.RowOffset, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaggingListPoliciesRow
+	for rows.Next() {
+		var i TaggingListPoliciesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.IsEnabled,
+			&i.ClassifierKind,
+			&i.Strategy,
+			&i.ModelID,
+			&i.ModelProviderID,
+			&i.TriggerEvents,
+			&i.MinConfidence,
+			&i.MaxTags,
+			&i.AutoApply,
+			&i.AllowNewTagSuggestions,
+			&i.Metadata,
+			&i.CustomInstructions,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.RequestsPerMinute,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taggingListSuggestionRows = `-- name: TaggingListSuggestionRows :many
@@ -829,23 +991,29 @@ func (q *Queries) TaggingModelConfigs(ctx context.Context, modelIds []pgtype.UUI
 const taggingPolicyByID = `-- name: TaggingPolicyByID :one
 
 SELECT
-    id,
-    workspace_id,
-    is_enabled,
-    classifier_kind,
-    strategy,
-    model_id,
-    trigger_events,
-    min_confidence,
-    max_tags,
-    auto_apply,
-    allow_new_tag_suggestions,
-    metadata,
-    requests_per_minute,
-    consecutive_failures,
-    circuit_open_until
-FROM tag_classification_policies
-WHERE id = $1::uuid
+    p.id,
+    p.workspace_id,
+    p.is_enabled,
+    p.classifier_kind,
+    p.strategy,
+    p.model_id,
+    m.provider_id AS model_provider_id,
+    p.trigger_events,
+    p.min_confidence,
+    p.max_tags,
+    p.auto_apply,
+    p.allow_new_tag_suggestions,
+    p.metadata,
+    p.custom_instructions,
+    p.version,
+    p.created_at,
+    p.updated_at,
+    p.requests_per_minute,
+    p.consecutive_failures,
+    p.circuit_open_until
+FROM tag_classification_policies p
+LEFT JOIN models m ON m.id = p.model_id
+WHERE p.id = $1::uuid
 `
 
 type TaggingPolicyByIDRow struct {
@@ -855,12 +1023,17 @@ type TaggingPolicyByIDRow struct {
 	ClassifierKind         string             `json:"classifier_kind"`
 	Strategy               string             `json:"strategy"`
 	ModelID                pgtype.UUID        `json:"model_id"`
+	ModelProviderID        pgtype.UUID        `json:"model_provider_id"`
 	TriggerEvents          []string           `json:"trigger_events"`
 	MinConfidence          pgtype.Numeric     `json:"min_confidence"`
 	MaxTags                int16              `json:"max_tags"`
 	AutoApply              bool               `json:"auto_apply"`
 	AllowNewTagSuggestions bool               `json:"allow_new_tag_suggestions"`
 	Metadata               []byte             `json:"metadata"`
+	CustomInstructions     string             `json:"custom_instructions"`
+	Version                int32              `json:"version"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	RequestsPerMinute      int32              `json:"requests_per_minute"`
 	ConsecutiveFailures    int16              `json:"consecutive_failures"`
 	CircuitOpenUntil       pgtype.Timestamptz `json:"circuit_open_until"`
@@ -879,12 +1052,172 @@ func (q *Queries) TaggingPolicyByID(ctx context.Context, id pgtype.UUID) (Taggin
 		&i.ClassifierKind,
 		&i.Strategy,
 		&i.ModelID,
+		&i.ModelProviderID,
 		&i.TriggerEvents,
 		&i.MinConfidence,
 		&i.MaxTags,
 		&i.AutoApply,
 		&i.AllowNewTagSuggestions,
 		&i.Metadata,
+		&i.CustomInstructions,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RequestsPerMinute,
+		&i.ConsecutiveFailures,
+		&i.CircuitOpenUntil,
+	)
+	return i, err
+}
+
+const taggingPolicyByWorkspace = `-- name: TaggingPolicyByWorkspace :one
+SELECT
+    p.id,
+    p.workspace_id,
+    p.is_enabled,
+    p.classifier_kind,
+    p.strategy,
+    p.model_id,
+    m.provider_id AS model_provider_id,
+    p.trigger_events,
+    p.min_confidence,
+    p.max_tags,
+    p.auto_apply,
+    p.allow_new_tag_suggestions,
+    p.metadata,
+    p.custom_instructions,
+    p.version,
+    p.created_at,
+    p.updated_at,
+    p.requests_per_minute,
+    p.consecutive_failures,
+    p.circuit_open_until
+FROM tag_classification_policies p
+LEFT JOIN models m ON m.id = p.model_id
+WHERE p.workspace_id = $1::uuid
+`
+
+type TaggingPolicyByWorkspaceRow struct {
+	ID                     pgtype.UUID        `json:"id"`
+	WorkspaceID            pgtype.UUID        `json:"workspace_id"`
+	IsEnabled              bool               `json:"is_enabled"`
+	ClassifierKind         string             `json:"classifier_kind"`
+	Strategy               string             `json:"strategy"`
+	ModelID                pgtype.UUID        `json:"model_id"`
+	ModelProviderID        pgtype.UUID        `json:"model_provider_id"`
+	TriggerEvents          []string           `json:"trigger_events"`
+	MinConfidence          pgtype.Numeric     `json:"min_confidence"`
+	MaxTags                int16              `json:"max_tags"`
+	AutoApply              bool               `json:"auto_apply"`
+	AllowNewTagSuggestions bool               `json:"allow_new_tag_suggestions"`
+	Metadata               []byte             `json:"metadata"`
+	CustomInstructions     string             `json:"custom_instructions"`
+	Version                int32              `json:"version"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	RequestsPerMinute      int32              `json:"requests_per_minute"`
+	ConsecutiveFailures    int16              `json:"consecutive_failures"`
+	CircuitOpenUntil       pgtype.Timestamptz `json:"circuit_open_until"`
+}
+
+func (q *Queries) TaggingPolicyByWorkspace(ctx context.Context, workspaceID pgtype.UUID) (TaggingPolicyByWorkspaceRow, error) {
+	row := q.db.QueryRow(ctx, taggingPolicyByWorkspace, workspaceID)
+	var i TaggingPolicyByWorkspaceRow
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.IsEnabled,
+		&i.ClassifierKind,
+		&i.Strategy,
+		&i.ModelID,
+		&i.ModelProviderID,
+		&i.TriggerEvents,
+		&i.MinConfidence,
+		&i.MaxTags,
+		&i.AutoApply,
+		&i.AllowNewTagSuggestions,
+		&i.Metadata,
+		&i.CustomInstructions,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RequestsPerMinute,
+		&i.ConsecutiveFailures,
+		&i.CircuitOpenUntil,
+	)
+	return i, err
+}
+
+const taggingPolicyByWorkspaceForUpdate = `-- name: TaggingPolicyByWorkspaceForUpdate :one
+SELECT
+    p.id,
+    p.workspace_id,
+    p.is_enabled,
+    p.classifier_kind,
+    p.strategy,
+    p.model_id,
+    p.trigger_events,
+    p.min_confidence,
+    p.max_tags,
+    p.auto_apply,
+    p.allow_new_tag_suggestions,
+    p.metadata,
+    p.custom_instructions,
+    p.version,
+    p.created_at,
+    p.updated_at,
+    p.requests_per_minute,
+    p.consecutive_failures,
+    p.circuit_open_until
+FROM tag_classification_policies p
+WHERE p.workspace_id = $1::uuid
+FOR UPDATE OF p
+`
+
+type TaggingPolicyByWorkspaceForUpdateRow struct {
+	ID                     pgtype.UUID        `json:"id"`
+	WorkspaceID            pgtype.UUID        `json:"workspace_id"`
+	IsEnabled              bool               `json:"is_enabled"`
+	ClassifierKind         string             `json:"classifier_kind"`
+	Strategy               string             `json:"strategy"`
+	ModelID                pgtype.UUID        `json:"model_id"`
+	TriggerEvents          []string           `json:"trigger_events"`
+	MinConfidence          pgtype.Numeric     `json:"min_confidence"`
+	MaxTags                int16              `json:"max_tags"`
+	AutoApply              bool               `json:"auto_apply"`
+	AllowNewTagSuggestions bool               `json:"allow_new_tag_suggestions"`
+	Metadata               []byte             `json:"metadata"`
+	CustomInstructions     string             `json:"custom_instructions"`
+	Version                int32              `json:"version"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	RequestsPerMinute      int32              `json:"requests_per_minute"`
+	ConsecutiveFailures    int16              `json:"consecutive_failures"`
+	CircuitOpenUntil       pgtype.Timestamptz `json:"circuit_open_until"`
+}
+
+// Serialises concurrent upserts for one workspace and enables optimistic
+// version checks. The LEFT JOIN is not locked; only the policy row is.
+func (q *Queries) TaggingPolicyByWorkspaceForUpdate(ctx context.Context, workspaceID pgtype.UUID) (TaggingPolicyByWorkspaceForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, taggingPolicyByWorkspaceForUpdate, workspaceID)
+	var i TaggingPolicyByWorkspaceForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.IsEnabled,
+		&i.ClassifierKind,
+		&i.Strategy,
+		&i.ModelID,
+		&i.TriggerEvents,
+		&i.MinConfidence,
+		&i.MaxTags,
+		&i.AutoApply,
+		&i.AllowNewTagSuggestions,
+		&i.Metadata,
+		&i.CustomInstructions,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 		&i.RequestsPerMinute,
 		&i.ConsecutiveFailures,
 		&i.CircuitOpenUntil,
@@ -1051,6 +1384,40 @@ func (q *Queries) TaggingRecordPolicyFailure(ctx context.Context, arg TaggingRec
 	return i, err
 }
 
+const taggingRequeueTerminalRun = `-- name: TaggingRequeueTerminalRun :execrows
+UPDATE tag_classification_runs
+SET status = 'queued',
+    attempt_count = 0,
+    finished_at = NULL,
+    claim_token = NULL,
+    claimed_by = NULL,
+    claimed_at = NULL,
+    claim_expires_at = NULL,
+    last_heartbeat_at = NULL,
+    error = NULL,
+    error_code = NULL,
+    next_retry_at = now()
+WHERE id = $1::uuid
+  AND workspace_id = $2::uuid
+  AND status IN ('succeeded', 'failed', 'skipped')
+`
+
+type TaggingRequeueTerminalRunParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+// Explicit operator re-run reuses the immutable (task_id, input_hash) row: a
+// terminal run is reset in place, never duplicated. Running/queued rows are
+// left alone so concurrent workers are not disturbed.
+func (q *Queries) TaggingRequeueTerminalRun(ctx context.Context, arg TaggingRequeueTerminalRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taggingRequeueTerminalRun, arg.ID, arg.WorkspaceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const taggingResetPolicyCircuit = `-- name: TaggingResetPolicyCircuit :exec
 UPDATE tag_classification_policies
 SET consecutive_failures = 0,
@@ -1142,6 +1509,62 @@ func (q *Queries) TaggingRunForTask(ctx context.Context, arg TaggingRunForTaskPa
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const taggingRunStatus = `-- name: TaggingRunStatus :one
+SELECT id, status
+FROM tag_classification_runs
+WHERE id = $1::uuid
+  AND workspace_id = $2::uuid
+`
+
+type TaggingRunStatusParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+type TaggingRunStatusRow struct {
+	ID     pgtype.UUID `json:"id"`
+	Status string      `json:"status"`
+}
+
+func (q *Queries) TaggingRunStatus(ctx context.Context, arg TaggingRunStatusParams) (TaggingRunStatusRow, error) {
+	row := q.db.QueryRow(ctx, taggingRunStatus, arg.ID, arg.WorkspaceID)
+	var i TaggingRunStatusRow
+	err := row.Scan(&i.ID, &i.Status)
+	return i, err
+}
+
+const taggingTagAncestryContains = `-- name: TaggingTagAncestryContains :one
+WITH RECURSIVE ancestry AS (
+    SELECT t.id, t.parent_tag_id
+    FROM task_tags t
+    WHERE t.id = $2::uuid
+      AND t.workspace_id = $3::uuid
+    UNION ALL
+    SELECT t.id, t.parent_tag_id
+    FROM task_tags t
+    JOIN ancestry a ON t.id = a.parent_tag_id
+    WHERE t.workspace_id = $3::uuid
+)
+SELECT EXISTS (
+    SELECT 1 FROM ancestry WHERE id = $1::uuid
+)::boolean AS contains_ancestor
+`
+
+type TaggingTagAncestryContainsParams struct {
+	AncestorID  pgtype.UUID `json:"ancestor_id"`
+	ParentID    pgtype.UUID `json:"parent_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+// Recursive ancestor walk for cycle prevention: would parent_tag_id=parent_id
+// put ancestor_id (the tag being edited) back into its own ancestry?
+func (q *Queries) TaggingTagAncestryContains(ctx context.Context, arg TaggingTagAncestryContainsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taggingTagAncestryContains, arg.AncestorID, arg.ParentID, arg.WorkspaceID)
+	var contains_ancestor bool
+	err := row.Scan(&contains_ancestor)
+	return contains_ancestor, err
 }
 
 const taggingTagByID = `-- name: TaggingTagByID :one
@@ -1306,6 +1729,68 @@ func (q *Queries) TaggingUnarchiveTag(ctx context.Context, arg TaggingUnarchiveT
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const taggingUpdatePolicy = `-- name: TaggingUpdatePolicy :execrows
+UPDATE tag_classification_policies
+SET is_enabled = $1::boolean,
+    classifier_kind = $2::text,
+    strategy = $3::text,
+    model_id = $4::uuid,
+    trigger_events = $5::text[],
+    min_confidence = $6::numeric,
+    max_tags = $7::integer,
+    auto_apply = $8::boolean,
+    allow_new_tag_suggestions = $9::boolean,
+    metadata = $10::jsonb,
+    custom_instructions = $11::text,
+    requests_per_minute = $12::integer,
+    version = version + 1,
+    updated_at = now()
+WHERE workspace_id = $13::uuid
+  AND ($14::integer = 0 OR version = $14::integer)
+`
+
+type TaggingUpdatePolicyParams struct {
+	IsEnabled              bool           `json:"is_enabled"`
+	ClassifierKind         string         `json:"classifier_kind"`
+	Strategy               string         `json:"strategy"`
+	ModelID                pgtype.UUID    `json:"model_id"`
+	TriggerEvents          []string       `json:"trigger_events"`
+	MinConfidence          pgtype.Numeric `json:"min_confidence"`
+	MaxTags                int32          `json:"max_tags"`
+	AutoApply              bool           `json:"auto_apply"`
+	AllowNewTagSuggestions bool           `json:"allow_new_tag_suggestions"`
+	Metadata               []byte         `json:"metadata"`
+	CustomInstructions     string         `json:"custom_instructions"`
+	RequestsPerMinute      int32          `json:"requests_per_minute"`
+	WorkspaceID            pgtype.UUID    `json:"workspace_id"`
+	ExpectedVersion        int32          `json:"expected_version"`
+}
+
+// version = version + 1 is the cache/optimistic-concurrency revision. Runtime
+// circuit columns are updated by TaggingRecordPolicyFailure and do not bump it.
+func (q *Queries) TaggingUpdatePolicy(ctx context.Context, arg TaggingUpdatePolicyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taggingUpdatePolicy,
+		arg.IsEnabled,
+		arg.ClassifierKind,
+		arg.Strategy,
+		arg.ModelID,
+		arg.TriggerEvents,
+		arg.MinConfidence,
+		arg.MaxTags,
+		arg.AutoApply,
+		arg.AllowNewTagSuggestions,
+		arg.Metadata,
+		arg.CustomInstructions,
+		arg.RequestsPerMinute,
+		arg.WorkspaceID,
+		arg.ExpectedVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const taggingUpdateTag = `-- name: TaggingUpdateTag :one
