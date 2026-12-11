@@ -139,6 +139,22 @@ export function humanizeEnum(value, prefix) {
     .join(" ");
 }
 
+// colorDot renders a tag swatch without an inline style attribute: the app's
+// CSP allows only same-origin styles, and SVG fill is a presentation attribute
+// rather than a blocked inline style.
+export function colorDot(color, className = "tag-dot") {
+  return el("span", { class: className, attrs: { "aria-hidden": "true" } }, [
+    el("svg", { width: 8, height: 8, viewBox: "0 0 8 8" }, [
+      el("circle", {
+        cx: 4,
+        cy: 4,
+        r: 3.5,
+        fill: color || "currentColor",
+      }),
+    ]),
+  ]);
+}
+
 export function isUUID(value) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
     String(value || ""),

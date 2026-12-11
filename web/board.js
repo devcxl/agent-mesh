@@ -1,57 +1,99 @@
-// Read-only Kanban board and task inspector, rendered in the flight-console
-// (hairline columns, compact cards, right-hand inspector drawer).
-//
-// The board is fed by GetBoard/ListTasks and kept fresh by the workspace SSE
-// stream. Task create/move still belongs to the desktop app; this client only
-// observes real Hub state.
+// Editable Kanban board and task inspector, rendered in the flight-console
+// shell. Reads come from GetBoard/ListTasks; every create, edit, move, archive,
+// tag, dependency, and run action writes through the real Hub RPCs. The SSE
+// stream keeps the board fresh without polling.
 
 import { describeError, getAccessToken, rpc } from "./api.js";
-import { clear, el, humanizeEnum, relativeTime, shortID } from "./dom.js";
-import { t, tn } from "./i18n/index.js";
+import { BoardDragController } from "./board-drag.js";
+import { renderBoardMeta, renderColumns, renderTagFilters, visibleTasks } from "./board-render.js";
+import { clear, el } from "./dom.js";
+import { t } from "./i18n/index.js";
 import { BoardStream } from "./sse.js";
+import { loadGraph, loadSuggestions, moveTaskTo } from "./task-actions.js";
+import {
+  BOARD_PATHS,
+  comparePosition,
+  fetchAllTasks,
+  isArchivedTask,
+  isWipLimitError,
+  positionAtIndex,
+} from "./task-api.js";
+import { TaskDialogs } from "./task-dialogs.js";
 import { renderTaskInspector } from "./task-inspector.js";
+import { TagManager } from "./tag-manager.js";
 
-const GET_BOARD_PATH = "/task.v1.TaskBoardService/GetBoard";
-const LIST_TASKS_PATH = "/task.v1.TaskBoardService/ListTasks";
-const LIST_EVENTS_PATH = "/task.v1.TaskBoardService/ListTaskEvents";
+const GET_BOARD_PATH = BOARD_PATHS.getBoard;
+const LIST_EVENTS_PATH = BOARD_PATHS.listTaskEvents;
 
 export class BoardView {
   constructor(options = {}) {
     this.showToast = options.showToast || (() => {});
     this.onOpenSession = options.onOpenSession || (() => {});
+    this.onOpenSessions = options.onOpenSessions || (() => {});
     this.onUnauthorized = options.onUnauthorized || (async () => false);
     this.onCount = options.onCount || (() => {});
     this.refs = {
       meta: document.getElementById("board-meta"),
       columns: document.getElementById("board-columns"),
       inspector: document.getElementById("task-detail"),
+      tagFilters: document.getElementById("board-tag-filters"),
+      newTask: document.getElementById("board-new-task"),
+      tagManager: document.getElementById("board-tag-manager"),
+      archivedToggle: document.getElementById("board-archived-filter"),
+      allFilter: document.querySelector('[data-board-filter="all"]'),
     };
     this.workspaceId = "";
     this.board = null;
     this.columns = [];
     this.tasks = [];
+    this.tags = [];
     this.selectedTaskId = "";
     this.events = [];
     this.eventsLoading = false;
     this.eventsError = null;
+    this.filters = { archived: false, tagIds: new Set() };
+    this.inspectorState = emptyInspectorState();
     this.loadSeq = 0;
     this.stream = null;
     this.streamWorkspace = "";
     this.refreshTimer = null;
+
+    this.dialogs = new TaskDialogs({ view: this, showToast: this.showToast });
+    this.tagManagerView = new TagManager({ view: this, showToast: this.showToast });
+    this.drag = new BoardDragController({
+      root: this.refs.columns,
+      onMove: (taskId, columnId, index) => this.moveTask(taskId, columnId, index),
+    });
+    this.wireToolbar();
+  }
+
+  wireToolbar() {
+    this.refs.newTask?.addEventListener("click", () => this.openCreateTask());
+    this.refs.tagManager?.addEventListener("click", () => this.openTagManager());
+    this.refs.archivedToggle?.addEventListener("click", () => this.toggleArchived());
+    this.refs.allFilter?.addEventListener("click", () => this.clearFilters());
   }
 
   reset() {
     this.stopStream();
+    this.drag.stop();
+    this.dialogs.closeAll();
+    this.tagManagerView.close();
     this.workspaceId = "";
     this.board = null;
     this.columns = [];
     this.tasks = [];
+    this.tags = [];
     this.selectedTaskId = "";
     this.events = [];
+    this.filters = { archived: false, tagIds: new Set() };
+    this.inspectorState = emptyInspectorState();
     this.loadSeq += 1;
     clear(this.refs.meta);
     clear(this.refs.columns);
+    if (this.refs.tagFilters) clear(this.refs.tagFilters);
     this.closeInspector();
+    this.updateToolbar();
     this.onCount(0);
   }
 
@@ -116,12 +158,13 @@ export class BoardView {
     try {
       const [boardResponse, tasks] = await Promise.all([
         rpc(GET_BOARD_PATH, { workspaceId: this.workspaceId }, { workspaceId: this.workspaceId }),
-        this.fetchTasks(this.workspaceId),
+        fetchAllTasks(this.workspaceId, { includeArchived: true }),
       ]);
       if (seq !== this.loadSeq) return;
       this.board = boardResponse.board || null;
       this.columns = boardResponse.columns || [];
       this.tasks = tasks;
+      this.tags = Array.isArray(boardResponse.tags) ? boardResponse.tags : [];
       this.render();
       const target = options.pendingTaskId || "";
       if (target) this.selectTask(target, { reveal: true });
@@ -133,21 +176,6 @@ export class BoardView {
         this.showToast(describeError(err), "error");
       }
     }
-  }
-
-  async fetchTasks(workspaceId) {
-    const all = [];
-    let pageToken = "";
-    for (let page = 0; page < 20; page += 1) {
-      const body = { workspaceId, pageSize: 200 };
-      if (pageToken) body.pageToken = pageToken;
-      const response = await rpc(LIST_TASKS_PATH, body, { workspaceId });
-      const tasks = Array.isArray(response.tasks) ? response.tasks : [];
-      all.push(...tasks);
-      pageToken = response.nextPageToken || "";
-      if (!pageToken) break;
-    }
-    return all;
   }
 
   renderLoading() {
@@ -192,10 +220,9 @@ export class BoardView {
   render() {
     if (!this.refs.meta || !this.refs.columns) return;
     clear(this.refs.meta);
-    clear(this.refs.columns);
-    this.onCount(this.tasks.length);
-
+    this.onCount(this.tasks.filter((task) => !isArchivedTask(task)).length);
     if (!this.board) {
+      clear(this.refs.columns);
       this.refs.columns.appendChild(
         el("div", { class: "state", attrs: { "data-testid": "board-empty" } }, [
           el("p", { class: "state-title", text: t("board.empty.title") }),
@@ -204,133 +231,140 @@ export class BoardView {
       );
       return;
     }
-
-    this.refs.meta.appendChild(
-      el("span", { class: "board-name", attrs: { "data-testid": "board-title" }, text: this.board.name || t("board.titleFallback") }),
-    );
-    this.refs.meta.appendChild(
-      el("span", { class: "board-desc", text: this.board.description || t("board.descriptionFallback") }),
-    );
-    this.refs.meta.appendChild(
-      el("span", {
-        class: "chip",
-        attrs: { "data-testid": "board-task-count" },
-        text: tn("board.stats.tasks", this.tasks.length),
-      }),
-    );
-    this.refs.meta.appendChild(
-      el("span", {
-        class: "chip",
-        attrs: { "data-testid": "board-column-count" },
-        text: tn("board.stats.columns", this.columns.length),
-      }),
-    );
-
-    const columns = [...this.columns].sort(comparePosition);
-    for (const column of columns) {
-      const tasks = this.tasks
-        .filter((task) => (task.columnId || task.column_id) === column.id)
-        .sort(comparePosition);
-      this.refs.columns.appendChild(this.columnElement(column, tasks));
-    }
+    renderBoardMeta(this);
+    renderTagFilters(this);
+    renderColumns(this);
+    this.updateToolbar();
     if (this.selectedTaskId) this.renderTaskDetail();
   }
 
-  columnElement(column, tasks) {
-    const category = String(column.category || "").toUpperCase().replace(/^COLUMN_CATEGORY_/, "");
-    const dotClass =
-      category === "ACTIVE" ? "is-running is-live" : category === "REVIEW" ? "is-waiting" : category === "DONE" ? "is-success" : "is-idle";
-    const header = el("header", { class: "col-head" }, [
-      el("span", { class: "dot " + dotClass, attrs: { "aria-hidden": "true" } }),
-      el("span", {
-        class: "col-name",
-        text: column.name || humanizeEnum(column.category, "COLUMN_CATEGORY_"),
-      }),
-      el("span", { class: "col-count", text: String(tasks.length) }),
-    ]);
-
-    const body = el("div", { class: "col-body" });
-    if (tasks.length === 0) {
-      body.appendChild(el("p", { class: "column-empty", text: t("board.column.empty") }));
-    } else {
-      for (const task of tasks) body.appendChild(this.taskCard(task, column));
+  updateToolbar() {
+    if (this.refs.archivedToggle) {
+      const on = this.filters.archived;
+      this.refs.archivedToggle.classList.toggle("is-on", on);
+      this.refs.archivedToggle.setAttribute("aria-pressed", on ? "true" : "false");
     }
-
-    return el(
-      "section",
-      {
-        class: "col board-column",
-        dataset: { category: String(column.category || ""), columnId: column.id || "" },
-        attrs: {
-          "aria-label": column.name || t("board.column.aria"),
-          "data-testid": "board-column",
-        },
-      },
-      [header, body],
+    this.refs.allFilter?.classList.toggle(
+      "is-on",
+      !this.filters.archived && this.filters.tagIds.size === 0,
     );
   }
 
-  taskCard(task, column) {
-    const priority = humanizeEnum(task.priority, "TASK_PRIORITY_") || t("board.priority.none");
-    const selected = task.id === this.selectedTaskId;
-    const activeSession = task.activeSessionId || task.active_session_id;
-    const card = el("button", {
-      class: "card task-card" + (selected ? " is-selected" : ""),
-      type: "button",
-      dataset: { taskId: task.id || "" },
-      attrs: { "aria-pressed": selected ? "true" : "false", "data-testid": "task-card" },
-      onClick: () => this.selectTask(task.id, { reveal: true }),
+  toggleArchived() {
+    this.filters.archived = !this.filters.archived;
+    this.render();
+    if (this.selectedTaskId) this.renderTaskDetail();
+  }
+
+  toggleTagFilter(tagId) {
+    if (this.filters.tagIds.has(tagId)) this.filters.tagIds.delete(tagId);
+    else this.filters.tagIds.add(tagId);
+    this.render();
+  }
+
+  clearFilters() {
+    this.filters.archived = false;
+    this.filters.tagIds.clear();
+    this.render();
+  }
+
+  openCreateTask(columnId) {
+    this.dialogs.openCreate({
+      columns: this.columns,
+      tags: this.tags,
+      defaultColumnId: columnId || "",
     });
+  }
 
-    card.appendChild(
-      el("span", { class: "card-top" }, [
-        el("span", { class: "card-id", text: shortID(task.id, 8) }),
-        el("span", { class: "card-pri", text: priority }),
-      ]),
-    );
-    card.appendChild(
-      el("span", { class: "card-title", text: task.title || t("board.detail.titleFallback") }),
-    );
+  openTagManager() {
+    this.tagManagerView.open();
+  }
 
-    const tags = Array.isArray(task.tags) ? task.tags : [];
-    if (tags.length > 0) {
-      const tagRow = el("span", { class: "card-tags" });
-      for (const tag of tags.slice(0, 3)) {
-        const name = tag?.tagName || tag?.tag_name || "";
-        if (!name) continue;
-        tagRow.appendChild(el("span", { class: "tag badge-tag", text: name }));
+  positionFor(columnId, index, excludeTaskId) {
+    const neighbors = this.tasks
+      .filter(
+        (task) =>
+          task.id !== excludeTaskId &&
+          (task.columnId || task.column_id) === columnId &&
+          !isArchivedTask(task),
+      )
+      .sort(comparePosition);
+    return positionAtIndex(neighbors, index);
+  }
+
+  async moveTask(taskId, columnId, index, options = {}) {
+    try {
+      const response = await moveTaskTo(this, taskId, columnId, index, options);
+      if (response?.autoStarted && response.startedSessionId) {
+        this.showToast(t("board.move.autoStarted"));
+        this.onOpenSession(response.startedSessionId, this.workspaceId);
       }
-      if (tagRow.childNodes.length > 0) card.appendChild(tagRow);
+      return response;
+    } catch (err) {
+      if (isWipLimitError(err) && !options.wipOverrideConfirmed) {
+        const column = this.columns.find((item) => item.id === columnId);
+        const confirmed = await this.dialogs.confirmWip({
+          columnName: column?.name || "",
+          limit: column?.wipLimit,
+        });
+        if (confirmed) {
+          return this.moveTask(taskId, columnId, index, { wipOverrideConfirmed: true });
+        }
+        return null;
+      }
+      this.showToast(describeError(err), "error");
+      return null;
     }
+  }
 
-    const meta = el("span", { class: "card-meta" }, [
-      el("span", {
-        class: "dot " + (activeSession ? "is-running is-live" : "is-idle"),
-        attrs: { "aria-hidden": "true" },
-      }),
-      el("span", {
-        class: "mono",
-        text:
-          shortID(task.preferredDeviceId || task.preferred_device_id, 14) ||
-          column?.name ||
-          "—",
-      }),
-      el("span", { text: "·" }),
-      el("span", { text: relativeTime(task.updatedAt || task.updated_at) }),
-    ]);
-    card.appendChild(meta);
-    return card;
+  handleCardKeydown(event, task) {
+    if (!event.altKey) return;
+    const key = event.key;
+    if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(key)) return;
+    event.preventDefault();
+    const currentColumn = task.columnId || task.column_id;
+    const columns = [...this.columns].sort(comparePosition);
+    const columnIndex = columns.findIndex((column) => column.id === currentColumn);
+    if (columnIndex < 0) return;
+
+    if (key === "ArrowLeft" || key === "ArrowRight") {
+      const delta = key === "ArrowLeft" ? -1 : 1;
+      const nextColumn = columns[(columnIndex + delta + columns.length) % columns.length];
+      if (nextColumn) this.moveTask(task.id, nextColumn.id, 0);
+      return;
+    }
+    const siblings = visibleTasks(this)
+      .filter((item) => (item.columnId || item.column_id) === currentColumn && item.id !== task.id)
+      .sort(comparePosition);
+    const currentIndex = siblings.findIndex(
+      (item) => comparePosition(item, task) > 0,
+    );
+    const effective = currentIndex === -1 ? siblings.length : currentIndex;
+    const nextIndex = key === "ArrowUp" ? Math.max(0, effective - 1) : effective + 1;
+    this.moveTask(task.id, currentColumn, nextIndex);
   }
 
   selectTask(taskId, options = {}) {
     if (!taskId) return;
+    if (this.drag.consumeSuppressedClick()) return;
     this.selectedTaskId = taskId;
     this.events = [];
     this.eventsError = null;
+    this.inspectorState = emptyInspectorState();
     this.render();
     this.openInspector();
     if (options.reveal) this.refs.inspector?.scrollIntoView({ block: "nearest" });
     this.loadEvents(taskId);
+    this.loadGraphFor(taskId);
+    this.loadSuggestionsFor(taskId);
+  }
+
+  loadGraphFor(taskId) {
+    loadGraph(this, taskId);
+  }
+
+  loadSuggestionsFor(taskId) {
+    loadSuggestions(this, taskId);
   }
 
   openInspector() {
@@ -344,6 +378,7 @@ export class BoardView {
     this.refs.inspector.classList.remove("is-open");
     this.refs.inspector.setAttribute("aria-hidden", "true");
     clear(this.refs.inspector);
+    this.inspectorState = emptyInspectorState();
     if (this.selectedTaskId) {
       this.selectedTaskId = "";
       this.events = [];
@@ -385,10 +420,14 @@ export class BoardView {
   }
 }
 
-function comparePosition(a, b) {
-  const left = Number.parseFloat(a?.position ?? "0");
-  const right = Number.parseFloat(b?.position ?? "0");
-  const safeLeft = Number.isFinite(left) ? left : 0;
-  const safeRight = Number.isFinite(right) ? right : 0;
-  return safeLeft - safeRight;
+function emptyInspectorState() {
+  return {
+    editing: false,
+    graph: null,
+    graphLoading: false,
+    graphError: null,
+    suggestions: [],
+    suggestionsLoading: false,
+    suggestionsError: null,
+  };
 }

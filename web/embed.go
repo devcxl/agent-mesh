@@ -23,7 +23,7 @@ import (
 // this package are never embedded: the gateway mounts Assets directly on the
 // public plane and any embedded file is reachable by URL.
 //
-//go:embed index.html app.js api.js board.js chrome.js commands.js deeplink.js dom.js inbox.js mesh.js palette.js pwa.js session.js session-format.js session-history.js sessions.js settings.js sse.js task-inspector.js theme-init.js theme.js views.js styles.css sw.js manifest.webmanifest icon.svg config.json i18n/index.js i18n/en.js i18n/zh-CN.js
+//go:embed index.html app.js api.js board.js board-drag.js board-render.js chrome.js commands.js deeplink.js dialog-kit.js dom.js inbox.js mesh.js palette.js pwa.js session.js session-format.js session-history.js sessions.js settings.js sse.js tag-manager.js task-actions.js task-api.js task-deps.js task-dialogs.js task-inspector.js task-tags.js theme-init.js theme.js views.js styles.css sw.js manifest.webmanifest icon.svg config.json i18n/index.js i18n/en.js i18n/zh-CN.js
 var Assets embed.FS
 
 func init() {

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -61,16 +62,25 @@ func TestWebUIRealHub(t *testing.T) {
 	t.Setenv("DATABASE_URL", dbDSN)
 
 	hub := testhub.New(t, testhub.Options{
-		OwnerEmail:    "webui-e2e-" + uuid.NewString() + "@example.invalid",
-		OwnerPassword: "webui-e2e-password-" + uuid.NewString(),
-		OwnerName:     "Web UI E2E Owner",
+		OwnerEmail:         "webui-e2e-" + uuid.NewString() + "@example.invalid",
+		OwnerPassword:      "webui-e2e-password-" + uuid.NewString(),
+		OwnerName:          "Web UI E2E Owner",
+		EnableTaskDispatch: true,
 	})
 
 	workspaceID := hub.Bootstrap.WorkspaceID
 	tagID := seedTag(t, hub.SysPool, workspaceID)
 	seedPendingApproval(t, hub.SysPool, workspaceID, hub.AgentID)
+	// A real WIP limit on Review lets the browser prove the wip_override_confirmed
+	// retry path without changing the canonical five-column board.
+	seedWipLimit(t, hub.SysPool, hub.Bootstrap.BoardID, 1)
+	// An offline execute worker makes StartTaskSession exercise the real queued
+	// dispatch path; no Node runs in this suite, so the session cannot become
+	// active and the UI asserts the queued state.
+	worktreeID := seedOfflineWorker(t, hub.SysPool, workspaceID, hub.Bootstrap.UserID)
+	suggestion := seedTagSuggestion(t, hub.SysPool, workspaceID, hub.Bootstrap.BoardID, tagID, worktreeID)
 
-	runPlaywright(t, root, hub, tagID)
+	runPlaywright(t, root, hub, tagID, suggestion)
 }
 
 // repoRoot walks up from this file until it finds go.mod.
@@ -263,9 +273,129 @@ func seedPendingApproval(t *testing.T, pool *pgxpool.Pool, workspaceID, agentID 
 	return approvalID
 }
 
+// seedWipLimit sets a work-in-progress ceiling on one canonical column so the
+// board's override confirmation has a real Hub rejection to react to.
+func seedWipLimit(t *testing.T, pool *pgxpool.Pool, boardID uuid.UUID, limit int) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := pool.Exec(ctx, `
+		UPDATE task_columns SET wip_limit = $2
+		WHERE board_id = $1 AND category = 'review'`, boardID, limit,
+	); err != nil {
+		t.Fatalf("seed review wip limit: %v", err)
+	}
+}
+
+// seedOfflineWorker inserts an offline execute device, grants it this workspace,
+// and attaches a real worktree. It gives StartTaskSession an eligible target so
+// the Hub persists a queued session instead of failing with no_eligible_device.
+func seedOfflineWorker(t *testing.T, pool *pgxpool.Pool, workspaceID, ownerID uuid.UUID) uuid.UUID {
+	t.Helper()
+
+	deviceID := uuid.New()
+	worktreeID := uuid.New()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO devices (
+			id, device_fingerprint, name, device_type, acl_role, status, owner_user_id
+		) VALUES ($1, $2, 'Web UI E2E worker', 'server_node', 'worker_node', 'offline', $3)`,
+		deviceID, "webui-e2e-worker-"+deviceID.String(), ownerID,
+	); err != nil {
+		t.Fatalf("seed worker device: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO device_workspaces (device_id, workspace_id, access_mode, granted_by_user_id)
+		VALUES ($1, $2, 'execute', $3)`,
+		deviceID, workspaceID, ownerID,
+	); err != nil {
+		t.Fatalf("grant worker device: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO worktrees (
+			id, workspace_id, device_id, name, local_path, branch_name, base_branch, base_commit_sha
+		) VALUES ($1, $2, $3, 'webui-e2e-worktree', $4, 'e2e/webui', 'main', $5)`,
+		worktreeID, workspaceID, deviceID,
+		"/tmp/agent-mesh-webui-e2e/"+worktreeID.String(), strings.Repeat("a", 40),
+	); err != nil {
+		t.Fatalf("seed worker worktree: %v", err)
+	}
+	return worktreeID
+}
+
+// seedTagSuggestion creates one real classifier run whose latest suggestion
+// references the seeded vocabulary tag, so the inspector can accept it through
+// TaggingService instead of a mocked proposal.
+func seedTagSuggestion(
+	t *testing.T,
+	pool *pgxpool.Pool,
+	workspaceID, boardID, tagID, worktreeID uuid.UUID,
+) suggestionFixture {
+	t.Helper()
+
+	taskID := uuid.New()
+	policyID := uuid.New()
+	runID := uuid.New()
+	title := "Web UI E2E suggestion " + uuid.NewString()[:8]
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var columnID uuid.UUID
+	if err := pool.QueryRow(ctx, `
+		SELECT id FROM task_columns WHERE board_id = $1 AND category = 'backlog'
+		ORDER BY position ASC LIMIT 1`, boardID,
+	).Scan(&columnID); err != nil {
+		t.Fatalf("resolve backlog column: %v", err)
+	}
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO tasks (
+			id, board_id, column_id, title, description, priority, position, worktree_id
+		) VALUES ($1, $2, $3, $4, 'seeded suggestion target', 'P2', 100, $5)`,
+		taskID, boardID, columnID, title, worktreeID,
+	); err != nil {
+		t.Fatalf("seed suggestion task: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO tag_classification_policies (
+			id, workspace_id, is_enabled, classifier_kind, strategy, auto_apply, allow_new_tag_suggestions
+		) VALUES ($1, $2, false, 'typesafe_systemone', 'per_tag_noul', false, false)`,
+		policyID, workspaceID,
+	); err != nil {
+		t.Fatalf("seed classification policy: %v", err)
+	}
+	suggestions := fmt.Sprintf(
+		`[{"tag_id":%q,"tag_name":%q,"confidence":0.930,"reason":"seeded for the Web UI E2E"}]`,
+		tagID.String(), tagName,
+	)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO tag_classification_runs (
+			id, policy_id, task_id, status, input_hash, suggestions, finished_at
+		) VALUES ($1, $2, $3, 'succeeded', $4, $5::jsonb, now())`,
+		runID, policyID, taskID, strings.Repeat("b", 64), suggestions,
+	); err != nil {
+		t.Fatalf("seed classification run: %v", err)
+	}
+	return suggestionFixture{TaskID: taskID, Title: title}
+}
+
+type suggestionFixture struct {
+	TaskID uuid.UUID
+	Title  string
+}
+
 // runPlaywright invokes the isolated Playwright project against hub.PublicURL.
 // The project has its own package.json and never touches the docs npm tree.
-func runPlaywright(t *testing.T, root string, hub *testhub.Hub, tagID uuid.UUID) {
+func runPlaywright(
+	t *testing.T,
+	root string,
+	hub *testhub.Hub,
+	tagID uuid.UUID,
+	suggestion suggestionFixture,
+) {
 	t.Helper()
 
 	dir := filepath.Join(root, playwrightDir)
@@ -274,7 +404,11 @@ func runPlaywright(t *testing.T, root string, hub *testhub.Hub, tagID uuid.UUID)
 		t.Fatalf("Playwright is not installed in %s; run `npm ci` there first: %v", dir, err)
 	}
 
-	cmd := exec.Command(binary, "test")
+	args := []string{"test"}
+	if grep := strings.TrimSpace(os.Getenv("WEB_UI_E2E_GREP")); grep != "" {
+		args = append(args, "-g", grep)
+	}
+	cmd := exec.Command(binary, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"HUB_URL="+hub.PublicURL,
@@ -285,6 +419,8 @@ func runPlaywright(t *testing.T, root string, hub *testhub.Hub, tagID uuid.UUID)
 		"TAG_ID="+tagID.String(),
 		"TAG_NAME="+tagName,
 		"APPROVAL_TOOL_NAME="+approvalTool,
+		"SUGGESTION_TASK_ID="+suggestion.TaskID.String(),
+		"SUGGESTION_TASK_TITLE="+suggestion.Title,
 	)
 	if artifacts := strings.TrimSpace(os.Getenv(artifactsEnv)); artifacts != "" {
 		cmd.Env = append(cmd.Env, "WEB_UI_E2E_ARTIFACTS="+artifacts)

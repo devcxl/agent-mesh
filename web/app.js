@@ -76,6 +76,7 @@ function boot() {
         if (state.view === "board") updateViewChrome();
       },
       onOpenSession: (sessionId, workspaceId) => openSession(sessionId, workspaceId),
+      onOpenSessions: () => switchView("session", { autoWorkspace: true }),
       onUnauthorized: async () => {
         try {
           await refreshAccessToken();
@@ -306,6 +307,9 @@ function wireGlobalKeys() {
       palette.close();
       return;
     }
+    // Native dialogs own Escape (and restore focus). Do not also close the
+    // inspector underneath an open board dialog.
+    if (document.querySelector("dialog.dialog[open]")) return;
     if (views?.inbox.refs.dialog?.open) {
       views.inbox.closeDialog();
       return;
