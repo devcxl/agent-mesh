@@ -70,7 +70,7 @@ func (p *OllamaProvider) StreamChat(ctx context.Context, req ChatRequest) (<-cha
 	if strings.TrimSpace(req.ModelCode) == "" {
 		return nil, fmt.Errorf("%w: model_code is required", ErrInvalidRequest)
 	}
-	if err := validateAttachments("ollama", req.Messages); err != nil {
+	if err := validateAttachments("ollama", req.Messages, false, false); err != nil {
 		return nil, err
 	}
 

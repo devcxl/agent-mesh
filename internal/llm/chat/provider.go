@@ -28,14 +28,6 @@ var (
 	ErrUnsupportedProvider = errors.New("chat: unsupported provider type")
 	ErrInvalidRequest      = errors.New("chat: invalid chat request")
 	ErrStreamUnexpectedEOF = errors.New("chat: stream ended without completion event")
-	// ErrUnsupportedAttachment reports an attachment content block that the
-	// adapter cannot forward. ChatBlock only carries an attachment ID reference,
-	// not image/PDF bytes, so a provider-neutral adapter cannot build native
-	// multimodal parts (OpenAI image_url, Anthropic image, Gemini inlineData).
-	// Callers must inline attachment content before calling StreamChat; silently
-	// downgrading an image/PDF to text would let the model answer about content
-	// it never received.
-	ErrUnsupportedAttachment = errors.New("chat: attachment content blocks require inlined bytes")
 )
 
 // Provider is the unified streaming interface implemented by all Hub LLM adapters.
@@ -50,6 +42,28 @@ type ProviderConfig struct {
 	APIKey       string
 	ExtraHeaders map[string]string
 	HTTPClient   *http.Client
+
+	// OpenAIOptions controls OpenAI-compatible protocol features. The zero value
+	// is deliberately conservative so generic proxies that implement only the
+	// baseline Chat Completions schema keep working.
+	OpenAIOptions OpenAIOptions
+}
+
+// OpenAIOptions carries opt-in OpenAI-compatible protocol capabilities. Hub
+// model catalog entries declare them through model.capabilities JSON
+// ("stream_options", "max_completion_tokens", "file_input") and the gateway maps
+// them onto this struct.
+type OpenAIOptions struct {
+	// StreamUsage sends stream_options.include_usage=true. Some compatible
+	// proxies reject unknown fields, so it is opt-in.
+	StreamUsage bool
+	// MaxCompletionTokens sends max_completion_tokens instead of max_tokens,
+	// required by OpenAI reasoning models (o-series/gpt-5 family).
+	MaxCompletionTokens bool
+	// FileInput enables PDFs through the documented Chat Completions `file`
+	// content part with base64 file_data. Disabled by default because many
+	// compatible proxies only implement text/image parts.
+	FileInput bool
 }
 
 // NewProvider constructs a streaming Provider adapter for cfg.ProviderType.
@@ -66,28 +80,6 @@ func NewProvider(cfg ProviderConfig) (Provider, error) {
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedProvider, cfg.ProviderType)
 	}
-}
-
-// validateAttachments rejects attachment blocks instead of silently replacing
-// them with a text placeholder. ChatBlock has no MIME type or byte source, so an
-// adapter cannot build a real multimodal part; failing loudly is required to
-// avoid sending an image/PDF reference the model silently cannot read.
-func validateAttachments(provider string, messages []ChatMessage) error {
-	for mi, m := range messages {
-		for bi, b := range m.Blocks {
-			if b.Type != protocol.BlockTypeAttachment {
-				continue
-			}
-			id := strings.TrimSpace(b.AttachmentID)
-			if id == "" {
-				return fmt.Errorf("%w: %s messages[%d].blocks[%d]: attachment block is missing attachment_id",
-					ErrInvalidRequest, provider, mi, bi)
-			}
-			return fmt.Errorf("%w: %s cannot forward attachment %q (messages[%d].blocks[%d]); inline image/PDF bytes or drop the block",
-				ErrUnsupportedAttachment, provider, id, mi, bi)
-		}
-	}
-	return nil
 }
 
 // ChatRequest is the provider-neutral input for a single LLM streaming turn.
@@ -121,7 +113,13 @@ type ChatBlock struct {
 	ArgumentsJSON    string
 	ResultJSON       string
 	IsError          bool
-	AttachmentID     string
+	// Attachment fields. AttachmentID stays for traceability/audit even when the
+	// bytes are inlined by the Hub attachment loader.
+	AttachmentID       string
+	AttachmentData     []byte
+	AttachmentMIMEType string
+	AttachmentFilename string
+	AttachmentSize     int64
 }
 
 // ToolDefinition declares a callable tool schema to the model.

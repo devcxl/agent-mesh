@@ -3,6 +3,7 @@ package chat
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,6 +22,7 @@ type OpenAIProvider struct {
 	apiKey       string
 	extraHeaders map[string]string
 	client       *http.Client
+	options      OpenAIOptions
 }
 
 // NewOpenAIProvider constructs an OpenAI-compatible streaming adapter.
@@ -39,6 +41,7 @@ func NewOpenAIProvider(cfg ProviderConfig) *OpenAIProvider {
 		apiKey:       cfg.APIKey,
 		extraHeaders: cfg.ExtraHeaders,
 		client:       defaultHTTPClient(cfg.HTTPClient),
+		options:      cfg.OpenAIOptions,
 	}
 }
 
@@ -54,10 +57,29 @@ type openAIToolCall struct {
 }
 
 type openAIMessage struct {
-	Role       string           `json:"role"`
-	Content    string           `json:"content,omitempty"`
+	Role string `json:"role"`
+	// Content is either a plain string (text-only messages, tool results) or a
+	// []openAIContentPart slice when a user message carries image/PDF parts.
+	Content    any              `json:"content,omitempty"`
 	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string           `json:"tool_call_id,omitempty"`
+}
+
+type openAIImageURL struct {
+	URL    string `json:"url"`
+	Detail string `json:"detail,omitempty"`
+}
+
+type openAIFilePart struct {
+	Filename string `json:"filename,omitempty"`
+	FileData string `json:"file_data,omitempty"`
+}
+
+type openAIContentPart struct {
+	Type     string          `json:"type"`
+	Text     string          `json:"text,omitempty"`
+	ImageURL *openAIImageURL `json:"image_url,omitempty"`
+	File     *openAIFilePart `json:"file,omitempty"`
 }
 
 type openAITool struct {
@@ -74,13 +96,14 @@ type openAIStreamOptions struct {
 }
 
 type openAIChatRequest struct {
-	Model         string               `json:"model"`
-	Messages      []openAIMessage      `json:"messages"`
-	Tools         []openAITool         `json:"tools,omitempty"`
-	Stream        bool                 `json:"stream"`
-	StreamOptions *openAIStreamOptions `json:"stream_options,omitempty"`
-	Temperature   *float64             `json:"temperature,omitempty"`
-	MaxTokens     int32                `json:"max_tokens,omitempty"`
+	Model               string               `json:"model"`
+	Messages            []openAIMessage      `json:"messages"`
+	Tools               []openAITool         `json:"tools,omitempty"`
+	Stream              bool                 `json:"stream"`
+	StreamOptions       *openAIStreamOptions `json:"stream_options,omitempty"`
+	Temperature         *float64             `json:"temperature,omitempty"`
+	MaxTokens           int32                `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int32                `json:"max_completion_tokens,omitempty"`
 }
 
 // StreamChat sends a streaming Chat Completions request and emits normalized StreamEvents.
@@ -88,11 +111,14 @@ func (p *OpenAIProvider) StreamChat(ctx context.Context, req ChatRequest) (<-cha
 	if strings.TrimSpace(req.ModelCode) == "" {
 		return nil, fmt.Errorf("%w: model_code is required", ErrInvalidRequest)
 	}
-	if err := validateAttachments(p.providerType, req.Messages); err != nil {
+	if err := validateAttachments(p.providerType, req.Messages, true, p.options.FileInput); err != nil {
 		return nil, err
 	}
 
-	payload := buildOpenAIRequest(req)
+	payload, err := buildOpenAIRequest(req, p.options)
+	if err != nil {
+		return nil, err
+	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("%s: marshal request: %w", p.providerType, err)
@@ -152,7 +178,7 @@ func resolveOpenAIEndpoint(baseURL string) string {
 	}
 }
 
-func buildOpenAIRequest(req ChatRequest) openAIChatRequest {
+func buildOpenAIRequest(req ChatRequest, opts OpenAIOptions) (openAIChatRequest, error) {
 	msgs := make([]openAIMessage, 0, len(req.Messages)+1)
 	if req.SystemPrompt != "" {
 		msgs = append(msgs, openAIMessage{
@@ -161,7 +187,7 @@ func buildOpenAIRequest(req ChatRequest) openAIChatRequest {
 		})
 	}
 
-	for _, m := range req.Messages {
+	for mi, m := range req.Messages {
 		role := strings.ToLower(strings.TrimSpace(m.Role))
 		switch role {
 		case "system":
@@ -210,6 +236,8 @@ func buildOpenAIRequest(req ChatRequest) openAIChatRequest {
 							Arguments: args,
 						},
 					})
+				case protocol.BlockTypeAttachment:
+					return openAIChatRequest{}, fmt.Errorf("%w: openai assistant messages[%d] cannot carry attachments", ErrUnsupportedAttachment, mi)
 				}
 			}
 			if textBuf.Len() > 0 || len(toolCalls) > 0 {
@@ -222,6 +250,8 @@ func buildOpenAIRequest(req ChatRequest) openAIChatRequest {
 
 		default: // user
 			var textBuf strings.Builder
+			parts := make([]openAIContentPart, 0, len(m.Blocks))
+			hasAttachment := false
 			for _, b := range m.Blocks {
 				switch b.Type {
 				case protocol.BlockTypeToolResult:
@@ -231,18 +261,25 @@ func buildOpenAIRequest(req ChatRequest) openAIChatRequest {
 						Content:    b.ResultJSON,
 					})
 				case protocol.BlockTypeAttachment:
-					// Rejected up-front by validateAttachments; never downgrade
-					// image/PDF payloads to a text placeholder.
-					continue
+					part, err := openAIAttachmentPart(b, opts)
+					if err != nil {
+						return openAIChatRequest{}, err
+					}
+					hasAttachment = true
+					parts = append(parts, part)
 				default:
 					textBuf.WriteString(b.Text)
 				}
 			}
-			if textBuf.Len() > 0 {
-				msgs = append(msgs, openAIMessage{
-					Role:    "user",
-					Content: textBuf.String(),
-				})
+			if hasAttachment {
+				content := make([]openAIContentPart, 0, len(parts)+1)
+				if textBuf.Len() > 0 {
+					content = append(content, openAIContentPart{Type: "text", Text: textBuf.String()})
+				}
+				content = append(content, parts...)
+				msgs = append(msgs, openAIMessage{Role: "user", Content: content})
+			} else if textBuf.Len() > 0 {
+				msgs = append(msgs, openAIMessage{Role: "user", Content: textBuf.String()})
 			}
 		}
 	}
@@ -261,14 +298,59 @@ func buildOpenAIRequest(req ChatRequest) openAIChatRequest {
 		tools = append(tools, ot)
 	}
 
-	return openAIChatRequest{
-		Model:         req.ModelCode,
-		Messages:      msgs,
-		Tools:         tools,
-		Stream:        true,
-		StreamOptions: &openAIStreamOptions{IncludeUsage: true},
-		Temperature:   req.Temperature,
-		MaxTokens:     req.MaxOutputTokens,
+	out := openAIChatRequest{
+		Model:       req.ModelCode,
+		Messages:    msgs,
+		Tools:       tools,
+		Stream:      true,
+		Temperature: req.Temperature,
+	}
+	// Only opt-in capabilities are serialized: generic OpenAI-compatible proxies
+	// reject unknown fields, and reasoning models reject max_tokens.
+	if opts.StreamUsage {
+		out.StreamOptions = &openAIStreamOptions{IncludeUsage: true}
+	}
+	if req.MaxOutputTokens > 0 {
+		if opts.MaxCompletionTokens {
+			out.MaxCompletionTokens = req.MaxOutputTokens
+		} else {
+			out.MaxTokens = req.MaxOutputTokens
+		}
+	}
+	return out, nil
+}
+
+func openAIAttachmentPart(block ChatBlock, opts OpenAIOptions) (openAIContentPart, error) {
+	mimeType := NormalizeAttachmentMIMEType(block.AttachmentMIMEType)
+	kind, ok := ClassifyAttachmentMIME(mimeType)
+	if !ok {
+		return openAIContentPart{}, fmt.Errorf("%w: openai cannot forward %s with mime type %q",
+			ErrUnsupportedAttachment, attachmentLabel(block), mimeType)
+	}
+	encoded := base64.StdEncoding.EncodeToString(block.AttachmentData)
+	dataURL := "data:" + mimeType + ";base64," + encoded
+
+	switch kind {
+	case AttachmentKindImage:
+		return openAIContentPart{
+			Type:     "image_url",
+			ImageURL: &openAIImageURL{URL: dataURL},
+		}, nil
+	case AttachmentKindPDF:
+		if !opts.FileInput {
+			return openAIContentPart{}, fmt.Errorf("%w: openai cannot forward PDF %s (file_input capability is disabled)",
+				ErrUnsupportedAttachment, attachmentLabel(block))
+		}
+		filename := strings.TrimSpace(block.AttachmentFilename)
+		if filename == "" {
+			filename = "attachment.pdf"
+		}
+		return openAIContentPart{
+			Type: "file",
+			File: &openAIFilePart{Filename: filename, FileData: dataURL},
+		}, nil
+	default:
+		return openAIContentPart{}, fmt.Errorf("%w: openai cannot forward %s", ErrUnsupportedAttachment, attachmentLabel(block))
 	}
 }
 
