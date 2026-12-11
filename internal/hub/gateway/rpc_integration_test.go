@@ -298,6 +298,26 @@ func TestListMessagesBranchAndPaginationIntegration(t *testing.T) {
 	})); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Fatalf("expected NotFound for cross-workspace ListMessages, got %v", err)
 	}
+
+	// The optional workspace_id must match the authenticated workspace.
+	if _, err := client.ListMessages(ctx, connect.NewRequest(&hubv1.ListMessagesRequest{
+		SessionId:   f.sessionID.String(),
+		WorkspaceId: f.otherWS.String(),
+		Limit:       10,
+	})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("mismatched workspace_id error = %v, want PermissionDenied", err)
+	}
+	matched, err := client.ListMessages(ctx, connect.NewRequest(&hubv1.ListMessagesRequest{
+		SessionId:   f.sessionID.String(),
+		WorkspaceId: f.workspace.String(),
+		Limit:       10,
+	}))
+	if err != nil {
+		t.Fatalf("matching workspace_id ListMessages: %v", err)
+	}
+	if len(matched.Msg.GetMessages()) == 0 {
+		t.Fatal("matching workspace_id returned no messages")
+	}
 }
 
 func TestPushMessageBlocksReturnsPersistedIDsIntegration(t *testing.T) {

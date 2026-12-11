@@ -112,7 +112,10 @@ Hub 像一家公司的前台兼档案室：访客登记（新设备入网）、�
 
 - 按工作空间隔离物理对象（`storage_objects`，路径 `workspaces/<workspace_id>/blobs/<sha256>`）；
 - 签发短时效 Presigned PUT/GET URL（预签名链接：带临时授权的直传/直拉地址，不经 Hub 中转），通过 `attachments.upload_status`（`pending → uploaded → verified`）确认上传；
-- 触发器维护 `ref_count`，归零置 `pending_delete` 后异步物理删除，防止过期临时附件误删共享对象。
+- 触发器维护 `ref_count`，归零置 `pending_delete` 后异步物理删除，防止过期临时附件误删共享对象；
+- `ListAttachments` 支持 `session_id` / `task_id` / `kind` / `upload_status` 过滤与 `(created_at DESC, id DESC)` 复合游标分页（`page_size` 默认 50、上限 200），并发插入不会造成翻页重复或跳过；`total_count` 为过滤后的存活附件总数；
+- `DeleteAttachment` 采用墓碑（`attachments.deleted_at`）而非物理删除：可重复调用且 `idempotency_key` 命中时原样回放；仍被存活 `message_blocks` 引用时返回 `FailedPrecondition`；提交事务后再按 `ref_count = 0` 删除物理对象（失败则留给 GC），避免对象存储 I/O 占用行锁；
+- 附件配额按工作空间统计 `deleted_at IS NULL` 且 `upload_status IN ('pending','uploaded','verified')` 的 `size_bytes`（pending 与 verified 都预占额度）。默认额度由 `AGENT_MESH_ATTACHMENT_WORKSPACE_QUOTA_BYTES` 指定（空或 `0` 为不限额），可在 `workspaces.settings` 中用 `attachment_quota_bytes`（整数或数字字符串）按空间覆盖；`CreateUploadURL` / `ConfirmUpload` 以 `pg_advisory_xact_lock` 串行化同空间配额检查，超限返回 `ResourceExhausted`。`GetStorageUsage` 返回总字节、verified/pending 计数、有效额度与 `over_quota`。幂等重放先命中缓存再检查配额，不会重复计费。
 
 ### 3.7 `memory` — 持久化记忆提炼队列与混合检索
 
@@ -135,7 +138,7 @@ Hub 像一家公司的前台兼档案室：访客登记（新设备入网）、�
 - `session_create` 纳入深度/防环/预算；`session_cancel` 仅限后代会话；`agent_create`/`agent_update` 禁止提权与修改全局 Agent；
 - 当前目录共 21 个可执行 key，见[内置工具目录](builtin-tools.md#3-已实现工具目录21-个-builtin_key)。
 
-另有两个支撑包：`catalog`（模型供应商/模型目录 RPC 与计价解析）与 `idempotency`（`hub_idempotency_keys` 幂等执行封装），合计 **14 个内部包**。
+另有两个支撑包：`catalog`（模型供应商/模型目录 RPC 与计价解析）与 `idempotency`（`hub_idempotency_keys` 幂等执行封装），合计 **14 个内部包**。`catalog` 的 `ListModelProviders` / `ListModels` 支持 `page_size`（默认 50、上限 200）与 `page_token`，返回稳定的 `next_page_token`；新增 `DeleteModelProvider` / `DeleteModel` RPC，要求 `owner`/`admin` 系统角色，支持 `idempotency_key` 重放，删除供应商按外键级联其模型。
 
 ## 4. 状态与自愈
 

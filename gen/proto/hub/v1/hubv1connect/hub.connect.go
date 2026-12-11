@@ -95,11 +95,17 @@ const (
 	// VaultServiceListModelProvidersProcedure is the fully-qualified name of the VaultService's
 	// ListModelProviders RPC.
 	VaultServiceListModelProvidersProcedure = "/hub.v1.VaultService/ListModelProviders"
+	// VaultServiceDeleteModelProviderProcedure is the fully-qualified name of the VaultService's
+	// DeleteModelProvider RPC.
+	VaultServiceDeleteModelProviderProcedure = "/hub.v1.VaultService/DeleteModelProvider"
 	// VaultServiceUpsertModelProcedure is the fully-qualified name of the VaultService's UpsertModel
 	// RPC.
 	VaultServiceUpsertModelProcedure = "/hub.v1.VaultService/UpsertModel"
 	// VaultServiceListModelsProcedure is the fully-qualified name of the VaultService's ListModels RPC.
 	VaultServiceListModelsProcedure = "/hub.v1.VaultService/ListModels"
+	// VaultServiceDeleteModelProcedure is the fully-qualified name of the VaultService's DeleteModel
+	// RPC.
+	VaultServiceDeleteModelProcedure = "/hub.v1.VaultService/DeleteModel"
 	// StorageServiceCreateUploadURLProcedure is the fully-qualified name of the StorageService's
 	// CreateUploadURL RPC.
 	StorageServiceCreateUploadURLProcedure = "/hub.v1.StorageService/CreateUploadURL"
@@ -109,6 +115,15 @@ const (
 	// StorageServiceCreateDownloadURLProcedure is the fully-qualified name of the StorageService's
 	// CreateDownloadURL RPC.
 	StorageServiceCreateDownloadURLProcedure = "/hub.v1.StorageService/CreateDownloadURL"
+	// StorageServiceListAttachmentsProcedure is the fully-qualified name of the StorageService's
+	// ListAttachments RPC.
+	StorageServiceListAttachmentsProcedure = "/hub.v1.StorageService/ListAttachments"
+	// StorageServiceDeleteAttachmentProcedure is the fully-qualified name of the StorageService's
+	// DeleteAttachment RPC.
+	StorageServiceDeleteAttachmentProcedure = "/hub.v1.StorageService/DeleteAttachment"
+	// StorageServiceGetStorageUsageProcedure is the fully-qualified name of the StorageService's
+	// GetStorageUsage RPC.
+	StorageServiceGetStorageUsageProcedure = "/hub.v1.StorageService/GetStorageUsage"
 	// ApprovalServiceCreateApprovalBatchProcedure is the fully-qualified name of the ApprovalService's
 	// CreateApprovalBatch RPC.
 	ApprovalServiceCreateApprovalBatchProcedure = "/hub.v1.ApprovalService/CreateApprovalBatch"
@@ -527,8 +542,10 @@ type VaultServiceClient interface {
 	ListSecretsMetadata(context.Context, *connect.Request[v1.ListSecretsMetadataRequest]) (*connect.Response[v1.ListSecretsMetadataResponse], error)
 	UpsertModelProvider(context.Context, *connect.Request[v1.UpsertModelProviderRequest]) (*connect.Response[v1.UpsertModelProviderResponse], error)
 	ListModelProviders(context.Context, *connect.Request[v1.ListModelProvidersRequest]) (*connect.Response[v1.ListModelProvidersResponse], error)
+	DeleteModelProvider(context.Context, *connect.Request[v1.DeleteModelProviderRequest]) (*connect.Response[v1.DeleteModelProviderResponse], error)
 	UpsertModel(context.Context, *connect.Request[v1.UpsertModelRequest]) (*connect.Response[v1.UpsertModelResponse], error)
 	ListModels(context.Context, *connect.Request[v1.ListModelsRequest]) (*connect.Response[v1.ListModelsResponse], error)
+	DeleteModel(context.Context, *connect.Request[v1.DeleteModelRequest]) (*connect.Response[v1.DeleteModelResponse], error)
 }
 
 // NewVaultServiceClient constructs a client for the hub.v1.VaultService service. By default, it
@@ -572,6 +589,12 @@ func NewVaultServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(vaultServiceMethods.ByName("ListModelProviders")),
 			connect.WithClientOptions(opts...),
 		),
+		deleteModelProvider: connect.NewClient[v1.DeleteModelProviderRequest, v1.DeleteModelProviderResponse](
+			httpClient,
+			baseURL+VaultServiceDeleteModelProviderProcedure,
+			connect.WithSchema(vaultServiceMethods.ByName("DeleteModelProvider")),
+			connect.WithClientOptions(opts...),
+		),
 		upsertModel: connect.NewClient[v1.UpsertModelRequest, v1.UpsertModelResponse](
 			httpClient,
 			baseURL+VaultServiceUpsertModelProcedure,
@@ -584,6 +607,12 @@ func NewVaultServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(vaultServiceMethods.ByName("ListModels")),
 			connect.WithClientOptions(opts...),
 		),
+		deleteModel: connect.NewClient[v1.DeleteModelRequest, v1.DeleteModelResponse](
+			httpClient,
+			baseURL+VaultServiceDeleteModelProcedure,
+			connect.WithSchema(vaultServiceMethods.ByName("DeleteModel")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -594,8 +623,10 @@ type vaultServiceClient struct {
 	listSecretsMetadata *connect.Client[v1.ListSecretsMetadataRequest, v1.ListSecretsMetadataResponse]
 	upsertModelProvider *connect.Client[v1.UpsertModelProviderRequest, v1.UpsertModelProviderResponse]
 	listModelProviders  *connect.Client[v1.ListModelProvidersRequest, v1.ListModelProvidersResponse]
+	deleteModelProvider *connect.Client[v1.DeleteModelProviderRequest, v1.DeleteModelProviderResponse]
 	upsertModel         *connect.Client[v1.UpsertModelRequest, v1.UpsertModelResponse]
 	listModels          *connect.Client[v1.ListModelsRequest, v1.ListModelsResponse]
+	deleteModel         *connect.Client[v1.DeleteModelRequest, v1.DeleteModelResponse]
 }
 
 // CreateSecret calls hub.v1.VaultService.CreateSecret.
@@ -623,6 +654,11 @@ func (c *vaultServiceClient) ListModelProviders(ctx context.Context, req *connec
 	return c.listModelProviders.CallUnary(ctx, req)
 }
 
+// DeleteModelProvider calls hub.v1.VaultService.DeleteModelProvider.
+func (c *vaultServiceClient) DeleteModelProvider(ctx context.Context, req *connect.Request[v1.DeleteModelProviderRequest]) (*connect.Response[v1.DeleteModelProviderResponse], error) {
+	return c.deleteModelProvider.CallUnary(ctx, req)
+}
+
 // UpsertModel calls hub.v1.VaultService.UpsertModel.
 func (c *vaultServiceClient) UpsertModel(ctx context.Context, req *connect.Request[v1.UpsertModelRequest]) (*connect.Response[v1.UpsertModelResponse], error) {
 	return c.upsertModel.CallUnary(ctx, req)
@@ -633,6 +669,11 @@ func (c *vaultServiceClient) ListModels(ctx context.Context, req *connect.Reques
 	return c.listModels.CallUnary(ctx, req)
 }
 
+// DeleteModel calls hub.v1.VaultService.DeleteModel.
+func (c *vaultServiceClient) DeleteModel(ctx context.Context, req *connect.Request[v1.DeleteModelRequest]) (*connect.Response[v1.DeleteModelResponse], error) {
+	return c.deleteModel.CallUnary(ctx, req)
+}
+
 // VaultServiceHandler is an implementation of the hub.v1.VaultService service.
 type VaultServiceHandler interface {
 	CreateSecret(context.Context, *connect.Request[v1.CreateSecretRequest]) (*connect.Response[v1.CreateSecretResponse], error)
@@ -640,8 +681,10 @@ type VaultServiceHandler interface {
 	ListSecretsMetadata(context.Context, *connect.Request[v1.ListSecretsMetadataRequest]) (*connect.Response[v1.ListSecretsMetadataResponse], error)
 	UpsertModelProvider(context.Context, *connect.Request[v1.UpsertModelProviderRequest]) (*connect.Response[v1.UpsertModelProviderResponse], error)
 	ListModelProviders(context.Context, *connect.Request[v1.ListModelProvidersRequest]) (*connect.Response[v1.ListModelProvidersResponse], error)
+	DeleteModelProvider(context.Context, *connect.Request[v1.DeleteModelProviderRequest]) (*connect.Response[v1.DeleteModelProviderResponse], error)
 	UpsertModel(context.Context, *connect.Request[v1.UpsertModelRequest]) (*connect.Response[v1.UpsertModelResponse], error)
 	ListModels(context.Context, *connect.Request[v1.ListModelsRequest]) (*connect.Response[v1.ListModelsResponse], error)
+	DeleteModel(context.Context, *connect.Request[v1.DeleteModelRequest]) (*connect.Response[v1.DeleteModelResponse], error)
 }
 
 // NewVaultServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -681,6 +724,12 @@ func NewVaultServiceHandler(svc VaultServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(vaultServiceMethods.ByName("ListModelProviders")),
 		connect.WithHandlerOptions(opts...),
 	)
+	vaultServiceDeleteModelProviderHandler := connect.NewUnaryHandler(
+		VaultServiceDeleteModelProviderProcedure,
+		svc.DeleteModelProvider,
+		connect.WithSchema(vaultServiceMethods.ByName("DeleteModelProvider")),
+		connect.WithHandlerOptions(opts...),
+	)
 	vaultServiceUpsertModelHandler := connect.NewUnaryHandler(
 		VaultServiceUpsertModelProcedure,
 		svc.UpsertModel,
@@ -691,6 +740,12 @@ func NewVaultServiceHandler(svc VaultServiceHandler, opts ...connect.HandlerOpti
 		VaultServiceListModelsProcedure,
 		svc.ListModels,
 		connect.WithSchema(vaultServiceMethods.ByName("ListModels")),
+		connect.WithHandlerOptions(opts...),
+	)
+	vaultServiceDeleteModelHandler := connect.NewUnaryHandler(
+		VaultServiceDeleteModelProcedure,
+		svc.DeleteModel,
+		connect.WithSchema(vaultServiceMethods.ByName("DeleteModel")),
 		connect.WithHandlerOptions(opts...),
 	)
 	return "/hub.v1.VaultService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -705,10 +760,14 @@ func NewVaultServiceHandler(svc VaultServiceHandler, opts ...connect.HandlerOpti
 			vaultServiceUpsertModelProviderHandler.ServeHTTP(w, r)
 		case VaultServiceListModelProvidersProcedure:
 			vaultServiceListModelProvidersHandler.ServeHTTP(w, r)
+		case VaultServiceDeleteModelProviderProcedure:
+			vaultServiceDeleteModelProviderHandler.ServeHTTP(w, r)
 		case VaultServiceUpsertModelProcedure:
 			vaultServiceUpsertModelHandler.ServeHTTP(w, r)
 		case VaultServiceListModelsProcedure:
 			vaultServiceListModelsHandler.ServeHTTP(w, r)
+		case VaultServiceDeleteModelProcedure:
+			vaultServiceDeleteModelHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -738,6 +797,10 @@ func (UnimplementedVaultServiceHandler) ListModelProviders(context.Context, *con
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.VaultService.ListModelProviders is not implemented"))
 }
 
+func (UnimplementedVaultServiceHandler) DeleteModelProvider(context.Context, *connect.Request[v1.DeleteModelProviderRequest]) (*connect.Response[v1.DeleteModelProviderResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.VaultService.DeleteModelProvider is not implemented"))
+}
+
 func (UnimplementedVaultServiceHandler) UpsertModel(context.Context, *connect.Request[v1.UpsertModelRequest]) (*connect.Response[v1.UpsertModelResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.VaultService.UpsertModel is not implemented"))
 }
@@ -746,11 +809,18 @@ func (UnimplementedVaultServiceHandler) ListModels(context.Context, *connect.Req
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.VaultService.ListModels is not implemented"))
 }
 
+func (UnimplementedVaultServiceHandler) DeleteModel(context.Context, *connect.Request[v1.DeleteModelRequest]) (*connect.Response[v1.DeleteModelResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.VaultService.DeleteModel is not implemented"))
+}
+
 // StorageServiceClient is a client for the hub.v1.StorageService service.
 type StorageServiceClient interface {
 	CreateUploadURL(context.Context, *connect.Request[v1.CreateUploadURLRequest]) (*connect.Response[v1.CreateUploadURLResponse], error)
 	ConfirmUpload(context.Context, *connect.Request[v1.ConfirmUploadRequest]) (*connect.Response[v1.ConfirmUploadResponse], error)
 	CreateDownloadURL(context.Context, *connect.Request[v1.CreateDownloadURLRequest]) (*connect.Response[v1.CreateDownloadURLResponse], error)
+	ListAttachments(context.Context, *connect.Request[v1.ListAttachmentsRequest]) (*connect.Response[v1.ListAttachmentsResponse], error)
+	DeleteAttachment(context.Context, *connect.Request[v1.DeleteAttachmentRequest]) (*connect.Response[v1.DeleteAttachmentResponse], error)
+	GetStorageUsage(context.Context, *connect.Request[v1.GetStorageUsageRequest]) (*connect.Response[v1.GetStorageUsageResponse], error)
 }
 
 // NewStorageServiceClient constructs a client for the hub.v1.StorageService service. By default, it
@@ -782,6 +852,24 @@ func NewStorageServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(storageServiceMethods.ByName("CreateDownloadURL")),
 			connect.WithClientOptions(opts...),
 		),
+		listAttachments: connect.NewClient[v1.ListAttachmentsRequest, v1.ListAttachmentsResponse](
+			httpClient,
+			baseURL+StorageServiceListAttachmentsProcedure,
+			connect.WithSchema(storageServiceMethods.ByName("ListAttachments")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteAttachment: connect.NewClient[v1.DeleteAttachmentRequest, v1.DeleteAttachmentResponse](
+			httpClient,
+			baseURL+StorageServiceDeleteAttachmentProcedure,
+			connect.WithSchema(storageServiceMethods.ByName("DeleteAttachment")),
+			connect.WithClientOptions(opts...),
+		),
+		getStorageUsage: connect.NewClient[v1.GetStorageUsageRequest, v1.GetStorageUsageResponse](
+			httpClient,
+			baseURL+StorageServiceGetStorageUsageProcedure,
+			connect.WithSchema(storageServiceMethods.ByName("GetStorageUsage")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -790,6 +878,9 @@ type storageServiceClient struct {
 	createUploadURL   *connect.Client[v1.CreateUploadURLRequest, v1.CreateUploadURLResponse]
 	confirmUpload     *connect.Client[v1.ConfirmUploadRequest, v1.ConfirmUploadResponse]
 	createDownloadURL *connect.Client[v1.CreateDownloadURLRequest, v1.CreateDownloadURLResponse]
+	listAttachments   *connect.Client[v1.ListAttachmentsRequest, v1.ListAttachmentsResponse]
+	deleteAttachment  *connect.Client[v1.DeleteAttachmentRequest, v1.DeleteAttachmentResponse]
+	getStorageUsage   *connect.Client[v1.GetStorageUsageRequest, v1.GetStorageUsageResponse]
 }
 
 // CreateUploadURL calls hub.v1.StorageService.CreateUploadURL.
@@ -807,11 +898,29 @@ func (c *storageServiceClient) CreateDownloadURL(ctx context.Context, req *conne
 	return c.createDownloadURL.CallUnary(ctx, req)
 }
 
+// ListAttachments calls hub.v1.StorageService.ListAttachments.
+func (c *storageServiceClient) ListAttachments(ctx context.Context, req *connect.Request[v1.ListAttachmentsRequest]) (*connect.Response[v1.ListAttachmentsResponse], error) {
+	return c.listAttachments.CallUnary(ctx, req)
+}
+
+// DeleteAttachment calls hub.v1.StorageService.DeleteAttachment.
+func (c *storageServiceClient) DeleteAttachment(ctx context.Context, req *connect.Request[v1.DeleteAttachmentRequest]) (*connect.Response[v1.DeleteAttachmentResponse], error) {
+	return c.deleteAttachment.CallUnary(ctx, req)
+}
+
+// GetStorageUsage calls hub.v1.StorageService.GetStorageUsage.
+func (c *storageServiceClient) GetStorageUsage(ctx context.Context, req *connect.Request[v1.GetStorageUsageRequest]) (*connect.Response[v1.GetStorageUsageResponse], error) {
+	return c.getStorageUsage.CallUnary(ctx, req)
+}
+
 // StorageServiceHandler is an implementation of the hub.v1.StorageService service.
 type StorageServiceHandler interface {
 	CreateUploadURL(context.Context, *connect.Request[v1.CreateUploadURLRequest]) (*connect.Response[v1.CreateUploadURLResponse], error)
 	ConfirmUpload(context.Context, *connect.Request[v1.ConfirmUploadRequest]) (*connect.Response[v1.ConfirmUploadResponse], error)
 	CreateDownloadURL(context.Context, *connect.Request[v1.CreateDownloadURLRequest]) (*connect.Response[v1.CreateDownloadURLResponse], error)
+	ListAttachments(context.Context, *connect.Request[v1.ListAttachmentsRequest]) (*connect.Response[v1.ListAttachmentsResponse], error)
+	DeleteAttachment(context.Context, *connect.Request[v1.DeleteAttachmentRequest]) (*connect.Response[v1.DeleteAttachmentResponse], error)
+	GetStorageUsage(context.Context, *connect.Request[v1.GetStorageUsageRequest]) (*connect.Response[v1.GetStorageUsageResponse], error)
 }
 
 // NewStorageServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -839,6 +948,24 @@ func NewStorageServiceHandler(svc StorageServiceHandler, opts ...connect.Handler
 		connect.WithSchema(storageServiceMethods.ByName("CreateDownloadURL")),
 		connect.WithHandlerOptions(opts...),
 	)
+	storageServiceListAttachmentsHandler := connect.NewUnaryHandler(
+		StorageServiceListAttachmentsProcedure,
+		svc.ListAttachments,
+		connect.WithSchema(storageServiceMethods.ByName("ListAttachments")),
+		connect.WithHandlerOptions(opts...),
+	)
+	storageServiceDeleteAttachmentHandler := connect.NewUnaryHandler(
+		StorageServiceDeleteAttachmentProcedure,
+		svc.DeleteAttachment,
+		connect.WithSchema(storageServiceMethods.ByName("DeleteAttachment")),
+		connect.WithHandlerOptions(opts...),
+	)
+	storageServiceGetStorageUsageHandler := connect.NewUnaryHandler(
+		StorageServiceGetStorageUsageProcedure,
+		svc.GetStorageUsage,
+		connect.WithSchema(storageServiceMethods.ByName("GetStorageUsage")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/hub.v1.StorageService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case StorageServiceCreateUploadURLProcedure:
@@ -847,6 +974,12 @@ func NewStorageServiceHandler(svc StorageServiceHandler, opts ...connect.Handler
 			storageServiceConfirmUploadHandler.ServeHTTP(w, r)
 		case StorageServiceCreateDownloadURLProcedure:
 			storageServiceCreateDownloadURLHandler.ServeHTTP(w, r)
+		case StorageServiceListAttachmentsProcedure:
+			storageServiceListAttachmentsHandler.ServeHTTP(w, r)
+		case StorageServiceDeleteAttachmentProcedure:
+			storageServiceDeleteAttachmentHandler.ServeHTTP(w, r)
+		case StorageServiceGetStorageUsageProcedure:
+			storageServiceGetStorageUsageHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -866,6 +999,18 @@ func (UnimplementedStorageServiceHandler) ConfirmUpload(context.Context, *connec
 
 func (UnimplementedStorageServiceHandler) CreateDownloadURL(context.Context, *connect.Request[v1.CreateDownloadURLRequest]) (*connect.Response[v1.CreateDownloadURLResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.StorageService.CreateDownloadURL is not implemented"))
+}
+
+func (UnimplementedStorageServiceHandler) ListAttachments(context.Context, *connect.Request[v1.ListAttachmentsRequest]) (*connect.Response[v1.ListAttachmentsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.StorageService.ListAttachments is not implemented"))
+}
+
+func (UnimplementedStorageServiceHandler) DeleteAttachment(context.Context, *connect.Request[v1.DeleteAttachmentRequest]) (*connect.Response[v1.DeleteAttachmentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.StorageService.DeleteAttachment is not implemented"))
+}
+
+func (UnimplementedStorageServiceHandler) GetStorageUsage(context.Context, *connect.Request[v1.GetStorageUsageRequest]) (*connect.Response[v1.GetStorageUsageResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.StorageService.GetStorageUsage is not implemented"))
 }
 
 // ApprovalServiceClient is a client for the hub.v1.ApprovalService service.

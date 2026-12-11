@@ -1141,8 +1141,8 @@ func decodePricingJSON(raw []byte) (catalog.ModelPricingMicros, error) {
 
 func protoToChatRequest(req *hubv1.StreamChatRequest) chat.ChatRequest {
 	var tempPtr *float64
-	if req.GetTemperature() != 0 {
-		t := req.GetTemperature()
+	if req.Temperature != nil {
+		t := *req.Temperature
 		tempPtr = &t
 	}
 

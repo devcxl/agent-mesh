@@ -49,8 +49,10 @@ var _ hubv1connect.VaultServiceHandler = (*VaultServiceHandler)(nil)
 type CatalogHandler interface {
 	UpsertModelProvider(context.Context, *connect.Request[hubv1.UpsertModelProviderRequest]) (*connect.Response[hubv1.UpsertModelProviderResponse], error)
 	ListModelProviders(context.Context, *connect.Request[hubv1.ListModelProvidersRequest]) (*connect.Response[hubv1.ListModelProvidersResponse], error)
+	DeleteModelProvider(context.Context, *connect.Request[hubv1.DeleteModelProviderRequest]) (*connect.Response[hubv1.DeleteModelProviderResponse], error)
 	UpsertModel(context.Context, *connect.Request[hubv1.UpsertModelRequest]) (*connect.Response[hubv1.UpsertModelResponse], error)
 	ListModels(context.Context, *connect.Request[hubv1.ListModelsRequest]) (*connect.Response[hubv1.ListModelsResponse], error)
+	DeleteModel(context.Context, *connect.Request[hubv1.DeleteModelRequest]) (*connect.Response[hubv1.DeleteModelResponse], error)
 }
 
 // ScopeExtractor retrieves the authenticated db.Scope from a request context.
@@ -198,6 +200,13 @@ func (h *VaultServiceHandler) ListModelProviders(ctx context.Context, req *conne
 	return h.Service.ListModelProviders(ctx, req)
 }
 
+func (h *VaultServiceHandler) DeleteModelProvider(ctx context.Context, req *connect.Request[hubv1.DeleteModelProviderRequest]) (*connect.Response[hubv1.DeleteModelProviderResponse], error) {
+	if h.catalog != nil {
+		return h.catalog.DeleteModelProvider(ctx, req)
+	}
+	return h.Service.DeleteModelProvider(ctx, req)
+}
+
 func (h *VaultServiceHandler) UpsertModel(ctx context.Context, req *connect.Request[hubv1.UpsertModelRequest]) (*connect.Response[hubv1.UpsertModelResponse], error) {
 	if h.catalog != nil {
 		return h.catalog.UpsertModel(ctx, req)
@@ -210,6 +219,13 @@ func (h *VaultServiceHandler) ListModels(ctx context.Context, req *connect.Reque
 		return h.catalog.ListModels(ctx, req)
 	}
 	return h.Service.ListModels(ctx, req)
+}
+
+func (h *VaultServiceHandler) DeleteModel(ctx context.Context, req *connect.Request[hubv1.DeleteModelRequest]) (*connect.Response[hubv1.DeleteModelResponse], error) {
+	if h.catalog != nil {
+		return h.catalog.DeleteModel(ctx, req)
+	}
+	return h.Service.DeleteModel(ctx, req)
 }
 
 // EncryptAndStore encrypts plaintext with AES-256-GCM + canonical AAD and stores it
@@ -718,6 +734,14 @@ func (s *Service) ListModelProviders(ctx context.Context, req *connect.Request[h
 	return s.catalog.ListModelProviders(ctx, req)
 }
 
+// DeleteModelProvider delegates to the configured CatalogHandler.
+func (s *Service) DeleteModelProvider(ctx context.Context, req *connect.Request[hubv1.DeleteModelProviderRequest]) (*connect.Response[hubv1.DeleteModelProviderResponse], error) {
+	if s.catalog == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("catalog service is not configured"))
+	}
+	return s.catalog.DeleteModelProvider(ctx, req)
+}
+
 // UpsertModel delegates to the configured CatalogHandler.
 func (s *Service) UpsertModel(ctx context.Context, req *connect.Request[hubv1.UpsertModelRequest]) (*connect.Response[hubv1.UpsertModelResponse], error) {
 	if s.catalog == nil {
@@ -732,6 +756,14 @@ func (s *Service) ListModels(ctx context.Context, req *connect.Request[hubv1.Lis
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("catalog service is not configured"))
 	}
 	return s.catalog.ListModels(ctx, req)
+}
+
+// DeleteModel delegates to the configured CatalogHandler.
+func (s *Service) DeleteModel(ctx context.Context, req *connect.Request[hubv1.DeleteModelRequest]) (*connect.Response[hubv1.DeleteModelResponse], error) {
+	if s.catalog == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("catalog service is not configured"))
+	}
+	return s.catalog.DeleteModel(ctx, req)
 }
 
 func (s *Service) prepareSecretForInsert(input CreateSecretInput) (CreateSecretInput, EncryptedPayload, error) {

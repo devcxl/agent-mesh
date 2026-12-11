@@ -31,14 +31,19 @@ service VaultService {
   rpc ListSecretsMetadata(ListSecretsMetadataRequest) returns (ListSecretsMetadataResponse);
   rpc UpsertModelProvider(UpsertModelProviderRequest) returns (UpsertModelProviderResponse);
   rpc ListModelProviders(ListModelProvidersRequest) returns (ListModelProvidersResponse);
+  rpc DeleteModelProvider(DeleteModelProviderRequest) returns (DeleteModelProviderResponse);
   rpc UpsertModel(UpsertModelRequest) returns (UpsertModelResponse);
   rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+  rpc DeleteModel(DeleteModelRequest) returns (DeleteModelResponse);
 }
 
 service StorageService {
   rpc CreateUploadURL(CreateUploadURLRequest) returns (CreateUploadURLResponse);
   rpc ConfirmUpload(ConfirmUploadRequest) returns (ConfirmUploadResponse);
   rpc CreateDownloadURL(CreateDownloadURLRequest) returns (CreateDownloadURLResponse);
+  rpc ListAttachments(ListAttachmentsRequest) returns (ListAttachmentsResponse);
+  rpc DeleteAttachment(DeleteAttachmentRequest) returns (DeleteAttachmentResponse);
+  rpc GetStorageUsage(GetStorageUsageRequest) returns (GetStorageUsageResponse);
 }
 
 service ApprovalService {
@@ -371,7 +376,7 @@ message StreamChatRequest {
   string system_prompt = 7;
   repeated ChatMessage messages = 8;
   repeated ChatToolDefinition tools = 9;
-  double temperature = 10;
+  optional double temperature = 10;
   int32 max_output_tokens = 11;
   bool enable_prompt_cache = 12;
   bool enable_thinking = 13;
@@ -486,6 +491,9 @@ message ListMessagesRequest {
   string page_token = 3;
   int32 limit = 4;
   ListMessagesDirection direction = 5;
+  // Optional workspace scope check. When set it must match the authenticated
+  // X-Workspace-Id/scope; existing callers may keep leaving it empty.
+  string workspace_id = 6;
 }
 
 message ListMessagesResponse {
@@ -719,10 +727,27 @@ message UpsertModelProviderResponse {
 
 message ListModelProvidersRequest {
   bool enabled_only = 1;
+  // 0 selects the server default (50); the server caps values at 200.
+  int32 page_size = 2;
+  // Opaque cursor returned as next_page_token by a previous ListModelProviders call.
+  string page_token = 3;
 }
 
 message ListModelProvidersResponse {
   repeated ModelProvider providers = 1;
+  // Empty when the current page is the last page.
+  string next_page_token = 2;
+}
+
+message DeleteModelProviderRequest {
+  string id = 1;
+  string idempotency_key = 2;
+}
+
+message DeleteModelProviderResponse {
+  string provider_id = 1;
+  // false when the provider was already absent (idempotent no-op).
+  bool deleted = 2;
 }
 
 message ModelPricing {
@@ -770,10 +795,27 @@ message UpsertModelResponse {
 message ListModelsRequest {
   string provider_id = 1;
   bool enabled_only = 2;
+  // 0 selects the server default (50); the server caps values at 200.
+  int32 page_size = 3;
+  // Opaque cursor returned as next_page_token by a previous ListModels call.
+  string page_token = 4;
 }
 
 message ListModelsResponse {
   repeated Model models = 1;
+  // Empty when the current page is the last page.
+  string next_page_token = 2;
+}
+
+message DeleteModelRequest {
+  string id = 1;
+  string idempotency_key = 2;
+}
+
+message DeleteModelResponse {
+  string model_id = 1;
+  // false when the model was already absent (idempotent no-op).
+  bool deleted = 2;
 }
 
 // ============================================================================
@@ -838,6 +880,58 @@ message CreateDownloadURLResponse {
   string download_url = 1;
   google.protobuf.Timestamp expires_at = 2;
   Attachment attachment = 3;
+}
+
+message ListAttachmentsRequest {
+  string workspace_id = 1;
+  // Optional filters; empty/UNSPECIFIED returns every live attachment.
+  string session_id = 2;
+  string task_id = 3;
+  AttachmentKind kind = 4;
+  UploadStatus upload_status = 5;
+  // 0 selects the server default (50); the server caps values at 200.
+  int32 page_size = 6;
+  // Opaque cursor returned as next_page_token by a previous ListAttachments call.
+  string page_token = 7;
+}
+
+message ListAttachmentsResponse {
+  repeated Attachment attachments = 1;
+  // Empty when the current page is the last page.
+  string next_page_token = 2;
+  // Total live attachments matching the filters, independent of pagination.
+  int64 total_count = 3;
+}
+
+message DeleteAttachmentRequest {
+  string workspace_id = 1;
+  string attachment_id = 2;
+  string idempotency_key = 3;
+}
+
+message DeleteAttachmentResponse {
+  string attachment_id = 1;
+  // End state: true when the attachment is tombstoned after this call.
+  bool deleted = 2;
+  // True when the attachment was already tombstoned (no-op replay).
+  bool already_deleted = 3;
+}
+
+message GetStorageUsageRequest {
+  string workspace_id = 1;
+}
+
+message GetStorageUsageResponse {
+  // Sum of size_bytes for live (non-tombstoned) verified + pending attachments.
+  int64 total_bytes = 1;
+  // Number of live attachments in upload_status = verified.
+  int64 verified_count = 2;
+  // Number of live attachments still reserving quota (pending + uploaded).
+  int64 pending_count = 3;
+  // Effective quota in bytes; 0 means unlimited.
+  int64 quota_bytes = 4;
+  // True when quota_bytes > 0 and total_bytes > quota_bytes.
+  bool over_quota = 5;
 }
 
 // ============================================================================
