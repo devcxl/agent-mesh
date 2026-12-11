@@ -34,6 +34,7 @@ func (s *Shell) tagsView(c *ui.Context, st app.State) {
 		if tags.Notice != "" {
 			ui.Text(c, tags.Notice).FontSize(11).TextColor(noticeColor(tags.Notice, t)).Wrap()
 		}
+		s.policyPanel(c, st, readOnly)
 		ui.Row(c).Grow(1).FillWidth().Gap(12).Children(func() {
 			s.suggestionInbox(c, tags, readOnly)
 			s.vocabularyManager(c, st, tags, readOnly)

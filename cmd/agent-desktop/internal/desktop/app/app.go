@@ -47,6 +47,7 @@ type ApprovalActionsAPI interface {
 type CheckpointAPI interface {
 	ListCheckpoints(ctx context.Context, workspaceID, sessionID, worktreeID string, includeSafety bool, pageSize int32, pageToken string) (hubclient.ListCheckpointsResult, error)
 	RestoreCheckpoint(ctx context.Context, workspaceID, sessionID, checkpointID string, fencingToken int64, createSafetySnapshot bool, idempotencyKey string) (hubclient.RestoreCheckpointResult, error)
+	CreateCheckpoint(ctx context.Context, in hubclient.CreateCheckpointInput) (hubclient.Checkpoint, error)
 }
 
 // TaggingAPI is the tag review surface (issue #20): suggestion inbox and
@@ -58,6 +59,11 @@ type TaggingAPI interface {
 	ListTags(ctx context.Context, workspaceID string, includeArchived bool) ([]hubclient.Tag, error)
 	UpsertTag(ctx context.Context, in hubclient.UpsertTagInput) (hubclient.UpsertTagResult, error)
 	ArchiveTag(ctx context.Context, workspaceID, tagID string, archive bool, idempotencyKey string) (hubclient.Tag, error)
+	AddTaskTag(ctx context.Context, workspaceID, taskID, tagID, idempotencyKey string) (hubclient.AddTaskTagResult, error)
+	RemoveTaskTag(ctx context.Context, workspaceID, taskID, tagID, idempotencyKey string) (hubclient.RemoveTaskTagResult, error)
+	GetTaggingPolicy(ctx context.Context, workspaceID string) (hubclient.TaggingPolicy, error)
+	UpsertTaggingPolicy(ctx context.Context, in hubclient.TaggingPolicyInput) (hubclient.TaggingPolicyResult, error)
+	ReclassifyTask(ctx context.Context, workspaceID, taskID string, force bool, idempotencyKey string) (hubclient.ReclassifyResult, error)
 }
 
 // TaskGraphAPI is the dependency/subtask/review surface (issue #22).
@@ -206,6 +212,10 @@ type App struct {
 	// sessionsEpoch increases on every filter/page change so a slow page
 	// cannot overwrite a newer one.
 	sessionsEpoch uint64
+	// tagSeq/tagOps order concurrent manual tag mutations per task+tag so a
+	// slow add reply cannot resurrect a tag the user already removed.
+	tagSeq uint64
+	tagOps map[string]uint64
 }
 
 // nodeRunState is the supervisor's bookkeeping for the child it owns. It is

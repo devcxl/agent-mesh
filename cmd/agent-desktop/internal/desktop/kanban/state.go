@@ -31,6 +31,7 @@ type Card struct {
 	PreferredDeviceID string
 	ReviewNote        string
 	Tags              []hubclient.TaskTag
+	DueAt             time.Time
 	UpdatedAt         time.Time
 }
 
@@ -322,6 +323,7 @@ func cardFromTask(t hubclient.BoardTask) *Card {
 		PreferredDeviceID: t.PreferredDeviceID,
 		ReviewNote:        t.ReviewNote,
 		Tags:              append([]hubclient.TaskTag(nil), t.Tags...),
+		DueAt:             t.DueAt,
 		UpdatedAt:         t.UpdatedAt,
 	}
 }
@@ -358,6 +360,9 @@ func mergeCard(card, old *Card) {
 	}
 	if card.UpdatedAt.IsZero() {
 		card.UpdatedAt = old.UpdatedAt
+	}
+	if card.DueAt.IsZero() {
+		card.DueAt = old.DueAt
 	}
 }
 

@@ -213,6 +213,18 @@ type TagsState struct {
 	Source          Source
 	LoadedAt        time.Time
 	Err             string
+	Policy          TaggingPolicyState
+}
+
+// TaggingPolicyState is the workspace classifier policy as loaded from the
+// Hub. Exists is false when the workspace has no policy row yet.
+type TaggingPolicyState struct {
+	Policy   hubclient.TaggingPolicy
+	Exists   bool
+	Loading  bool
+	Err      string
+	Notice   string
+	LoadedAt time.Time
 }
 
 // TaskGraphState is the dependency/review snapshot for the task open in the
@@ -234,6 +246,13 @@ type TaskGraphState struct {
 // writable once loaded.
 func (s State) TagsReadOnly() bool { return s.Offline || s.Tags.Source == SourceCache }
 
+// PolicyReady reports whether a forced reclassification can run: the workspace
+// has an enabled policy bound to a model and the panel is online.
+func (s State) PolicyReady() bool {
+	p := s.Tags.Policy
+	return !s.Offline && p.Exists && p.Policy.Enabled && p.Policy.ModelID != ""
+}
+
 // TaskGraphReadOnly reports that dependency/review writes are disabled when
 // the app is offline.
 func (s State) TaskGraphReadOnly() bool { return s.Offline }
@@ -244,6 +263,7 @@ func (s State) TaskGraphReadOnly() bool { return s.Offline }
 type SessionState struct {
 	SessionID       string
 	WorkspaceID     string
+	WorktreeID      string
 	Status          string
 	HeadMessageID   string
 	Summary         string
@@ -272,6 +292,7 @@ type SessionState struct {
 	CheckpointsLoading  bool
 	CheckpointsErr      string
 	CheckpointsLoadedAt time.Time
+	CheckpointCreating  bool
 	Restore             *RestoreDialog
 	LoadedAt            time.Time
 }

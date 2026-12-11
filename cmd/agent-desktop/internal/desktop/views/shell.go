@@ -69,6 +69,10 @@ type Actions interface {
 	RefreshTaskEvents(taskID string)
 	LoadMoreTaskEvents()
 	CreateTask(columnID, title, description, priority string)
+	UpdateTask(taskID, title, description, priority, dueDate, reviewNote string)
+	AddTaskTag(taskID, tagID string)
+	RemoveTaskTag(taskID, tagID string)
+	ReclassifyTask(taskID string)
 	OpenSession(sessionID string)
 
 	// Tag review (issue #20).
@@ -79,6 +83,8 @@ type Actions interface {
 	ToggleTagsArchived()
 	UpsertTag(tagID, name, description, color, parentTagID string)
 	ArchiveTag(tagID string, archive bool)
+	RefreshTaggingPolicy()
+	SaveTaggingPolicy(in hubclient.TaggingPolicyInput)
 
 	// Task graph and review (issue #22).
 	RefreshTaskGraph(taskID string)
@@ -97,6 +103,7 @@ type Actions interface {
 	MarkSessionRead()
 	OpenCheckpointPicker()
 	RefreshCheckpoints()
+	CreateCheckpoint(label string)
 	SelectCheckpointForRestore(ref app.CheckpointRef)
 	RequestRestoreCheckpoint(checkpointID string)
 	ConfirmRestoreCheckpoint()
@@ -141,7 +148,27 @@ type Shell struct {
 	thinkingOpen    map[string]*bool
 	diffs           map[string]*diffEntry
 	checkpointInput string
+	checkpointLabel string
 	checkpointList  *ui.ListState
+
+	editTaskID       string
+	editTitle        string
+	editDescription  string
+	editPriority     string
+	editDue          string
+	editReviewNote   string
+	policySeen       bool
+	policyVersion    int32
+	policyEnabled    bool
+	policyOnCreate   bool
+	policyOnUpdate   bool
+	policyAllowNew   bool
+	policyAutoApply  bool
+	policyConfidence string
+	policyMaxTags    string
+	policyKind       string
+	policyStrategy   string
+	policyNotes      string
 
 	approvalList  *ui.ListState
 	approvalDraft *approvalDraft
@@ -212,6 +239,8 @@ func (s *Shell) resetWorkspaceScoped() {
 	s.graphTaskID = ""
 	s.reviewNote = ""
 	s.overrideNote = ""
+	s.editTaskID = ""
+	s.policySeen = false
 }
 
 func (s *Shell) listFor(columnID string) *ui.ListState {

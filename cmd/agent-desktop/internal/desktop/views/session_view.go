@@ -183,6 +183,23 @@ func (s *Shell) checkpointBar(c *ui.Context, st app.State, session app.SessionSt
 			})
 		}
 	})
+	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+		ui.Field(c, i18n.T("session.checkpoint.label"), func() {
+			ui.TextInput(c, &s.checkpointLabel).Placeholder(i18n.T("session.checkpoint.labelPlaceholder")).Width(240).Disabled(readOnly)
+		})
+		canCreate := !readOnly && session.HeadMessageID != "" && !session.CheckpointCreating
+		create := ui.Button(c, i18n.T("session.checkpoint.create")).Disabled(!canCreate)
+		create.OnClick(func() {
+			if s.Actions != nil {
+				s.Actions.CreateCheckpoint(s.checkpointLabel)
+				s.checkpointLabel = ""
+			}
+		})
+		if session.CheckpointCreating {
+			ui.Spinner(c)
+		}
+		ui.Text(c, i18n.T("session.checkpoint.filesNote")).FontSize(9).TextColor(t.TextMuted).Wrap()
+	})
 }
 
 func (s *Shell) restoreDialog(c *ui.Context, st app.State, session app.SessionState) {
