@@ -200,6 +200,12 @@ func (f *fakeTagging) ReclassifyTask(_ context.Context, _, taskID string, force 
 	return hubclient.ReclassifyResult{RunID: "run-1", Queued: true, Status: "queued"}, nil
 }
 
+func (f *fakeTagging) setPolicy(policy hubclient.TaggingPolicy) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.policy = policy
+}
+
 func (f *fakeTagging) policyInput() hubclient.TaggingPolicyInput {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -590,7 +596,7 @@ func TestReclassifyRequiresReadyPolicy(t *testing.T) {
 		t.Fatalf("reclassify must not reach the Hub without a policy, calls=%d", calls)
 	}
 
-	tagging.policy = hubclient.TaggingPolicy{ID: "pol-1", WorkspaceID: "ws-1", Enabled: true, ModelID: "model-1", Version: 1}
+	tagging.setPolicy(hubclient.TaggingPolicy{ID: "pol-1", WorkspaceID: "ws-1", Enabled: true, ModelID: "model-1", Version: 1})
 	a.RefreshTaggingPolicy()
 	waitFor(t, "policy ready", func() bool { return a.State().PolicyReady() })
 	a.ReclassifyTask("t1")
