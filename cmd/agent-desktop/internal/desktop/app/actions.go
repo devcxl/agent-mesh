@@ -7,6 +7,7 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/approvals"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 )
 
@@ -300,7 +301,7 @@ func (a *App) actionContext(timeout time.Duration) (context.Context, context.Can
 func (a *App) setOffline(err error) {
 	a.update(func(s *State) {
 		s.Offline = true
-		s.Banner = "离线：正在显示只读缓存"
+		s.Banner = i18n.T("offline.banner")
 		s.LastError = hubclient.DescribeError(err)
 	})
 }

@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
 func emptyPanel(c *ui.Context, msg string) {
@@ -18,11 +19,11 @@ func emptyPanel(c *ui.Context, msg string) {
 func sourceLabel(source app.Source) string {
 	switch source {
 	case app.SourceLive:
-		return "实时"
+		return i18n.T("common.source.live")
 	case app.SourceCache:
-		return "缓存"
+		return i18n.T("common.source.cache")
 	default:
-		return "无数据"
+		return i18n.T("common.source.none")
 	}
 }
 
@@ -30,19 +31,19 @@ func approvalStatusLabel(s string) string {
 	s = strings.TrimPrefix(s, "APPROVAL_STATUS_")
 	switch s {
 	case "":
-		return "未知"
+		return i18n.T("approval.status.unknown")
 	case "PENDING":
-		return "待处理"
+		return i18n.T("approval.status.pending")
 	case "APPROVED":
-		return "已批准"
+		return i18n.T("approval.status.approved")
 	case "MODIFIED_APPROVED":
-		return "修改后批准"
+		return i18n.T("approval.status.modifiedApproved")
 	case "REJECTED":
-		return "已拒绝"
+		return i18n.T("approval.status.rejected")
 	case "EXPIRED":
-		return "已过期"
+		return i18n.T("approval.status.expired")
 	case "CANCELLED":
-		return "已取消"
+		return i18n.T("approval.status.cancelled")
 	default:
 		return s
 	}
@@ -52,23 +53,23 @@ func sessionStatusLabel(s string) string {
 	s = strings.TrimPrefix(s, "SESSION_STATUS_")
 	switch s {
 	case "":
-		return "未知"
+		return i18n.T("common.unknown")
 	case "QUEUED":
-		return "排队"
+		return i18n.T("session.status.queued")
 	case "ACTIVE":
-		return "运行中"
+		return i18n.T("session.status.running")
 	case "WAITING_APPROVAL":
-		return "等待审批"
+		return i18n.T("session.status.waitingApproval")
 	case "PAUSED":
-		return "已暂停"
+		return i18n.T("session.status.paused")
 	case "COMPLETED":
-		return "已完成"
+		return i18n.T("session.status.completed")
 	case "FAILED":
-		return "失败"
+		return i18n.T("session.status.failed")
 	case "ABORTED":
-		return "已中止"
+		return i18n.T("session.status.aborted")
 	case "ARCHIVED":
-		return "已归档"
+		return i18n.T("session.status.archived")
 	default:
 		return s
 	}

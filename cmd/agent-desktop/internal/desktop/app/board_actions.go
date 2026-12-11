@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 )
 
@@ -52,7 +53,7 @@ func (a *App) ToggleTagFilter(tagID string) {
 	a.update(func(s *State) { s.Board.Kanban.ToggleTagFilter(tagID) })
 }
 
-// ToggleUnlabeledFilter flips the "未打标" filter.
+// ToggleUnlabeledFilter flips the "Unlabeled" filter.
 func (a *App) ToggleUnlabeledFilter() {
 	a.update(func(s *State) { s.Board.Kanban.ToggleUnlabeledFilter() })
 }
@@ -85,7 +86,7 @@ func (a *App) moveTask(taskID, targetColumnID, beforeTaskID string, wipOverride 
 	var move *kanban.Move
 	a.update(func(s *State) {
 		if s.BoardReadOnly() {
-			s.Banner = "离线只读：无法移动卡片"
+			s.Banner = i18n.T("board.notice.offlineMove")
 			return
 		}
 		card := s.Board.Kanban.Card(taskID)
@@ -105,11 +106,11 @@ func (a *App) moveTask(taskID, targetColumnID, beforeTaskID string, wipOverride 
 					WIPLimit:       wip.Limit,
 					WIPCount:       wip.Count,
 				}
-				s.Banner = fmt.Sprintf("「%s」已达 WIP 上限（%d/%d），需要确认才能继续。", wip.ColumnName, wip.Count, wip.Limit)
+				s.Banner = i18n.T("board.notice.wipLimit", wip.ColumnName, wip.Count, wip.Limit)
 				return
 			}
 			if !errors.Is(err, kanban.ErrNoMove) {
-				s.Banner = "无法移动卡片：" + err.Error()
+				s.Banner = i18n.T("board.notice.moveFailed", err.Error())
 			}
 			return
 		}
@@ -128,7 +129,7 @@ func (a *App) moveTask(taskID, targetColumnID, beforeTaskID string, wipOverride 
 		if err != nil {
 			a.update(func(s *State) {
 				s.Board.Kanban.RollbackMove(taskID)
-				s.Banner = "移动到目标列失败，已回滚（WIP 是否已满？）"
+				s.Banner = i18n.T("board.notice.moveRollback")
 				s.LastError = describeBoardError(err)
 			})
 			a.logger.Warn("board move failed", "task", taskID, "err", err)
@@ -141,7 +142,7 @@ func (a *App) moveTask(taskID, targetColumnID, beforeTaskID string, wipOverride 
 			upsertSnapshotTask(&s.Board.Snapshot, res.Task)
 			snap = s.Board.Snapshot
 			if res.AutoStarted && res.StartedSessionID != "" {
-				s.Banner = "已自动启动会话 " + res.StartedSessionID
+				s.Banner = i18n.T("board.notice.sessionStarted", res.StartedSessionID)
 			}
 		})
 		a.persistBoard(snap)
@@ -217,9 +218,9 @@ func (a *App) startTaskSession(dialog BoardDialog) {
 		if err != nil {
 			a.update(func(s *State) {
 				if hubclient.IsStartBlocked(err) {
-					s.Banner = "任务被未完成依赖阻塞；请确认覆盖后再试。"
+					s.Banner = i18n.T("board.notice.blockedStart")
 				} else {
-					s.Banner = "启动会话失败：" + describeBoardError(err)
+					s.Banner = i18n.T("board.notice.startFailed", describeBoardError(err))
 				}
 				s.LastError = describeBoardError(err)
 			})
@@ -231,7 +232,7 @@ func (a *App) startTaskSession(dialog BoardDialog) {
 			upsertSnapshotTask(&s.Board.Snapshot, res.Task)
 			s.TaskGraph.OverrideNote = ""
 			snap = s.Board.Snapshot
-			s.Banner = "已启动会话 " + res.SessionID
+			s.Banner = i18n.T("board.notice.started", res.SessionID)
 		})
 		a.persistBoard(snap)
 		a.RefreshTaskGraphAsync(dialog.TaskID)
@@ -251,7 +252,7 @@ func (a *App) archiveTask(taskID string) {
 		task, err := a.boardActions.ArchiveTask(ctx, workspaceID, taskID, false, idempotencyKey)
 		if err != nil {
 			a.update(func(s *State) {
-				s.Banner = "归档失败：" + describeBoardError(err)
+				s.Banner = i18n.T("board.notice.archiveFailed", describeBoardError(err))
 				s.LastError = describeBoardError(err)
 			})
 			return
@@ -268,7 +269,7 @@ func (a *App) archiveTask(taskID string) {
 			if s.Board.Events.TaskID == id {
 				s.Board.Events = TaskEventsState{}
 			}
-			s.Banner = "任务已归档"
+			s.Banner = i18n.T("board.notice.archived")
 		})
 		a.persistBoard(snap)
 	}()
@@ -343,7 +344,7 @@ func (a *App) QuickCreateTask(columnID, title, description, priority string) {
 	workspaceID := a.currentWorkspace()
 	title = strings.TrimSpace(title)
 	if workspaceID == "" || columnID == "" || title == "" {
-		a.update(func(s *State) { s.Banner = "新建任务需要标题和目标列" })
+		a.update(func(s *State) { s.Banner = i18n.T("board.notice.createRequired") })
 		return
 	}
 	in := hubclient.CreateTaskInput{
@@ -359,7 +360,7 @@ func (a *App) QuickCreateTask(columnID, title, description, priority string) {
 		defer cancel()
 		task, err := a.boardActions.CreateTask(ctx, in)
 		if err != nil {
-			a.update(func(s *State) { s.Banner = "新建任务失败：" + describeBoardError(err) })
+			a.update(func(s *State) { s.Banner = i18n.T("board.notice.createFailed", describeBoardError(err)) })
 			return
 		}
 		var snap hubclient.BoardSnapshot
@@ -389,7 +390,7 @@ func describeBoardError(err error) string {
 		return ""
 	}
 	if hubclient.IsWIPLimitExceeded(err) {
-		return "目标列已达 WIP 上限"
+		return i18n.T("board.notice.wipTarget")
 	}
 	return hubclient.DescribeError(err)
 }

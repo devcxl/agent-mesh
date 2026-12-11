@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
 // View is the MyGo content function passed to ui.View.
@@ -77,24 +78,24 @@ func (s *Shell) header(c *ui.Context, st app.State) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Gap(8).Children(func() {
 		ui.Column(c).Grow(1).Children(func() {
-			title := "看板"
+			title := i18n.T("nav.board")
 			switch st.Tab {
 			case app.TabSessions:
-				title = "会话"
+				title = i18n.T("nav.sessions")
 			case app.TabApprovals:
-				title = "审批"
+				title = i18n.T("nav.approvals")
 			case app.TabTags:
-				title = "标签"
+				title = i18n.T("nav.tags")
 			}
 			ui.Text(c, title).FontSize(20).Bold()
 			ui.Text(c, st.WorkspaceName(st.CurrentWorkspace)).FontSize(11).TextColor(t.TextMuted)
 		})
-		ui.Button(c, "刷新").OnClick(func() {
+		ui.Button(c, i18n.T("common.refresh")).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.Refresh()
 			}
 		})
-		ui.Button(c, "退出登录").OnClick(func() {
+		ui.Button(c, i18n.T("nav.signOut")).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.Logout()
 			}
@@ -109,7 +110,7 @@ func (s *Shell) header(c *ui.Context, st app.State) {
 	case app.TabTags:
 		idx = 3
 	}
-	ui.Segmented(c, &idx, "看板", "会话", "审批", "标签").OnChange(func() {
+	ui.Segmented(c, &idx, i18n.T("nav.board"), i18n.T("nav.sessions"), i18n.T("nav.approvals"), i18n.T("nav.tags")).OnChange(func() {
 		if s.Actions == nil {
 			return
 		}

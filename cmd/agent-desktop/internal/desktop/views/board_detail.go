@@ -1,12 +1,12 @@
 package views
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 )
 
@@ -16,7 +16,7 @@ func (s *Shell) boardDetail(c *ui.Context, st app.State, board app.BoardState, c
 		Background(t.Surface).Border(1, t.Border).Radius(8).Children(func() {
 		ui.Row(c).FillWidth().Gap(6).Children(func() {
 			ui.Text(c, card.Title).FontSize(13).Bold().Wrap().Grow(1)
-			ui.Button(c, "关闭").OnClick(func() {
+			ui.Button(c, i18n.T("board.detail.close")).OnClick(func() {
 				if s.Actions != nil {
 					s.Actions.CloseTaskDetail()
 				}
@@ -26,11 +26,11 @@ func (s *Shell) boardDetail(c *ui.Context, st app.State, board app.BoardState, c
 			ui.Column(c).Gap(6).Children(func() {
 				s.detailMeta(c, board, card)
 				if card.Description != "" {
-					ui.Text(c, "描述").FontSize(10).TextColor(t.TextMuted)
+					ui.Text(c, i18n.T("board.detail.description")).FontSize(10).TextColor(t.TextMuted)
 					ui.Text(c, card.Description).FontSize(11).Wrap()
 				}
 				if len(card.Tags) > 0 {
-					ui.Text(c, "标签").FontSize(10).TextColor(t.TextMuted)
+					ui.Text(c, i18n.T("board.detail.tags")).FontSize(10).TextColor(t.TextMuted)
 					ui.Row(c).Gap(4).Children(func() {
 						for _, tag := range card.Tags {
 							tagChip(c, tag)
@@ -45,7 +45,7 @@ func (s *Shell) boardDetail(c *ui.Context, st app.State, board app.BoardState, c
 				if card.ReviewNote != "" {
 					ui.Box(c).FillWidth().Padding(8).Radius(6).Border(1, t.Warning).Children(func() {
 						ui.Column(c).Gap(2).Children(func() {
-							ui.Text(c, "审阅备注").FontSize(10).TextColor(t.Warning).Bold()
+							ui.Text(c, i18n.T("board.detail.reviewNote")).FontSize(10).TextColor(t.Warning).Bold()
 							ui.Text(c, card.ReviewNote).FontSize(11).Wrap()
 						})
 					})
@@ -54,7 +54,7 @@ func (s *Shell) boardDetail(c *ui.Context, st app.State, board app.BoardState, c
 			})
 		})
 		if readOnly {
-			ui.Text(c, "只读模式：写操作已禁用。").FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("board.detail.readOnly")).FontSize(10).TextColor(t.TextMuted)
 			return
 		}
 		s.detailActions(c, st, board, card)
@@ -67,9 +67,9 @@ func (s *Shell) detailMeta(c *ui.Context, board app.BoardState, card *kanban.Car
 	if col := board.Kanban.Column(card.ColumnID); col != nil {
 		colName = col.Name
 	}
-	rows := [][2]string{{"列", colName}}
+	rows := [][2]string{{i18n.T("board.detail.column"), colName}}
 	if p := priorityText(card.Priority); p != "" {
-		rows = append(rows, [2]string{"优先级", p})
+		rows = append(rows, [2]string{i18n.T("board.detail.priority"), p})
 	}
 	if card.AssigneeAgentID != "" {
 		rows = append(rows, [2]string{"Agent", shortID(card.AssigneeAgentID)})
@@ -78,13 +78,13 @@ func (s *Shell) detailMeta(c *ui.Context, board app.BoardState, card *kanban.Car
 		rows = append(rows, [2]string{"Worktree", shortID(card.WorktreeID)})
 	}
 	if card.PreferredDeviceID != "" {
-		rows = append(rows, [2]string{"首选设备", shortID(card.PreferredDeviceID)})
+		rows = append(rows, [2]string{i18n.T("board.detail.preferredDevice"), shortID(card.PreferredDeviceID)})
 	}
 	if card.ActiveSessionID != "" {
-		rows = append(rows, [2]string{"活动会话", shortID(card.ActiveSessionID)})
+		rows = append(rows, [2]string{i18n.T("board.detail.activeSession"), shortID(card.ActiveSessionID)})
 	}
 	if !card.UpdatedAt.IsZero() {
-		rows = append(rows, [2]string{"更新", card.UpdatedAt.Local().Format("01-02 15:04")})
+		rows = append(rows, [2]string{i18n.T("board.detail.updated"), i18n.FormatShortDateTime(card.UpdatedAt.Local())})
 	}
 	for _, row := range rows {
 		ui.Row(c).Gap(8).Children(func() {
@@ -103,7 +103,7 @@ func (s *Shell) detailRelations(c *ui.Context, board app.BoardState, card *kanba
 			label = parent.Title
 		}
 		ui.Row(c).Gap(6).Children(func() {
-			ui.Text(c, "父任务").FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("board.detail.parent")).FontSize(10).TextColor(t.TextMuted)
 			ui.Text(c, label).FontSize(11).TextColor(t.Accent).OnClick(func() {
 				if s.Actions != nil {
 					s.Actions.SelectTask(card.ParentTaskID)
@@ -115,7 +115,7 @@ func (s *Shell) detailRelations(c *ui.Context, board app.BoardState, card *kanba
 	if len(children) == 0 {
 		return
 	}
-	ui.Text(c, fmt.Sprintf("子任务（%d）", len(children))).FontSize(10).TextColor(t.TextMuted)
+	ui.Text(c, i18n.T("board.detail.subtasks", len(children))).FontSize(10).TextColor(t.TextMuted)
 	for _, child := range children {
 		id := child.ID
 		ui.Text(c, "· "+child.Title).FontSize(11).TextColor(t.Accent).OnClick(func() {
@@ -134,9 +134,9 @@ func (s *Shell) detailEvents(c *ui.Context, st app.State, card *kanban.Card) {
 	}
 	ui.Divider(c)
 	ui.Row(c).Gap(6).Children(func() {
-		ui.Text(c, "事件").FontSize(10).TextColor(t.TextMuted).Bold()
+		ui.Text(c, i18n.T("board.detail.events")).FontSize(10).TextColor(t.TextMuted).Bold()
 		ui.Box(c).Grow(1)
-		ui.Button(c, "刷新").OnClick(func() {
+		ui.Button(c, i18n.T("common.refresh")).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.RefreshTaskEvents(card.ID)
 			}
@@ -145,7 +145,7 @@ func (s *Shell) detailEvents(c *ui.Context, st app.State, card *kanban.Card) {
 	if events.Loading {
 		ui.Row(c).Gap(6).Children(func() {
 			ui.Spinner(c)
-			ui.Text(c, "加载事件…").FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("board.detail.loadingEvents")).FontSize(10).TextColor(t.TextMuted)
 		})
 	}
 	if events.Err != "" {
@@ -156,7 +156,7 @@ func (s *Shell) detailEvents(c *ui.Context, st app.State, card *kanban.Card) {
 			ui.Text(c, eventLabel(ev.EventType)).FontSize(10)
 			ui.Box(c).Grow(1)
 			if !ev.CreatedAt.IsZero() {
-				ui.Text(c, ev.CreatedAt.Local().Format("01-02 15:04")).FontSize(9).TextColor(t.TextMuted)
+				ui.Text(c, i18n.FormatShortDateTime(ev.CreatedAt.Local())).FontSize(9).TextColor(t.TextMuted)
 			}
 		})
 		if ev.FromColumnID != "" && ev.ToColumnID != "" {
@@ -164,7 +164,7 @@ func (s *Shell) detailEvents(c *ui.Context, st app.State, card *kanban.Card) {
 		}
 	}
 	if events.NextPageToken != "" && !events.Loading {
-		ui.Button(c, "加载更多").OnClick(func() {
+		ui.Button(c, i18n.T("board.detail.loadMore")).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.LoadMoreTaskEvents()
 			}
@@ -177,9 +177,9 @@ func (s *Shell) detailActions(c *ui.Context, st app.State, board app.BoardState,
 	blocked := st.TaskGraph.TaskID == card.ID && st.TaskGraph.Graph.TaskID != "" && st.TaskGraph.Graph.Blocked()
 	ui.Divider(c)
 	ui.Row(c).Gap(6).Wrap().Children(func() {
-		runLabel := "使用 Agent 运行"
+		runLabel := i18n.T("board.detail.run")
 		if blocked {
-			runLabel = "依赖未完成"
+			runLabel = i18n.T("board.detail.blocked")
 		}
 		run := ui.PrimaryButton(c, runLabel).Disabled(card.ActiveSessionID != "" || blocked)
 		run.OnClick(func() {
@@ -188,27 +188,27 @@ func (s *Shell) detailActions(c *ui.Context, st app.State, board app.BoardState,
 			}
 		})
 		if card.ActiveSessionID != "" {
-			ui.Button(c, "打开会话").OnClick(func() {
+			ui.Button(c, i18n.T("board.detail.openSession")).OnClick(func() {
 				if s.Actions != nil {
 					s.Actions.OpenSession(card.ActiveSessionID)
 				}
 			})
 		}
-		ui.Button(c, "归档").OnClick(func() {
+		ui.Button(c, i18n.T("board.detail.archive")).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.RequestArchiveTask(card.ID)
 			}
 		})
 	})
-	ui.Text(c, "移动到").FontSize(10).TextColor(t.TextMuted)
+	ui.Text(c, i18n.T("board.detail.moveTo")).FontSize(10).TextColor(t.TextMuted)
 	ui.Row(c).Gap(4).Wrap().Children(func() {
 		for _, col := range board.Kanban.Columns() {
 			if col.ID == card.ColumnID {
 				continue
 			}
-			label := "→ " + col.Name
+			label := i18n.T("board.detail.moveLabel", col.Name)
 			if board.Kanban.AtWIPLimit(col.ID) {
-				label += " (满)"
+				label = i18n.T("board.detail.moveFull", col.Name)
 			}
 			target := col.ID
 			ui.Button(c, label).OnClick(func() {
@@ -223,45 +223,45 @@ func (s *Shell) detailActions(c *ui.Context, st app.State, board app.BoardState,
 func eventLabel(raw string) string {
 	switch strings.TrimPrefix(raw, "TASK_EVENT_TYPE_") {
 	case "CREATED":
-		return "创建"
+		return i18n.T("event.created")
 	case "UPDATED":
-		return "更新"
+		return i18n.T("event.updated")
 	case "MOVED":
-		return "移动"
+		return i18n.T("event.moved")
 	case "ASSIGNED":
-		return "指派"
+		return i18n.T("event.assigned")
 	case "SESSION_STARTED":
-		return "会话开始"
+		return i18n.T("event.sessionStarted")
 	case "SESSION_WAITING_APPROVAL":
-		return "等待审批"
+		return i18n.T("event.sessionWaitingApproval")
 	case "SESSION_COMPLETED":
-		return "会话完成"
+		return i18n.T("event.sessionCompleted")
 	case "SESSION_FAILED":
-		return "会话失败"
+		return i18n.T("event.sessionFailed")
 	case "SESSION_ABORTED":
-		return "会话中止"
+		return i18n.T("event.sessionAborted")
 	case "SESSION_CANCELLED":
-		return "会话取消"
+		return i18n.T("event.sessionCancelled")
 	case "SESSION_REAPED":
-		return "会话回收"
+		return i18n.T("event.sessionReaped")
 	case "WIP_OVERRIDE":
-		return "WIP 超限"
+		return i18n.T("event.wipOverride")
 	case "REVIEW_REJECTED":
-		return "审核拒绝"
+		return i18n.T("event.reviewRejected")
 	case "ARCHIVED":
-		return "归档"
+		return i18n.T("event.archived")
 	case "UNARCHIVED":
-		return "取消归档"
+		return i18n.T("event.unarchived")
 	case "TAG_ADDED":
-		return "添加标签"
+		return i18n.T("event.tagAdded")
 	case "TAG_REMOVED":
-		return "移除标签"
+		return i18n.T("event.tagRemoved")
 	case "TAG_DISMISSED":
-		return "标签建议忽略"
+		return i18n.T("event.tagDismissed")
 	case "CLASSIFICATION_APPLIED":
-		return "分类完成"
+		return i18n.T("event.classificationApplied")
 	case "CLASSIFICATION_FAILED":
-		return "分类失败"
+		return i18n.T("event.classificationFailed")
 	default:
 		return strings.TrimPrefix(raw, "TASK_EVENT_TYPE_")
 	}

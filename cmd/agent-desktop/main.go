@@ -18,6 +18,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/cache"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/platform"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/views"
@@ -38,7 +39,7 @@ func main() {
 	cfg := loadConfig()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	platform.SetAppName("Agent Mesh")
+	platform.SetAppName(i18n.T("app.name"))
 	if err := platform.RegisterScheme(); err != nil {
 		logger.Warn("deep link scheme registration failed", "err", err)
 	}
@@ -253,7 +254,7 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 	shell.State = rt.app.State
 	shell.Actions = &shellActions{app: rt.app, configureHub: rt.configureHub}
 	rt.win = platform.NewWindow(platform.WindowOptions{
-		Title:     "Agent Mesh",
+		Title:     i18n.T("app.name"),
 		Width:     1360,
 		Height:    900,
 		MinWidth:  1040,
@@ -263,13 +264,13 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 	rt.app.SetNotify(func() { rt.win.Update(func() {}) })
 
 	tray, terr := platform.NewTray([]platform.MenuItem{
-		{ID: "show", Label: "显示 Agent Mesh", Enabled: true, OnSelect: func() {
+		{ID: "show", Label: i18n.T("tray.show"), Enabled: true, OnSelect: func() {
 			rt.win.Update(func() {
 				rt.win.Show()
 				rt.win.Focus()
 			})
 		}},
-		{ID: "quit", Label: "退出", Enabled: true, OnSelect: func() {
+		{ID: "quit", Label: i18n.T("tray.quit"), Enabled: true, OnSelect: func() {
 			rt.win.Update(func() { rt.shutdown(nil) })
 		}},
 	})
@@ -279,7 +280,7 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 	}
 	rt.tray = tray
 	if startupErr != nil {
-		rt.app.SetStartupError("Hub 地址不可用：" + startupErr.Error())
+		rt.app.SetStartupError(i18n.T("setup.startupError", startupErr.Error()))
 	}
 	return rt, nil
 }
@@ -292,7 +293,7 @@ func (r *desktopRuntime) configureHub(raw string) string {
 	cfg.HubURL = url
 	hub, err := newHubClient(cfg, r.secrets)
 	if err != nil {
-		return "Hub 地址无效：" + err.Error()
+		return i18n.T("setup.invalidURL", err.Error())
 	}
 	opts := app.Options{HubURL: url}
 	withHub(&opts, hub)
@@ -300,7 +301,7 @@ func (r *desktopRuntime) configureHub(raw string) string {
 		return err.Error()
 	}
 	if err := saveHubURL(r.cfg.DataDir, url); err != nil {
-		return "已连接，但保存 Hub 地址失败：" + err.Error()
+		return i18n.T("setup.saveFailed", err.Error())
 	}
 	r.cfg.HubURL = url
 	if hub.Authenticated() {
@@ -322,7 +323,7 @@ type shellActions struct {
 
 func (s *shellActions) ConfigureHub(url string) string {
 	if s.configureHub == nil {
-		return "Hub 配置未就绪"
+		return i18n.T("setup.notReady")
 	}
 	return s.configureHub(url)
 }
@@ -457,6 +458,9 @@ type config struct {
 	NodeSocket    string
 	NodeTokenFile string
 	DataDir       string
+	// Locale is the resolved UI locale ("zh-CN" or "en"). It comes from
+	// AGENT_MESH_LANG, --lang, the persisted locale file, or LANG/LC_ALL.
+	Locale string
 
 	// Optional agent-node autostart. Disabled unless NodeAutostart is set; the
 	// binary path must be configured explicitly (no PATH lookups).
@@ -481,6 +485,7 @@ func loadConfig() config {
 	flag.StringVar(&cfg.NodeSocket, "node-socket", cfg.NodeSocket, "agent-node local UDS or named pipe")
 	flag.StringVar(&cfg.NodeTokenFile, "node-token-file", cfg.NodeTokenFile, "agent-node local-service token file (0600)")
 	flag.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "Desktop state directory (default: user config dir/agent-mesh)")
+	flagLocale := flag.String("lang", "", "UI language: zh-CN or en (also AGENT_MESH_LANG)")
 	flag.BoolVar(&cfg.NodeAutostart, "node-autostart", cfg.NodeAutostart, "Start and supervise the local agent-node (explicit opt-in)")
 	flag.StringVar(&cfg.NodeBin, "node-bin", cfg.NodeBin, "Absolute path to the agent-node binary (required with --node-autostart)")
 	flag.Func("node-arg", "Extra agent-node argument (repeatable)", func(v string) error {
@@ -506,6 +511,29 @@ func loadConfig() config {
 	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = dir
+	}
+	// Locale resolution: AGENT_MESH_LANG wins (tests rely on it), then --lang,
+	// then the persisted locale file, then LANG/LC_ALL, then English.
+	explicitLocale := strings.TrimSpace(os.Getenv("AGENT_MESH_LANG")) != "" || strings.TrimSpace(*flagLocale) != ""
+	if explicit := firstNonEmpty(strings.TrimSpace(*flagLocale), strings.TrimSpace(os.Getenv("AGENT_MESH_LANG"))); explicit != "" && !i18n.Supported(explicit) {
+		fmt.Fprintf(os.Stderr, "agent-desktop: unsupported UI language %q (supported: %s, %s)\n", explicit, i18n.ZhCN, i18n.En)
+		os.Exit(2)
+	}
+	persistedLocale := strings.TrimSpace(*flagLocale)
+	if persistedLocale == "" {
+		if saved, err := readLocale(cfg.DataDir); err == nil {
+			persistedLocale = saved
+		}
+	}
+	cfg.Locale = i18n.Detect(persistedLocale)
+	if err := i18n.SetLocale(cfg.Locale); err != nil {
+		fmt.Fprintf(os.Stderr, "agent-desktop: %v\n", err)
+		os.Exit(2)
+	}
+	if explicitLocale {
+		if err := saveLocale(cfg.DataDir, cfg.Locale); err != nil {
+			fmt.Fprintf(os.Stderr, "agent-desktop: save locale: %v\n", err)
+		}
 	}
 	// Persist the Hub URL so the next double-click launch does not need the
 	// flag. Without one the app opens the setup screen instead of exiting.
@@ -559,6 +587,46 @@ func saveHubURL(dataDir, raw string) error {
 		return err
 	}
 	return os.Rename(tmp, hubURLPath(dataDir))
+}
+
+func localePath(dataDir string) string {
+	return filepath.Join(dataDir, "locale")
+}
+
+func readLocale(dataDir string) (string, error) {
+	data, err := os.ReadFile(localePath(dataDir))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+func saveLocale(dataDir, locale string) error {
+	locale = strings.TrimSpace(locale)
+	if !i18n.Supported(locale) {
+		return errors.New("unsupported locale")
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
+	}
+	tmp := localePath(dataDir) + ".tmp"
+	if err := os.WriteFile(tmp, []byte(locale+"\n"), 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, localePath(dataDir))
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func defaultNodeTokenFile() string {

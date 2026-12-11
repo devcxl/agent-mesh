@@ -11,7 +11,7 @@ import (
 // passwordField returns the password input of the rendered login form.
 func passwordField(t *testing.T, tt *ui.Tester) ui.Rect {
 	t.Helper()
-	info, ok := tt.AccessByRole(ui.RoleTextField, "密码")
+	info, ok := tt.AccessByRole(ui.RoleTextField, "Password")
 	if !ok {
 		t.Fatalf("password field not rendered: %+v", tt.AccessAll())
 	}

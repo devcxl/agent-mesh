@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 )
 
@@ -15,7 +16,7 @@ import (
 func (s *Shell) boardView(c *ui.Context, st app.State) {
 	board := s.currentBoard(st)
 	if st.CurrentWorkspace == "" {
-		emptyPanel(c, "选择或创建一个工作空间后即可查看看板。")
+		emptyPanel(c, i18n.T("board.emptyWorkspace"))
 		return
 	}
 	readOnly := st.BoardReadOnly()
@@ -24,7 +25,7 @@ func (s *Shell) boardView(c *ui.Context, st app.State) {
 		s.boardToolbar(c, st, board, readOnly)
 		if readOnly {
 			ui.Box(c).Padding(6, 10).Radius(6).Background(t.Surface).Children(func() {
-				ui.Text(c, "只读：离线缓存或无实时连接，拖拽与写操作已禁用。").FontSize(11).TextColor(t.Warning).Wrap()
+				ui.Text(c, i18n.T("board.readOnlyBanner")).FontSize(11).TextColor(t.Warning).Wrap()
 			})
 		}
 		if board.Err != "" {
@@ -37,7 +38,7 @@ func (s *Shell) boardView(c *ui.Context, st app.State) {
 			s.createTaskPanel(c, board)
 		}
 		if len(board.Kanban.Order) == 0 {
-			emptyPanel(c, "暂无看板列。连接 Hub 后会自动同步。")
+			emptyPanel(c, i18n.T("board.empty"))
 			return
 		}
 		ui.Row(c).Grow(1).FillWidth().Gap(12).Children(func() {
@@ -54,21 +55,21 @@ func (s *Shell) boardToolbar(c *ui.Context, st app.State, board app.BoardState, 
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 		title := board.Snapshot.BoardName
 		if title == "" {
-			title = "看板"
+			title = i18n.T("board.title")
 		}
 		ui.Text(c, title).FontSize(14).Bold()
 		ui.Text(c, sourceLabel(board.Source)).FontSize(11).TextColor(t.TextMuted)
 		if board.Source == app.SourceCache && !board.LoadedAt.IsZero() {
-			ui.Text(c, "· 缓存于 "+board.LoadedAt.Format("15:04:05")).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("common.cachedAt", i18n.FormatTimeOfDay(board.LoadedAt))).FontSize(11).TextColor(t.TextMuted)
 		}
-		ui.Text(c, fmt.Sprintf("%d 张卡片", board.Kanban.TotalCards())).FontSize(11).TextColor(t.TextMuted)
+		ui.Text(c, i18n.T("board.cardCount", i18n.FormatNumber(int64(board.Kanban.TotalCards())))).FontSize(11).TextColor(t.TextMuted)
 		ui.Box(c).Grow(1)
 		if !readOnly {
-			ui.Button(c, "新建任务").OnClick(func() {
+			ui.Button(c, i18n.T("board.newTask")).OnClick(func() {
 				s.createOpen = !s.createOpen
 			})
 		}
-		ui.Button(c, "刷新").OnClick(func() {
+		ui.Button(c, i18n.T("common.refresh")).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.RefreshBoard()
 			}
@@ -77,7 +78,7 @@ func (s *Shell) boardToolbar(c *ui.Context, st app.State, board app.BoardState, 
 
 	tags := boardTags(board)
 	ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
-		ui.Text(c, "标签").FontSize(10).TextColor(t.TextMuted)
+		ui.Text(c, i18n.T("board.tags")).FontSize(10).TextColor(t.TextMuted)
 		for _, tag := range tags {
 			selected := board.Kanban.Filter.HasTag(tag.ID)
 			chip := ui.Box(c).Key("tag-"+tag.ID).Padding(2, 7).Radius(9).OnClick(func() {
@@ -109,10 +110,10 @@ func (s *Shell) boardToolbar(c *ui.Context, st app.State, board app.BoardState, 
 			if board.Kanban.Filter.Unlabeled {
 				labelColor = t.AccentText
 			}
-			ui.Text(c, "未打标").FontSize(10).TextColor(labelColor)
+			ui.Text(c, i18n.T("board.unlabeled")).FontSize(10).TextColor(labelColor)
 		})
 		if board.Kanban.Filtered() {
-			ui.Button(c, "清除筛选").OnClick(func() {
+			ui.Button(c, i18n.T("board.clearFilter")).OnClick(func() {
 				if s.Actions == nil {
 					return
 				}
@@ -180,9 +181,9 @@ func (s *Shell) boardColumn(c *ui.Context, board app.BoardState, col *kanban.Col
 		cards := board.Kanban.VisibleCards(col.ID)
 		total := board.Kanban.Count(col.ID)
 		if total == 0 {
-			ui.Text(c, "暂无卡片").FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("board.column.empty")).FontSize(11).TextColor(t.TextMuted)
 		} else if len(cards) == 0 {
-			ui.Text(c, "（筛选后为空）").FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("board.column.filteredEmpty")).FontSize(11).TextColor(t.TextMuted)
 		}
 		list := s.listFor(col.ID)
 		cardsRef := cards
@@ -219,33 +220,33 @@ func (s *Shell) boardConfirm(c *ui.Context, board app.BoardState, readOnly bool)
 	t := c.Theme()
 	title := ""
 	body := ""
-	confirmLabel := "确认"
+	confirmLabel := i18n.T("board.confirm.confirm")
 	switch dialog.Kind {
 	case app.DialogRunTask:
-		title = "使用 Agent 启动会话？"
-		body = fmt.Sprintf("任务「%s」将启动一个 Agent 会话。", dialog.TaskTitle)
+		title = i18n.T("board.confirm.runTitle")
+		body = i18n.T("board.confirm.runBody", dialog.TaskTitle)
 		if dialog.AgentID == "" {
-			body += " 未指派 Agent，Hub 将使用工作空间默认 Agent。"
+			body += i18n.T("board.confirm.runNoAgent")
 		}
 		if dialog.PreferredDeviceID != "" {
-			body += " 首选设备：" + dialog.PreferredDeviceID + "。"
+			body += i18n.T("board.confirm.runDevice", dialog.PreferredDeviceID)
 		}
-		confirmLabel = "启动"
+		confirmLabel = i18n.T("board.confirm.run")
 	case app.DialogArchiveTask:
-		title = "归档任务？"
-		body = fmt.Sprintf("任务「%s」将从看板移除（可在 Hub 取消归档）。", dialog.TaskTitle)
-		confirmLabel = "归档"
+		title = i18n.T("board.confirm.archiveTitle")
+		body = i18n.T("board.confirm.archiveBody", dialog.TaskTitle)
+		confirmLabel = i18n.T("board.confirm.archive")
 	case app.DialogWIPOverride:
-		title = "超出 WIP 上限"
-		body = fmt.Sprintf("目标列已达上限（%d/%d）。仍要把「%s」移入吗？", dialog.WIPCount, dialog.WIPLimit, dialog.TaskTitle)
-		confirmLabel = "强制移动"
+		title = i18n.T("board.confirm.wipTitle")
+		body = i18n.T("board.confirm.wipBody", dialog.WIPCount, dialog.WIPLimit, dialog.TaskTitle)
+		confirmLabel = i18n.T("board.confirm.wip")
 	case app.DialogStartOverride:
-		title = "存在未完成依赖"
-		body = fmt.Sprintf("任务「%s」仍有未完成的依赖。确认忽略依赖并启动会话吗？", dialog.TaskTitle)
+		title = i18n.T("board.confirm.blockedTitle")
+		body = i18n.T("board.confirm.blockedBody", dialog.TaskTitle)
 		if dialog.OverrideNote != "" {
-			body += " 理由：" + dialog.OverrideNote + "。"
+			body += i18n.T("board.confirm.reason", dialog.OverrideNote)
 		}
-		confirmLabel = "忽略依赖并启动"
+		confirmLabel = i18n.T("board.confirm.override")
 	}
 	ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(t.Surface).Border(1, t.Warning).Children(func() {
 		ui.Column(c).Gap(6).Children(func() {
@@ -257,7 +258,7 @@ func (s *Shell) boardConfirm(c *ui.Context, board app.BoardState, readOnly bool)
 						s.Actions.ConfirmBoardDialog()
 					}
 				})
-				ui.Button(c, "取消").OnClick(func() {
+				ui.Button(c, i18n.T("common.cancel")).OnClick(func() {
 					if s.Actions != nil {
 						s.Actions.CancelBoardDialog()
 					}
@@ -282,27 +283,27 @@ func (s *Shell) createTaskPanel(c *ui.Context, board app.BoardState) {
 	}
 	ui.Box(c).FillWidth().Padding(10).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
 		ui.Column(c).Gap(8).Children(func() {
-			ui.Text(c, "新建任务").FontSize(12).Bold()
-			ui.Field(c, "标题", func() {
-				ui.TextInput(c, &s.createTitle).Placeholder("一句话描述任务").Width(420)
+			ui.Text(c, i18n.T("board.create.title")).FontSize(12).Bold()
+			ui.Field(c, i18n.T("board.create.titleField"), func() {
+				ui.TextInput(c, &s.createTitle).Placeholder(i18n.T("board.create.titlePlaceholder")).Width(420)
 			})
-			ui.Field(c, "描述", func() {
-				ui.TextInput(c, &s.createDesc).Placeholder("可选").Width(420)
+			ui.Field(c, i18n.T("board.create.description"), func() {
+				ui.TextInput(c, &s.createDesc).Placeholder(i18n.T("board.create.descriptionPlaceholder")).Width(420)
 			})
 			ui.Row(c).Gap(12).Children(func() {
 				ui.Column(c).Children(func() {
-					ui.Text(c, "列").FontSize(10).TextColor(t.TextMuted)
+					ui.Text(c, i18n.T("board.create.column")).FontSize(10).TextColor(t.TextMuted)
 					idx := s.createColumn
 					ui.Segmented(c, &idx, names...).OnChange(func() { s.createColumn = idx })
 				})
 				ui.Column(c).Children(func() {
-					ui.Text(c, "优先级").FontSize(10).TextColor(t.TextMuted)
+					ui.Text(c, i18n.T("board.create.priority")).FontSize(10).TextColor(t.TextMuted)
 					prio := s.createPriority
 					ui.Segmented(c, &prio, "P0", "P1", "P2", "P3").OnChange(func() { s.createPriority = prio })
 				})
 			})
 			ui.Row(c).Gap(8).Children(func() {
-				ui.PrimaryButton(c, "创建").OnClick(func() {
+				ui.PrimaryButton(c, i18n.T("board.create.submit")).OnClick(func() {
 					if s.Actions == nil {
 						return
 					}
@@ -312,7 +313,7 @@ func (s *Shell) createTaskPanel(c *ui.Context, board app.BoardState) {
 					s.createTitle = ""
 					s.createDesc = ""
 				})
-				ui.Button(c, "取消").OnClick(func() { s.createOpen = false })
+				ui.Button(c, i18n.T("common.cancel")).OnClick(func() { s.createOpen = false })
 			})
 		})
 	})

@@ -7,6 +7,7 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/approvals"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 
 	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
@@ -191,7 +192,7 @@ func (a *App) applyApprovals(items []hubclient.Approval, source Source) {
 	a.mu.Unlock()
 	a.publish()
 	if len(items) > prev && a.notifier != nil {
-		go a.notifier("Agent Mesh", "有新的待审批操作")
+		go a.notifier(i18n.T("app.name"), i18n.T("approval.inbox.new"))
 	}
 }
 

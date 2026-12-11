@@ -5,6 +5,8 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
 // MenuItem describes one entry of the tray menu.
@@ -69,7 +71,7 @@ func (t *Tray) SetPendingApprovals(n int) {
 	tip := "Agent Mesh"
 	if n > 0 {
 		title = fmt.Sprintf(" %d ", n)
-		tip = fmt.Sprintf("Agent Mesh · %d 条待审批", n)
+		tip = i18n.T("tray.pendingTooltip", n)
 	}
 	t.tray.SetTitle(title)
 	t.tray.SetToolTip(tip)

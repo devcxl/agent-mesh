@@ -200,6 +200,10 @@ func frameUntil(t *testing.T, tt *ui.Tester, timeout time.Duration, what string,
 	for {
 		tt.Frame()
 		if cond() {
+			// The state can flip after a frame painted but before cond ran.
+			// Render once more so assertions inspect the frame that matches
+			// the state which satisfied cond.
+			tt.Frame()
 			return
 		}
 		if time.Now().After(deadline) {
@@ -260,10 +264,10 @@ func (f *uiFixture) waitBoardLoaded(t *testing.T) {
 
 func (f *uiFixture) login(t *testing.T, email, password string) {
 	t.Helper()
-	typeInto(t, f.tt, "邮箱", email)
-	typeInto(t, f.tt, "密码", password)
-	if err := f.tt.Click("登录"); err != nil {
-		t.Fatalf("click 登录: %v", err)
+	typeInto(t, f.tt, "Email", email)
+	typeInto(t, f.tt, "Password", password)
+	if err := f.tt.Click("Sign in"); err != nil {
+		t.Fatalf("click Sign in: %v", err)
 	}
 }
 
@@ -304,12 +308,12 @@ func TestUIE2ELoginBoardCreateMoveTagsApprovals(t *testing.T) {
 
 	// Create a task through the toolbar dialog and prove it reached the Hub.
 	const title = "UI E2E real hub task"
-	if err := f.tt.Click("新建任务"); err != nil {
+	if err := f.tt.Click("New task"); err != nil {
 		t.Fatalf("open create dialog: %v", err)
 	}
 	f.tt.Frame()
-	typeInto(t, f.tt, "标题", title)
-	if err := f.tt.Click("创建"); err != nil {
+	typeInto(t, f.tt, "Title", title)
+	if err := f.tt.Click("Create"); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
 	var created hubclient.BoardTask
@@ -396,13 +400,13 @@ func TestUIE2ELoginBoardCreateMoveTagsApprovals(t *testing.T) {
 	if graphErr := f.app.State().TaskGraph.Err; graphErr != "" {
 		t.Fatalf("task graph RPC failed: %s", graphErr)
 	}
-	if !f.tt.HasText("依赖图") {
+	if !f.tt.HasText("Dependency graph") {
 		t.Fatalf("task detail drawer missing dependency graph; texts=%v", f.tt.Texts())
 	}
 
 	// Tags panel: switch tabs, wait for the real vocabulary RPC, then create a
 	// tag through the form and confirm the Hub stored it.
-	if err := f.tt.Click("标签"); err != nil {
+	if err := f.tt.Click("Tags"); err != nil {
 		t.Fatalf("open tags tab: %v", err)
 	}
 	frameUntil(t, f.tt, 20*time.Second, "tags panel loaded", func() bool {
@@ -412,16 +416,16 @@ func TestUIE2ELoginBoardCreateMoveTagsApprovals(t *testing.T) {
 	if st := f.app.State(); st.Tags.Source != app.SourceLive {
 		t.Fatalf("tags refresh failed: tab=%q err=%q", st.Tab, st.Tags.Err)
 	}
-	if !f.tt.HasText("标签库") {
+	if !f.tt.HasText("Tag library") {
 		t.Fatalf("tags panel missing; texts=%v", f.tt.Texts())
 	}
-	if err := f.tt.Click("新建标签"); err != nil {
+	if err := f.tt.Click("New tag"); err != nil {
 		t.Fatalf("open tag form: %v", err)
 	}
 	f.tt.Frame()
 	const tagName = "ui-e2e-tag"
-	typeInto(t, f.tt, "名称", tagName)
-	if err := f.tt.Click("保存标签"); err != nil {
+	typeInto(t, f.tt, "Name", tagName)
+	if err := f.tt.Click("Save tag"); err != nil {
 		t.Fatalf("save tag: %v", err)
 	}
 	frameUntil(t, f.tt, 20*time.Second, "tag created on the Hub", func() bool {
@@ -451,17 +455,17 @@ func TestUIE2ELoginBoardCreateMoveTagsApprovals(t *testing.T) {
 	}
 
 	// Approvals panel: opening it must not crash and must show the inbox.
-	if err := f.tt.Click("审批"); err != nil {
+	if err := f.tt.Click("Approvals"); err != nil {
 		t.Fatalf("open approvals tab: %v", err)
 	}
 	f.tt.Frame()
-	if !f.tt.HasText("审批收件箱") {
+	if !f.tt.HasText("Approval inbox") {
 		t.Fatalf("approvals panel missing; texts=%v", f.tt.Texts())
 	}
 
 	// Logout through the header button: back to the form with a clean password.
-	if err := f.tt.Click("退出登录"); err != nil {
-		t.Fatalf("click 退出登录: %v", err)
+	if err := f.tt.Click("Sign out"); err != nil {
+		t.Fatalf("click Sign out: %v", err)
 	}
 	frameUntil(t, f.tt, 20*time.Second, "logged out", func() bool {
 		return f.app.State().Phase == app.PhaseLoggedOut
@@ -470,7 +474,7 @@ func TestUIE2ELoginBoardCreateMoveTagsApprovals(t *testing.T) {
 	if got := f.shell.loginPassword; got != "" {
 		t.Fatalf("password retained after logout: %q", got)
 	}
-	if _, ok := f.tt.AccessByRole(ui.RoleTextField, "密码"); !ok {
+	if _, ok := f.tt.AccessByRole(ui.RoleTextField, "Password"); !ok {
 		t.Fatal("login form did not return after logout")
 	}
 }
@@ -500,7 +504,7 @@ func TestUIE2ELoginFailureKeepsPassword(t *testing.T) {
 	if !f.tt.HasText(st.LastError) {
 		t.Fatalf("login error %q not visible; texts=%v", st.LastError, f.tt.Texts())
 	}
-	info, ok := f.tt.AccessByRole(ui.RoleTextField, "密码")
+	info, ok := f.tt.AccessByRole(ui.RoleTextField, "Password")
 	if !ok || !info.Password {
 		t.Fatalf("password field missing or not masked after failure: %+v", info)
 	}

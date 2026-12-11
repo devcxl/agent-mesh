@@ -7,13 +7,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
 func (s *Shell) sidebar(c *ui.Context, st app.State) {
 	t := c.Theme()
 	ui.Column(c).Width(248).FillHeight().PaddingY(12).Background(t.Surface).Children(func() {
-		ui.Text(c, "Agent Mesh").FontSize(15).Bold().PaddingX(16)
-		ui.Text(c, "桌面工作台 · 会话 / 审批 / 看板").FontSize(11).TextColor(t.TextMuted).PaddingX(16).MarginBottom(10)
+		ui.Text(c, i18n.T("app.name")).FontSize(15).Bold().PaddingX(16)
+		ui.Text(c, i18n.T("sidebar.tagline")).FontSize(11).TextColor(t.TextMuted).PaddingX(16).MarginBottom(10)
 		if st.UserName != "" {
 			ui.Text(c, st.UserName).FontSize(12).PaddingX(16).MarginBottom(8)
 		}
@@ -22,13 +23,13 @@ func (s *Shell) sidebar(c *ui.Context, st app.State) {
 			for _, ws := range st.Workspaces {
 				ui.SidebarItem(c, "ws:"+ws.ID, nil, ws.Name)
 			}
-		}).Label("工作空间")
+		}).Label(i18n.T("sidebar.workspaces"))
 		if selected != "ws:"+st.CurrentWorkspace && strings.HasPrefix(selected, "ws:") && s.Actions != nil {
 			s.Actions.SelectWorkspace(strings.TrimPrefix(selected, "ws:"))
 		}
 		ui.Box(c).Grow(1)
 		s.nodeStatus(c, st.Node)
-		ui.Text(c, "Agent Mesh 桌面工作台").FontSize(10).TextColor(t.TextMuted).PaddingX(16)
+		ui.Text(c, i18n.T("sidebar.footer")).FontSize(10).TextColor(t.TextMuted).PaddingX(16)
 	})
 }
 
@@ -36,44 +37,44 @@ func (s *Shell) nodeStatus(c *ui.Context, node app.NodeState) {
 	t := c.Theme()
 	ui.Column(c).PaddingX(16).PaddingY(10).Gap(4).Children(func() {
 		ui.Row(c).Gap(6).Children(func() {
-			label := "本地节点：离线"
+			label := i18n.T("node.local.offline")
 			color := t.Danger
 			if node.Reachable {
-				label = "本地节点：在线"
+				label = i18n.T("node.local.online")
 				color = t.Success
 			}
 			ui.Text(c, label).FontSize(12).Bold().TextColor(color)
 			if node.Supervised {
-				ui.Text(c, "桌面端托管").FontSize(10).TextColor(t.TextMuted)
+				ui.Text(c, i18n.T("node.supervised")).FontSize(10).TextColor(t.TextMuted)
 			}
 		})
 		if node.State != "" {
-			ui.Text(c, "状态 "+node.State).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("node.state", node.State)).FontSize(11).TextColor(t.TextMuted)
 		}
 		if node.Protocol != "" {
-			ui.Text(c, "协议 "+node.Protocol).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("node.protocol", node.Protocol)).FontSize(11).TextColor(t.TextMuted)
 		}
 		if node.Version != "" {
-			ui.Text(c, "版本 "+node.Version).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("node.version", node.Version)).FontSize(11).TextColor(t.TextMuted)
 		}
 		if node.Reachable {
 			wg := node.WGHandshake
 			if wg == "" {
-				wg = "未建立"
+				wg = i18n.T("node.notEstablished")
 			}
-			ui.Text(c, "WG 握手 "+wg).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("node.wgHandshake", wg)).FontSize(11).TextColor(t.TextMuted)
 		}
 		if lease := node.LeaseSessionID; lease != "" {
-			ui.Text(c, "租约会话 "+lease).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("node.lease", lease)).FontSize(11).TextColor(t.TextMuted)
 		}
 		if node.FencingToken > 0 {
-			ui.Text(c, fmt.Sprintf("Fencing %d", node.FencingToken)).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("node.fencing", node.FencingToken)).FontSize(11).TextColor(t.TextMuted)
 		}
 		if node.Reachable && node.UptimeSeconds > 0 {
-			ui.Text(c, "运行 "+formatUptime(node.UptimeSeconds)).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("node.uptime", formatUptime(node.UptimeSeconds))).FontSize(11).TextColor(t.TextMuted)
 		}
 		if node.AutostartEnabled || node.SupervisorPhase != "" {
-			ui.Text(c, "自动启动："+supervisorLabel(node)).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("node.autostart", supervisorLabel(node))).FontSize(11).TextColor(t.TextMuted)
 		}
 		if node.LastError != "" {
 			ui.Text(c, node.LastError).FontSize(10).TextColor(t.Danger).Wrap()
@@ -81,7 +82,7 @@ func (s *Shell) nodeStatus(c *ui.Context, node app.NodeState) {
 		// A gave-up/exited supervisor stops restarting on its own; offer an
 		// explicit retry that re-runs the existing start path.
 		if node.SupervisorPhase == "gave-up" || node.SupervisorPhase == "exited" {
-			ui.Button(c, "重启本地节点").OnClick(func() {
+			ui.Button(c, i18n.T("node.restart")).OnClick(func() {
 				if s.Actions != nil {
 					s.Actions.RestartNode()
 				}
@@ -93,25 +94,25 @@ func (s *Shell) nodeStatus(c *ui.Context, node app.NodeState) {
 func supervisorLabel(node app.NodeState) string {
 	switch node.SupervisorPhase {
 	case "starting":
-		return "启动中"
+		return i18n.T("node.supervisor.starting")
 	case "running":
-		return "运行中"
+		return i18n.T("node.supervisor.running")
 	case "backoff":
 		if node.Attempts > 0 {
-			return fmt.Sprintf("异常退出，退避重试（第 %d 次）", node.Attempts)
+			return i18n.T("node.supervisor.backoff", node.Attempts)
 		}
-		return "异常退出，退避重试"
+		return i18n.T("node.supervisor.backoffNoAttempt")
 	case "gave-up":
-		return "重试已达上限，已停止自动重启"
+		return i18n.T("node.supervisor.gaveUp")
 	case "exited":
-		return "已退出（不再自动重启）"
+		return i18n.T("node.supervisor.exited")
 	case "auth-failed":
-		return "本地令牌失败，不重启"
+		return i18n.T("node.supervisor.authFailed")
 	default:
 		if node.AutostartEnabled {
-			return "已启用，等待节点"
+			return i18n.T("node.supervisor.enabledWaiting")
 		}
-		return "已禁用"
+		return i18n.T("node.supervisor.disabled")
 	}
 }
 
@@ -119,8 +120,8 @@ func (s *Shell) offlineBanner(c *ui.Context, st app.State) {
 	t := c.Theme()
 	ui.Box(c).Padding(10, 12).Radius(8).Background(t.Surface).Border(1, t.Warning).Children(func() {
 		ui.Column(c).Gap(3).Children(func() {
-			ui.Text(c, "离线只读模式").FontSize(12).Bold().TextColor(t.Warning)
-			ui.Text(c, "Hub 不可达，显示最近一次缓存快照；离线时仅可浏览，写操作会在恢复连接后恢复。").FontSize(11).TextColor(t.TextMuted).Wrap()
+			ui.Text(c, i18n.T("offline.title")).FontSize(12).Bold().TextColor(t.Warning)
+			ui.Text(c, i18n.T("offline.body")).FontSize(11).TextColor(t.TextMuted).Wrap()
 			if st.LastError != "" {
 				ui.Text(c, st.LastError).FontSize(10).TextColor(t.TextMuted).Wrap()
 			}
