@@ -53,6 +53,8 @@ func (s *Shell) View(c *ui.Context) {
 				switch st.Tab {
 				case app.TabSessions:
 					s.sessionsView(c, st)
+				case app.TabFiles:
+					s.filesView(c, st)
 				case app.TabApprovals:
 					s.approvalsView(c, st)
 				case app.TabTags:
@@ -65,6 +67,7 @@ func (s *Shell) View(c *ui.Context) {
 			})
 		})
 	})
+	s.attachmentPreview(c, st)
 	s.commandPalette(c, st)
 }
 
@@ -73,6 +76,8 @@ func pageTitle(tab app.Tab) string {
 	switch tab {
 	case app.TabSessions:
 		return i18n.T("nav.sessions")
+	case app.TabFiles:
+		return i18n.T("nav.files")
 	case app.TabApprovals:
 		return i18n.T("nav.approvals")
 	case app.TabTags:

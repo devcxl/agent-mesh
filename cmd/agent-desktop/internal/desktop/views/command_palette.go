@@ -24,6 +24,7 @@ func (s *Shell) commandPalette(c *ui.Context, st app.State) {
 	items := []command.Item{
 		{ID: "nav:board", Title: i18n.T("command.gotoBoard"), Keywords: "board kanban"},
 		{ID: "nav:sessions", Title: i18n.T("command.gotoSessions"), Keywords: "sessions history transcript"},
+		{ID: "nav:files", Title: i18n.T("command.gotoFiles"), Keywords: "files attachments upload storage"},
 		{ID: "nav:approvals", Title: i18n.T("command.gotoApprovals"), Keywords: "approvals inbox"},
 		{ID: "nav:tags", Title: i18n.T("command.gotoTags"), Keywords: "tags vocabulary"},
 		{ID: "nav:settings", Title: i18n.T("command.gotoSettings"), Keywords: "settings preferences theme language"},
@@ -80,6 +81,8 @@ func (s *Shell) runCommand(id string, st app.State) {
 		s.Actions.SelectTab(app.TabBoard)
 	case id == "nav:sessions":
 		s.Actions.SelectTab(app.TabSessions)
+	case id == "nav:files":
+		s.Actions.SelectTab(app.TabFiles)
 	case id == "nav:approvals":
 		s.Actions.SelectTab(app.TabApprovals)
 	case id == "nav:tags":

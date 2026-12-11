@@ -16,11 +16,19 @@ package views
 // real RPCs; no Hub response is faked.
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -135,6 +143,7 @@ func (a *liveActions) ReconnectSession()             { a.app.ReconnectSession() 
 func (a *liveActions) SetFollowEnd(follow bool)      { a.app.SetFollowEnd(follow) }
 func (a *liveActions) ScrollSessionToEnd()           { a.app.ScrollSessionToEnd() }
 func (a *liveActions) MarkSessionRead()              { a.app.MarkSessionRead() }
+func (a *liveActions) LoadOlderMessages()            { a.app.LoadOlderMessages() }
 func (a *liveActions) OpenCheckpointPicker()         { a.app.OpenCheckpointPicker() }
 func (a *liveActions) RefreshCheckpoints()           { a.app.RefreshCheckpoints() }
 func (a *liveActions) CreateCheckpoint(label string) { a.app.CreateCheckpoint(label) }
@@ -154,15 +163,94 @@ func (a *liveActions) ResolveApproval(id, decision, modifiedArgs, note string) {
 }
 func (a *liveActions) ToggleApprovalSessionFilter() { a.app.ToggleApprovalSessionFilter() }
 func (a *liveActions) ClearApprovalFilter()         { a.app.ClearApprovalFilter() }
-func (a *liveActions) RestartNode()                 { a.app.RestartNode() }
+
+func (a *liveActions) RefreshFiles()                { a.app.RefreshFilesAsync() }
+func (a *liveActions) UploadFile()                  { a.app.PickAndUploadFile() }
+func (a *liveActions) UploadFileFromPath(p string)  { a.app.UploadFileFromPath(p) }
+func (a *liveActions) SetFilesFilter(filter string) { a.app.SetFilesFilter(filter) }
+func (a *liveActions) DownloadAttachment(id string) { a.app.DownloadAttachmentAsync(id) }
+func (a *liveActions) RequestDeleteAttachment(id string) {
+	a.app.RequestDeleteAttachment(id)
+}
+func (a *liveActions) ConfirmDeleteAttachment() { a.app.ConfirmDeleteAttachment() }
+func (a *liveActions) CancelDeleteAttachment()  { a.app.CancelDeleteAttachment() }
+func (a *liveActions) PreviewAttachment(id string) {
+	a.app.PreviewAttachmentAsync(id)
+}
+func (a *liveActions) ClosePreview() { a.app.ClosePreview() }
+
+func (a *liveActions) RestartNode() { a.app.RestartNode() }
+
+// uiFileDialogs is a headless app.FileDialogs for the UI gate. It never opens a
+// native dialog: the test decides the upload path and the download directory.
+type uiFileDialogs struct {
+	mu      sync.Mutex
+	pick    string
+	dir     string
+	saved   map[string][]byte
+	pickErr error
+	saveErr error
+}
+
+func newUIFileDialogs(t *testing.T) *uiFileDialogs {
+	t.Helper()
+	return &uiFileDialogs{dir: t.TempDir(), saved: map[string][]byte{}}
+}
+
+func (d *uiFileDialogs) setPick(path string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pick = path
+}
+
+func (d *uiFileDialogs) PickUploadFile() (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.pick, d.pickErr
+}
+
+func (d *uiFileDialogs) SaveAttachment(name string, data []byte) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.saveErr != nil {
+		return "", d.saveErr
+	}
+	if name == "" {
+		name = "attachment"
+	}
+	path := filepath.Join(d.dir, filepath.Base(name))
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return "", err
+	}
+	d.saved[path] = append([]byte(nil), data...)
+	return path, nil
+}
+
+func (d *uiFileDialogs) savedCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.saved)
+}
+
+func (d *uiFileDialogs) savedSnapshot() map[string][]byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make(map[string][]byte, len(d.saved))
+	for path, data := range d.saved {
+		out[path] = append([]byte(nil), data...)
+	}
+	return out
+}
 
 // uiFixture is a real app + real Hub + headless MyGo window.
 type uiFixture struct {
-	hub    *testhub.Hub
-	client *hubclient.Client
-	app    *app.App
-	shell  *Shell
-	tt     *ui.Tester
+	hub     *testhub.Hub
+	client  *hubclient.Client
+	app     *app.App
+	shell   *Shell
+	actions *liveActions
+	dialogs *uiFileDialogs
+	tt      *ui.Tester
 }
 
 // newUIFixture wires app.Options exactly like main.withHub and mounts the real
@@ -205,6 +293,10 @@ func newUIFixture(t *testing.T) *uiFixture {
 	opts.Account = client
 	opts.Passkeys = client
 	opts.Streams = client
+	opts.Files = client
+	opts.SessionHistory = client
+	dialogs := newUIFileDialogs(t)
+	opts.Dialogs = dialogs
 
 	application := app.New(opts)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -214,11 +306,12 @@ func newUIFixture(t *testing.T) *uiFixture {
 		cancel()
 	})
 
-	shell := &Shell{State: application.State, Actions: &liveActions{app: application}}
+	actions := &liveActions{app: application}
+	shell := &Shell{State: application.State, Actions: actions}
 	tt := ui.NewTester(shell.View, 1600, 900)
 	tt.Frame()
 
-	return &uiFixture{hub: hub, client: client, app: application, shell: shell, tt: tt}
+	return &uiFixture{hub: hub, client: client, app: application, shell: shell, actions: actions, dialogs: dialogs, tt: tt}
 }
 
 // frameUntil pumps real frames (each is a full build/layout/paint of the view)
@@ -1002,4 +1095,405 @@ func TestUIE2EDailyLoopEditsTagsPolicyCheckpoint(t *testing.T) {
 	if !f.tt.HasText(checkpointLabel) {
 		t.Fatalf("created checkpoint %q missing from the UI; texts=%v", checkpointLabel, f.tt.Texts())
 	}
+}
+
+// e2ePNG builds a tiny valid PNG so the Files list can decode a real image.
+func e2ePNG(t *testing.T, width, height int, fill color.NRGBA) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, width, height))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			img.SetNRGBA(x, y, fill)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// seedEmptySession inserts a real session row so storage uploads can attach to
+// it. Messages and blocks are added after the attachment exists.
+func seedEmptySession(t *testing.T, f *uiFixture, title string) uuid.UUID {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	sessionID := uuid.New()
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO sessions (
+				id, workspace_id, agent_id, title, max_budget_usd, spent_usd,
+				reserved_budget_usd, status, session_depth, call_chain,
+				created_at, updated_at
+			) VALUES ($1, $2, $3, $4, 5.000000, 0.000000, 0.000000, 'active', 0, '{}', $5, $5)`,
+			sessionID, f.hub.Bootstrap.WorkspaceID, f.hub.AgentID, title, time.Now().UTC())
+		return err
+	}); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	return sessionID
+}
+
+// seedAttachmentSessionMessages writes a user text message and an assistant
+// attachment block pointing at the real uploaded attachment, then makes the
+// assistant message the session head.
+func seedAttachmentSessionMessages(t *testing.T, f *uiFixture, sessionID, attachmentID uuid.UUID) (textMessageID, attachmentMessageID uuid.UUID) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	textMessageID, attachmentMessageID = uuid.New(), uuid.New()
+	now := time.Now().UTC()
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO messages (id, session_id, parent_id, role, status, created_at)
+			VALUES ($1, $3, NULL, 'user', 'completed', $4),
+			       ($2, $3, $1, 'assistant', 'completed', $5)`,
+			textMessageID, attachmentMessageID, sessionID, now.Add(-2*time.Minute), now.Add(-time.Minute)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (id, message_id, seq_index, block_type, content, payload, created_at)
+			VALUES ($1, $2, 0, 'text', 'E2E seed prompt', '{}'::jsonb, $3)`,
+			uuid.New(), textMessageID, now.Add(-2*time.Minute)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (id, message_id, seq_index, block_type, content, payload, attachment_id, created_at)
+			VALUES ($1, $2, 0, 'attachment', '', '{}'::jsonb, $3, $4)`,
+			uuid.New(), attachmentMessageID, attachmentID, now.Add(-time.Minute)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id = $2 WHERE id = $1`, sessionID, attachmentMessageID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed session messages: %v", err)
+	}
+	return textMessageID, attachmentMessageID
+}
+
+// seedOlderBranchMessage inserts a message before the client's snapshot and
+// reparents the previous oldest message under it. The Hub branch now has one
+// more message than the transcript already loaded, which is exactly what the
+// backward ListMessages pager must fetch.
+func seedOlderBranchMessage(t *testing.T, f *uiFixture, sessionID, previousOldest uuid.UUID, content string) uuid.UUID {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	olderID := uuid.New()
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO messages (id, session_id, parent_id, role, status, created_at)
+			VALUES ($1, $2, NULL, 'user', 'completed', $3)`,
+			olderID, sessionID, time.Now().UTC().Add(-5*time.Minute)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (id, message_id, seq_index, block_type, content, payload, created_at)
+			VALUES ($1, $2, 0, 'text', $3, '{}'::jsonb, $4)`,
+			uuid.New(), olderID, content, time.Now().UTC().Add(-5*time.Minute)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE messages SET parent_id = $2 WHERE id = $1`, previousOldest, olderID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed older branch message: %v", err)
+	}
+	return olderID
+}
+
+func uploadRealAttachment(t *testing.T, f *uiFixture, sessionID string, filename string, data []byte) hubclient.Attachment {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	sum := sha256.Sum256(data)
+	sha := hex.EncodeToString(sum[:])
+	ticket, err := f.client.CreateUploadURL(ctx, hubclient.CreateUploadInput{
+		WorkspaceID:    f.hub.Bootstrap.WorkspaceID.String(),
+		SessionID:      sessionID,
+		Filename:       filename,
+		MimeType:       "image/png",
+		SizeBytes:      int64(len(data)),
+		SHA256:         sha,
+		Kind:           hubclient.AttachmentKindUserUpload,
+		IdempotencyKey: uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("CreateUploadURL(%s): %v", filename, err)
+	}
+	if err := f.client.PutObject(ctx, ticket.URL, ticket.Headers, data); err != nil {
+		t.Fatalf("PutObject(%s): %v", filename, err)
+	}
+	att, err := f.client.ConfirmUpload(ctx, f.hub.Bootstrap.WorkspaceID.String(), ticket.AttachmentID, uuid.NewString())
+	if err != nil {
+		t.Fatalf("ConfirmUpload(%s): %v", filename, err)
+	}
+	if !strings.EqualFold(att.SHA256, sha) || att.SizeBytes != int64(len(data)) {
+		t.Fatalf("confirmed attachment = %+v, want sha %s size %d", att, sha, len(data))
+	}
+	return att
+}
+
+// listWorkspaceAttachments lists every live attachment in the fixture
+// workspace, including workspace-level uploads without a session.
+func listWorkspaceAttachments(t *testing.T, f *uiFixture) []hubclient.Attachment {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	page, err := f.client.ListAttachments(ctx, hubclient.ListAttachmentsInput{
+		WorkspaceID: f.hub.Bootstrap.WorkspaceID.String(),
+		PageSize:    100,
+	})
+	if err != nil {
+		t.Fatalf("ListAttachments: %v", err)
+	}
+	return page.Attachments
+}
+
+// TestUIE2EFilesAndSessionHistory drives the real Files and session-history
+// surfaces against the real Hub: seed a real attachment and message block,
+// assert list/quota metadata, download bytes, preview an image, upload through
+// the toolbar path with a fake (non-native) file picker, delete the attachment
+// and page older history back in. Nothing is faked except the native file
+// dialog, which cannot run under Xvfb.
+func TestUIE2EFilesAndSessionHistory(t *testing.T) {
+	f := newUIFixture(t)
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+
+	const title = "E2E Files Session"
+	sessionID := seedEmptySession(t, f, title)
+	pngData := e2ePNG(t, 4, 4, color.NRGBA{R: 0x22, G: 0x88, B: 0xee, A: 0xff})
+	att := uploadRealAttachment(t, f, sessionID.String(), "pixel.png", pngData)
+	textMessageID, _ := seedAttachmentSessionMessages(t, f, sessionID, mustUUID(t, att.ID))
+
+	// A second workspace-level attachment has no live message block, so the
+	// Hub's integrity check allows the UI delete path to tombstone it.
+	draftData := e2ePNG(t, 5, 5, color.NRGBA{B: 0xdd, A: 0xff})
+	draft := uploadRealAttachment(t, f, "", "draft.png", draftData)
+
+	// Refresh the session browser so the Files row can resolve its session
+	// association (the session was inserted after login).
+	if err := f.tt.Click("Sessions"); err != nil {
+		t.Fatalf("open Sessions: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "seeded session listed", func() bool {
+		for _, item := range f.app.State().Sessions.Items {
+			if item.ID == sessionID.String() {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 1. Files: the real list, MIME/size and quota render.
+	if err := f.tt.Click("Files"); err != nil {
+		t.Fatalf("open Files: %v", err)
+	}
+	frameUntil(t, f.tt, 30*time.Second, "files list loaded", func() bool {
+		st := f.app.State()
+		return st.Tab == app.TabFiles && len(st.Files.Items) == 2 && st.Files.UsageLoaded
+	})
+	st := f.app.State()
+	foundSeeded := false
+	for _, item := range st.Files.Items {
+		if item.ID == att.ID {
+			foundSeeded = true
+		}
+	}
+	if !foundSeeded {
+		t.Fatalf("files = %+v", st.Files.Items)
+	}
+	wantUsage := int64(len(pngData) + len(draftData))
+	if st.Files.Usage.TotalBytes != wantUsage || st.Files.Usage.VerifiedCount != 2 {
+		t.Fatalf("usage = %+v, want %d bytes/2 verified", st.Files.Usage, wantUsage)
+	}
+	for _, want := range []string{"pixel.png", "draft.png", "image/png", "Verified", "Upload file"} {
+		if !f.tt.HasText(want) {
+			t.Fatalf("files UI missing %q; texts=%v", want, f.tt.Texts())
+		}
+	}
+	if !f.tt.HasText(title) {
+		t.Fatalf("file row missing its session association %q; texts=%v", title, f.tt.Texts())
+	}
+
+	// 2. Download through the row action: bytes must match the upload.
+	clickRole(t, f.tt, ui.RoleButton, "Download pixel.png")
+	frameUntil(t, f.tt, 30*time.Second, "attachment downloaded", func() bool {
+		return f.app.State().Files.DownloadingID == "" && f.dialogs.savedCount() == 1
+	})
+	var saved []byte
+	for _, data := range f.dialogs.savedSnapshot() {
+		saved = data
+	}
+	if !bytes.Equal(saved, pngData) {
+		t.Fatalf("downloaded bytes differ (got %d bytes)", len(saved))
+	}
+
+	// 3. Preview the image in the modal.
+	clickRole(t, f.tt, ui.RoleButton, "Preview pixel.png")
+	frameUntil(t, f.tt, 30*time.Second, "image preview loaded", func() bool {
+		p := f.app.State().Preview
+		return p != nil && p.Image && p.Err == ""
+	})
+	if !f.tt.HasText("Close") {
+		t.Fatalf("preview modal missing; texts=%v", f.tt.Texts())
+	}
+	if err := f.tt.Click("Close"); err != nil {
+		t.Fatalf("close preview: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "preview closed", func() bool {
+		return f.app.State().Preview == nil
+	})
+
+	// 4. Upload through the toolbar button; the fake dialog supplies the path
+	// instead of a native picker, so the same Actions path runs end to end.
+	uploadPath := filepath.Join(t.TempDir(), "toolbar.png")
+	uploadData := e2ePNG(t, 3, 3, color.NRGBA{G: 0xcc, A: 0xff})
+	if err := os.WriteFile(uploadPath, uploadData, 0o600); err != nil {
+		t.Fatalf("write upload file: %v", err)
+	}
+	f.dialogs.setPick(uploadPath)
+	if err := f.tt.Click("Upload file"); err != nil {
+		t.Fatalf("click upload: %v", err)
+	}
+	frameUntil(t, f.tt, 40*time.Second, "toolbar upload confirmed", func() bool {
+		st := f.app.State()
+		return !st.Files.Uploading && len(st.Files.Items) == 3
+	})
+	if st := f.app.State(); st.Files.Err != "" {
+		t.Fatalf("upload error: %s", st.Files.Err)
+	}
+	attachments := listWorkspaceAttachments(t, f)
+	if len(attachments) != 3 {
+		t.Fatalf("Hub attachments = %d, want 3", len(attachments))
+	}
+	var toolbarAttachment hubclient.Attachment
+	for _, item := range attachments {
+		if item.Filename == "toolbar.png" {
+			toolbarAttachment = item
+		}
+	}
+	if toolbarAttachment.ID == "" {
+		t.Fatalf("uploaded attachment missing from the Hub: %+v", attachments)
+	}
+	if want := int64(len(pngData) + len(draftData) + len(uploadData)); f.app.State().Files.Usage.TotalBytes != want {
+		t.Fatalf("usage total = %d, want %d", f.app.State().Files.Usage.TotalBytes, want)
+	}
+
+	// 5. Session: open the transcript and prove the attachment block maps to
+	// real metadata from ListAttachments.
+	if err := f.tt.Click("Sessions"); err != nil {
+		t.Fatalf("open Sessions: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "seeded session listed", func() bool {
+		for _, item := range f.app.State().Sessions.Items {
+			if item.ID == sessionID.String() {
+				return true
+			}
+		}
+		return false
+	})
+	if err := f.tt.Click(title); err != nil {
+		t.Fatalf("open seeded session: %v", err)
+	}
+	frameUntil(t, f.tt, 30*time.Second, "session attachment metadata loaded", func() bool {
+		st := f.app.State()
+		return st.Session.SessionID == sessionID.String() &&
+			st.Session.Attachments[att.ID].Filename == "pixel.png" &&
+			len(st.Session.Blocks) >= 2
+	})
+	if !f.tt.HasText("pixel.png") {
+		t.Fatalf("attachment block missing filename; texts=%v", f.tt.Texts())
+	}
+	if !f.tt.HasText("Preview pixel.png") {
+		// Accessible label, visible text is just "Preview"; the assert above
+		// already renders the block. Keep an explicit control check.
+		if _, ok := f.tt.AccessByRole(ui.RoleButton, "Preview pixel.png"); !ok {
+			t.Fatalf("attachment preview action missing; accessible=%v", accessibleNames(f.tt))
+		}
+	}
+
+	// 6. "Load older" must fetch a message seeded after the snapshot loaded.
+	olderID := seedOlderBranchMessage(t, f, sessionID, textMessageID, "E2E oldest note")
+	if err := f.tt.Click("Load older messages"); err != nil {
+		t.Fatalf("click load older: %v", err)
+	}
+	frameUntil(t, f.tt, 30*time.Second, "older message merged", func() bool {
+		st := f.app.State()
+		return !st.Session.HistoryLoading && len(st.Session.Messages) == 3
+	})
+	st = f.app.State()
+	if len(st.Session.Messages) == 0 || st.Session.Messages[0].ID != olderID.String() {
+		t.Fatalf("older message not at the head of the transcript: %+v", st.Session.Messages)
+	}
+	foundOlder := false
+	for _, block := range st.Session.Blocks {
+		if block.Content == "E2E oldest note" {
+			foundOlder = true
+		}
+	}
+	if !foundOlder {
+		t.Fatalf("older block missing from the merged transcript: %+v", st.Session.Blocks)
+	}
+	if st.Session.HistoryErr != "" {
+		t.Fatalf("history error: %s", st.Session.HistoryErr)
+	}
+	if !f.tt.HasText("No older messages") {
+		t.Fatalf("exhausted history state missing; texts=%v", f.tt.Texts())
+	}
+
+	// 7. Delete the unreferenced attachment through the UI confirmation; the
+	// live list and the Hub both drop it. The session attachment stays because
+	// the Hub refuses to tombstone an object a live block still references.
+	if err := f.tt.Click("Files"); err != nil {
+		t.Fatalf("return to Files: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "files relisted", func() bool {
+		return f.app.State().Tab == app.TabFiles && len(f.app.State().Files.Items) == 3
+	})
+	clickRole(t, f.tt, ui.RoleButton, "Delete draft.png")
+	frameUntil(t, f.tt, 10*time.Second, "delete confirmation", func() bool {
+		return f.app.State().Files.DeleteConfirm == draft.ID
+	})
+	clickRole(t, f.tt, ui.RoleButton, "Delete file draft.png")
+	frameUntil(t, f.tt, 30*time.Second, "attachment deleted", func() bool {
+		st := f.app.State()
+		if st.Files.Err != "" {
+			return true
+		}
+		for _, item := range st.Files.Items {
+			if item.ID == draft.ID {
+				return false
+			}
+		}
+		return !st.Files.Loading
+	})
+	if msg := f.app.State().Files.Err; msg != "" {
+		t.Fatalf("delete failed: %s", msg)
+	}
+	remaining := listWorkspaceAttachments(t, f)
+	if len(remaining) != 2 {
+		t.Fatalf("Hub attachments after delete = %+v", remaining)
+	}
+	seen := map[string]bool{}
+	for _, item := range remaining {
+		seen[item.ID] = true
+	}
+	if !seen[att.ID] || !seen[toolbarAttachment.ID] || seen[draft.ID] {
+		t.Fatalf("Hub attachments after delete = %+v", remaining)
+	}
+	if want := int64(len(pngData) + len(uploadData)); f.app.State().Files.Usage.TotalBytes != want {
+		t.Fatalf("usage after delete = %d, want %d", f.app.State().Files.Usage.TotalBytes, want)
+	}
+}
+
+func mustUUID(t *testing.T, raw string) uuid.UUID {
+	t.Helper()
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		t.Fatalf("uuid.Parse(%q): %v", raw, err)
+	}
+	return id
 }

@@ -22,6 +22,7 @@ func (a *App) FocusSession(sessionID string) {
 			a.session.Reset("", "")
 		}
 		a.state.Session = SessionState{Source: SourceNone, FollowEnd: true}
+		a.state.Preview = nil
 		a.mu.Unlock()
 		a.publish()
 		return
@@ -67,6 +68,14 @@ func (a *App) FocusSession(sessionID string) {
 	a.state.Session.SessionID = sessionID
 	a.state.Session.WorktreeID = worktreeID
 	a.state.Session.LastEventID = cursor
+	a.state.Session.Attachments = nil
+	a.state.Session.AttachmentsSessionID = ""
+	a.state.Session.AttachmentsErr = ""
+	a.state.Session.HistoryLoading = false
+	a.state.Session.HistoryErr = ""
+	a.state.Session.HistoryExhausted = false
+	a.state.Session.HistoryPageToken = ""
+	a.state.Preview = nil
 	a.state.Tab = TabSessions
 	a.mirrorSessionApprovalsLocked()
 	a.state.UpdatedAt = a.now()
@@ -74,6 +83,7 @@ func (a *App) FocusSession(sessionID string) {
 	a.publish()
 
 	a.startSessionStream(sessionID)
+	a.RefreshSessionAttachmentsAsync(sessionID)
 }
 
 // RefreshSession reconnects the current session stream from the last cursor.
@@ -391,6 +401,9 @@ func (a *App) reloadSessionFromSnapshot(sessionID string) {
 	a.state.Session.Summary = prev.Summary
 	a.state.Session.WorktreeID = prev.WorktreeID
 	a.state.Session.Restore = nil
+	a.state.Session.HistoryPageToken = ""
+	a.state.Session.HistoryExhausted = false
+	a.state.Session.HistoryErr = ""
 	a.state.UpdatedAt = a.now()
 	a.mu.Unlock()
 	a.publish()
@@ -514,35 +527,43 @@ func (a *App) cancelSessionStream() {
 
 func sessionStateFrom(model sessions.State, prev SessionState) SessionState {
 	return SessionState{
-		SessionID:           model.SessionID,
-		WorkspaceID:         model.WorkspaceID,
-		WorktreeID:          prev.WorktreeID,
-		Status:              model.Status,
-		HeadMessageID:       model.HeadMessageID,
-		Summary:             model.Summary,
-		Blocks:              cloneBlocks(model.Blocks),
-		Messages:            append([]sessions.Message(nil), model.Messages...),
-		Streaming:           model.Streaming,
-		Unread:              model.Unread,
-		FollowEnd:           prev.FollowEnd,
-		LastEventID:         model.LastEventID,
-		Source:              prev.Source,
-		Err:                 model.Err,
-		Reconnecting:        model.Reconnecting,
-		RetryAttempts:       model.RetryAttempts,
-		ApprovalPending:     model.ApprovalPending,
-		MaxBudgetUSD:        model.MaxBudgetUSD,
-		SpentUSD:            model.SpentUSD,
-		ReservedBudgetUSD:   model.ReservedBudgetUSD,
-		Checkpoints:         append([]CheckpointRef(nil), prev.Checkpoints...),
-		CheckpointList:      append([]CheckpointRef(nil), prev.CheckpointList...),
-		CheckpointSessionID: prev.CheckpointSessionID,
-		CheckpointsLoading:  prev.CheckpointsLoading,
-		CheckpointsErr:      prev.CheckpointsErr,
-		CheckpointsLoadedAt: prev.CheckpointsLoadedAt,
-		CheckpointCreating:  prev.CheckpointCreating,
-		Restore:             prev.Restore,
-		LoadedAt:            prev.LoadedAt,
+		SessionID:            model.SessionID,
+		WorkspaceID:          model.WorkspaceID,
+		WorktreeID:           prev.WorktreeID,
+		Status:               model.Status,
+		HeadMessageID:        model.HeadMessageID,
+		Summary:              model.Summary,
+		Blocks:               cloneBlocks(model.Blocks),
+		Messages:             append([]sessions.Message(nil), model.Messages...),
+		Streaming:            model.Streaming,
+		Unread:               model.Unread,
+		FollowEnd:            prev.FollowEnd,
+		LastEventID:          model.LastEventID,
+		Source:               prev.Source,
+		Err:                  model.Err,
+		Reconnecting:         model.Reconnecting,
+		RetryAttempts:        model.RetryAttempts,
+		ApprovalPending:      model.ApprovalPending,
+		MaxBudgetUSD:         model.MaxBudgetUSD,
+		SpentUSD:             model.SpentUSD,
+		ReservedBudgetUSD:    model.ReservedBudgetUSD,
+		Checkpoints:          append([]CheckpointRef(nil), prev.Checkpoints...),
+		CheckpointList:       append([]CheckpointRef(nil), prev.CheckpointList...),
+		CheckpointSessionID:  prev.CheckpointSessionID,
+		CheckpointsLoading:   prev.CheckpointsLoading,
+		CheckpointsErr:       prev.CheckpointsErr,
+		CheckpointsLoadedAt:  prev.CheckpointsLoadedAt,
+		CheckpointCreating:   prev.CheckpointCreating,
+		Restore:              prev.Restore,
+		LoadedAt:             prev.LoadedAt,
+		Attachments:          cloneAttachments(prev.Attachments),
+		AttachmentsSessionID: prev.AttachmentsSessionID,
+		AttachmentsLoading:   prev.AttachmentsLoading,
+		AttachmentsErr:       prev.AttachmentsErr,
+		HistoryLoading:       prev.HistoryLoading,
+		HistoryErr:           prev.HistoryErr,
+		HistoryExhausted:     prev.HistoryExhausted,
+		HistoryPageToken:     prev.HistoryPageToken,
 	}
 }
 
@@ -702,4 +723,164 @@ func checkpointRefFrom(cp hubclient.Checkpoint) CheckpointRef {
 		GitTreeSHA:       cp.GitTreeSHA,
 		IsSafetySnapshot: cp.IsSafetySnapshot,
 	}
+}
+
+// RefreshSessionAttachmentsAsync loads attachment metadata for one session so
+// transcript attachment blocks can show real names and sizes.
+func (a *App) RefreshSessionAttachmentsAsync(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := a.actionContext(20 * time.Second)
+		defer cancel()
+		if err := a.RefreshSessionAttachments(ctx, sessionID); err != nil {
+			a.logger.Warn("list session attachments failed", "session", sessionID, "err", err)
+		}
+	}()
+}
+
+// RefreshSessionAttachments maps the session's live attachments by id. A failed
+// refresh keeps the previous metadata and records the error on the panel.
+func (a *App) RefreshSessionAttachments(ctx context.Context, sessionID string) error {
+	a.mu.Lock()
+	api := a.files
+	workspaceID := a.state.CurrentWorkspace
+	a.mu.Unlock()
+	if api == nil || workspaceID == "" || sessionID == "" {
+		return nil
+	}
+	a.update(func(s *State) {
+		if s.Session.SessionID == sessionID {
+			s.Session.AttachmentsLoading = true
+			s.Session.AttachmentsErr = ""
+		}
+	})
+	page, err := api.ListAttachments(ctx, hubclient.ListAttachmentsInput{
+		WorkspaceID: workspaceID,
+		SessionID:   sessionID,
+		PageSize:    attachmentPageSize,
+	})
+	if err != nil {
+		a.update(func(s *State) {
+			if s.Session.SessionID == sessionID {
+				s.Session.AttachmentsLoading = false
+				s.Session.AttachmentsErr = i18n.T("session.attachments.error", hubclient.DescribeError(err))
+			}
+		})
+		return err
+	}
+	attachments := make(map[string]hubclient.Attachment, len(page.Attachments))
+	for _, item := range page.Attachments {
+		if item.ID != "" {
+			attachments[item.ID] = item
+		}
+	}
+	a.update(func(s *State) {
+		if s.Session.SessionID != sessionID {
+			return
+		}
+		s.Session.AttachmentsLoading = false
+		s.Session.AttachmentsErr = ""
+		s.Session.Attachments = attachments
+		s.Session.AttachmentsSessionID = sessionID
+	})
+	return nil
+}
+
+// LoadOlderMessages fetches the next older page of the active branch and merges
+// it ahead of the current transcript without duplicating messages or blocks.
+func (a *App) LoadOlderMessages() {
+	a.mu.Lock()
+	api := a.sessionHistory
+	sessionID := a.state.Session.SessionID
+	workspaceID := a.state.CurrentWorkspace
+	loading := a.state.Session.HistoryLoading
+	exhausted := a.state.Session.HistoryExhausted
+	token := a.state.Session.HistoryPageToken
+	offline := a.state.Offline
+	oldest := ""
+	if a.session != nil {
+		oldest = a.session.OldestMessageID()
+	}
+	if oldest == "" {
+		oldest = a.state.Session.HeadMessageID
+	}
+	a.mu.Unlock()
+
+	if sessionID == "" {
+		a.update(func(s *State) { s.Session.HistoryErr = i18n.T("session.notice.noSession") })
+		return
+	}
+	if api == nil {
+		a.update(func(s *State) { s.Session.HistoryErr = i18n.T("session.notice.historyService") })
+		return
+	}
+	if loading || exhausted {
+		return
+	}
+	if offline {
+		a.update(func(s *State) { s.Session.HistoryErr = i18n.T("files.error.offline") })
+		return
+	}
+	a.update(func(s *State) {
+		if s.Session.SessionID != sessionID {
+			return
+		}
+		s.Session.HistoryLoading = true
+		s.Session.HistoryErr = ""
+	})
+	go func() {
+		ctx, cancel := a.actionContext(45 * time.Second)
+		defer cancel()
+		page, err := api.ListMessages(ctx, hubclient.ListMessagesInput{
+			SessionID:       sessionID,
+			WorkspaceID:     workspaceID,
+			BeforeMessageID: oldest,
+			PageToken:       token,
+			Limit:           historyPageSize,
+			Direction:       hubclient.MessagesBackward,
+		})
+		if err != nil {
+			a.update(func(s *State) {
+				if s.Session.SessionID != sessionID {
+					return
+				}
+				s.Session.HistoryLoading = false
+				s.Session.HistoryErr = i18n.T("session.notice.historyFailed", hubclient.DescribeError(err))
+			})
+			a.logger.Warn("load older messages failed", "session", sessionID, "err", err)
+			return
+		}
+		a.mu.Lock()
+		if a.state.Session.SessionID != sessionID {
+			a.mu.Unlock()
+			return
+		}
+		if a.session == nil {
+			a.session = &sessions.Store{}
+		}
+		_ = a.session.PrependMessages(page.Messages)
+		prev := a.state.Session
+		a.state.Session = sessionStateFrom(a.session.Snapshot(), prev)
+		a.state.Session.SessionID = sessionID
+		a.state.Session.HistoryLoading = false
+		a.state.Session.HistoryErr = ""
+		a.state.Session.HistoryPageToken = page.NextPageToken
+		a.state.Session.HistoryExhausted = page.NextPageToken == ""
+		a.state.UpdatedAt = a.now()
+		a.mu.Unlock()
+		a.publish()
+	}()
+}
+
+func cloneAttachments(in map[string]hubclient.Attachment) map[string]hubclient.Attachment {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]hubclient.Attachment, len(in))
+	for id, item := range in {
+		out[id] = item
+	}
+	return out
 }

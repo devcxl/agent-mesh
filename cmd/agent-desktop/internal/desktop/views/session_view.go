@@ -394,25 +394,59 @@ func checkpointMetaLine(ref app.CheckpointRef) string {
 
 func (s *Shell) sessionBlocks(c *ui.Context, st app.State, session app.SessionState) {
 	t := c.Theme()
-	if len(session.Blocks) == 0 {
-		emptyPanel(c, i18n.T("session.emptyMessages"))
-		return
-	}
-	first := firstBlockPerMessage(session.Blocks)
-	blocks := session.Blocks
-	list := s.sessionListState()
-	list.FollowEnd = session.FollowEnd
-	list.FollowAnimation = &ui.Smooth
-	list.Key = func(i int) any {
-		if i < 0 || i >= len(blocks) {
-			return i
+	ui.Column(c).Grow(1).FillHeight().Gap(6).Children(func() {
+		s.sessionHistoryBar(c, st, session)
+		if len(session.Blocks) == 0 {
+			emptyPanel(c, i18n.T("session.emptyMessages"))
+			return
 		}
-		return blocks[i].MessageID + ":" + fmt.Sprint(blocks[i].SeqIndex)
-	}
-	ui.Box(c).Grow(1).FillWidth().Radius(8).Border(1, t.Border).Children(func() {
-		ui.List(c, list, len(blocks), func(i int) {
-			s.sessionBlock(c, st, blocks[i], first[i])
-		}).Grow(1).FillWidth().Padding(4)
+		first := firstBlockPerMessage(session.Blocks)
+		blocks := session.Blocks
+		list := s.sessionListState()
+		list.FollowEnd = session.FollowEnd
+		list.FollowAnimation = &ui.Smooth
+		list.Key = func(i int) any {
+			if i < 0 || i >= len(blocks) {
+				return i
+			}
+			return blocks[i].MessageID + ":" + fmt.Sprint(blocks[i].SeqIndex)
+		}
+		ui.Box(c).Grow(1).FillWidth().Radius(8).Border(1, t.Border).Children(func() {
+			ui.List(c, list, len(blocks), func(i int) {
+				s.sessionBlock(c, st, blocks[i], first[i])
+			}).Grow(1).FillWidth().Padding(4)
+		})
+	})
+}
+
+// sessionHistoryBar is the backward ListMessages pager above the transcript.
+func (s *Shell) sessionHistoryBar(c *ui.Context, st app.State, session app.SessionState) {
+	t := c.Theme()
+	readOnly := st.SessionReadOnly()
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+		ui.Button(c, i18n.T("session.loadOlder")).
+			Disabled(readOnly || session.HistoryLoading || session.HistoryExhausted).
+			OnClick(func() {
+				if s.Actions != nil {
+					s.Actions.LoadOlderMessages()
+				}
+			})
+		switch {
+		case session.HistoryLoading:
+			ui.Spinner(c)
+			ui.Text(c, i18n.T("session.loadingOlder")).FontSize(10).TextColor(t.TextMuted)
+		case session.HistoryExhausted:
+			ui.Text(c, i18n.T("session.noOlder")).FontSize(10).TextColor(t.TextMuted)
+		}
+		if session.HistoryErr != "" {
+			ui.Text(c, session.HistoryErr).FontSize(10).TextColor(t.Danger).Wrap()
+		}
+		if session.AttachmentsLoading {
+			ui.Spinner(c)
+		}
+		if session.AttachmentsErr != "" {
+			ui.Text(c, session.AttachmentsErr).FontSize(10).TextColor(t.Warning).Wrap()
+		}
 	})
 }
 
@@ -435,7 +469,7 @@ func (s *Shell) sessionBlock(c *ui.Context, st app.State, block sessions.Block, 
 		case sessions.BlockToolResult:
 			s.toolResultBlock(c, st, block)
 		case sessions.BlockAttachment:
-			s.attachmentBlock(c, block)
+			s.attachmentBlock(c, st, block)
 		default:
 			if strings.TrimSpace(block.Content) == "" {
 				ui.Text(c, "…").FontSize(11).TextColor(t.TextMuted)
@@ -515,18 +549,56 @@ func (s *Shell) toolResultBlock(c *ui.Context, st app.State, block sessions.Bloc
 	})
 }
 
-func (s *Shell) attachmentBlock(c *ui.Context, block sessions.Block) {
+func (s *Shell) attachmentBlock(c *ui.Context, st app.State, block sessions.Block) {
 	t := c.Theme()
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, i18n.T("session.attachment")).FontSize(11).Bold()
-		id := block.AttachmentID
-		if id == "" {
-			id = shortID(block.ID)
-		}
-		ui.Text(c, id).FontSize(10).TextColor(t.TextMuted)
-		if block.Content != "" {
-			ui.Text(c, truncate(block.Content, 400)).FontSize(10).TextColor(t.TextMuted).Wrap()
-		}
+	id := block.AttachmentID
+	if id == "" {
+		id = shortID(block.ID)
+	}
+	meta, ok := st.Session.Attachments[block.AttachmentID]
+	if !ok || block.AttachmentID == "" {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, i18n.T("session.attachment")).FontSize(11).Bold()
+			ui.Text(c, i18n.T("session.attachment.missing", id)).FontSize(10).TextColor(t.TextMuted)
+			if block.Content != "" {
+				ui.Text(c, truncate(block.Content, 400)).FontSize(10).TextColor(t.TextMuted).Wrap()
+			}
+		})
+		return
+	}
+	ui.Box(c).FillWidth().Padding(6, 8).Radius(6).Background(t.Surface).Border(1, t.Border).Children(func() {
+		ui.Column(c).Gap(4).Children(func() {
+			ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, i18n.T("session.attachment")).FontSize(11).Bold()
+				ui.Text(c, meta.Filename).FontSize(11).Bold().Grow(1).SingleLine()
+				ui.Badge(c, fileStatusLabel(meta.UploadStatus)).FontSize(9).TextColor(fileStatusColor(meta.UploadStatus, t))
+			})
+			ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Wrap().Children(func() {
+				mimeType := strings.TrimSpace(meta.MimeType)
+				if mimeType == "" {
+					mimeType = i18n.T("common.unknown")
+				}
+				ui.Text(c, i18n.T("session.attachment.size", mimeType, i18n.FormatBytes(meta.SizeBytes))).
+					FontSize(9).TextColor(t.TextMuted)
+				ui.Box(c).Grow(1)
+				if meta.IsImage() {
+					ui.Button(c, i18n.T("session.attachment.preview")).
+						Label(i18n.T("session.attachment.preview") + " " + meta.Filename).
+						OnClick(func() {
+							if s.Actions != nil {
+								s.Actions.PreviewAttachment(meta.ID)
+							}
+						})
+				}
+				ui.Button(c, i18n.T("session.attachment.download")).
+					Label(i18n.T("session.attachment.download") + " " + meta.Filename).
+					OnClick(func() {
+						if s.Actions != nil {
+							s.Actions.DownloadAttachment(meta.ID)
+						}
+					})
+			})
+		})
 	})
 }
 

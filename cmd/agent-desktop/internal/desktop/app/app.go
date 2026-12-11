@@ -106,6 +106,35 @@ type NodeAPI interface {
 	Status(ctx context.Context) (nodeclient.Status, error)
 }
 
+// FilesAPI is the StorageService surface the Files view and attachment
+// metadata need. Object transfer methods use presigned URLs and are separate
+// from the Connect client so no Hub credentials leak to a storage host.
+type FilesAPI interface {
+	ListAttachments(ctx context.Context, in hubclient.ListAttachmentsInput) (hubclient.AttachmentPage, error)
+	GetStorageUsage(ctx context.Context, workspaceID string) (hubclient.StorageUsage, error)
+	CreateUploadURL(ctx context.Context, in hubclient.CreateUploadInput) (hubclient.UploadTicket, error)
+	PutObject(ctx context.Context, rawURL string, headers map[string]string, data []byte) error
+	ConfirmUpload(ctx context.Context, workspaceID, attachmentID, idempotencyKey string) (hubclient.Attachment, error)
+	CreateDownloadURL(ctx context.Context, workspaceID, attachmentID string) (hubclient.DownloadTicket, error)
+	GetObject(ctx context.Context, rawURL string, limit int64) ([]byte, error)
+	DeleteAttachment(ctx context.Context, workspaceID, attachmentID, idempotencyKey string) (hubclient.DeleteAttachmentResult, error)
+}
+
+// SessionHistoryAPI pages a session's persisted messages for the transcript.
+type SessionHistoryAPI interface {
+	ListMessages(ctx context.Context, in hubclient.ListMessagesInput) (hubclient.MessagePage, error)
+}
+
+// FileDialogs is the native file picker/save seam. Platform code implements it
+// with MyGo dialogs; tests inject a fake so no window is required.
+type FileDialogs interface {
+	// PickUploadFile returns the chosen path, or "" when the user cancels.
+	PickUploadFile() (string, error)
+	// SaveAttachment asks where to write data and writes it there, returning
+	// the destination path. It returns "" when the user cancels.
+	SaveAttachment(suggestedName string, data []byte) (string, error)
+}
+
 // CacheAPI is the offline snapshot store.
 type CacheAPI interface {
 	SaveBoard(ctx context.Context, snap hubclient.BoardSnapshot) error
@@ -139,6 +168,9 @@ type Options struct {
 	Account         AccountAPI
 	Passkeys        PasskeyAPI
 	Streams         StreamAPI
+	Files           FilesAPI
+	SessionHistory  SessionHistoryAPI
+	Dialogs         FileDialogs
 	Node            NodeAPI
 	// NodeRunner/NodeLaunch enable optional agent-node autostart. Both are
 	// inert unless NodeLaunch.Enabled is set explicitly.
@@ -183,6 +215,9 @@ type App struct {
 	sessionLister      SessionsAPI
 	account            AccountAPI
 	passkeys           PasskeyAPI
+	files              FilesAPI
+	sessionHistory     SessionHistoryAPI
+	dialogs            FileDialogs
 	notify             func()
 	notifier           func(title, body string)
 	onPendingApprovals func(n int)
@@ -212,6 +247,9 @@ type App struct {
 	// sessionsEpoch increases on every filter/page change so a slow page
 	// cannot overwrite a newer one.
 	sessionsEpoch uint64
+	// filesEpoch orders attachment list refreshes so a stale response cannot
+	// resurrect a row deleted after the request started.
+	filesEpoch uint64
 	// tagSeq/tagOps order concurrent manual tag mutations per task+tag so a
 	// slow add reply cannot resurrect a tag the user already removed.
 	tagSeq uint64
@@ -263,6 +301,9 @@ func New(opts Options) *App {
 		sessionLister:      opts.Sessions,
 		account:            opts.Account,
 		passkeys:           opts.Passkeys,
+		files:              opts.Files,
+		sessionHistory:     opts.SessionHistory,
+		dialogs:            opts.Dialogs,
 		node:               opts.Node,
 		nodeRunner:         opts.NodeRunner,
 		nodeLaunch:         opts.NodeLaunch.normalized(),
@@ -292,6 +333,7 @@ func New(opts Options) *App {
 			},
 			Tags:    TagsState{Source: SourceNone},
 			Session: SessionState{Source: SourceNone, FollowEnd: true},
+			Files:   FilesState{Filter: FileFilterAll, Source: SourceNone},
 		},
 	}
 	app.graphSync = newGraphSyncDebouncer(defaultGraphSyncDebounce, app.RefreshTaskGraphAsync)
@@ -321,6 +363,9 @@ func (a *App) Configure(hubURL string, opts Options) error {
 	a.sessionLister = opts.Sessions
 	a.account = opts.Account
 	a.passkeys = opts.Passkeys
+	a.files = opts.Files
+	a.sessionHistory = opts.SessionHistory
+	a.dialogs = opts.Dialogs
 	a.streams = opts.Streams
 	a.state.HubURL = hubURL
 	a.state.Phase = PhaseLoggedOut
