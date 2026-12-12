@@ -13,12 +13,19 @@ import (
 	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
 )
 
-// Workspace is the subset of auth.v1.Workspace the shell needs.
+// Workspace is the subset of auth.v1.Workspace the shell needs. The admin
+// console also reads status/mode/budget from the same record.
 type Workspace struct {
-	ID          string
-	Name        string
-	Description string
-	Role        string
+	ID                    string
+	Name                  string
+	Description           string
+	Role                  string
+	Status                string
+	Mode                  string
+	MonthlyBudgetUSD      string
+	BudgetPeriodSpentUSD  string
+	MaxConcurrentSessions int32
+	OwnerUserID           string
 }
 
 // BoardSnapshot mirrors the JSON snapshot the gateway emits on

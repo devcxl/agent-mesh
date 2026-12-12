@@ -109,12 +109,7 @@ func (c *Client) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
 			return nil, err
 		}
 		for _, ws := range resp.GetWorkspaces() {
-			out = append(out, Workspace{
-				ID:          ws.GetId(),
-				Name:        ws.GetName(),
-				Description: ws.GetDescription(),
-				Role:        ws.GetWorkspaceMode().String(),
-			})
+			out = append(out, workspaceFromProto(ws))
 		}
 		next := resp.GetNextPageToken()
 		// An unchanged token would loop forever; treat it as the last page.
