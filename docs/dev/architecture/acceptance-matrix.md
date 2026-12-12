@@ -1,7 +1,7 @@
 # Acceptance matrix
 
-Status as of 2026-12-12, integration release `v0.0.1-beta.7` (frontend
-flight-console overhaul). This page maps
+Status as of 2026-12-13, integration release `v0.0.1-beta.8` (multi-turn
+sessions + admin console). This page maps
 every user-facing surface to the strongest layer that actually exercises it, the
 command or workflow that proves it, and the last recorded result. It is the
 single place to answer "is this shipped behaviour covered, and by what?".
@@ -19,7 +19,7 @@ Layer vocabulary (do not substitute a cheaper layer for a stronger claim):
 
 "Last result" cites either a local gate run or the GitHub Actions run that
 covered the surface. Local commands were run against a disposable
-`pgvector/pgvector:0.8.7-pg16` database at schema v13.
+`pgvector/pgvector:0.8.7-pg16` database at schema v15.
 
 ## Surfaces
 
@@ -39,12 +39,14 @@ covered the surface. Local commands were run against a disposable
 
 | Surface | Layer(s) | Command / workflow | Last result and evidence |
 | --- | --- | --- | --- |
-| Flight-console shell, theme, settings, command palette, sessions browser, login → board against a real Hub (#116, #107) | real desktop UI + DB integration | `AGENT_MESH_DESKTOP_UI_E2E=1 AGENT_MESH_LANG=en DATABASE_URL=... GOWORK=off go test -race ./internal/desktop/views/... -run UI -v` | PASS 2026-12-12 local: 4/4 UI tests, 8.8s (`TestUIE2ELoginBoardCreateMoveTagsApprovals`). CI run [48885990386](https://github.com/devcxl/agent-mesh/actions/runs/48885990386) on `89be8b6`. |
+| Flight-console shell, theme, settings, command palette, sessions browser, login → board against a real Hub (#116, #107) | real desktop UI + DB integration | `AGENT_MESH_DESKTOP_UI_E2E=1 AGENT_MESH_LANG=en DATABASE_URL=... GOWORK=off go test -race ./internal/desktop/views/... -run UI -v` | PASS 2026-12-13 local: 10/10 UI tests, 46.5s (`TestUIE2ELoginBoardCreateMoveTagsApprovals` + admin/composer scenarios). CI run recorded below after this docs commit. |
 | Task edit, manual tags, policy/reclassify, checkpoint create (daily loop) (#118) | real desktop UI + DB integration | same as above | PASS 2026-12-12 local (`TestUIE2EDailyLoopEditsTagsPolicyCheckpoint`, 1.97s). |
-| Files/upload/download/delete/preview and session-history paging (#120) | real desktop UI + DB integration | same as above | PASS 2026-12-12 local (`TestUIE2EFilesAndSessionHistory`, 3.23s). |
+| Files/upload/download/delete/preview and session-history paging (#120) | real desktop UI + DB integration | same as above | PASS 2026-12-13 local (`TestUIE2EFilesAndSessionHistory`). |
+| Multi-turn composer and close (`#131`): `waiting_input` composer, text follow-up, role-aware transcript, terminal close confirmation, disabled states | real desktop UI + DB integration | same as above | PASS 2026-12-13 local: `TestUIE2EMultiTurnComposerWaitingInput`, `TestUIE2EMultiTurnComposerDisabledStates` (10/10 UI tests). |
+| Admin console Desktop (`#127`, `#134`, `#137`, `#139`): workspace/member/device/agent roster and writes, catalog + write-only secrets + notification channels, usage/memory/A2A, audit feed with filters and payload detail | real desktop UI + DB integration | same as above | PASS 2026-12-13 local: `TestUIE2EAdminConsole`, `TestUIE2EAdminCatalog`, `TestUIE2EAdminUsageMemoryA2A`, `TestUIE2EAdminAudit`. |
 | Desktop rendering/state unit suite (shell, sidebar, session, tags graph, task graph, login buffer, i18n) | unit | `cd cmd/agent-desktop && GOWORK=off gofmt -l .`; `go build ./...`; `go vet ./...`; `go test ./...`; `go test -race ./...` | PASS 2026-12-12 local: gofmt clean, build/vet ok, all packages ok (incl. race). |
 | Desktop cross-platform build (Linux, Windows, macOS) | unit (compile) | CI `go build` for `GOOS=windows` and `GOOS=darwin` (desktop module step) | PASS CI run [48885990265](https://github.com/devcxl/agent-mesh/actions/runs/48885990265). Not a runtime/visual check. |
-| Packaged Linux desktop artifact: typed credentials + real Hub login (#110) | packaged binary | `gh workflow run desktop-release-smoke.yml -f version=<tag>` (downloads the release asset, verifies SHA256SUMS, Xvfb + xdotool, asserts refresh-token row) PASS 2026-12-12 for **beta.7** run [48890079180](https://github.com/devcxl/agent-mesh/actions/runs/48890079180): `desktop_version=0.0.1-beta.7`, Hub asset `04c3d1c9…`, `auth_refresh_tokens` row, post-login liveness 5s. beta.6 precedent: run [48830429471](https://github.com/devcxl/agent-mesh/actions/runs/48830429471). |
+| Packaged Linux desktop artifact: typed credentials + real Hub login (#110) | packaged binary | `gh workflow run desktop-release-smoke.yml -f version=<tag>` (downloads the release asset, verifies SHA256SUMS, Xvfb + xdotool, asserts refresh-token row) | beta.7 precedent: run [48890079180](https://github.com/devcxl/agent-mesh/actions/runs/48890079180). beta.8 result recorded in the release record below after the tag. |
 | MyGo desktop spike (build/vet/headless tests/launch smoke) on Linux, macOS, Windows | unit, real binary (automated only) | `.github/workflows/desktop-spike.yml` | PASS run [48740092829](https://github.com/devcxl/agent-mesh/actions/runs/48740092829) on `a750930`. Automated only; no human visual acceptance (#4). |
 | Visual polish / native window behaviour on macOS and Windows | manual | — | Not automated. Tracked by #4 and #87. |
 
@@ -52,13 +54,14 @@ covered the surface. Local commands were run against a disposable
 
 | Surface | Layer(s) | Command / workflow | Last result and evidence |
 | --- | --- | --- | --- |
-| Flight-console shell: rail navigation across every view, context bar, live mesh rail, command palette (`⌘K`/`Ctrl+K`), 390px mobile bottom nav/sheets (#115, #117) | real browser + DB integration | `AGENT_MESH_WEB_UI_E2E=1 DATABASE_URL=... go test -count=1 ./tests/e2e/webui/... -v`; CI `.github/workflows/web-real-e2e.yml` | PASS 2026-12-12 local: Playwright 29/29, 57.7s (`shell.spec.mjs`, `i18n.spec.mjs`). CI run [48886040075](https://github.com/devcxl/agent-mesh/actions/runs/48886040075) on `89be8b6`. |
+| Flight-console shell: rail navigation across every view, context bar, live mesh rail, command palette (`⌘K`/`Ctrl+K`), 390px mobile bottom nav/sheets (#115, #117) | real browser + DB integration | `AGENT_MESH_WEB_UI_E2E=1 DATABASE_URL=... go test -count=1 ./tests/e2e/webui/... -v`; CI `.github/workflows/web-real-e2e.yml` | PASS 2026-12-13 local: Playwright 53/53, 1.9m (`shell.spec.mjs`, `i18n.spec.mjs` + all beta.8 surfaces). CI run recorded below after this docs commit. |
 | Password login, wrong-password rejection, workspace discovery, board auto-select, sign-out, token refresh (#108) | real browser | `web/e2e-real/tests/login.spec.mjs` via the command above | PASS 2026-12-12 local (4 login tests). |
 | Passkey registration + passkey sign-in (Chromium virtual authenticator) | real browser | `web/e2e-real/tests/passkey.spec.mjs` | PASS 2026-12-12 local. Desktop native registration remains excluded. |
 | Editable board: create, edit, archive/restore, pointer + keyboard drag/drop, WIP override retry, run task (#119) | real browser + DB integration | `web/e2e-real/tests/board-edit.spec.mjs`, `board.spec.mjs` | PASS 2026-12-12 local: 9 board tests, including persistence across reload and queued-session run. |
 | Tags: manual add/remove, inline create, classifier suggestion accept, tag manager create/archive, server-side filter | real browser + DB integration | `web/e2e-real/tests/board-edit.spec.mjs`, `tags.spec.mjs` | PASS 2026-12-12 local. |
 | Task dependencies and WIP limit | real browser + DB integration | `board-edit.spec.mjs` | PASS 2026-12-12 local. |
-| Sessions browser (`ListSessions`), status filter, load-more, live transcript/SSE, history, unknown-session 404 (#113) | real browser + DB integration | `web/e2e-real/tests/shell.spec.mjs`, `sessions.spec.mjs` | PASS 2026-12-12 local. |
+| Sessions browser (`ListSessions`), status filter, load-more, live transcript/SSE, history, unknown-session 404 (#113) | real browser + DB integration | `web/e2e-real/tests/shell.spec.mjs`, `sessions.spec.mjs` | PASS 2026-12-13 local (part of 53/53). |
+| Multi-turn composer (`#130`): `waiting_input` enables the composer, text follow-up sent once and persisted, image attachment upload/attach/send, role-aware user deltas, close-session confirmation, running-session disabled state | real browser + DB integration | `web/e2e-real/tests/multiturn.spec.mjs` via the Web UI command above | PASS 2026-12-13 local: 6 composer tests in the 53/53 suite. |
 | Approvals inbox: list a real pending approval and resolve it | real browser + DB integration | `sessions.spec.mjs` | PASS 2026-12-12 local. |
 | Files: upload (SHA-256 + signed PUT), preview, download, delete, quota persistence | real browser + DB integration | `web/e2e-real/tests/files.spec.mjs` | PASS 2026-12-12 local. |
 | Checkpoints: list, restore branch, create manual checkpoint | real browser + DB integration | `web/e2e-real/tests/checkpoints.spec.mjs` | PASS 2026-12-12 local. |
@@ -73,13 +76,20 @@ covered the surface. Local commands were run against a disposable
 | --- | --- | --- | --- |
 | Hub health probes `/healthz`, `/readyz` (DB-backed readiness) | unit, real binary, production | `go test ./internal/hub/gateway/...`; deploy check | PASS 2026-12-12 local. Production `/healthz` + `/readyz` re-checked on deploy. |
 | Task board, sessions, orchestrator, leases, approvals, storage, memory, tagging services | unit, DB integration, real binary | `go test -race -count=1 ./...`; `tests/e2e/real` | PASS 2026-12-12 local: all packages ok; real-binary matrix 7/7 subtests. |
+| Schema v15 (`00015_admin_audit_indexes.sql`): `idx_task_events_ws_created` and `(workspace_id, COALESCE(decided_at, created_at), id)` expression index for the audit feed; no new tables | DB integration | `goose up`/`down-to 0`/`up`; `tests/db/check_*.sql`; admin integration suite | PASS 2026-12-13 local: v15 round-trip OK and all five `check_*.sql` files pass. |
 | Admin console Phase A backend (#123): `AdminService.ListWorkspaceMembers`/`ListUsers`/`ListDevices`/`ListAgents` plus `AuthService.UpdateWorkspace`/`ArchiveWorkspace` over both planes. Owner/admin roster, system owner/admin user list, workspace-granted device and workspace+global agent reads (no PSK/token material), partial workspace update with scoped idempotency, archive blocked while non-terminal sessions exist | DB integration, real binary | `go test -race ./internal/hub/admin/...`; `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race ./tests/e2e/real/... -run 'TestRealBinariesEndToEnd/admin_phase_a' -v` | PASS 2026-12-12 local: admin integration suite covers member/viewer/cross-workspace denial, filtered rosters, member-vs-system user RBAC, revoked-device filtering, foreign-device absence, endpoint/PSK absence, agent global toggle, update validation/idempotency conflict, archive/unarchive and active-session rejection. Real-binary `admin_phase_a` exercises the public listener: owner roster/devices/agents, workspace rename, throwaway archive/unarchive, body/header mismatch and foreign-member `PermissionDenied`. |
 | Admin console Phase B2 A2A monitor (#123): `DelegationService.ListDelegations`/`GetDelegation` over both planes. Workspace-scoped read-only projection of delegation status, fixed-point USD budgets, call chain, source/target ids, merge status, return-artifact metadata and created/dispatched/completed timeline. Status/parent/target/date filters, `limit`/`offset` with `total_count`, `created_at DESC, id DESC` ordering. Viewer/member allowed; foreign workspace empty/`NotFound`; body/header mismatch denied; ticket JWT and `ticket_jti` are never selected or returned | DB integration, real binary | `go test -race ./internal/hub/orchestrator/... -run 'TestDelegationAdmin'`; `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race ./tests/e2e/real/... -run 'TestRealBinariesEndToEnd/admin_a2a_list' -v` | PASS 2026-12-12 local: `TestDelegationAdminListAndGetIntegration` covers filters, ordering, paging, total count, viewer/member reads, non-member RLS emptiness, cross-workspace denial/`NotFound`, completed row with return artifact + call chain + timeline, and no ticket value in JSON; `TestDelegationAdminProtoHasNoTicketFields` walks the response graph structurally. Real-binary `admin_a2a_list` issues a real delegation over the public listener, lists/gets it with the owner token, asserts the JWT and jti are absent, proves throwaway-workspace isolation, rejects a body/header mismatch, then cancels and observes the released budget. Design: [`admin-a2a-monitor.md`](admin-a2a-monitor.md). |
-| Session history listing for clients (`HubControlService.ListSessions` over the public HTTPS/WSS plane): workspace/task/status filters, limit/offset pagination, `created_at DESC, id DESC` ordering, tenant isolation | DB integration, real binary | `go test -race ./internal/hub/gateway/... -run ListSessions`; `tests/e2e/real` `session_listing` subtest | PASS 2026-12-12 local: owner token over the public listener sees the session's task/title/status/budget; a foreign workspace's session is absent and cross-workspace requests are denied. Web (`shell.spec.mjs`) and Desktop (`TestUIE2EFilesAndSessionHistory`) consume the RPC. |
+| Session history listing for clients (`HubControlService.ListSessions` over the public HTTPS/WSS plane): workspace/task/status filters, limit/offset pagination, `created_at DESC, id DESC` ordering, tenant isolation | DB integration, real binary | `go test -race ./internal/hub/gateway/... -run ListSessions`; `tests/e2e/real` `session_listing` subtest | PASS 2026-12-13 local: owner token over the public listener sees the session's task/title/status; a foreign workspace's session is absent and cross-workspace requests are denied. Web (`shell.spec.mjs`) and Desktop (`TestUIE2EFilesAndSessionHistory`) consume the RPC. |
+| Multi-turn Hub state machine (`#125`): `waiting_input` non-terminal status, `AppendUserMessage`, `SessionTurnEnd`, `WaitForTurn`, `CloseSession`; one pending follow-up (`pending_turn_at`), idempotent append, text/attachment limits, budget fail-fast, lease promotion/`awaiting_input`, reaper exclusion, terminal irreversibility | DB integration, real binary | `go test -race ./internal/hub/...`; `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race ./tests/e2e/real/... -run 'TestRealBinariesEndToEnd/(multi_turn_session|multiturn_follow_node)' -v` | PASS 2026-12-13 local: real-binary `multi_turn_session` (public append, turn-end, wait, close, role-aware SSE) and `multiturn_follow_node` (3 turns + verified PNG attachment, no duplicate user message). Schema `00014` round-trip covered below. |
+| Node follow-mode (`#128`): `agent-node --follow` / `--max-turns` parks in `waiting_input`, long-polls `WaitForTurn`, re-acquires the lease for the next turn, keeps local tool/approval state, and exits cleanly on close | real binary | `tests/e2e/real` `multiturn_follow_node` subtest | PASS 2026-12-13 local: one process runs seeded prompt + appended text + appended image, asserts `user/assistant` ×3 order, lease release between turns, unsupported-MIME/cross-workspace rejection, and clean exit after `CloseSession`. |
+| Schema v14 (`00014_multiturn_sessions.sql`): `waiting_input` CHECK, `pending_turn_at` partial index, lease-acquire promotion, `awaiting_input`, reaper/concurrency exclusions, guarded down migration | DB integration | `goose up`/`down-to 0`/`up`; `tests/db/check_multiturn.sql` | PASS 2026-12-13 local: up → 15, down-to-0 → 0, up → 15; `check_multiturn.sql` OK. |
 | Admin console Phase B1 backend (#123): `AdminService.GetUsageSummary`/`ListUsageRecords` (session spend totals, settled-message series by model/device/day/agent, delegation budget reported separately, fixed-point USD, date windows) and `ListMemories`/`SearchMemories`/`DeleteMemory`/`VerifyMemory` (workspace + global scope, supersession/expiry soft delete, trust verification, idempotent writes). Member/viewer read, workspace owner/admin memory writes, system owner/admin cross-workspace usage and global memory | DB integration, real binary | `go test -race ./internal/hub/admin/... ./internal/hub/memory/...`; `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race ./tests/e2e/real/... -run 'TestRealBinariesEndToEnd/admin_phase_b1' -v` | PASS 2026-12-12 local: admin suite covers exact totals (`sessions` vs settled `messages` vs separate delegation), date windows/empty period, all four series, record kinds/filters/pagination, member/viewer reads, cross-workspace and foreign denial, system cross-workspace usage, memory list/search/superseded/embedding filters, tenant isolation, and delete/verify RBAC + idempotency. Real-binary `admin_phase_b1` provisions a dedicated workspace and exercises the public listener: owner summary/records, hybrid memory search, verify, soft delete, global listing, member read/write denial, and foreign `PermissionDenied`. |
 | Admin console Phase B3 audit/event feed (#123): `AdminService.ListAuditEvents` over both planes. Read-only union of `task_events` and `tool_approvals` (one row per approval by current status: `approval.created`/`approved`/`modified_approved`/`rejected`/`expired`/`cancelled`) with source/event-type/actor/time filters, `created_at DESC, id DESC` ordering, `limit`/`offset` and `total_count`. Task payloads are re-redacted and capped at 4 KiB; approval arguments, modified arguments, and decision notes are never selected. Workspace membership required, including for system owner/admins; no audit table or notification-delivery rows | DB integration, real binary | `go test -race ./internal/hub/admin/...`; `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race ./tests/e2e/real/... -run 'TestRealBinariesEndToEnd/admin_audit_events' -v` | PASS 2026-12-12 local: admin suite seeds task events + all approval statuses and covers source/event/actor/time filters, ordering, pagination and total, member/viewer reads, foreign/cross-workspace denial, system-owner non-member denial, body/header mismatch, and structural absence of arguments/modified arguments/decision notes. Real-binary `admin_audit_events` creates a real task over the public board listener, seeds a moved event and an approved approval, then asserts the merged order, filters, paging, redacted payload, and no argument/note leakage. Design: [`admin-console.md`](admin-console.md). |
-| Admin console Web surfaces Phase B (#123): Usage, Memory, and A2A tabs over the Phase B1/B2 RPCs. Usage shows the budget-period summary (budget/spent/reserved/utilization/session/message/delegation budget), model/device/day/agent series, and a paginated session/message/delegation record table with kind and date filters. Memory supports workspace/global scope, type/trust/supersession/query filters, hybrid scored search, and verify/unverify/delete with confirmation; content is text-only. A2A lists delegations with status/parent/target/date filters and paginates, and its read-only detail drawer shows call chain, mode/depth, merge status, git refs, return-artifact metadata and timeline. Ticket material is never rendered or requested | real browser + real Hub/PostgreSQL | `AGENT_MESH_WEB_UI_E2E=1 DATABASE_URL=... go test -count=1 ./tests/e2e/webui/... -v`; CI `.github/workflows/web-real-e2e.yml` | PASS 2026-12-12 local: Playwright 50/50 (2.2m). `admin-usage-memory-a2a.spec.mjs` (4 tests) asserts seeded totals (2.500000 spent / 0.250000 reserved / 2 settled messages / separate 0.300000 delegation spend / 25% of a 10 USD budget), model and day series sums, record kind/pagination through the real Hub, memory list/search/verify/unverify/delete, stored-HTML content rendered as text with no script execution, the global listing, the seeded delegation detail (parent/target/mode/depth/merge/budgets/timeline), status + ID filters, absence of any `ticket`/JWT string in the DOM and DelegationService response bodies, and member read-vs-write denial. |
-| Real-binary feature matrix: no-tool turn, attachments, tagging, manual task tags, checkpoints, approvals, session listing (#109) | real binary + DB integration | `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race -count=1 ./tests/e2e/real/... -v` | PASS 2026-12-12 local: `TestRealBinariesEndToEnd` 36.5s, 7/7 subtests including `manual_task_tags` and `session_listing`. CI run [48886034735](https://github.com/devcxl/agent-mesh/actions/runs/48886034735) on `89be8b6` (`.github/workflows/e2e-real.yml`, dispatch/nightly/labeled). |
+| Admin console Web core (`#126`): workspace create/edit/archive/restore, member role changes/removal/re-add + last-owner guard, device workspace access, one-time enrollment join/revoke, workspace + system roster, RBAC-hidden console for members/viewers | real browser + real Hub/PostgreSQL | `web/e2e-real/tests/admin.spec.mjs` via the Web UI command above; CI `.github/workflows/web-real-e2e.yml` | PASS 2026-12-13 local: 6 admin tests in the 53/53 suite. |
+| Admin console Web catalog/secrets/notifications (`#133`): providers/models create-update-delete, write-only workspace secret + dependent warning, notification channel create/test/delete, workspace-admin catalog read-only | real browser + real Hub/PostgreSQL | `admin-catalog.spec.mjs` | PASS 2026-12-13 local: 5 tests. |
+| Admin console Web usage/memory/A2A (`#136`): budget-period summary, model/device/day/agent series, paginated records, memory list/search/verify/delete, delegation list/detail without ticket material | real browser + real Hub/PostgreSQL | `admin-usage-memory-a2a.spec.mjs` | PASS 2026-12-13 local: 4 tests; seeded totals/series, text-only memory HTML, no ticket/JWT in DOM or responses, member read-vs-write denial. |
+| Admin console Web audit feed (`#138`): seeded task + approval events, source/event/actor/date filters, pagination, redacted payloads, read-only for members/viewers | real browser + real Hub/PostgreSQL | `admin-audit.spec.mjs` | PASS 2026-12-13 local: 3 tests. |
+| Real-binary feature matrix: no-tool, attachments, tagging, manual tags, checkpoints, approvals, session listing, multi-turn API, follow node, admin Phase A/A2A/B1/audit | real binary + DB integration | `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race -count=1 ./tests/e2e/real/... -v` | PASS 2026-12-13 local: `TestRealBinariesEndToEnd` 40.4s, 13/13 subtests. CI run recorded below after this docs commit (`.github/workflows/e2e-real.yml`, dispatch/nightly/labeled). |
 | Attachments: presigned PUT/GET, verified state, idempotent confirm, tombstones, quota | real binary | `tests/e2e/real` `attachments` subtest | PASS 2026-12-12 local. |
 | Tagging policy + classifier rerun + suggestion accept | real binary | `tests/e2e/real` `tagging_policy` subtest | PASS 2026-12-12 local (dominated by the 30s worker poll). |
 | Manual task-tag add/remove (`TaggingService.AddTaskTag` / `RemoveTaskTag`): `source=user` link, idempotent replay, `tag_added`/`tag_removed` events, task `updated_at`, archived-tag, read-only-member and cross-workspace rejection | DB integration, real binary | `go test -race ./internal/hub/tagging/... -run 'TestAPIAddRemoveTaskTag'`; `tests/e2e/real` `manual_task_tags` subtest (public listener) | PASS 2026-12-12 local: `TestAPIAddRemoveTaskTagIntegration`, `...TenantIsolation` (incl. viewer `PermissionDenied`), `...Concurrent`; real-binary `manual_task_tags` adds over the public plane, asserts `ListTasks` (incl. tag filter), audits events, removes, and rejects foreign tag/task (`NotFound`) and non-member workspace (`PermissionDenied`). |
@@ -96,8 +106,8 @@ covered the surface. Local commands were run against a disposable
 
 | Surface | Layer(s) | Command / workflow | Last result and evidence |
 | --- | --- | --- | --- |
-| Root default suite (unit + package DB integration) | unit, DB integration | `DATABASE_URL=... go test -race -count=1 ./...` | PASS 2026-12-12 local: 36 packages `ok`, 0 failures; real E2E suites skip without opt-in env. CI run [48885990265](https://github.com/devcxl/agent-mesh/actions/runs/48885990265). |
-| Schema migrations v1→v13 and down-to-0 / up round-trip | DB integration | `goose -dir sql/migrations postgres "$URL" up` / `down-to 0` / `up`; CI migration upgrade tests | PASS 2026-12-12 local: up → 13, down → 0, up → 13. CI also runs the seeded upgrade suite. |
+| Root default suite (unit + package DB integration) | unit, DB integration | `DATABASE_URL=... go test -race -count=1 ./...` | PASS 2026-12-13 local: 37 packages `ok`, 0 failures; real E2E suites skip without opt-in env. CI run recorded below after this docs commit. |
+| Schema migrations v1→v15 and down-to-0 / up round-trip | DB integration | `goose -dir sql/migrations postgres "$URL" up` / `down-to 0` / `up`; `tests/db/check_*.sql`; CI migration upgrade tests | PASS 2026-12-13 local: up → 15, down-to-0 → 0, up → 15; `check_auth_rls`, `check_execution`, `check_multiturn`, `check_queue`, `check_scope` all OK. |
 | Release artifact build + SHA256SUMS + draft release | packaged binary (build) | `.github/workflows/release.yml` on a `v*` tag | PASS 2026-12-12 for beta.6 run [48829293529](https://github.com/devcxl/agent-mesh/actions/runs/48829293529); 16 assets incl. `SHA256SUMS`, published as a prerelease. beta.5 precedent: run [48752558883](https://github.com/devcxl/agent-mesh/actions/runs/48752558883). |
 | Docs site build | unit (build) | `cd docs && npm ci && npm run docs:build`; CI `.github/workflows/docs.yml` | PASS 2026-12-12 local (vitepress 10.2s). CI run [48887688564](https://github.com/devcxl/agent-mesh/actions/runs/48887688564). |
 | Prometheus rules | unit (validation) | `promtool check rules deploy/observability/prometheus-rules.yaml` | PASS 2026-12-12 local: 14 rules. |
@@ -135,28 +145,24 @@ layer above; do not read a green matrix as covering them.
 - **Desktop native passkey registration.** Passkey registration/login is Web-only
   (Chromium virtual authenticator in E2E); the desktop client has no native
   WebAuthn registration UI yet.
-- **Multi-turn follow-up and attachment messages ([#122](https://github.com/devcxl/agent-mesh/issues/122)).**
-  Both clients can read history and live transcripts, but cannot append a user
-  message or attach a file to an existing session.
-- **Admin console ([#123](https://github.com/devcxl/agent-mesh/issues/123)).**
-  Phase A backend, Phase B1 usage/memory RPCs, and the Phase B2 read-only A2A
-  delegation monitor (`ListDelegations`/`GetDelegation`, see
-  [`admin-a2a-monitor.md`](admin-a2a-monitor.md)) are shipped and covered above
-  (workspace update/archive, member roster, user list, granted-device list,
-  workspace+global agent list, usage/cost summaries and records, workspace and
-  global memory list/search/verify/delete, delegation reads, and the read-only
-  task/approval audit feed). The Web console now exposes the Phase A core, the
-  catalog, and the Phase B Usage/Memory/A2A tabs; the Desktop console still lags
-  the Web surface. Remaining Phase B gaps: device/agent/provider/channel
-  **writes** are not exposed. The audit feed is a read-only union of existing
-  rows, so it has no notification/delivery history, no global audit table, and
-  no synthesized session-only lifecycle rows. Usage
-  history is not snapshotted: budget rollover still overwrites
-  `budget_period_spent_usd`, so historical windows come from explicit date
-  ranges, not stored monthly snapshots. Memory search uses the existing
-  retriever but no real vendor embedding call is made by the admin RPC. Global
-  secrets can only be minted through the Vault admin path, so their binding to
-  workspaces is deliberately not idempotent.
+- **Headless pending-turn dispatch and a multi-session node daemon
+  ([#140](https://github.com/devcxl/agent-mesh/issues/140)).** A follow-up is
+  consumed by a live `agent-node --follow`; with no follow node online the
+  pending turn stays queued (the dispatcher only mutates the DB). The desktop
+  supervisor does not auto-enable `--follow`.
+- **Audit/usage history, notification delivery history, and real embeddings
+  ([#141](https://github.com/devcxl/agent-mesh/issues/141)).** The audit feed is
+  a read-only union of `task_events` + `tool_approvals`: no notification
+  delivery attempts, no session-only synthesized rows, no global audit table.
+  Usage is aggregated from current rows; there are no monthly snapshots or
+  exports. Memory search uses the existing retriever without a vendor embedding
+  call. External notification delivery is not exercised.
+- **Admin write gaps.** Agents are read-only in both consoles, and device/agent
+  configuration writes beyond workspace grants, revoke, and enrollment remain
+  API-only. Provider/model, secret, and notification-channel writes are exposed
+  in the catalog UI.
+- **Global secret binding.** Global secrets can only be minted through the Vault
+  admin path; their binding to workspaces is deliberately not idempotent.
 
 ## Human-only release items
 
@@ -170,6 +176,17 @@ layer above; do not read a green matrix as covering them.
 | Desktop native passkey registration | Web-only in this release; Chromium virtual-authenticator E2E covers the Web path. |
 
 ## Release record
+
+### v0.0.1-beta.8 — multi-turn sessions + admin console
+
+| Field | Value |
+| --- | --- |
+| Tag | `v0.0.1-beta.8` |
+| Highlights | Multi-turn `waiting_input` sessions with append/turn-end/wait/close; `agent-node --follow` 3-turn + attachment loop; Web + Desktop composer/close; admin console Phase A/B in both clients (workspaces, members, devices, enrollment, catalog/secrets/notifications, usage, memory, A2A, audit) |
+| Schema | `00014_multiturn_sessions.sql` (v14) and `00015_admin_audit_indexes.sql` (v15) |
+| API additions | `AppendUserMessage`, `SessionTurnEnd`, `WaitForTurn`, `CloseSession`, `AdminService` (Phase A/B1/B3), `DelegationService.ListDelegations`/`GetDelegation` |
+| Known limitations | headless dispatch/daemon (#140); audit/usage history + delivery + embeddings (#141); agents read-only and some device/agent writes API-only; S3/R2/MinIO; real external OIDC/FCM/vendor LLM/kernel WireGuard; macOS/Windows manual (#4/#87); #84/#85/#88; desktop native passkey registration |
+| Previous | `v0.0.1-beta.7` (16 assets + `SHA256SUMS`, Latest) |
 
 ### v0.0.1-beta.7 — frontend flight console
 

@@ -89,7 +89,7 @@ goose -version   # 确认 v3.30.2
 export MIGRATION_URL='postgres://agent_mesh:REPLACE_MIGRATION_PASSWORD@127.0.0.1:5432/agent_mesh?sslmode=disable'
 goose -dir sql/migrations postgres "$MIGRATION_URL" up
 goose -dir sql/migrations postgres "$MIGRATION_URL" status
-goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 13
+goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 15
 ```
 
 > 迁移文件与部署模板以仓库 `main` 分支为准；v0.0.1-beta tag 内的 systemd 单元含已废弃的 `--wg-*` 标志，本指南的 `deploy/hub-systemd/agent-hub.service` 已修正。迁移只允许前进；不要把 `goose down` 当恢复手段，详见 [migrations.md](../database/migrations.md)。
@@ -576,7 +576,7 @@ scripts/desktop-release-smoke.sh
 脚本会：
 
 1. 创建一次性数据库，跑 `sql/migrations`，用 `agent-hub bootstrap` 写入已知 owner/workspace；
-2. 从 `RELEASE_TAG`（默认 `v0.0.1-beta.7`）下载 `agent-desktop-<version>-linux-amd64.tar.gz` 和 `SHA256SUMS`，逐个校验 SHA-256；
+2. 从 `RELEASE_TAG`（默认 `v0.0.1-beta.8`）下载 `agent-desktop-<version>-linux-amd64.tar.gz` 和 `SHA256SUMS`，逐个校验 SHA-256；
 3. 用 release 里的 `agent-hub` 启动真实 Hub（local 存储、loopback 端口、一次性 JWT/KEK）；
 4. 在 Xvfb 中启动解包后的 `agent-desktop --hub-url ...`，用 `xdotool search --name "Agent Mesh"` + 键盘输入 owner 邮箱和密码；
 5. 在 `auth_refresh_tokens` 中查到该 owner 的新增行（Hub 确实收到了 `LoginLocal`），并确认登录后窗口在 5 秒后仍然存活；
@@ -594,7 +594,7 @@ scripts/desktop-release-smoke.sh
 CI 入口是 `.github/workflows/desktop-release-smoke.yml`，只支持 `workflow_dispatch`：draft release 资产需要带 push 权限的 token，只读 `GITHUB_TOKEN` 会返回 404（PR #110 实测）；工作流仅为下载资产申请 `contents: write`，因此不挂在 PR 上。出 draft 后在分支上手动触发：
 
 ```bash
-gh workflow run desktop-release-smoke.yml --ref <branch> -f version=v0.0.1-beta.7
+gh workflow run desktop-release-smoke.yml --ref <branch> -f version=v0.0.1-beta.8
 ```
 
 `version` 为当前输入；`release_tag` 仅作为旧 runbook 的兼容别名。脚本与工作流都可指向任意 draft/已发布 tag。截图与日志作为 artifact 上传。
@@ -625,6 +625,14 @@ journalctl -u agent-hub -n 50 --no-pager
 ```
 
 **00010 down 警告**：`goose down` 会先 `DELETE FROM task_tag_dismissals WHERE tag_id IS NULL` 再恢复非空主键，提案名拒绝记录会丢失。回滚前先导出这些行；`goose down` 不是数据恢复手段。
+
+**beta.7 → beta.8（schema v13 → v15）**：
+
+1. 备份数据库与当前二进制：`pg_dump -Fc` 到 `/root/backups/agent_mesh_pre_beta8_<UTC>.dump`，并保留 `/usr/local/bin/agent-hub.bak-beta.7`；同时备份 `/etc/agent-mesh/hub.env`。
+2. 以迁移角色执行 `goose -dir sql/migrations postgres "$MIGRATION_URL" up`，确认 `goose version` 为 **15**。`00014_multiturn_sessions.sql` 增加 `waiting_input`、`sessions.pending_turn_at` 与租约提升/对账逻辑；`00015_admin_audit_indexes.sql` 只增加审计索引。两版都带保护的 down 迁移；有 `waiting_input` 会话时 `00014 down` 会拒绝执行。
+3. 替换 `agent-hub` 二进制并重启；如升级前已把 Hub 应用角色限制为迁移后授权，请按 §6.1 第 5 步重新 GRANT。
+4. 验证：`agent-hub version`、`/healthz`、`/readyz`、`goose version`=15，以及 `sessions` 上存在 `waiting_input`/`pending_turn_at`。
+5. 多轮会话的节点侧使用 `agent-node --follow`（可配 `--max-turns=N`）；它在一个进程内连续执行多轮并在轮次间回到 `waiting_input`。**当前仍需要有一个在线的 follow 节点**：无在线节点时 `AppendUserMessage` 只会置位 `pending_turn_at`，headless 派发/多会话 daemon 尚未实现（见 [#140](https://github.com/devcxl/agent-mesh/issues/140)）。桌面 supervisor 不会自动开启 `--follow`。
 
 ### 6.2 密钥轮换
 

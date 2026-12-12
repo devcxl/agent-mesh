@@ -5,14 +5,16 @@
 
 多端协同 AI Coding Agent 工作台：**公网 Hub 星型 WireGuard 中继 + 端侧零出站沙箱执行节点 + MyGo 原生桌面端**，同时支持**个人零配置**与**小团队 RBAC 隔离**的多设备并行编码、跨机多 AI 委派、远程审批、任务看板与工作空间标签管理场景。
 
-仓库已进入**实现阶段**：`agent-hub`、`agent-node`、`agent-cli`、Web/PWA 轻客户端与 MyGo 桌面端均已落地。当前集成版本为 **`v0.0.1-beta.7`**（前端“飞行控制台”重构）。CI 覆盖真实 PostgreSQL 16 迁移与契约测试、Go race 测试、真实二进制 E2E、真实 Hub 浏览器 E2E，以及桌面端独立模块（`GOWORK=off`）的跨平台编译。数据库迁移 `00001`~`00013` 覆盖复合外键与 Fail-Closed RLS、执行生命周期与队列契约、统一启动对账、双向 Git 同步、标签策略、附件墓碑与 Passkey 凭据。分期进度见[实施路线图](docs/architecture/roadmap.md)，仍开放的前置验证与欠账跟踪于 [#4](https://github.com/devcxl/agent-mesh/issues/4) 与 [#42–#52](https://github.com/devcxl/agent-mesh/issues/42)。
+仓库已进入**实现阶段**：`agent-hub`、`agent-node`、`agent-cli`、Web/PWA 轻客户端与 MyGo 桌面端均已落地。当前集成版本为 **`v0.0.1-beta.8`**（多轮会话 + 管理控制台）。CI 覆盖真实 PostgreSQL 16 迁移与契约测试、Go race 测试、真实二进制 E2E、真实 Hub 浏览器 E2E，以及桌面端独立模块（`GOWORK=off`）的跨平台编译。数据库迁移 `00001`~`00015` 覆盖复合外键与 Fail-Closed RLS、执行生命周期与队列契约、统一启动对账、双向 Git 同步、标签策略、附件墓碑、Passkey 凭据、多轮 `waiting_input` 会话与管理审计索引。分期进度见[实施路线图](docs/architecture/roadmap.md)，仍开放的前置验证与欠账跟踪于 [#4](https://github.com/devcxl/agent-mesh/issues/4) 与 [#42–#52](https://github.com/devcxl/agent-mesh/issues/42)。
 
 ## 实现状态
 
 - 已交付：Hub 控制面与双平面 Gateway、WireGuard 星型中继与零配置入网、LLM Gateway、审批状态机、任务看板与内置控制面工具、标签自动分类（00007/00008）、跨设备 A2A 委派与双向 Git 同步、长期记忆队列与混合检索（MVP Phase 2/3 核心后端能力，[#20](https://github.com/devcxl/agent-mesh/issues/20)–[#23](https://github.com/devcxl/agent-mesh/issues/23)）；
 - 已交付：Web 与 MyGo 桌面端的**飞行控制台**外壳（左栏导航 + 状态栏 + 命令面板 + 深浅主题 + 中英文）、可编辑看板、会话浏览/历史/实时 transcript、审批、文件、检查点、Passkey/Web Push 设置、自助字体（[#115](https://github.com/devcxl/agent-mesh/pull/115)–[#121](https://github.com/devcxl/agent-mesh/pull/121)）；
+- 已交付：**多轮会话**（`waiting_input` / `AppendUserMessage` / `WaitForTurn` / `CloseSession`；`agent-node --follow` 连续 3 轮 + 附件）与 Web/Desktop 输入框（[#122](https://github.com/devcxl/agent-mesh/issues/122)）；
+- 已交付：**管理控制台**（工作区/成员/设备/入网、模型目录/密钥/通知渠道、用量/记忆/A2A、审计流）Web + Desktop（[#123](https://github.com/devcxl/agent-mesh/issues/123)）；
 - 已交付：443/TCP WSS 弱网降级（[#24](https://github.com/devcxl/agent-mesh/issues/24)）；
-- 仍开放：多轮追问/附件消息（[#122](https://github.com/devcxl/agent-mesh/issues/122)）、管理控制台（[#123](https://github.com/devcxl/agent-mesh/issues/123)）、MyGo 前置 Spike 收尾（[#4](https://github.com/devcxl/agent-mesh/issues/4)）、Windows AppContainer（[#42](https://github.com/devcxl/agent-mesh/issues/42)）及 [#43–#52](https://github.com/devcxl/agent-mesh/issues/43) 中的后续增强。
+- 仍开放：无在线 follow 节点时的 headless 派发/多会话 daemon（[#140](https://github.com/devcxl/agent-mesh/issues/140)）、审计/用量历史与通知投递（[#141](https://github.com/devcxl/agent-mesh/issues/141)）、MyGo 前置 Spike 收尾（[#4](https://github.com/devcxl/agent-mesh/issues/4)）、Windows AppContainer（[#42](https://github.com/devcxl/agent-mesh/issues/42)）及 [#43–#52](https://github.com/devcxl/agent-mesh/issues/43) 中的后续增强。
 
 ## Web / Desktop 飞行控制台
 
@@ -20,9 +22,11 @@ Web/PWA 与 MyGo 桌面端共享同一套“飞行控制台”视觉与信息架
 
 - **看板**：新建/编辑/拖拽/归档任务，WIP 限制与覆盖确认、标签与分类建议、依赖 DAG、直接发起运行；
 - **会话**：`ListSessions` 列表、状态筛选、历史分页、实时 SSE transcript、检查点创建与分支恢复；
+- **多轮追问**：`waiting_input` 会话可直接追加文本或图片（`AppendUserMessage`），节点以 `agent-node --follow` 连续执行并在结束后回到等待输入；客户端可关闭会话；
 - **文件**：上传（SHA-256 + 预签名 PUT）、预览、下载、删除与配额；
 - **审批**：聚合待办、批准/修改后批准/拒绝，修改参数前做 JSON 校验；
 - **设置**：主题、语言、账户、Passkey、Web Push、Hub/工作区信息；
+- **管理控制台**：工作区/成员/设备与入网、模型目录/供应商/密钥/通知渠道、用量与预算、记忆检索/验证、A2A 委派监控、任务/审批审计流（Owner/Admin 可见，RLS 与服务端角色双重校验）；
 - **桌面端额外能力**：同机 node 健康、任务编辑、标签策略与手动重分类、会话历史与文件视图、命令面板。
 
 ![Web 飞行控制台（浅色，1440×900）](docs/dev/design/screenshots/desktop.png)
@@ -48,11 +52,13 @@ v0.0.1-beta 支持在单台 Linux VPS 上自托管 Hub（PostgreSQL 16 + pgvecto
 | [docs/architecture/tag-classification.md](docs/architecture/tag-classification.md) | 标签自动分类：TypeSafe / OpenCode Console / Gemini 接入、队列契约与拒绝反馈 |
 | [docs/architecture/memory.md](docs/architecture/memory.md) | 长期记忆提炼：确定性/LLM 提取器、Vault+模型目录接线、费用与隐私边界 |
 | [docs/architecture/runtime-flows.md](docs/architecture/runtime-flows.md) | 核心运行时闭环（入网、审批 TOCTOU、双向委派、对账、看板、分类、流式续传） |
+| [docs/dev/architecture/multi-turn-sessions.md](docs/dev/architecture/multi-turn-sessions.md) | 多轮会话契约：`waiting_input`、append/turn-end/wait/close、`agent-node --follow` |
+| [docs/dev/architecture/admin-console.md](docs/dev/architecture/admin-console.md) | 管理控制台：Phase A/B、权限矩阵、用量/记忆/A2A/审计语义 |
 | [docs/ops/self-hosting.md](docs/ops/self-hosting.md) | **自托管部署指南**：Hub/PostgreSQL/WireGuard/TLS、Node 入网、Desktop 安装与运维 |
 | [docs/architecture/tech-stack.md](docs/architecture/tech-stack.md) | Go 技术栈选型、`go.work` 多模块解耦与 Monorepo 结构 |
 | [docs/database/schema.md](docs/database/schema.md) | 37 张表数据库设计、复合外键、RLS 行级安全与写入契约 |
 | [docs/adr/](docs/adr/) | 关键架构决策记录（ADR-0001 ~ 0015） |
-| [sql/migrations/](sql/migrations/) · [数据库升级说明](docs/database/migrations.md) | goose 迁移（`00001`~`00013`）、带数据升级注意事项与故障恢复 |
+| [sql/migrations/](sql/migrations/) · [数据库升级说明](docs/database/migrations.md) | goose 迁移（`00001`~`00015`）、带数据升级注意事项与故障恢复 |
 
 ## 技术基线
 
@@ -71,7 +77,7 @@ agent-mesh/
 ├── cmd/               # agent-hub / agent-node / agent-desktop（独立 go.mod）/ agent-cli
 ├── web/               # Web / PWA 飞行控制台（看板/会话/审批/文件/设置，go:embed 托管）
 ├── proto/             # ConnectRPC 协议定义
-├── sql/migrations/    # goose 迁移脚本（00001 ~ 00013）
+├── sql/migrations/    # goose 迁移脚本（00001 ~ 00015）
 ├── tests/db/          # PostgreSQL 迁移升级与契约测试（check_scope/execution/queue/auth_rls）
 ├── internal/          # db / hub / node / llm / protocol
 ├── cmd/agent-desktop/internal/desktop/  # MyGo 桌面端（app/views/kanban/tags 等视图与客户端）
