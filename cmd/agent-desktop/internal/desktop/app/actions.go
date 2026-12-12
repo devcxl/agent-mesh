@@ -70,7 +70,7 @@ func (a *App) clearSession(banner string) {
 		s.Board = BoardState{Source: SourceNone, Kanban: kanban.New()}
 		s.Approvals = ApprovalsState{Source: SourceNone}
 		s.Tags = TagsState{Source: SourceNone}
-		s.Admin = AdminState{Section: AdminSectionWorkspaces}
+		s.Admin = NewAdminState()
 		s.TaskGraph = TaskGraphState{}
 		s.Session = SessionState{Source: SourceNone, FollowEnd: true}
 		s.Sessions = SessionsState{Filter: hubclient.SessionFilterAll, PageSize: defaultSessionPageSize, Source: SourceNone}
@@ -134,7 +134,7 @@ func (a *App) SelectWorkspace(ctx context.Context, workspaceID string) error {
 	a.state.Board = BoardState{Source: SourceNone, Kanban: kanban.New()}
 	a.state.Approvals = ApprovalsState{Source: SourceNone}
 	a.state.Tags = TagsState{Source: SourceNone}
-	a.state.Admin = AdminState{Section: AdminSectionWorkspaces}
+	a.state.Admin = NewAdminState()
 	a.state.TaskGraph = TaskGraphState{}
 	a.state.Session = SessionState{Source: SourceNone, FollowEnd: true}
 	a.state.Sessions = SessionsState{Filter: hubclient.SessionFilterAll, PageSize: defaultSessionPageSize, Source: SourceNone}

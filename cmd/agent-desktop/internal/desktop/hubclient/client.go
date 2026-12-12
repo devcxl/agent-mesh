@@ -12,6 +12,7 @@ import (
 
 	"connectrpc.com/connect"
 
+	a2av1connect "github.com/devcxl/agent-mesh/gen/proto/a2a/v1/a2av1connect"
 	adminv1connect "github.com/devcxl/agent-mesh/gen/proto/admin/v1/adminv1connect"
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
@@ -97,6 +98,7 @@ type Client struct {
 
 	auth         authv1connect.AuthServiceClient
 	admin        adminv1connect.AdminServiceClient
+	a2a          a2av1connect.DelegationServiceClient
 	enrollment   enrollmentv1connect.EnrollmentServiceClient
 	task         taskv1connect.TaskBoardServiceClient
 	graph        taskv1connect.TaskGraphServiceClient
@@ -159,6 +161,7 @@ func New(cfg Config) (*Client, error) {
 	}
 	c.auth = authv1connect.NewAuthServiceClient(hc, base)
 	c.admin = adminv1connect.NewAdminServiceClient(hc, base)
+	c.a2a = a2av1connect.NewDelegationServiceClient(hc, base)
 	c.enrollment = enrollmentv1connect.NewEnrollmentServiceClient(hc, base)
 	c.task = taskv1connect.NewTaskBoardServiceClient(hc, base)
 	c.graph = taskv1connect.NewTaskGraphServiceClient(hc, base)
@@ -193,6 +196,9 @@ func (c *Client) AuthService() authv1connect.AuthServiceClient { return c.auth }
 
 // AdminService exposes the generated admin read client (issue #123).
 func (c *Client) AdminService() adminv1connect.AdminServiceClient { return c.admin }
+
+// DelegationService exposes the read-only A2A monitor client (issue #123 B2).
+func (c *Client) DelegationService() a2av1connect.DelegationServiceClient { return c.a2a }
 
 // EnrollmentService exposes the generated enrollment client.
 func (c *Client) EnrollmentService() enrollmentv1connect.EnrollmentServiceClient {
