@@ -344,6 +344,25 @@ func (f *fakeActions) RequestDeleteModel(string)                      {}
 func (f *fakeActions) RequestDeleteSecret(string, bool)               {}
 func (f *fakeActions) RequestDeleteChannel(string)                    {}
 
+// Phase B admin surfaces (issue #123).
+func (f *fakeActions) SetAdminUsageGroup(string)                 {}
+func (f *fakeActions) SetAdminUsagePeriod(string, string)        {}
+func (f *fakeActions) SetAdminUsageKind(string)                  {}
+func (f *fakeActions) SetAdminUsagePage(int)                     {}
+func (f *fakeActions) SetAdminMemoryScope(string)                {}
+func (f *fakeActions) SetAdminMemoryFilter(string, string, bool) {}
+func (f *fakeActions) SetAdminMemoryQuery(string)                {}
+func (f *fakeActions) SetAdminMemoryPage(int)                    {}
+func (f *fakeActions) SearchAdminMemories(string)                {}
+func (f *fakeActions) ClearAdminMemorySearch()                   {}
+func (f *fakeActions) VerifyMemory(string, string, bool)         {}
+func (f *fakeActions) RequestDeleteMemory(string, bool)          {}
+func (f *fakeActions) SetAdminDelegationFilter(string, string, string, string, string) {
+}
+func (f *fakeActions) SetAdminDelegationPage(int) {}
+func (f *fakeActions) SelectDelegation(string)    {}
+func (f *fakeActions) CloseDelegationDetail()     {}
+
 func (f *fakeActions) RefreshTags() { f.refreshTags++ }
 func (f *fakeActions) AcceptTagSuggestion(taskID, runID, tagID, proposedName string) {
 	f.accepted = append(f.accepted, acceptedSuggestion{TaskID: taskID, RunID: runID, TagID: tagID, Proposed: proposedName})
@@ -925,5 +944,58 @@ func TestLocaleSwitchChangesLabels(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Sign in to Hub") {
 		t.Fatalf("English title not restored: %v", tt.Texts())
+	}
+}
+
+// TestAdminPhaseBSectionsRender proves the usage, memory and A2A sections
+// render real projection fields (and only those) for an admin.
+func TestAdminPhaseBSectionsRender(t *testing.T) {
+	st := readyState()
+	st.Tab = app.TabAdmin
+	st.Account = app.Account{ID: "u-1", SystemRole: "owner",
+		Memberships: []app.Membership{{WorkspaceID: "ws-1", Role: "owner"}}}
+	st.Admin = app.NewAdminState()
+	st.Admin.Enabled = true
+	st.Admin.UsageSummary = hubclient.UsageSummary{
+		TotalSpentUSD: "2.500000", BudgetUSD: "10.000000", Utilization: 0.25,
+		SessionCount: 1, MessageCount: 2, DelegationSpentUSD: "0.300000",
+		Series: []hubclient.UsageSeriesPoint{{Key: "e2e-model", SpentUSD: "2.000000", InputTokens: 110, OutputTokens: 55, SessionCount: 1}},
+	}
+	st.Admin.UsageRecords = []hubclient.UsageRecord{{
+		Kind:    hubclient.UsageKindMessage,
+		Message: &hubclient.MessageUsageRecord{ID: "msg-1", Status: "completed", CostUSD: "1.250000"},
+	}}
+	st.Admin.Memories = []hubclient.Memory{{
+		ID: "mem-1", WorkspaceID: "ws-1", MemoryType: "fact", Content: "deploy on friday",
+		Importance: 5, Confidence: 0.6, TrustLevel: "unverified",
+	}}
+	st.Admin.Delegations = []hubclient.Delegation{{
+		ID: "del-1", ParentSessionID: "s-parent", ChildSessionID: "s-child",
+		Status: "completed", BudgetLimitUSD: "2.000000", SpentUSD: "0.300000",
+	}}
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 1200)
+
+	st.Admin.Section = app.AdminSectionUsage
+	tt.Frame()
+	for _, want := range []string{"Usage & cost", "2.500000", "10.000000", "2.000000", "110 / 55", "msg-1"} {
+		if !tt.HasText(want) {
+			t.Errorf("usage section missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	st.Admin.Section = app.AdminSectionMemory
+	tt.Frame()
+	if !tt.HasText("deploy on friday") || !tt.HasText("Unverified") {
+		t.Fatalf("memory section missing seeded content/trust; texts=%v", tt.Texts())
+	}
+
+	st.Admin.Section = app.AdminSectionA2A
+	tt.Frame()
+	if !tt.HasText("A2A delegations") || !tt.HasText("Completed") {
+		t.Fatalf("A2A section missing seeded delegation; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Open delegation del-1"); !ok {
+		t.Fatalf("A2A detail control missing: %v", accessibleNames(tt))
 	}
 }
