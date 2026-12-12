@@ -395,6 +395,7 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	approvalSvc, err := approval.NewService(approval.ServiceConfig{
 		Pool:            appPool,
 		Vault:           vaultSvc,
+		Notifier:        approval.NewNotifier(approval.NotifierConfig{Pool: appPool, Vault: vaultSvc}),
 		ScopeExtractor:  auth.ScopeFromContext,
 		WakeupPublisher: batchWakeupPublisher{broker: broker},
 	})

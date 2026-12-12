@@ -97,8 +97,11 @@ func TestWebUIRealHub(t *testing.T) {
 	// seeded second member is a plain member, and this viewer has a password so
 	// Playwright can sign in as a non-admin in a second browser context.
 	viewer := seedViewer(t, hub.SysPool, workspaceID)
+	// A workspace admin is not a system admin: it may manage workspace secrets
+	// and channels but the model catalog stays read-only for it.
+	workspaceAdmin := seedWorkspaceAdmin(t, hub.SysPool, workspaceID)
 
-	runPlaywright(t, root, hub, tagID, suggestion, checkpoint, viewer, approval, multiturn, attachmentSession, closeSession, sseSession)
+	runPlaywright(t, root, hub, tagID, suggestion, checkpoint, viewer, workspaceAdmin, approval, multiturn, attachmentSession, closeSession, sseSession)
 }
 
 // repoRoot walks up from this file until it finds go.mod.
@@ -416,6 +419,7 @@ func runPlaywright(
 	suggestion suggestionFixture,
 	checkpoint checkpointFixture,
 	viewer viewerFixture,
+	workspaceAdmin viewerFixture,
 	approval approvalFixture,
 	multiturn multiturnFixture,
 	attachmentSession multiturnFixture,
@@ -457,6 +461,8 @@ func runPlaywright(
 		"SECOND_MEMBER_PASSWORD="+hub.SecondUserPassword,
 		"VIEWER_EMAIL="+viewer.Email,
 		"VIEWER_PASSWORD="+viewer.Password,
+		"WORKSPACE_ADMIN_EMAIL="+workspaceAdmin.Email,
+		"WORKSPACE_ADMIN_PASSWORD="+workspaceAdmin.Password,
 		"ACTIVE_SESSION_ID="+approval.SessionID.String(),
 		"ACTIVE_SESSION_TITLE="+approval.Title,
 		"MULTITURN_SESSION_ID="+multiturn.SessionID.String(),
@@ -624,7 +630,48 @@ func seedViewer(t *testing.T, pool *pgxpool.Pool, workspaceID uuid.UUID) viewerF
 	return fixture
 }
 
-// approvalFixture exposes the active session behind the seeded pending approval
+// seedWorkspaceAdmin creates a system "member" who is an admin of the workspace.
+// It exercises the non-system-admin boundary: catalog writes and global secrets
+// are rejected, while workspace secrets and notification channels are allowed.
+func seedWorkspaceAdmin(t *testing.T, pool *pgxpool.Pool, workspaceID uuid.UUID) viewerFixture {
+	t.Helper()
+
+	fixture := viewerFixture{
+		Email:    "webui-wsadmin-" + uuid.NewString() + "@example.invalid",
+		Password: "webui-wsadmin-password-" + uuid.NewString(),
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(fixture.Password), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash workspace admin password: %v", err)
+	}
+	userID := uuid.New()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin workspace admin seed tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO users (id, email, display_name, system_role, status, auth_provider, password_hash)
+		VALUES ($1, $2, 'Web UI E2E Workspace Admin', 'member', 'active', 'local', $3)`,
+		userID, fixture.Email, string(hash),
+	); err != nil {
+		t.Fatalf("seed workspace admin user: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO workspace_members (workspace_id, user_id, role)
+		VALUES ($1, $2, 'admin')`,
+		workspaceID, userID,
+	); err != nil {
+		t.Fatalf("seed workspace admin membership: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit workspace admin seed: %v", err)
+	}
+	return fixture
+}
+
 // so Playwright can assert the composer is disabled on a busy session.
 type approvalFixture struct {
 	ApprovalID uuid.UUID
