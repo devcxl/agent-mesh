@@ -302,6 +302,11 @@ func (a *liveActions) SetAdminDelegationFilter(status, parent, target, from, to 
 func (a *liveActions) SetAdminDelegationPage(delta int) { a.app.SetAdminDelegationPage(delta) }
 func (a *liveActions) SelectDelegation(id string)       { a.app.SelectDelegation(id) }
 func (a *liveActions) CloseDelegationDetail()           { a.app.CloseDelegationDetail() }
+func (a *liveActions) SetAdminAuditFilter(source, eventType, actorUserID, actorDeviceID, from, to string) {
+	a.app.SetAdminAuditFilter(source, eventType, actorUserID, actorDeviceID, from, to)
+}
+func (a *liveActions) ResetAdminAuditFilters()     { a.app.ResetAdminAuditFilters() }
+func (a *liveActions) SetAdminAuditPage(delta int) { a.app.SetAdminAuditPage(delta) }
 
 // uiFileDialogs is a headless app.FileDialogs for the UI gate. It never opens a
 // native dialog: the test decides the upload path and the download directory.
@@ -2890,4 +2895,283 @@ func mustUUID(t *testing.T, raw string) uuid.UUID {
 		t.Fatalf("uuid.Parse(%q): %v", raw, err)
 	}
 	return id
+}
+
+// seedAuditFixture creates real task events through the board RPCs and then
+// adds deterministic audit rows straight into the source tables: a bounded set
+// of task updates (enough for a second page), one redaction-proof payload, and
+// one decided approval carrying arguments and a decision note that the audit
+// projection must never expose.
+func seedAuditFixture(t *testing.T, f *uiFixture, workspaceID string, taskID uuid.UUID) (approvalID, redactionID uuid.UUID, secrets []string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	approvalID = uuid.New()
+	redactionID = uuid.New()
+	secret := "sk-proj-audit-test-SECRETSECRETSECRETSECRETSECRET"
+	decisionNote := "DECISION-NOTE-MUST-NOT-APPEAR"
+	command := "cat /etc/audit-shadow-fixture"
+	secrets = []string{secret, decisionNote, command, "ticket_jti"}
+
+	sessionID := f.hub.UsageSessionID
+	messageID := f.hub.UsageMessageID
+	blockID := uuid.New()
+	ownerID := f.hub.Bootstrap.UserID
+
+	err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (id, session_id, workspace_id, message_id, seq_index, block_type, payload, created_at)
+			VALUES ($1, $2, $3, $4, 91, 'tool_use', '{}', now() - interval '3 minutes')`,
+			blockID, sessionID, workspaceID, messageID); err != nil {
+			return fmt.Errorf("seed audit message block: %w", err)
+		}
+		arguments := fmt.Sprintf(`{"command":%q,"token":%q}`, command, "ticket_jti="+uuid.NewString())
+		modified := fmt.Sprintf(`{"command":%q}`, command+" --modified")
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO tool_approvals (
+				id, workspace_id, session_id, message_block_id, tool_name, arguments_snapshot,
+				risk_reason, status, modified_arguments, decision_note,
+				requested_by_user_id, decided_by_user_id, decided_by_device_id,
+				expires_at, created_at, decided_at
+			) VALUES (
+				$1, $2, $3, $4, 'bash', $5::jsonb,
+				'reads environment variables', 'approved', $6::jsonb, $7,
+				$8, $8, $9,
+				now() + interval '10 minutes', now() - interval '3 minutes', now() - interval '30 seconds'
+			)`, approvalID, workspaceID, sessionID, blockID, arguments, modified, decisionNote,
+			ownerID, f.hub.DeviceID); err != nil {
+			return fmt.Errorf("seed audit approval: %w", err)
+		}
+		for i := 0; i < 22; i++ {
+			id := uuid.New()
+			payload := fmt.Sprintf(`{"step":%d}`, i)
+			minutes := i + 1
+			if i == 0 {
+				id = redactionID
+				payload = fmt.Sprintf(`{"api_key":%q,"note":"bounded audit payload"}`, secret)
+				minutes = 0
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO task_events (id, workspace_id, task_id, actor_type, actor_user_id, event_type, payload, created_at)
+				VALUES ($1, $2, $3, 'user', $4, 'updated', $5::jsonb, now() - ($6 || ' minutes')::interval)`,
+				id, workspaceID, taskID, ownerID, payload, fmt.Sprint(minutes)); err != nil {
+				return fmt.Errorf("seed audit task event %d: %w", i, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed audit fixture: %v", err)
+	}
+	return approvalID, redactionID, secrets
+}
+
+// TestUIE2EAdminAudit drives the Phase B3 audit tab against the real Hub and
+// PostgreSQL: seeded task/approval rows, source and event-type filters, paging,
+// payload redaction, and the member read boundary.
+func TestUIE2EAdminAudit(t *testing.T) {
+	f := newUIFixture(t)
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+	workspaceID := f.hub.Bootstrap.WorkspaceID.String()
+	ctx := context.Background()
+
+	board, err := f.client.FetchBoard(ctx, workspaceID)
+	if err != nil {
+		t.Fatalf("FetchBoard: %v", err)
+	}
+	if len(board.Columns) < 2 {
+		t.Fatalf("board columns = %d, want at least 2", len(board.Columns))
+	}
+	created, err := f.client.CreateTask(ctx, hubclient.CreateTaskInput{
+		WorkspaceID:    workspaceID,
+		ColumnID:       board.Columns[0].ID,
+		Title:          "E2E audit task",
+		IdempotencyKey: uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := f.client.MoveTask(ctx, workspaceID, created.ID, board.Columns[1].ID, "", false, uuid.NewString()); err != nil {
+		t.Fatalf("MoveTask: %v", err)
+	}
+	approvalID, redactionID, secrets := seedAuditFixture(t, f, workspaceID, mustUUID(t, created.ID))
+
+	if err := f.tt.Click("Admin"); err != nil {
+		t.Fatalf("open admin: %v", err)
+	}
+	frameUntil(t, f.tt, 40*time.Second, "admin audit loaded", func() bool {
+		st := f.app.State()
+		return st.Tab == app.TabAdmin && st.Admin.Enabled && st.Admin.Err == "" &&
+			!st.Admin.AuditLoading
+	})
+	clickRole(t, f.tt, ui.RoleTab, "Audit")
+	frameUntil(t, f.tt, 25*time.Second, "audit section", func() bool {
+		st := f.app.State()
+		return st.Admin.Section == app.AdminSectionAudit && !st.Admin.AuditLoading
+	})
+
+	st := f.app.State().Admin
+	if st.AuditTotal < 25 {
+		t.Fatalf("audit total = %d, want at least 25 seeded rows", st.AuditTotal)
+	}
+	if len(st.AuditEvents) != adminAuditPageSize {
+		t.Fatalf("first audit page = %d rows, want %d", len(st.AuditEvents), adminAuditPageSize)
+	}
+	var approvalEvent, createdEvent, movedEvent *hubclient.AuditEvent
+	for i := range st.AuditEvents {
+		event := &st.AuditEvents[i]
+		switch {
+		case event.ApprovalID == approvalID.String():
+			approvalEvent = event
+		case event.EventType == "created" && event.TaskID == created.ID:
+			createdEvent = event
+		case event.EventType == "moved" && event.TaskID == created.ID:
+			movedEvent = event
+		}
+	}
+	if approvalEvent == nil || createdEvent == nil || movedEvent == nil {
+		t.Fatalf("seeded audit rows missing: approval=%v created=%v moved=%v rows=%+v",
+			approvalEvent != nil, createdEvent != nil, movedEvent != nil, st.AuditEvents)
+	}
+	if approvalEvent.Source != hubclient.AuditSourceApproval ||
+		approvalEvent.Summary != "bash: reads environment variables" {
+		t.Fatalf("approval row = %+v", approvalEvent)
+	}
+	if approvalEvent.PayloadJSON != "" {
+		t.Fatalf("approval payload must be empty: %q", approvalEvent.PayloadJSON)
+	}
+	if !f.tt.HasText("Audit events") || !f.tt.HasText("bash: reads environment variables") ||
+		!f.tt.HasText("Approval "+shortID(approvalID.String())) {
+		t.Fatalf("audit rows missing; texts=%v", f.tt.Texts())
+	}
+	if !f.tt.HasText("created in") || !f.tt.HasText("moved from") {
+		t.Fatalf("task summaries missing; texts=%v", f.tt.Texts())
+	}
+	if !f.tt.HasText("user " + shortID(f.hub.Bootstrap.UserID.String())) {
+		t.Fatalf("actor user missing; texts=%v", f.tt.Texts())
+	}
+
+	// Payload detail: the seeded secret was redacted by the Hub, and the
+	// approval's arguments/note are not in the feed at all.
+	showLabel := "Show payload " + shortID(redactionID.String())
+	clickRole(t, f.tt, ui.RoleButton, showLabel)
+	f.tt.Frame()
+	payloadTexts := strings.Join(f.tt.Texts(), "\n")
+	if !strings.Contains(payloadTexts, "[REDACTED]") {
+		t.Fatalf("redacted payload not rendered; texts=%v", f.tt.Texts())
+	}
+	for _, event := range st.AuditEvents {
+		if strings.Contains(event.Summary, secrets[1]) || strings.Contains(event.PayloadJSON, secrets[1]) {
+			t.Fatalf("decision note leaked in event %+v", event)
+		}
+	}
+	for _, text := range f.tt.Texts() {
+		for _, secret := range secrets {
+			if strings.Contains(text, secret) {
+				t.Fatalf("sensitive value %q rendered in audit UI: %q", secret, text)
+			}
+		}
+	}
+	if f.tt.HasText(secrets[2]) || f.tt.HasText(secrets[1]) || f.tt.HasText("ticket_jti") {
+		t.Fatalf("arguments/note/ticket leaked; texts=%v", f.tt.Texts())
+	}
+
+	// Source filter: approvals only.
+	clickRole(t, f.tt, ui.RoleRadio, "Approval")
+	frameUntil(t, f.tt, 20*time.Second, "audit approval filter", func() bool {
+		st := f.app.State().Admin
+		return st.AuditSource == hubclient.AuditSourceApproval && !st.AuditLoading && st.AuditTotal == 1
+	})
+	if ev := f.app.State().Admin.AuditEvents; len(ev) != 1 || ev[0].Source != hubclient.AuditSourceApproval ||
+		ev[0].ApprovalID != approvalID.String() {
+		t.Fatalf("approval source rows = %+v", ev)
+	}
+
+	// Event-type filter through the free-text field and Apply.
+	clickRole(t, f.tt, ui.RoleButton, "Reset filters")
+	frameUntil(t, f.tt, 20*time.Second, "audit reset before type filter", func() bool {
+		st := f.app.State().Admin
+		return st.AuditSource == hubclient.AuditSourceAll && !st.AuditLoading && st.AuditTotal >= 25
+	})
+	typeInto(t, f.tt, "Event type", "approval.approved")
+	clickRole(t, f.tt, ui.RoleButton, "Apply filters")
+	frameUntil(t, f.tt, 20*time.Second, "audit type filter", func() bool {
+		st := f.app.State().Admin
+		return st.AuditEventType == "approval.approved" && !st.AuditLoading && st.AuditTotal == 1
+	})
+	if ev := f.app.State().Admin.AuditEvents; len(ev) != 1 || ev[0].EventType != "approval.approved" {
+		t.Fatalf("event-type rows = %+v", ev)
+	}
+
+	// Paging: page one is full, page two holds the rest.
+	clickRole(t, f.tt, ui.RoleButton, "Reset filters")
+	frameUntil(t, f.tt, 20*time.Second, "audit reset before paging", func() bool {
+		st := f.app.State().Admin
+		return st.AuditSource == hubclient.AuditSourceAll && !st.AuditLoading && st.AuditOffset == 0
+	})
+	total := f.app.State().Admin.AuditTotal
+	clickRole(t, f.tt, ui.RoleButton, "Next page")
+	frameUntil(t, f.tt, 20*time.Second, "audit second page", func() bool {
+		st := f.app.State().Admin
+		return !st.AuditLoading && st.AuditOffset == adminAuditPageSize
+	})
+	if got := len(f.app.State().Admin.AuditEvents); got != int(total)-adminAuditPageSize {
+		t.Fatalf("second page rows = %d, want %d", got, int(total)-adminAuditPageSize)
+	}
+	if !f.tt.HasText("Page 2 of") {
+		t.Fatalf("page label missing; texts=%v", f.tt.Texts())
+	}
+	clickRole(t, f.tt, ui.RoleButton, "Previous page")
+	frameUntil(t, f.tt, 20*time.Second, "audit first page", func() bool {
+		st := f.app.State().Admin
+		return !st.AuditLoading && st.AuditOffset == 0
+	})
+
+	// Explicit refresh stays read-only and reloads the same feed.
+	clickRole(t, f.tt, ui.RoleButton, "Refresh audit")
+	frameUntil(t, f.tt, 20*time.Second, "audit refreshed", func() bool {
+		st := f.app.State().Admin
+		return !st.AuditLoading && st.AuditErr == "" && len(st.AuditEvents) > 0
+	})
+	for _, name := range []string{"Approve", "Reject", "Delete", "Save"} {
+		if _, ok := f.tt.AccessByRole(ui.RoleButton, name); ok {
+			t.Fatalf("audit feed exposes mutation control %q", name)
+		}
+	}
+
+	// A workspace member can read the same feed over the real Hub.
+	member, err := hubclient.New(hubclient.Config{
+		BaseURL:  f.hub.PublicURL,
+		Store:    &hubclient.MemoryTokenStore{},
+		DeviceID: "desktop-ui-audit-member-" + uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("member client: %v", err)
+	}
+	if err := member.Load(ctx); err != nil {
+		t.Fatalf("member load: %v", err)
+	}
+	if _, err := member.LoginLocal(ctx, f.hub.SecondUserEmail, f.hub.SecondUserPassword); err != nil {
+		t.Fatalf("member login: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = db.WithSystemTx(cleanCtx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM devices WHERE owner_user_id = $1`, f.hub.SecondUserID)
+			return err
+		})
+	})
+	page, err := member.ListAuditEvents(ctx, hubclient.ListAuditEventsInput{
+		WorkspaceID: workspaceID, Limit: 5,
+	})
+	if err != nil {
+		t.Fatalf("member ListAuditEvents: %v", err)
+	}
+	if page.Total < total || len(page.Events) != 5 {
+		t.Fatalf("member audit page = total %d rows %d", page.Total, len(page.Events))
+	}
 }

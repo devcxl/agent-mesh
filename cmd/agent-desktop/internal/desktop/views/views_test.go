@@ -362,6 +362,10 @@ func (f *fakeActions) SetAdminDelegationFilter(string, string, string, string, s
 func (f *fakeActions) SetAdminDelegationPage(int) {}
 func (f *fakeActions) SelectDelegation(string)    {}
 func (f *fakeActions) CloseDelegationDetail()     {}
+func (f *fakeActions) SetAdminAuditFilter(source, eventType, actorUserID, actorDeviceID, from, to string) {
+}
+func (f *fakeActions) ResetAdminAuditFilters() {}
+func (f *fakeActions) SetAdminAuditPage(int)   {}
 
 func (f *fakeActions) RefreshTags() { f.refreshTags++ }
 func (f *fakeActions) AcceptTagSuggestion(taskID, runID, tagID, proposedName string) {
@@ -997,5 +1001,81 @@ func TestAdminPhaseBSectionsRender(t *testing.T) {
 	}
 	if _, ok := tt.AccessByRole(ui.RoleButton, "Open delegation del-1"); !ok {
 		t.Fatalf("A2A detail control missing: %v", accessibleNames(tt))
+	}
+}
+
+// TestAdminAuditSectionRender proves the audit feed renders both sources,
+// actors, IDs, filters and a plain-text payload disclosure. Approval rows carry
+// no payload toggle because the Hub never projects arguments or notes.
+func TestAdminAuditSectionRender(t *testing.T) {
+	taskEventID := "11111111-1111-1111-1111-111111111111"
+	approvalID := "22222222-2222-2222-2222-222222222222"
+	taskID := "55555555-5555-5555-5555-555555555555"
+	st := readyState()
+	st.Tab = app.TabAdmin
+	st.Account = app.Account{ID: "u-1", SystemRole: "owner",
+		Memberships: []app.Membership{{WorkspaceID: "ws-1", Role: "owner"}}}
+	st.Admin = app.NewAdminState()
+	st.Admin.Enabled = true
+	st.Admin.AuditTotal = 2
+	st.Admin.AuditEvents = []hubclient.AuditEvent{
+		{
+			ID: taskEventID, Source: hubclient.AuditSourceTask, EventType: "moved",
+			ActorType: "user", ActorUserID: "33333333-3333-3333-3333-333333333333",
+			ActorDeviceID: "44444444-4444-4444-4444-444444444444",
+			TaskID:        taskID,
+			SessionID:     "66666666-6666-6666-6666-666666666666",
+			Summary:       `moved from "Todo" to "Doing"`,
+			PayloadJSON:   `{"title":"<script>alert(1)</script>","api_key":"sk-test-secret","truncated":true}`,
+			CreatedAt:     time.Unix(1_700_000_000, 0),
+		},
+		{
+			ID: approvalID, Source: hubclient.AuditSourceApproval, EventType: "approval.approved",
+			ActorType: "user", ActorUserID: "77777777-7777-7777-7777-777777777777",
+			TaskID: taskID, SessionID: "66666666-6666-6666-6666-666666666666",
+			ApprovalID: approvalID, Summary: "bash: reads environment variables",
+			CreatedAt: time.Unix(1_700_000_060, 0),
+		},
+	}
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 1200)
+	st.Admin.Section = app.AdminSectionAudit
+	tt.Frame()
+
+	for _, want := range []string{
+		"Audit events", "2 events", "moved", `moved from "Todo" to "Doing"`,
+		"bash: reads environment variables", "Approval " + shortID(approvalID),
+		"Task " + shortID(taskID), "Read-only",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("audit section missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleRadio, "Approval"); !ok {
+		t.Errorf("audit source control missing: %v", accessibleNames(tt))
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTextField, "Event type"); !ok {
+		t.Fatalf("event type filter missing: %v", accessibleNames(tt))
+	}
+	for _, label := range []string{"Apply filters", "Reset filters"} {
+		if _, ok := tt.AccessByRole(ui.RoleButton, label); !ok {
+			t.Fatalf("audit button %q missing: %v", label, accessibleNames(tt))
+		}
+	}
+
+	showLabel := i18n.T("admin.audit.payloadShow", shortID(taskEventID))
+	if tt.HasText("sk-test-secret") {
+		t.Fatalf("payload visible before opening; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, showLabel); !ok {
+		t.Fatalf("payload toggle missing: %v", accessibleNames(tt))
+	}
+	clickRole(t, tt, ui.RoleButton, showLabel)
+	tt.Frame()
+	if !tt.HasText("sk-test-secret") || !tt.HasText("<script>alert(1)</script>") {
+		t.Fatalf("payload not rendered as plain text; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, i18n.T("admin.audit.payloadShow", shortID(approvalID))); ok {
+		t.Fatal("approval row must not offer a payload toggle")
 	}
 }

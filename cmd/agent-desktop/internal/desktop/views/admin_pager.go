@@ -12,6 +12,7 @@ const (
 	adminUsagePageSize      = 20
 	adminMemoryPageSize     = 20
 	adminDelegationPageSize = 20
+	adminAuditPageSize      = 20
 )
 
 func adminPageNumbers(offset int32, total int64, size int) (page, pages int) {

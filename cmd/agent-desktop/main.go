@@ -621,6 +621,11 @@ func (s *shellActions) SetAdminDelegationFilter(status, parent, target, from, to
 func (s *shellActions) SetAdminDelegationPage(delta int) { s.app.SetAdminDelegationPage(delta) }
 func (s *shellActions) SelectDelegation(id string)       { s.app.SelectDelegation(id) }
 func (s *shellActions) CloseDelegationDetail()           { s.app.CloseDelegationDetail() }
+func (s *shellActions) SetAdminAuditFilter(source, eventType, actorUserID, actorDeviceID, from, to string) {
+	s.app.SetAdminAuditFilter(source, eventType, actorUserID, actorDeviceID, from, to)
+}
+func (s *shellActions) ResetAdminAuditFilters()     { s.app.ResetAdminAuditFilters() }
+func (s *shellActions) SetAdminAuditPage(delta int) { s.app.SetAdminAuditPage(delta) }
 
 type cacheAdapter struct{ store *cache.Store }
 

@@ -196,6 +196,11 @@ type Actions interface {
 	SetAdminDelegationPage(delta int)
 	SelectDelegation(delegationID string)
 	CloseDelegationDetail()
+
+	// Audit feed (issue #123 Phase B3).
+	SetAdminAuditFilter(source, eventType, actorUserID, actorDeviceID, from, to string)
+	ResetAdminAuditFilters()
+	SetAdminAuditPage(delta int)
 }
 
 // Shell is the root MyGo view. Its fields are mutated only on the UI thread;
@@ -352,6 +357,11 @@ type Shell struct {
 	adminDelegationTarget string
 	adminDelegationFrom   string
 	adminDelegationTo     string
+	adminAuditEventType   string
+	adminAuditActorUser   string
+	adminAuditActorDevice string
+	adminAuditFrom        string
+	adminAuditTo          string
 
 	adminWorkspaceList    *ui.ListState
 	adminMemberList       *ui.ListState
@@ -365,6 +375,9 @@ type Shell struct {
 	adminMemoryList       *ui.ListState
 	adminMemorySearchList *ui.ListState
 	adminDelegationList   *ui.ListState
+	adminAuditList        *ui.ListState
+
+	adminAuditPayloadOpen map[string]*bool
 
 	adminDelegationDetailID   string
 	adminDelegationDetailOpen bool
@@ -456,11 +469,18 @@ func (s *Shell) resetWorkspaceScoped() {
 	s.adminDelegationTarget = ""
 	s.adminDelegationFrom = ""
 	s.adminDelegationTo = ""
+	s.adminAuditEventType = ""
+	s.adminAuditActorUser = ""
+	s.adminAuditActorDevice = ""
+	s.adminAuditFrom = ""
+	s.adminAuditTo = ""
 	s.adminUsageSeriesList = nil
 	s.adminUsageRecordsList = nil
 	s.adminMemoryList = nil
 	s.adminMemorySearchList = nil
 	s.adminDelegationList = nil
+	s.adminAuditList = nil
+	s.adminAuditPayloadOpen = nil
 	s.adminDelegationDetailID = ""
 	s.adminDelegationDetailOpen = false
 }
