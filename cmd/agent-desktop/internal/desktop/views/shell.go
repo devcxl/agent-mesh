@@ -178,6 +178,24 @@ type Actions interface {
 	RequestDeleteModel(modelID string)
 	RequestDeleteSecret(secretID string, global bool)
 	RequestDeleteChannel(channelID string)
+
+	// Usage, memory and A2A monitor (issue #123 Phase B).
+	SetAdminUsageGroup(group string)
+	SetAdminUsagePeriod(from, to string)
+	SetAdminUsageKind(kind string)
+	SetAdminUsagePage(delta int)
+	SetAdminMemoryScope(scope string)
+	SetAdminMemoryFilter(memoryType, trust string, includeSuperseded bool)
+	SetAdminMemoryQuery(query string)
+	SetAdminMemoryPage(delta int)
+	SearchAdminMemories(query string)
+	ClearAdminMemorySearch()
+	VerifyMemory(memoryID, trust string, global bool)
+	RequestDeleteMemory(memoryID string, global bool)
+	SetAdminDelegationFilter(status, parent, target, from, to string)
+	SetAdminDelegationPage(delta int)
+	SelectDelegation(delegationID string)
+	CloseDelegationDetail()
 }
 
 // Shell is the root MyGo view. Its fields are mutated only on the UI thread;
@@ -324,13 +342,32 @@ type Shell struct {
 	adminChannelTestTitle   string
 	adminChannelTestBody    string
 
-	adminWorkspaceList *ui.ListState
-	adminMemberList    *ui.ListState
-	adminDeviceList    *ui.ListState
-	adminProviderList  *ui.ListState
-	adminModelList     *ui.ListState
-	adminSecretList    *ui.ListState
-	adminChannelList   *ui.ListState
+	// Usage/memory/A2A drafts (issue #123 Phase B). They are form buffers only;
+	// the submitted filters live in app.AdminState.
+	adminUsageFrom        string
+	adminUsageTo          string
+	adminMemoryQuery      string
+	adminMemorySearch     string
+	adminDelegationParent string
+	adminDelegationTarget string
+	adminDelegationFrom   string
+	adminDelegationTo     string
+
+	adminWorkspaceList    *ui.ListState
+	adminMemberList       *ui.ListState
+	adminDeviceList       *ui.ListState
+	adminProviderList     *ui.ListState
+	adminModelList        *ui.ListState
+	adminSecretList       *ui.ListState
+	adminChannelList      *ui.ListState
+	adminUsageSeriesList  *ui.ListState
+	adminUsageRecordsList *ui.ListState
+	adminMemoryList       *ui.ListState
+	adminMemorySearchList *ui.ListState
+	adminDelegationList   *ui.ListState
+
+	adminDelegationDetailID   string
+	adminDelegationDetailOpen bool
 }
 
 func (s *Shell) currentBoard(st app.State) app.BoardState {
@@ -411,6 +448,21 @@ func (s *Shell) resetWorkspaceScoped() {
 	s.adminModelList = nil
 	s.adminSecretList = nil
 	s.adminChannelList = nil
+	s.adminUsageFrom = ""
+	s.adminUsageTo = ""
+	s.adminMemoryQuery = ""
+	s.adminMemorySearch = ""
+	s.adminDelegationParent = ""
+	s.adminDelegationTarget = ""
+	s.adminDelegationFrom = ""
+	s.adminDelegationTo = ""
+	s.adminUsageSeriesList = nil
+	s.adminUsageRecordsList = nil
+	s.adminMemoryList = nil
+	s.adminMemorySearchList = nil
+	s.adminDelegationList = nil
+	s.adminDelegationDetailID = ""
+	s.adminDelegationDetailOpen = false
 }
 
 func (s *Shell) listFor(columnID string) *ui.ListState {

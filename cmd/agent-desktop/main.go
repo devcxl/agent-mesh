@@ -182,6 +182,7 @@ func withHub(opts *app.Options, hub *hubclient.Client) {
 	opts.Account = hub
 	opts.Passkeys = hub
 	opts.Admin = hub
+	opts.Delegations = hub
 	opts.Streams = hub
 	opts.Files = hub
 	opts.SessionHistory = hub
@@ -590,6 +591,36 @@ func (s *shellActions) RequestDeleteSecret(secretID string, global bool) {
 func (s *shellActions) RequestDeleteChannel(channelID string) {
 	s.app.RequestDeleteChannel(channelID)
 }
+
+// Phase B admin surfaces (issue #123).
+func (s *shellActions) SetAdminUsageGroup(group string) { s.app.SetAdminUsageGroup(group) }
+func (s *shellActions) SetAdminUsagePeriod(from, to string) {
+	s.app.SetAdminUsagePeriod(from, to)
+}
+func (s *shellActions) SetAdminUsageKind(kind string) { s.app.SetAdminUsageKind(kind) }
+func (s *shellActions) SetAdminUsagePage(delta int)   { s.app.SetAdminUsagePage(delta) }
+func (s *shellActions) SetAdminMemoryScope(scope string) {
+	s.app.SetAdminMemoryScope(scope)
+}
+func (s *shellActions) SetAdminMemoryFilter(memoryType, trust string, includeSuperseded bool) {
+	s.app.SetAdminMemoryFilter(memoryType, trust, includeSuperseded)
+}
+func (s *shellActions) SetAdminMemoryQuery(query string) { s.app.SetAdminMemoryQuery(query) }
+func (s *shellActions) SetAdminMemoryPage(delta int)     { s.app.SetAdminMemoryPage(delta) }
+func (s *shellActions) SearchAdminMemories(query string) { s.app.SearchAdminMemories(query) }
+func (s *shellActions) ClearAdminMemorySearch()          { s.app.ClearAdminMemorySearch() }
+func (s *shellActions) VerifyMemory(memoryID, trust string, global bool) {
+	s.app.VerifyMemory(memoryID, trust, global)
+}
+func (s *shellActions) RequestDeleteMemory(memoryID string, global bool) {
+	s.app.RequestDeleteMemory(memoryID, global)
+}
+func (s *shellActions) SetAdminDelegationFilter(status, parent, target, from, to string) {
+	s.app.SetAdminDelegationFilter(status, parent, target, from, to)
+}
+func (s *shellActions) SetAdminDelegationPage(delta int) { s.app.SetAdminDelegationPage(delta) }
+func (s *shellActions) SelectDelegation(id string)       { s.app.SelectDelegation(id) }
+func (s *shellActions) CloseDelegationDetail()           { s.app.CloseDelegationDetail() }
 
 type cacheAdapter struct{ store *cache.Store }
 

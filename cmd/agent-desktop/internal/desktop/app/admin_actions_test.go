@@ -121,6 +121,30 @@ type fakeAdmin struct {
 	secretErr   error
 	channelErr  error
 	testErr     error
+
+	usageSummary          hubclient.UsageSummary
+	usageRecords          []hubclient.UsageRecord
+	usageTotal            int64
+	usageErr              error
+	usageSummaryCalls     int
+	usageRecordsCalls     int
+	lastUsageSummaryInput hubclient.UsageSummaryInput
+	lastUsageRecordsInput hubclient.ListUsageRecordsInput
+	memories              []hubclient.Memory
+	memoryTotal           int64
+	memoryErr             error
+	memoryCalls           int
+	lastMemoryInput       hubclient.ListMemoriesInput
+	memorySearchResults   []hubclient.ScoredMemory
+	memorySearchCalls     int
+	lastMemorySearchInput hubclient.SearchMemoriesInput
+	memoryVerifyCalls     int
+	memoryVerifyWS        string
+	memoryVerifyID        string
+	memoryVerifyTrust     string
+	memoryDeleteCalls     int
+	memoryDeleteWS        string
+	memoryDeleteID        string
 }
 
 func (f *fakeAdmin) ListAdminWorkspaces(context.Context) ([]hubclient.Workspace, error) {
@@ -424,6 +448,76 @@ func (f *fakeAdmin) TestNotificationChannel(_ context.Context, workspaceID, chan
 	return hubclient.NotificationTestResult{Delivered: true}, nil
 }
 
+func (f *fakeAdmin) GetUsageSummary(_ context.Context, in hubclient.UsageSummaryInput) (hubclient.UsageSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.usageSummaryCalls++
+	f.lastUsageSummaryInput = in
+	if f.usageErr != nil {
+		return hubclient.UsageSummary{}, f.usageErr
+	}
+	return f.usageSummary, nil
+}
+
+func (f *fakeAdmin) ListUsageRecords(_ context.Context, in hubclient.ListUsageRecordsInput) (hubclient.UsageRecordPage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.usageRecordsCalls++
+	f.lastUsageRecordsInput = in
+	if f.usageErr != nil {
+		return hubclient.UsageRecordPage{}, f.usageErr
+	}
+	return hubclient.UsageRecordPage{Records: f.usageRecords, Total: f.usageTotal}, nil
+}
+
+func (f *fakeAdmin) ListMemories(_ context.Context, in hubclient.ListMemoriesInput) (hubclient.MemoryPage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.memoryCalls++
+	f.lastMemoryInput = in
+	if f.memoryErr != nil {
+		return hubclient.MemoryPage{}, f.memoryErr
+	}
+	return hubclient.MemoryPage{Memories: f.memories, Total: f.memoryTotal}, nil
+}
+
+func (f *fakeAdmin) SearchMemories(_ context.Context, in hubclient.SearchMemoriesInput) ([]hubclient.ScoredMemory, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.memorySearchCalls++
+	f.lastMemorySearchInput = in
+	if f.memoryErr != nil {
+		return nil, f.memoryErr
+	}
+	return f.memorySearchResults, nil
+}
+
+func (f *fakeAdmin) VerifyMemory(_ context.Context, workspaceID, memoryID, trustLevel, _ string) (hubclient.Memory, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.memoryVerifyCalls++
+	f.memoryVerifyWS = workspaceID
+	f.memoryVerifyID = memoryID
+	f.memoryVerifyTrust = trustLevel
+	if f.memoryErr != nil {
+		return hubclient.Memory{}, f.memoryErr
+	}
+	updated := hubclient.Memory{ID: memoryID, WorkspaceID: workspaceID, TrustLevel: trustLevel}
+	return updated, nil
+}
+
+func (f *fakeAdmin) DeleteMemory(_ context.Context, workspaceID, memoryID, _ string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.memoryDeleteCalls++
+	f.memoryDeleteWS = workspaceID
+	f.memoryDeleteID = memoryID
+	if f.memoryErr != nil {
+		return false, f.memoryErr
+	}
+	return true, nil
+}
+
 // fakeAdminView is a lock-free copy of the fake's call log for assertions. The
 // live fake mutates under its mutex from action goroutines.
 type fakeAdminView struct {
@@ -457,6 +551,22 @@ type fakeAdminView struct {
 	revokeCalls        int
 	revokeDevice       string
 
+	usageSummaryCalls     int
+	usageRecordsCalls     int
+	lastUsageSummaryInput hubclient.UsageSummaryInput
+	lastUsageRecordsInput hubclient.ListUsageRecordsInput
+	memoryCalls           int
+	memorySearchCalls     int
+	memoryVerifyCalls     int
+	memoryDeleteCalls     int
+	lastMemoryInput       hubclient.ListMemoriesInput
+	lastMemorySearchInput hubclient.SearchMemoriesInput
+	memoryVerifyWS        string
+	memoryVerifyID        string
+	memoryVerifyTrust     string
+	memoryDeleteWS        string
+	memoryDeleteID        string
+
 	listSecretCalls     int
 	secretCreateCalls   int
 	secretCreateWS      string
@@ -487,59 +597,74 @@ func (f *fakeAdmin) inspect() fakeAdminView {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return fakeAdminView{
-		listWorkspaceCalls:  f.listWorkspaceCalls,
-		listMemberCalls:     f.listMemberCalls,
-		listDeviceCalls:     f.listDeviceCalls,
-		listAgentCalls:      f.listAgentCalls,
-		lastMemberQuery:     f.lastMemberQuery,
-		lastDeviceInput:     f.lastDeviceInput,
-		createCalls:         f.createCalls,
-		createInput:         f.createInput,
-		updateCalls:         f.updateCalls,
-		updateInput:         f.updateInput,
-		archiveCalls:        f.archiveCalls,
-		archiveID:           f.archiveID,
-		archiveFlag:         f.archiveFlag,
-		addMemberCalls:      f.addMemberCalls,
-		addMemberID:         f.addMemberID,
-		addMemberEmail:      f.addMemberEmail,
-		addMemberRole:       f.addMemberRole,
-		removeCalls:         f.removeCalls,
-		removeUserID:        f.removeUserID,
-		grantCalls:          f.grantCalls,
-		grantDevice:         f.grantDevice,
-		grantWorkspace:      f.grantWorkspace,
-		grantMode:           f.grantMode,
-		ungrantCalls:        f.ungrantCalls,
-		ungrantDevice:       f.ungrantDevice,
-		tokenInput:          f.tokenInput,
-		tokenCalls:          f.tokenCalls,
-		revokeCalls:         f.revokeCalls,
-		revokeDevice:        f.revokeDevice,
-		listSecretCalls:     f.listSecretCalls,
-		secretCreateCalls:   f.secretCreateCalls,
-		secretCreateWS:      f.secretCreateWS,
-		secretCreateInput:   f.secretCreateInput,
-		secretDeleteCalls:   f.secretDeleteCalls,
-		secretDeleteWS:      f.secretDeleteWS,
-		secretDeleteID:      f.secretDeleteID,
-		providerUpsertCalls: f.providerUpsertCalls,
-		providerUpsertInput: f.providerUpsertInput,
-		providerDeleteCalls: f.providerDeleteCalls,
-		providerDeleteID:    f.providerDeleteID,
-		modelUpsertCalls:    f.modelUpsertCalls,
-		modelUpsertInput:    f.modelUpsertInput,
-		modelDeleteCalls:    f.modelDeleteCalls,
-		modelDeleteID:       f.modelDeleteID,
-		channelCreateCalls:  f.channelCreateCalls,
-		channelCreateInput:  f.channelCreateInput,
-		channelCreateWS:     f.channelCreateWS,
-		channelDeleteCalls:  f.channelDeleteCalls,
-		channelDeleteID:     f.channelDeleteID,
-		channelTestCalls:    f.channelTestCalls,
-		channelTestID:       f.channelTestID,
-		channelTestTitle:    f.channelTestTitle,
-		channelTestBody:     f.channelTestBody,
+		listWorkspaceCalls:    f.listWorkspaceCalls,
+		listMemberCalls:       f.listMemberCalls,
+		listDeviceCalls:       f.listDeviceCalls,
+		listAgentCalls:        f.listAgentCalls,
+		lastMemberQuery:       f.lastMemberQuery,
+		lastDeviceInput:       f.lastDeviceInput,
+		createCalls:           f.createCalls,
+		createInput:           f.createInput,
+		updateCalls:           f.updateCalls,
+		updateInput:           f.updateInput,
+		archiveCalls:          f.archiveCalls,
+		archiveID:             f.archiveID,
+		archiveFlag:           f.archiveFlag,
+		addMemberCalls:        f.addMemberCalls,
+		addMemberID:           f.addMemberID,
+		addMemberEmail:        f.addMemberEmail,
+		addMemberRole:         f.addMemberRole,
+		removeCalls:           f.removeCalls,
+		removeUserID:          f.removeUserID,
+		grantCalls:            f.grantCalls,
+		grantDevice:           f.grantDevice,
+		grantWorkspace:        f.grantWorkspace,
+		grantMode:             f.grantMode,
+		ungrantCalls:          f.ungrantCalls,
+		ungrantDevice:         f.ungrantDevice,
+		tokenInput:            f.tokenInput,
+		tokenCalls:            f.tokenCalls,
+		revokeCalls:           f.revokeCalls,
+		revokeDevice:          f.revokeDevice,
+		usageSummaryCalls:     f.usageSummaryCalls,
+		usageRecordsCalls:     f.usageRecordsCalls,
+		lastUsageSummaryInput: f.lastUsageSummaryInput,
+		lastUsageRecordsInput: f.lastUsageRecordsInput,
+		memoryCalls:           f.memoryCalls,
+		memorySearchCalls:     f.memorySearchCalls,
+		memoryVerifyCalls:     f.memoryVerifyCalls,
+		memoryDeleteCalls:     f.memoryDeleteCalls,
+		lastMemoryInput:       f.lastMemoryInput,
+		lastMemorySearchInput: f.lastMemorySearchInput,
+		memoryVerifyWS:        f.memoryVerifyWS,
+		memoryVerifyID:        f.memoryVerifyID,
+		memoryVerifyTrust:     f.memoryVerifyTrust,
+		memoryDeleteWS:        f.memoryDeleteWS,
+		memoryDeleteID:        f.memoryDeleteID,
+		listSecretCalls:       f.listSecretCalls,
+		secretCreateCalls:     f.secretCreateCalls,
+		secretCreateWS:        f.secretCreateWS,
+		secretCreateInput:     f.secretCreateInput,
+		secretDeleteCalls:     f.secretDeleteCalls,
+		secretDeleteWS:        f.secretDeleteWS,
+		secretDeleteID:        f.secretDeleteID,
+		providerUpsertCalls:   f.providerUpsertCalls,
+		providerUpsertInput:   f.providerUpsertInput,
+		providerDeleteCalls:   f.providerDeleteCalls,
+		providerDeleteID:      f.providerDeleteID,
+		modelUpsertCalls:      f.modelUpsertCalls,
+		modelUpsertInput:      f.modelUpsertInput,
+		modelDeleteCalls:      f.modelDeleteCalls,
+		modelDeleteID:         f.modelDeleteID,
+		channelCreateCalls:    f.channelCreateCalls,
+		channelCreateInput:    f.channelCreateInput,
+		channelCreateWS:       f.channelCreateWS,
+		channelDeleteCalls:    f.channelDeleteCalls,
+		channelDeleteID:       f.channelDeleteID,
+		channelTestCalls:      f.channelTestCalls,
+		channelTestID:         f.channelTestID,
+		channelTestTitle:      f.channelTestTitle,
+		channelTestBody:       f.channelTestBody,
 	}
 }
 

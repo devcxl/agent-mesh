@@ -116,6 +116,10 @@ func (a *App) RefreshAdmin() {
 		s.Admin.ModelsLoading = true
 		s.Admin.SecretsLoading = true
 		s.Admin.ChannelsLoading = true
+		s.Admin.UsageSummaryLoading = true
+		s.Admin.UsageRecordsLoading = true
+		s.Admin.MemoryLoading = true
+		s.Admin.DelegationsLoading = true
 		s.Admin.WorkspacesErr = ""
 		s.Admin.MembersErr = ""
 		s.Admin.DevicesErr = ""
@@ -124,6 +128,10 @@ func (a *App) RefreshAdmin() {
 		s.Admin.ModelsErr = ""
 		s.Admin.SecretsErr = ""
 		s.Admin.ChannelsErr = ""
+		s.Admin.UsageSummaryErr = ""
+		s.Admin.UsageRecordsErr = ""
+		s.Admin.MemoryErr = ""
+		s.Admin.DelegationsErr = ""
 	})
 
 	go func() {
@@ -288,6 +296,8 @@ func (a *App) RefreshAdmin() {
 				s.Admin.ChannelsErr = ""
 			})
 		}
+
+		a.refreshAdminPhaseB(ctx, api, workspaceID, epoch, systemAdmin)
 	}()
 }
 
@@ -295,7 +305,8 @@ func (a *App) RefreshAdmin() {
 func (a *App) SelectAdminSection(section AdminSection) {
 	switch section {
 	case AdminSectionWorkspaces, AdminSectionMembers, AdminSectionDevices, AdminSectionAgents,
-		AdminSectionModels, AdminSectionSecrets, AdminSectionNotifications:
+		AdminSectionModels, AdminSectionSecrets, AdminSectionNotifications,
+		AdminSectionUsage, AdminSectionMemory, AdminSectionA2A:
 	default:
 		return
 	}
@@ -687,6 +698,8 @@ func (a *App) ConfirmAdmin() {
 		a.DeleteSecret(confirm.SecretID, confirm.SecretGlobal)
 	case AdminConfirmDeleteChannel:
 		a.DeleteNotificationChannel(confirm.ChannelID)
+	case AdminConfirmDeleteMemory:
+		a.DeleteMemory(confirm.MemoryID, confirm.MemoryGlobal)
 	}
 }
 

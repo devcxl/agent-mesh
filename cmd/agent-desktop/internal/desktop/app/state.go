@@ -245,6 +245,9 @@ const (
 	AdminSectionModels        AdminSection = "models"
 	AdminSectionSecrets       AdminSection = "secrets"
 	AdminSectionNotifications AdminSection = "notifications"
+	AdminSectionUsage         AdminSection = "usage"
+	AdminSectionMemory        AdminSection = "memory"
+	AdminSectionA2A           AdminSection = "a2a"
 )
 
 // AdminWorkspace is one row of the admin workspace list. Role is the
@@ -274,6 +277,7 @@ const (
 	AdminConfirmDeleteModel    AdminConfirmKind = "delete-model"
 	AdminConfirmDeleteSecret   AdminConfirmKind = "delete-secret"
 	AdminConfirmDeleteChannel  AdminConfirmKind = "delete-channel"
+	AdminConfirmDeleteMemory   AdminConfirmKind = "delete-memory"
 )
 
 // AdminConfirm is the data behind the admin confirmation dialog.
@@ -289,6 +293,10 @@ type AdminConfirm struct {
 	// the current workspace scope.
 	SecretGlobal bool
 	ChannelID    string
+	// MemoryID and MemoryGlobal identify a memory deletion; global rows use
+	// the system scope instead of the current workspace.
+	MemoryID     string
+	MemoryGlobal bool
 }
 
 // AdminNotificationTest is the last notification channel test result. It can
@@ -349,6 +357,53 @@ type AdminState struct {
 	ModelsErr     string
 	SecretsErr    string
 	ChannelsErr   string
+
+	// Usage/memory/A2A surfaces (issue #123 Phase B). Filters are the last
+	// submitted values so a section refresh and a workspace switch reuse them.
+	UsageGroupBy        string
+	UsageFrom           string
+	UsageTo             string
+	UsageKind           string
+	UsageOffset         int32
+	UsageSummary        hubclient.UsageSummary
+	UsageRecords        []hubclient.UsageRecord
+	UsageTotal          int64
+	UsageSummaryLoading bool
+	UsageRecordsLoading bool
+	UsageSummaryErr     string
+	UsageRecordsErr     string
+
+	MemoryScope             string
+	MemoryType              string
+	MemoryTrust             string
+	MemoryIncludeSuperseded bool
+	MemoryQuery             string
+	MemorySearchQuery       string
+	MemoryOffset            int32
+	Memories                []hubclient.Memory
+	MemoryTotal             int64
+	MemorySearchResults     []hubclient.ScoredMemory
+	MemorySearchActive      bool
+	MemoryLoading           bool
+	MemorySearchLoading     bool
+	MemoryErr               string
+	MemorySearchErr         string
+
+	DelegationStatus        string
+	DelegationParent        string
+	DelegationTarget        string
+	DelegationFrom          string
+	DelegationTo            string
+	DelegationOffset        int32
+	Delegations             []hubclient.Delegation
+	DelegationTotal         int64
+	DelegationDetail        *hubclient.DelegationDetail
+	DelegationDetailID      string
+	DelegationsLoading      bool
+	DelegationDetailLoading bool
+	DelegationsErr          string
+	DelegationDetailErr     string
+
 	// Err is an action error (mutation or permission) that is not tied to a
 	// single section load.
 	Err string
@@ -363,6 +418,21 @@ type AdminState struct {
 	// NotificationTest is the last channel test outcome; it is UI state only.
 	NotificationTest *AdminNotificationTest
 	LoadedAt         time.Time
+}
+
+// NewAdminState returns the admin console state with its filter defaults. Every
+// reset (logout, workspace switch) uses this so a fresh workspace starts on the
+// workspace scope with no filters rather than an ambiguous zero value.
+func NewAdminState() AdminState {
+	return AdminState{
+		Section:          AdminSectionWorkspaces,
+		UsageGroupBy:     hubclient.UsageGroupModel,
+		UsageKind:        hubclient.UsageKindAll,
+		MemoryScope:      hubclient.MemoryScopeWorkspace,
+		MemoryType:       hubclient.MemoryFilterAll,
+		MemoryTrust:      hubclient.MemoryFilterAll,
+		DelegationStatus: hubclient.DelegationStatusAll,
+	}
 }
 
 // TaskGraphState is the dependency/review snapshot for the task open in the

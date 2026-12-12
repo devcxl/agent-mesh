@@ -273,6 +273,36 @@ func (a *liveActions) RequestDeleteChannel(channelID string) {
 	a.app.RequestDeleteChannel(channelID)
 }
 
+// Phase B admin surfaces (issue #123).
+func (a *liveActions) SetAdminUsageGroup(group string) { a.app.SetAdminUsageGroup(group) }
+func (a *liveActions) SetAdminUsagePeriod(from, to string) {
+	a.app.SetAdminUsagePeriod(from, to)
+}
+func (a *liveActions) SetAdminUsageKind(kind string) { a.app.SetAdminUsageKind(kind) }
+func (a *liveActions) SetAdminUsagePage(delta int)   { a.app.SetAdminUsagePage(delta) }
+func (a *liveActions) SetAdminMemoryScope(scope string) {
+	a.app.SetAdminMemoryScope(scope)
+}
+func (a *liveActions) SetAdminMemoryFilter(memoryType, trust string, includeSuperseded bool) {
+	a.app.SetAdminMemoryFilter(memoryType, trust, includeSuperseded)
+}
+func (a *liveActions) SetAdminMemoryQuery(query string) { a.app.SetAdminMemoryQuery(query) }
+func (a *liveActions) SetAdminMemoryPage(delta int)     { a.app.SetAdminMemoryPage(delta) }
+func (a *liveActions) SearchAdminMemories(query string) { a.app.SearchAdminMemories(query) }
+func (a *liveActions) ClearAdminMemorySearch()          { a.app.ClearAdminMemorySearch() }
+func (a *liveActions) VerifyMemory(memoryID, trust string, global bool) {
+	a.app.VerifyMemory(memoryID, trust, global)
+}
+func (a *liveActions) RequestDeleteMemory(memoryID string, global bool) {
+	a.app.RequestDeleteMemory(memoryID, global)
+}
+func (a *liveActions) SetAdminDelegationFilter(status, parent, target, from, to string) {
+	a.app.SetAdminDelegationFilter(status, parent, target, from, to)
+}
+func (a *liveActions) SetAdminDelegationPage(delta int) { a.app.SetAdminDelegationPage(delta) }
+func (a *liveActions) SelectDelegation(id string)       { a.app.SelectDelegation(id) }
+func (a *liveActions) CloseDelegationDetail()           { a.app.CloseDelegationDetail() }
+
 // uiFileDialogs is a headless app.FileDialogs for the UI gate. It never opens a
 // native dialog: the test decides the upload path and the download directory.
 type uiFileDialogs struct {
@@ -390,6 +420,7 @@ func newUIFixtureWithHub(t *testing.T, hub *testhub.Hub) *uiFixture {
 	opts.Account = client
 	opts.Passkeys = client
 	opts.Admin = client
+	opts.Delegations = client
 	opts.Streams = client
 	opts.Files = client
 	opts.SessionHistory = client
@@ -2634,6 +2665,221 @@ func TestUIE2EAdminCatalog(t *testing.T) {
 		Name: providerName + "-denied", ProviderType: "openai_compatible", BaseURL: "https://denied.example.invalid",
 	}); !hubclient.IsPermissionDenied(err) {
 		t.Fatalf("workspace admin UpsertModelProvider = %v, want PermissionDenied", err)
+	}
+}
+
+// TestUIE2EAdminUsageMemoryA2A drives Phase B1/B2 against the real Hub: usage
+// totals/series, memory list/search/verify/delete, the read-only A2A monitor,
+// and the member read-only RBAC boundary.
+func TestUIE2EAdminUsageMemoryA2A(t *testing.T) {
+	f := newUIFixture(t)
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+	workspaceID := f.hub.Bootstrap.WorkspaceID.String()
+	ctx := context.Background()
+
+	if err := f.tt.Click("Admin"); err != nil {
+		t.Fatalf("open admin: %v", err)
+	}
+	frameUntil(t, f.tt, 40*time.Second, "admin phase B loaded", func() bool {
+		st := f.app.State()
+		return st.Tab == app.TabAdmin && st.Admin.Enabled && st.Admin.Err == "" &&
+			!st.Admin.UsageSummaryLoading && !st.Admin.UsageRecordsLoading &&
+			!st.Admin.MemoryLoading && !st.Admin.DelegationsLoading
+	})
+
+	// Usage: the seeded session is the only spend in the current window.
+	clickRole(t, f.tt, ui.RoleTab, "Usage")
+	frameUntil(t, f.tt, 20*time.Second, "usage section", func() bool {
+		return f.app.State().Admin.Section == app.AdminSectionUsage
+	})
+	summary := f.app.State().Admin.UsageSummary
+	if summary.TotalSpentUSD != "2.500000" || summary.ReservedUSD != "0.250000" {
+		t.Fatalf("summary spend = %+v", summary)
+	}
+	if summary.SessionCount != 1 || summary.MessageCount != 2 {
+		t.Fatalf("summary counts = sessions %d messages %d", summary.SessionCount, summary.MessageCount)
+	}
+	if summary.DelegationSpentUSD != "0.300000" || summary.DelegationReservedUSD != "0.050000" {
+		t.Fatalf("delegation spend = %q/%q", summary.DelegationSpentUSD, summary.DelegationReservedUSD)
+	}
+	if !f.tt.HasText("2.500000") || !f.tt.HasText("0.300000") || !f.tt.HasText(f.hub.UsageMessageID.String()) {
+		t.Fatalf("usage section missing real rows; texts=%v", f.tt.Texts())
+	}
+
+	// Group-by Day reads settled message cost and keys on the UTC date.
+	clickRole(t, f.tt, ui.RoleRadio, "Day")
+	frameUntil(t, f.tt, 20*time.Second, "day series", func() bool {
+		st := f.app.State()
+		return st.Admin.UsageGroupBy == hubclient.UsageGroupDay && !st.Admin.UsageSummaryLoading &&
+			len(st.Admin.UsageSummary.Series) == 1
+	})
+	series := f.app.State().Admin.UsageSummary.Series[0]
+	if len(series.Key) != len("2006-01-02") || series.SpentUSD != "2.000000" ||
+		series.InputTokens != 110 || series.OutputTokens != 55 {
+		t.Fatalf("day series = %+v", series)
+	}
+	if !f.tt.HasText(series.Key) || !f.tt.HasText("2.000000") {
+		t.Fatalf("day series not rendered; texts=%v", f.tt.Texts())
+	}
+
+	// Memory: workspace rows, hybrid search, verify and delete.
+	clickRole(t, f.tt, ui.RoleTab, "Memory")
+	frameUntil(t, f.tt, 20*time.Second, "memory section", func() bool {
+		st := f.app.State()
+		return st.Admin.Section == app.AdminSectionMemory && !st.Admin.MemoryLoading
+	})
+	page, err := f.client.ListMemories(ctx, hubclient.ListMemoriesInput{
+		WorkspaceID: workspaceID, Scope: hubclient.MemoryScopeWorkspace,
+	})
+	if err != nil {
+		t.Fatalf("ListMemories: %v", err)
+	}
+	var runbook, note hubclient.Memory
+	for _, memory := range page.Memories {
+		switch memory.ID {
+		case f.hub.MemoryVerifiedID.String():
+			runbook = memory
+		case f.hub.MemoryUnverifiedID.String():
+			note = memory
+		}
+	}
+	if runbook.ID == "" || note.ID == "" {
+		t.Fatalf("seeded memories missing from %+v", page.Memories)
+	}
+	if !f.tt.HasText(runbook.Content) || !f.tt.HasText(note.Content) {
+		t.Fatalf("memory section missing seeded content; texts=%v", f.tt.Texts())
+	}
+
+	typeInto(t, f.tt, "Search memories", "runbook")
+	clickRole(t, f.tt, ui.RoleButton, "Search")
+	frameUntil(t, f.tt, 25*time.Second, "memory search", func() bool {
+		st := f.app.State().Admin
+		return st.MemorySearchActive && !st.MemorySearchLoading && st.MemorySearchErr == ""
+	})
+	if !f.tt.HasText(runbook.Content) || !f.tt.HasText("score") {
+		t.Fatalf("search results missing runbook/score; texts=%v", f.tt.Texts())
+	}
+	clickRole(t, f.tt, ui.RoleButton, "Clear search")
+	frameUntil(t, f.tt, 10*time.Second, "search cleared", func() bool {
+		return !f.app.State().Admin.MemorySearchActive
+	})
+
+	clickRole(t, f.tt, ui.RoleButton, "Verify memory "+adminMemoryTitle(note))
+	frameUntil(t, f.tt, 30*time.Second, "memory verified on the Hub", func() bool {
+		page, err := f.client.ListMemories(ctx, hubclient.ListMemoriesInput{
+			WorkspaceID: workspaceID, Scope: hubclient.MemoryScopeWorkspace,
+		})
+		if err != nil {
+			return false
+		}
+		for _, memory := range page.Memories {
+			if memory.ID == note.ID {
+				return memory.TrustLevel == hubclient.MemoryTrustVerified
+			}
+		}
+		return false
+	})
+
+	clickRole(t, f.tt, ui.RoleButton, "Delete memory "+adminMemoryTitle(runbook))
+	frameUntil(t, f.tt, 10*time.Second, "memory delete confirmation", func() bool {
+		confirm := f.app.State().Admin.Confirm
+		return confirm != nil && confirm.Kind == app.AdminConfirmDeleteMemory && confirm.MemoryID == runbook.ID
+	})
+	if !f.tt.HasText("expires the memory") {
+		t.Fatalf("delete confirmation missing explanation; texts=%v", f.tt.Texts())
+	}
+	clickRole(t, f.tt, ui.RoleButton, "Delete")
+	frameUntil(t, f.tt, 30*time.Second, "memory expired on the Hub", func() bool {
+		page, err := f.client.ListMemories(ctx, hubclient.ListMemoriesInput{
+			WorkspaceID: workspaceID, Scope: hubclient.MemoryScopeWorkspace,
+		})
+		if err != nil {
+			return false
+		}
+		for _, memory := range page.Memories {
+			if memory.ID == runbook.ID {
+				return false
+			}
+		}
+		return true
+	})
+
+	// A2A: seeded delegation list and detail, never ticket material.
+	clickRole(t, f.tt, ui.RoleTab, "A2A")
+	frameUntil(t, f.tt, 20*time.Second, "A2A section", func() bool {
+		st := f.app.State()
+		return st.Admin.Section == app.AdminSectionA2A && !st.Admin.DelegationsLoading
+	})
+	var delegationID string
+	for _, delegation := range f.app.State().Admin.Delegations {
+		if delegation.ID == f.hub.UsageDelegationID.String() {
+			delegationID = delegation.ID
+		}
+	}
+	if delegationID == "" {
+		st := f.app.State().Admin
+		t.Fatalf("seeded delegation missing: err=%q total=%d rows=%+v", st.DelegationsErr, st.DelegationTotal, st.Delegations)
+	}
+	if !f.tt.HasText("Completed") || !f.tt.HasText("0.300000") {
+		t.Fatalf("A2A list missing seeded delegation; texts=%v", f.tt.Texts())
+	}
+	clickRole(t, f.tt, ui.RoleButton, "Open delegation "+shortID(delegationID))
+	frameUntil(t, f.tt, 25*time.Second, "delegation detail", func() bool {
+		st := f.app.State().Admin
+		return st.DelegationDetailID == delegationID && st.DelegationDetail != nil && !st.DelegationDetailLoading
+	})
+	if !f.tt.HasText("No return artifact registered.") || !f.tt.HasText("Timeline") {
+		t.Fatalf("detail missing artifact/timeline; texts=%v", f.tt.Texts())
+	}
+	for _, text := range f.tt.Texts() {
+		if strings.Contains(text, "eyJ") || strings.Contains(text, "ticket_jti") {
+			t.Fatalf("ticket material rendered: %q", text)
+		}
+	}
+	clickRole(t, f.tt, ui.RoleButton, "Close")
+	frameUntil(t, f.tt, 10*time.Second, "detail closed", func() bool {
+		return f.app.State().Admin.DelegationDetailID == ""
+	})
+
+	// Members can read usage/memory/delegations but cannot verify or delete.
+	member, err := hubclient.New(hubclient.Config{
+		BaseURL:  f.hub.PublicURL,
+		Store:    &hubclient.MemoryTokenStore{},
+		DeviceID: "desktop-ui-member-phaseb-" + uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("member client: %v", err)
+	}
+	if err := member.Load(ctx); err != nil {
+		t.Fatalf("member load: %v", err)
+	}
+	if _, err := member.LoginLocal(ctx, f.hub.SecondUserEmail, f.hub.SecondUserPassword); err != nil {
+		t.Fatalf("member login: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = db.WithSystemTx(cleanCtx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM devices WHERE owner_user_id = $1`, f.hub.SecondUserID)
+			return err
+		})
+	})
+	if _, err := member.GetUsageSummary(ctx, hubclient.UsageSummaryInput{WorkspaceID: workspaceID}); err != nil {
+		t.Fatalf("member GetUsageSummary: %v", err)
+	}
+	if _, err := member.ListMemories(ctx, hubclient.ListMemoriesInput{WorkspaceID: workspaceID}); err != nil {
+		t.Fatalf("member ListMemories: %v", err)
+	}
+	if _, err := member.ListDelegations(ctx, hubclient.ListDelegationsInput{WorkspaceID: workspaceID}); err != nil {
+		t.Fatalf("member ListDelegations: %v", err)
+	}
+	if _, err := member.VerifyMemory(ctx, workspaceID, note.ID, hubclient.MemoryTrustUnverified, ""); !hubclient.IsPermissionDenied(err) {
+		t.Fatalf("member VerifyMemory = %v, want PermissionDenied", err)
+	}
+	if _, err := member.DeleteMemory(ctx, workspaceID, note.ID, ""); !hubclient.IsPermissionDenied(err) {
+		t.Fatalf("member DeleteMemory = %v, want PermissionDenied", err)
 	}
 }
 

@@ -119,6 +119,23 @@ type AdminAPI interface {
 	CreateNotificationChannel(ctx context.Context, workspaceID string, in hubclient.CreateNotificationChannelInput) (hubclient.NotificationChannel, error)
 	DeleteNotificationChannel(ctx context.Context, workspaceID, channelID, idempotencyKey string) (bool, error)
 	TestNotificationChannel(ctx context.Context, workspaceID, channelID, title, body string) (hubclient.NotificationTestResult, error)
+
+	// Usage, memory and accounting reads (issue #123 Phase B1). Reads are open
+	// to workspace members; memory mutations are workspace owner/admin or
+	// system owner/admin, enforced by the Hub.
+	GetUsageSummary(ctx context.Context, in hubclient.UsageSummaryInput) (hubclient.UsageSummary, error)
+	ListUsageRecords(ctx context.Context, in hubclient.ListUsageRecordsInput) (hubclient.UsageRecordPage, error)
+	ListMemories(ctx context.Context, in hubclient.ListMemoriesInput) (hubclient.MemoryPage, error)
+	SearchMemories(ctx context.Context, in hubclient.SearchMemoriesInput) ([]hubclient.ScoredMemory, error)
+	DeleteMemory(ctx context.Context, workspaceID, memoryID, idempotencyKey string) (bool, error)
+	VerifyMemory(ctx context.Context, workspaceID, memoryID, trustLevel, idempotencyKey string) (hubclient.Memory, error)
+}
+
+// DelegationAPI is the read-only A2A monitor surface (issue #123 Phase B2).
+// It never issues tickets or mutates a delegation.
+type DelegationAPI interface {
+	ListDelegations(ctx context.Context, in hubclient.ListDelegationsInput) (hubclient.DelegationPage, error)
+	GetDelegation(ctx context.Context, workspaceID, delegationID string) (hubclient.DelegationDetail, error)
 }
 
 // PasskeyAPI lists and removes registered WebAuthn credentials. Registration
@@ -212,6 +229,7 @@ type Options struct {
 	Account         AccountAPI
 	Passkeys        PasskeyAPI
 	Admin           AdminAPI
+	Delegations     DelegationAPI
 	Streams         StreamAPI
 	Files           FilesAPI
 	SessionHistory  SessionHistoryAPI
@@ -262,6 +280,7 @@ type App struct {
 	account            AccountAPI
 	passkeys           PasskeyAPI
 	admin              AdminAPI
+	delegations        DelegationAPI
 	files              FilesAPI
 	sessionHistory     SessionHistoryAPI
 	composer           SessionComposerAPI
@@ -356,6 +375,7 @@ func New(opts Options) *App {
 		account:            opts.Account,
 		passkeys:           opts.Passkeys,
 		admin:              opts.Admin,
+		delegations:        opts.Delegations,
 		files:              opts.Files,
 		sessionHistory:     opts.SessionHistory,
 		composer:           opts.Composer,
@@ -420,6 +440,7 @@ func (a *App) Configure(hubURL string, opts Options) error {
 	a.account = opts.Account
 	a.passkeys = opts.Passkeys
 	a.admin = opts.Admin
+	a.delegations = opts.Delegations
 	a.files = opts.Files
 	a.sessionHistory = opts.SessionHistory
 	a.composer = opts.Composer

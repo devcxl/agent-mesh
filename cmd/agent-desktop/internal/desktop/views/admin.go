@@ -20,6 +20,9 @@ var adminSections = []app.AdminSection{
 	app.AdminSectionModels,
 	app.AdminSectionSecrets,
 	app.AdminSectionNotifications,
+	app.AdminSectionUsage,
+	app.AdminSectionMemory,
+	app.AdminSectionA2A,
 }
 
 func adminSectionLabel(section app.AdminSection) string {
@@ -36,6 +39,12 @@ func adminSectionLabel(section app.AdminSection) string {
 		return i18n.T("admin.tab.secrets")
 	case app.AdminSectionNotifications:
 		return i18n.T("admin.tab.notifications")
+	case app.AdminSectionUsage:
+		return i18n.T("admin.tab.usage")
+	case app.AdminSectionMemory:
+		return i18n.T("admin.tab.memory")
+	case app.AdminSectionA2A:
+		return i18n.T("admin.tab.a2a")
 	default:
 		return i18n.T("admin.tab.workspaces")
 	}
@@ -112,6 +121,12 @@ func (s *Shell) adminView(c *ui.Context, st app.State) {
 				s.adminSecrets(c, st)
 			case app.AdminSectionNotifications:
 				s.adminNotifications(c, st)
+			case app.AdminSectionUsage:
+				s.adminUsage(c, st)
+			case app.AdminSectionMemory:
+				s.adminMemory(c, st)
+			case app.AdminSectionA2A:
+				s.adminA2A(c, st)
 			default:
 				s.adminWorkspaces(c, st)
 			}
@@ -702,6 +717,7 @@ func (s *Shell) adminConfirmDialog(c *ui.Context, st app.State) {
 	destructive := true
 	var wsName, memberName, deviceName string
 	var providerName, modelName, secretName, channelName string
+	var memoryName string
 	switch confirm.Kind {
 	case app.AdminConfirmArchive:
 		wsName = st.WorkspaceName(confirm.WorkspaceID)
@@ -781,6 +797,17 @@ func (s *Shell) adminConfirmDialog(c *ui.Context, st app.State) {
 		title = i18n.T("admin.confirm.deleteChannel.title", channelName)
 		message = i18n.T("admin.confirm.deleteChannel.message")
 		action = i18n.T("admin.confirm.delete.action")
+	case app.AdminConfirmDeleteMemory:
+		memoryName = shortID(confirm.MemoryID)
+		for _, memory := range st.Admin.Memories {
+			if memory.ID == confirm.MemoryID {
+				memoryName = adminMemoryTitle(memory)
+				break
+			}
+		}
+		title = i18n.T("admin.confirm.deleteMemory.title", memoryName)
+		message = i18n.T("admin.confirm.deleteMemory.message")
+		action = i18n.T("admin.memory.delete")
 	}
 	open := true
 	choice := ui.AlertDialogWith(c, &open, title, message,
