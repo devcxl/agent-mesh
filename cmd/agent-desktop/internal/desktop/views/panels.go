@@ -60,6 +60,8 @@ func sessionStatusLabel(s string) string {
 		return i18n.T("session.status.running")
 	case "WAITING_APPROVAL":
 		return i18n.T("session.status.waitingApproval")
+	case "WAITING_INPUT":
+		return i18n.T("session.status.waitingInput")
 	case "PAUSED":
 		return i18n.T("session.status.paused")
 	case "COMPLETED":
