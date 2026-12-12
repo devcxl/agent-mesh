@@ -676,3 +676,224 @@ WHERE id = sqlc.arg(memory_id)::uuid
   AND superseded_by_id IS NULL
   AND (expires_at IS NULL OR expires_at > clock_timestamp())
 RETURNING id;
+
+-- ============================================================================
+-- Audit / event feed (Phase B3)
+--
+-- A read-only union of the two existing workspace-scoped audit sources:
+-- task_events (append-only task lifecycle) and tool_approvals (one row per
+-- approval, projected as a single event derived from its current status). No
+-- global audit table and no notification-delivery table exist; this query does
+-- not create one. Approval arguments, modified arguments, and decision notes
+-- are deliberately NOT selected. Callers re-check workspace membership in
+-- internal/hub/admin on top of RLS.
+--
+-- Approval event time is COALESCE(decided_at, created_at), so a decided row is
+-- ordered and filtered by the decision instant while a pending/cancelled row
+-- stays at its request instant.
+-- ============================================================================
+
+-- name: AdminListAuditEvents :many
+WITH audit_events AS (
+    SELECT
+        te.id                        AS id,
+        'task'::text                 AS source,
+        te.event_type                AS event_type,
+        te.actor_type                AS actor_type,
+        te.actor_user_id             AS actor_user_id,
+        te.actor_device_id           AS actor_device_id,
+        te.actor_agent_id            AS actor_agent_id,
+        te.task_id                   AS task_id,
+        CASE
+            WHEN te.payload->>'session_id' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+                THEN (te.payload->>'session_id')::uuid
+            ELSE NULL::uuid
+        END                          AS session_id,
+        NULL::uuid                   AS approval_id,
+        from_col.name                AS from_column_name,
+        to_col.name                  AS to_column_name,
+        NULL::text                   AS tool_name,
+        NULL::text                   AS risk_reason,
+        te.payload                   AS payload,
+        te.created_at                AS created_at
+    FROM task_events te
+    LEFT JOIN task_columns from_col
+        ON from_col.id = te.from_column_id AND from_col.workspace_id = te.workspace_id
+    LEFT JOIN task_columns to_col
+        ON to_col.id = te.to_column_id AND to_col.workspace_id = te.workspace_id
+    WHERE te.workspace_id = sqlc.arg(workspace_id)::uuid
+      AND sqlc.arg(include_task)::boolean
+
+    UNION ALL
+
+    SELECT
+        a.id                         AS id,
+        'approval'::text             AS source,
+        CASE a.status
+            WHEN 'pending'           THEN 'approval.created'
+            WHEN 'approved'          THEN 'approval.approved'
+            WHEN 'modified_approved' THEN 'approval.modified_approved'
+            WHEN 'rejected'          THEN 'approval.rejected'
+            WHEN 'expired'           THEN 'approval.expired'
+            WHEN 'cancelled'         THEN 'approval.cancelled'
+            ELSE 'approval.created'
+        END                          AS event_type,
+        CASE
+            WHEN a.status IN ('approved', 'modified_approved', 'rejected', 'expired', 'cancelled') THEN
+                CASE
+                    WHEN a.decided_by_user_id IS NOT NULL   THEN 'user'
+                    WHEN a.decided_by_device_id IS NOT NULL THEN 'agent'
+                    ELSE 'system'
+                END
+            ELSE
+                CASE
+                    WHEN a.requested_by_user_id IS NOT NULL   THEN 'user'
+                    WHEN a.requested_by_device_id IS NOT NULL THEN 'agent'
+                    ELSE 'system'
+                END
+        END                          AS actor_type,
+        CASE
+            WHEN a.status IN ('approved', 'modified_approved', 'rejected', 'expired', 'cancelled')
+                THEN a.decided_by_user_id
+            ELSE a.requested_by_user_id
+        END                          AS actor_user_id,
+        CASE
+            WHEN a.status IN ('approved', 'modified_approved', 'rejected', 'expired', 'cancelled')
+                THEN a.decided_by_device_id
+            ELSE a.requested_by_device_id
+        END                          AS actor_device_id,
+        NULL::uuid                   AS actor_agent_id,
+        s.task_id                    AS task_id,
+        a.session_id                 AS session_id,
+        a.id                         AS approval_id,
+        NULL::text                   AS from_column_name,
+        NULL::text                   AS to_column_name,
+        a.tool_name                  AS tool_name,
+        a.risk_reason                AS risk_reason,
+        NULL::jsonb                  AS payload,
+        COALESCE(a.decided_at, a.created_at) AS created_at
+    FROM tool_approvals a
+    LEFT JOIN sessions s
+        ON s.id = a.session_id AND s.workspace_id = a.workspace_id
+    WHERE a.workspace_id = sqlc.arg(workspace_id)::uuid
+      AND sqlc.arg(include_approval)::boolean
+)
+SELECT
+    id,
+    source,
+    event_type,
+    actor_type,
+    actor_user_id,
+    actor_device_id,
+    actor_agent_id,
+    task_id,
+    session_id,
+    approval_id,
+    from_column_name,
+    to_column_name,
+    tool_name,
+    risk_reason,
+    payload,
+    created_at
+FROM audit_events
+WHERE (sqlc.narg(event_types)::text[] IS NULL OR event_type = ANY(sqlc.narg(event_types)::text[]))
+  AND (sqlc.narg(actor_user_id)::uuid IS NULL OR actor_user_id = sqlc.narg(actor_user_id)::uuid)
+  AND (sqlc.narg(actor_device_id)::uuid IS NULL OR actor_device_id = sqlc.narg(actor_device_id)::uuid)
+  AND created_at >= COALESCE(sqlc.narg(from_ts)::timestamptz, '-infinity'::timestamptz)
+  AND created_at < COALESCE(sqlc.narg(to_ts)::timestamptz, 'infinity'::timestamptz)
+ORDER BY created_at DESC, id DESC
+LIMIT sqlc.arg(page_limit)
+OFFSET sqlc.arg(page_offset);
+
+-- name: AdminCountAuditEvents :one
+WITH audit_events AS (
+    SELECT
+        te.id                        AS id,
+        'task'::text                 AS source,
+        te.event_type                AS event_type,
+        te.actor_type                AS actor_type,
+        te.actor_user_id             AS actor_user_id,
+        te.actor_device_id           AS actor_device_id,
+        te.actor_agent_id            AS actor_agent_id,
+        te.task_id                   AS task_id,
+        CASE
+            WHEN te.payload->>'session_id' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+                THEN (te.payload->>'session_id')::uuid
+            ELSE NULL::uuid
+        END                          AS session_id,
+        NULL::uuid                   AS approval_id,
+        from_col.name                AS from_column_name,
+        to_col.name                  AS to_column_name,
+        NULL::text                   AS tool_name,
+        NULL::text                   AS risk_reason,
+        te.payload                   AS payload,
+        te.created_at                AS created_at
+    FROM task_events te
+    LEFT JOIN task_columns from_col
+        ON from_col.id = te.from_column_id AND from_col.workspace_id = te.workspace_id
+    LEFT JOIN task_columns to_col
+        ON to_col.id = te.to_column_id AND to_col.workspace_id = te.workspace_id
+    WHERE te.workspace_id = sqlc.arg(workspace_id)::uuid
+      AND sqlc.arg(include_task)::boolean
+
+    UNION ALL
+
+    SELECT
+        a.id                         AS id,
+        'approval'::text             AS source,
+        CASE a.status
+            WHEN 'pending'           THEN 'approval.created'
+            WHEN 'approved'          THEN 'approval.approved'
+            WHEN 'modified_approved' THEN 'approval.modified_approved'
+            WHEN 'rejected'          THEN 'approval.rejected'
+            WHEN 'expired'           THEN 'approval.expired'
+            WHEN 'cancelled'         THEN 'approval.cancelled'
+            ELSE 'approval.created'
+        END                          AS event_type,
+        CASE
+            WHEN a.status IN ('approved', 'modified_approved', 'rejected', 'expired', 'cancelled') THEN
+                CASE
+                    WHEN a.decided_by_user_id IS NOT NULL   THEN 'user'
+                    WHEN a.decided_by_device_id IS NOT NULL THEN 'agent'
+                    ELSE 'system'
+                END
+            ELSE
+                CASE
+                    WHEN a.requested_by_user_id IS NOT NULL   THEN 'user'
+                    WHEN a.requested_by_device_id IS NOT NULL THEN 'agent'
+                    ELSE 'system'
+                END
+        END                          AS actor_type,
+        CASE
+            WHEN a.status IN ('approved', 'modified_approved', 'rejected', 'expired', 'cancelled')
+                THEN a.decided_by_user_id
+            ELSE a.requested_by_user_id
+        END                          AS actor_user_id,
+        CASE
+            WHEN a.status IN ('approved', 'modified_approved', 'rejected', 'expired', 'cancelled')
+                THEN a.decided_by_device_id
+            ELSE a.requested_by_device_id
+        END                          AS actor_device_id,
+        NULL::uuid                   AS actor_agent_id,
+        s.task_id                    AS task_id,
+        a.session_id                 AS session_id,
+        a.id                         AS approval_id,
+        NULL::text                   AS from_column_name,
+        NULL::text                   AS to_column_name,
+        a.tool_name                  AS tool_name,
+        a.risk_reason                AS risk_reason,
+        NULL::jsonb                  AS payload,
+        COALESCE(a.decided_at, a.created_at) AS created_at
+    FROM tool_approvals a
+    LEFT JOIN sessions s
+        ON s.id = a.session_id AND s.workspace_id = a.workspace_id
+    WHERE a.workspace_id = sqlc.arg(workspace_id)::uuid
+      AND sqlc.arg(include_approval)::boolean
+)
+SELECT count(*)::bigint
+FROM audit_events
+WHERE (sqlc.narg(event_types)::text[] IS NULL OR event_type = ANY(sqlc.narg(event_types)::text[]))
+  AND (sqlc.narg(actor_user_id)::uuid IS NULL OR actor_user_id = sqlc.narg(actor_user_id)::uuid)
+  AND (sqlc.narg(actor_device_id)::uuid IS NULL OR actor_device_id = sqlc.narg(actor_device_id)::uuid)
+  AND created_at >= COALESCE(sqlc.narg(from_ts)::timestamptz, '-infinity'::timestamptz)
+  AND created_at < COALESCE(sqlc.narg(to_ts)::timestamptz, 'infinity'::timestamptz);
