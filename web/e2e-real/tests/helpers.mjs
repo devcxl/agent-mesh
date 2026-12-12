@@ -29,6 +29,7 @@ export const test = base.extend({
 export const OWNER_EMAIL = requiredEnv("OWNER_EMAIL");
 export const OWNER_PASSWORD = requiredEnv("OWNER_PASSWORD");
 export const WORKSPACE_ID = requiredEnv("WORKSPACE_ID");
+export const WORKSPACE_NAME = requiredEnv("WORKSPACE_NAME");
 export const TAG_ID = requiredEnv("TAG_ID");
 export const TAG_NAME = requiredEnv("TAG_NAME");
 export const APPROVAL_TOOL_NAME = requiredEnv("APPROVAL_TOOL_NAME");
@@ -40,6 +41,10 @@ export const CHECKPOINT_TITLE = requiredEnv("CHECKPOINT_TITLE");
 export const CHECKPOINT_LABEL = requiredEnv("CHECKPOINT_LABEL");
 export const CHECKPOINT_BEFORE_TEXT = requiredEnv("CHECKPOINT_BEFORE_TEXT");
 export const CHECKPOINT_AFTER_TEXT = requiredEnv("CHECKPOINT_AFTER_TEXT");
+export const SECOND_MEMBER_EMAIL = requiredEnv("SECOND_MEMBER_EMAIL");
+export const SECOND_MEMBER_PASSWORD = requiredEnv("SECOND_MEMBER_PASSWORD");
+export const VIEWER_EMAIL = requiredEnv("VIEWER_EMAIL");
+export const VIEWER_PASSWORD = requiredEnv("VIEWER_PASSWORD");
 export const HUB_URL = requiredEnv("HUB_URL");
 
 function requiredEnv(name) {
@@ -56,10 +61,15 @@ export function uniqueTitle(prefix) {
 
 // login fills the real password form and waits for the app shell.
 export async function login(page) {
+  await loginAs(page, OWNER_EMAIL, OWNER_PASSWORD);
+}
+
+// loginAs is the same real password login for any seeded account.
+export async function loginAs(page, email, password) {
   await page.goto("/");
   await expect(page.getByTestId("login-view")).toBeVisible();
-  await page.getByTestId("login-email").fill(OWNER_EMAIL);
-  await page.getByTestId("login-password").fill(OWNER_PASSWORD);
+  await page.getByTestId("login-email").fill(email);
+  await page.getByTestId("login-password").fill(password);
   await page.getByTestId("login-submit").click();
   await expect(page.getByTestId("app-view")).toBeVisible();
   await expect(page.getByTestId("login-view")).toBeHidden();

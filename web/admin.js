@@ -1,0 +1,520 @@
+// Admin console orchestration (issue #123, Phase A). Owns the four sections,
+// their filters/selection, permission computation from GetMe memberships, and
+// the mutations that the Hub re-authorizes. Rendering lives in admin-render.js
+// and dialogs in admin-dialogs.js; transport lives in admin-api.js.
+//
+// RBAC: the nav and controls are hidden for non-admins, but that is cosmetic.
+// Every write is re-checked by the Hub; a 403 always surfaces as a toast or an
+// inline dialog error instead of being swallowed.
+
+import { describeError } from "./api.js";
+import { isUUID } from "./dom.js";
+import { t } from "./i18n/index.js";
+import {
+  archiveWorkspace,
+  createEnrollmentToken,
+  createWorkspace,
+  listAgents,
+  listDevices,
+  listMembers,
+  listWorkspaces,
+  loadIdentity,
+  manageDeviceWorkspace,
+  manageMember,
+  revokeDevice,
+  updateWorkspace,
+} from "./admin-api.js";
+import { confirmAction, openAddMember, openCreateWorkspace, openEnrollment } from "./admin-dialogs.js";
+import { render } from "./admin-render.js";
+
+const BUDGET_RE = /^\d{1,12}(\.\d{1,6})?$/;
+const ADMIN_ROLES = new Set(["owner", "admin"]);
+const SYSTEM_ADMIN_ROLES = new Set(["owner", "admin"]);
+
+export class AdminView {
+  constructor(options = {}) {
+    this.showToast = options.showToast || (() => {});
+    this.getState = options.getState || (() => ({}));
+    this.onWorkspaceChange = options.onWorkspaceChange || (() => {});
+    this.onWorkspacesChanged = options.onWorkspacesChanged || (() => {});
+    this.onAccessChange = options.onAccessChange || (() => {});
+    this.refs = {
+      root: document.getElementById("admin-root"),
+      denied: document.getElementById("admin-denied"),
+      body: document.getElementById("admin-body"),
+      tabs: document.getElementById("admin-tabs"),
+      primary: document.getElementById("admin-primary-action"),
+      refresh: document.getElementById("admin-refresh"),
+      search: document.getElementById("admin-search"),
+      filters: document.getElementById("admin-filters"),
+      rows: document.getElementById("admin-rows"),
+      detail: document.getElementById("admin-detail"),
+    };
+
+    this.identity = null;
+    this.section = "workspaces";
+    this.workspaceId = "";
+    this.workspaces = [];
+    this.members = [];
+    this.devices = [];
+    this.agents = [];
+    this.membersQuery = "";
+    this.deviceFilter = "all";
+    this.selection = { workspaces: "", members: "", devices: "" };
+    this.enrollment = null;
+    this.loading = false;
+    this.error = "";
+    this.loadSeq = 0;
+    this.memberSearchTimer = 0;
+
+    this.bind();
+  }
+
+  bind() {
+    for (const button of this.refs.tabs?.querySelectorAll("[data-admin-section]") || []) {
+      button.addEventListener("click", () => this.setSection(button.dataset.adminSection));
+    }
+    this.refs.tabs?.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+      const tabs = [...this.refs.tabs.querySelectorAll("[data-admin-section]")];
+      const current = tabs.indexOf(document.activeElement);
+      if (current < 0) return;
+      event.preventDefault();
+      const step = event.key === "ArrowRight" ? 1 : -1;
+      const next = (current + step + tabs.length) % tabs.length;
+      tabs[next].focus();
+      this.setSection(tabs[next].dataset.adminSection);
+    });
+    this.refs.refresh?.addEventListener("click", () => this.reload());
+    this.refs.primary?.addEventListener("click", () => this.runPrimaryAction());
+    this.refs.search?.addEventListener("input", () => this.onMemberSearch());
+  }
+
+  get selectedId() {
+    return this.selection[this.section] || "";
+  }
+
+  set selectedId(value) {
+    this.selection[this.section] = value || "";
+  }
+
+  // --- permissions -------------------------------------------------------
+
+  isSystemAdmin() {
+    return SYSTEM_ADMIN_ROLES.has(this.identity?.user?.systemRole || "");
+  }
+
+  hasAccess(workspaceId = "") {
+    if (!this.identity) return false;
+    if (this.isSystemAdmin()) return true;
+    const memberships = this.identity.memberships || [];
+    if (workspaceId) {
+      return memberships.some(
+        (item) => item.workspaceId === workspaceId && ADMIN_ROLES.has(item.role),
+      );
+    }
+    return memberships.some((item) => ADMIN_ROLES.has(item.role));
+  }
+
+  roleFor(workspaceId) {
+    return (
+      (this.identity?.memberships || []).find((item) => item.workspaceId === workspaceId)?.role || ""
+    );
+  }
+
+  canEditWorkspace(workspaceId = this.activeWorkspaceId()) {
+    return Boolean(workspaceId) && ADMIN_ROLES.has(this.roleFor(workspaceId));
+  }
+
+  canManageDevice(device) {
+    if (!this.canEditWorkspace(this.activeWorkspaceId())) return false;
+    if (this.isSystemAdmin()) return true;
+    return Boolean(device?.ownerUserId) && device.ownerUserId === this.identity?.user?.id;
+  }
+
+  activeWorkspaceId() {
+    return this.workspaceId || this.resolveWorkspaceId();
+  }
+
+  resolveWorkspaceId(preferred) {
+    const state = this.getState() || {};
+    const target = preferred === undefined ? state.workspaceId || "" : preferred || "";
+    const memberships = this.identity?.memberships || [];
+    if (target && memberships.some((item) => item.workspaceId === target)) return target;
+    const adminMembership = memberships.find((item) => ADMIN_ROLES.has(item.role));
+    return adminMembership?.workspaceId || memberships[0]?.workspaceId || target;
+  }
+
+  workspaceName(workspaceId) {
+    const local = this.workspaces.find((item) => item.id === workspaceId);
+    if (local) return local.name || "";
+    const state = this.getState() || {};
+    return (state.workspaces || []).find((item) => item.id === workspaceId)?.name || "";
+  }
+
+  // --- lifecycle ---------------------------------------------------------
+
+  async refreshIdentity() {
+    try {
+      this.identity = await loadIdentity();
+    } catch {
+      this.identity = null;
+    }
+    this.onAccessChange(this.hasAccess((this.getState() || {}).workspaceId || ""));
+    return this.identity;
+  }
+
+  setWorkspace(workspaceId) {
+    this.workspaceId = this.resolveWorkspaceId(workspaceId);
+    this.onAccessChange(this.hasAccess(workspaceId || ""));
+  }
+
+  async open() {
+    if (!this.identity) await this.refreshIdentity();
+    this.workspaceId = this.resolveWorkspaceId((this.getState() || {}).workspaceId || "");
+    if (!this.hasAccess((this.getState() || {}).workspaceId || "")) {
+      render(this);
+      return;
+    }
+    render(this);
+    await this.load();
+  }
+
+  reset() {
+    this.identity = null;
+    this.section = "workspaces";
+    this.workspaceId = "";
+    this.workspaces = [];
+    this.members = [];
+    this.devices = [];
+    this.agents = [];
+    this.membersQuery = "";
+    this.deviceFilter = "all";
+    this.selection = { workspaces: "", members: "", devices: "" };
+    this.enrollment = null;
+    this.loading = false;
+    this.error = "";
+    this.loadSeq += 1;
+    this.onAccessChange(false);
+  }
+
+  refresh() {
+    render(this);
+  }
+
+  reload() {
+    return this.load();
+  }
+
+  async load() {
+    if (!this.identity) await this.refreshIdentity();
+    if (!this.hasAccess((this.getState() || {}).workspaceId || "")) {
+      this.loading = false;
+      render(this);
+      return;
+    }
+    this.workspaceId = this.resolveWorkspaceId(this.workspaceId || (this.getState() || {}).workspaceId);
+    const seq = ++this.loadSeq;
+    this.loading = true;
+    this.error = "";
+    render(this);
+    try {
+      if (this.section === "workspaces") await this.loadWorkspaces();
+      else if (this.section === "members") await this.loadMembers();
+      else if (this.section === "devices") await this.loadDevices();
+      else await this.loadAgents();
+      if (seq !== this.loadSeq) return;
+      this.ensureSelection();
+    } catch (err) {
+      if (seq !== this.loadSeq) return;
+      this.error = describeError(err);
+    } finally {
+      if (seq === this.loadSeq) {
+        this.loading = false;
+        render(this);
+      }
+    }
+  }
+
+  ensureSelection() {
+    if (this.section === "agents") return;
+    const list = this.section === "workspaces" ? this.workspaces : this.section === "members" ? this.members : this.devices;
+    const key = this.section === "members" ? "userId" : "id";
+    if (this.selectedId && !list.some((item) => item[key] === this.selectedId)) {
+      this.selectedId = "";
+    }
+  }
+
+  async loadWorkspaces() {
+    this.workspaces = await listWorkspaces({ includeArchived: true });
+  }
+
+  async loadMembers() {
+    if (!this.canEditWorkspace(this.activeWorkspaceId())) {
+      this.members = [];
+      return;
+    }
+    const result = await listMembers(this.activeWorkspaceId(), { query: this.membersQuery });
+    this.members = result.members;
+  }
+
+  async loadDevices() {
+    const result = await listDevices(this.activeWorkspaceId(), { filter: this.deviceFilter });
+    this.devices = result.devices;
+  }
+
+  async loadAgents() {
+    const result = await listAgents(this.activeWorkspaceId(), { includeGlobal: true });
+    this.agents = result.agents;
+  }
+
+  // --- navigation --------------------------------------------------------
+
+  setSection(section) {
+    if (!section || section === this.section) return;
+    this.section = section;
+    this.error = "";
+    render(this);
+    this.load();
+  }
+
+  select(id) {
+    this.selectedId = id;
+    render(this);
+  }
+
+  setDeviceFilter(filter) {
+    if (filter === this.deviceFilter) return;
+    this.deviceFilter = filter;
+    this.loading = true;
+    render(this);
+    this.load();
+  }
+
+  onMemberSearch() {
+    this.membersQuery = String(this.refs.search?.value || "");
+    if (this.memberSearchTimer) window.clearTimeout(this.memberSearchTimer);
+    this.memberSearchTimer = window.setTimeout(() => {
+      this.memberSearchTimer = 0;
+      this.loadMembers()
+        .then(() => {
+          this.ensureSelection();
+          render(this);
+        })
+        .catch((err) => {
+          this.error = describeError(err);
+          render(this);
+        });
+    }, 250);
+  }
+
+  runPrimaryAction() {
+    if (this.section === "workspaces") openCreateWorkspace(this);
+    else if (this.section === "members") openAddMember(this);
+    else if (this.section === "devices") openEnrollment(this);
+  }
+
+  // --- workspace mutations ----------------------------------------------
+
+  validateBudget(value) {
+    const budget = String(value || "").trim();
+    if (!budget) return "";
+    if (!BUDGET_RE.test(budget)) throw new Error(t("admin.workspaces.budgetInvalid"));
+    return budget;
+  }
+
+  validateSessions(value) {
+    const sessions = Number(value);
+    if (!Number.isInteger(sessions) || sessions < 1 || sessions > 200) {
+      throw new Error(t("admin.workspaces.sessionsInvalid"));
+    }
+    return sessions;
+  }
+
+  async createWorkspace(input) {
+    const name = String(input.name || "").trim();
+    if (!name) throw new Error(t("admin.workspaces.nameRequired"));
+    const budget = this.validateBudget(input.monthlyBudgetUsd);
+    const sessions = Number(input.maxConcurrentSessions || 0);
+    if (sessions !== 0 && (!Number.isInteger(sessions) || sessions < 1 || sessions > 200)) {
+      throw new Error(t("admin.workspaces.sessionsInvalid"));
+    }
+    const workspace = await createWorkspace({
+      name,
+      description: String(input.description || "").trim(),
+      mode: input.mode || "team",
+      monthlyBudgetUsd: budget,
+      maxConcurrentSessions: sessions,
+    });
+    if (!workspace?.id) throw new Error(t("error.unexpected"));
+    await this.refreshIdentity();
+    await this.onWorkspacesChanged();
+    await this.onWorkspaceChange(workspace.id);
+    this.selectedId = workspace.id;
+    this.showToast(t("admin.workspaces.created"));
+    await this.load();
+    return workspace;
+  }
+
+  async saveWorkspace(workspaceId, input) {
+    if (!this.canEditWorkspace(workspaceId)) throw new Error(t("admin.workspaces.permission"));
+    const name = String(input.name || "").trim();
+    if (!name) throw new Error(t("admin.workspaces.nameRequired"));
+    const budget = this.validateBudget(input.monthlyBudgetUsd);
+    const sessions = this.validateSessions(input.maxConcurrentSessions);
+    await updateWorkspace(workspaceId, {
+      name,
+      description: String(input.description || "").trim(),
+      repoUrl: String(input.repoUrl || "").trim(),
+      defaultBranch: String(input.defaultBranch || "").trim(),
+      systemPrompt: String(input.systemPrompt || ""),
+      monthlyBudgetUsd: budget,
+      maxConcurrentSessions: sessions,
+    });
+    await this.onWorkspacesChanged();
+    this.showToast(t("admin.workspaces.saved"));
+    await this.load();
+  }
+
+  requestArchive(workspace, archive) {
+    confirmAction(this, {
+      title: archive ? t("admin.workspaces.archive.title") : t("admin.workspaces.unarchive.title"),
+      body: archive ? t("admin.workspaces.archive.body") : t("admin.workspaces.unarchive.body"),
+      confirmLabel: archive ? t("admin.workspaces.archive.confirm") : t("admin.workspaces.unarchive.confirm"),
+      danger: archive,
+      testId: archive ? "workspace-archive-dialog" : "workspace-unarchive-dialog",
+      onConfirm: () => this.setArchived(workspace, archive),
+    });
+  }
+
+  async setArchived(workspace, archive) {
+    await archiveWorkspace(workspace.id, archive);
+    this.showToast(archive ? t("admin.workspaces.archived") : t("admin.workspaces.unarchived"));
+    const current = (this.getState() || {}).workspaceId || "";
+    if (archive && current === workspace.id) {
+      await this.onWorkspaceChange("");
+    } else {
+      await this.onWorkspacesChanged();
+    }
+    await this.load();
+  }
+
+  // --- member mutations --------------------------------------------------
+
+  async addMember({ identity, role }) {
+    const value = String(identity || "").trim();
+    if (!value) throw new Error(t("admin.members.add.required"));
+    const asUser = isUUID(value);
+    await manageMember(this.activeWorkspaceId(), {
+      userId: asUser ? value : "",
+      email: asUser ? "" : value,
+      role,
+      action: "upsert",
+    });
+    this.showToast(t("admin.members.added"));
+    await this.loadMembers();
+    this.ensureSelection();
+    render(this);
+  }
+
+  async updateMemberRole(member, role) {
+    await manageMember(this.activeWorkspaceId(), {
+      userId: member.userId,
+      role,
+      action: "upsert",
+    });
+    this.showToast(t("admin.members.updated"));
+    await this.loadMembers();
+    render(this);
+  }
+
+  requestRemoveMember(member) {
+    confirmAction(this, {
+      title: t("admin.members.remove.title"),
+      body: t("admin.members.remove.body", {
+        member: member.displayName || member.email || member.userId,
+      }),
+      confirmLabel: t("admin.members.remove.confirm"),
+      testId: "member-remove-dialog",
+      onConfirm: () => this.removeMember(member),
+    });
+  }
+
+  async removeMember(member) {
+    await manageMember(this.activeWorkspaceId(), {
+      userId: member.userId,
+      action: "remove",
+    });
+    this.showToast(t("admin.members.removed"));
+    this.selectedId = "";
+    await this.loadMembers();
+    render(this);
+  }
+
+  // --- device mutations --------------------------------------------------
+
+  async grantDevice(device, accessMode) {
+    await manageDeviceWorkspace(this.activeWorkspaceId(), device.id, {
+      accessMode,
+      action: "upsert",
+    });
+    this.showToast(t("admin.devices.access.granted"));
+    await this.loadDevices();
+    render(this);
+  }
+
+  async removeDeviceGrant(device) {
+    await manageDeviceWorkspace(this.activeWorkspaceId(), device.id, { action: "remove" });
+    this.showToast(t("admin.devices.access.removed"));
+    await this.loadDevices();
+    render(this);
+  }
+
+  requestRevokeDevice(device) {
+    confirmAction(this, {
+      title: t("admin.devices.revoke.title"),
+      body: t("admin.devices.revoke.body", { name: device.name || shortId(device.id) }),
+      confirmLabel: t("admin.devices.revoke.confirm"),
+      testId: "device-revoke-dialog",
+      onConfirm: async () => {
+        await revokeDevice(device.id, "revoked from the admin console");
+        this.showToast(t("admin.devices.revoked"));
+        await this.loadDevices();
+        render(this);
+      },
+    });
+  }
+
+  async createEnrollment(input) {
+    const response = await createEnrollmentToken(input);
+    // One-time material: held only in memory and cleared on reload/reset.
+    this.enrollment = {
+      plaintextToken: response.plaintextToken || "",
+      joinCommand: response.joinCommand || "",
+      tokenId: response.tokenId || "",
+      expiresAt: response.expiresAt || "",
+    };
+    render(this);
+    this.refs.detail?.scrollTo?.({ top: 0 });
+    return response;
+  }
+
+  dismissEnrollment() {
+    this.enrollment = null;
+    render(this);
+  }
+
+  async copy(text) {
+    try {
+      await navigator.clipboard.writeText(String(text || ""));
+      this.showToast(t("admin.copied"));
+    } catch (err) {
+      this.showToast(describeError(err), "error");
+    }
+  }
+}
+
+function shortId(value) {
+  const text = String(value || "");
+  return text.length > 8 ? `${text.slice(0, 8)}…` : text;
+}

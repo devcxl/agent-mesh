@@ -5,9 +5,10 @@ import { shortID } from "./dom.js";
 import { t } from "./i18n/index.js";
 import { VIEWS } from "./views.js";
 
-export function buildCommands({ state, getLocale, getThemeChoice, actions }) {
+export function buildCommands({ state, getLocale, getThemeChoice, actions, canAdmin = false }) {
   const commands = [];
   for (const [name, meta] of Object.entries(VIEWS)) {
+    if (name === "admin" && !canAdmin) continue;
     commands.push({
       id: `view.${name}`,
       group: t("palette.navigate"),

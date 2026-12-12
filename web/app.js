@@ -14,6 +14,7 @@ import {
   setAuthLostHandler,
 } from "./api.js";
 import { BoardView } from "./board.js";
+import { AdminView } from "./admin.js";
 import * as chrome from "./chrome.js";
 import { buildCommands as buildCommandList } from "./commands.js";
 import {
@@ -111,6 +112,15 @@ function boot() {
       getState: () => ({ workspaceId: state.workspaceId, workspaces: state.workspaces }),
       onSignOut: () => signOut(),
       onWorkspaceChange: (workspaceId) => switchWorkspace(workspaceId),
+    }),
+    admin: new AdminView({
+      showToast,
+      getState: () => ({ workspaceId: state.workspaceId, workspaces: state.workspaces }),
+      onWorkspaceChange: (workspaceId) => switchWorkspace(workspaceId),
+      onWorkspacesChanged: async () => {
+        await loadWorkspaces();
+      },
+      onAccessChange: (visible) => setAdminNavVisible(visible),
     }),
     mesh: new MeshRail({
       showToast,
@@ -282,12 +292,15 @@ function wireHeader() {
 
 function wireTabs() {
   const buttons = [...document.querySelectorAll("button[data-view]")];
-  const tabButtons = [...(refs.tabs?.querySelectorAll("button[data-view]") || [])];
   for (const button of buttons) {
     button.addEventListener("click", () => switchView(button.dataset.view, { autoWorkspace: true }));
   }
   refs.tabs?.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    // Hidden views (Admin for non-admins) must not receive focus or selection.
+    const tabButtons = [...(refs.tabs?.querySelectorAll("button[data-view]") || [])].filter(
+      (button) => !button.hidden,
+    );
     const current = tabButtons.indexOf(document.activeElement);
     if (current < 0) return;
     event.preventDefault();
@@ -382,6 +395,8 @@ async function enterApp() {
   } catch (err) {
     showToast(describeError(err), "error");
   }
+  // Admin visibility is derived from GetMe memberships, not a client flag.
+  await views.admin?.refreshIdentity();
   if (refs.loginView.hidden === false) return;
 
   syncThemeButtons();
@@ -427,6 +442,8 @@ function ensureWorkspace() {
   renderWorkspaceChrome();
   renderWorkspaceMenu();
   views.settings.render();
+  views.admin?.setWorkspace(first.id);
+  syncAdminNav();
   return first.id;
 }
 
@@ -447,6 +464,8 @@ async function switchWorkspace(workspaceId) {
   views.files.reset();
   views.inbox.reset();
   views.settings.render();
+  views.admin?.setWorkspace(next);
+  syncAdminNav();
   if (refs.workspaceMenu) refs.workspaceMenu.hidden = true;
   refs.workspaceSwitch?.setAttribute("aria-expanded", "false");
   await reloadCurrentView();
@@ -457,6 +476,7 @@ async function switchWorkspace(workspaceId) {
 
 async function switchView(view, options = {}) {
   if (!VIEWS[view]) view = "board";
+  if (view === "admin" && !views?.admin?.hasAccess(state.workspaceId)) view = "board";
   state.view = view;
 
   for (const [name, meta] of Object.entries(VIEWS)) {
@@ -492,6 +512,10 @@ async function switchView(view, options = {}) {
     views.settings.open();
     return;
   }
+  if (view === "admin") {
+    await views.admin.open();
+    return;
+  }
   if (view === "files") {
     if (!state.workspaceId && options.autoWorkspace) ensureWorkspace();
     await views.files.load(state.workspaceId, {});
@@ -522,6 +546,10 @@ async function reloadCurrentView() {
   }
   if (state.view === "settings") {
     views.settings.open();
+    return;
+  }
+  if (state.view === "admin") {
+    await views.admin.load();
     return;
   }
   if (state.view === "files") {
@@ -567,6 +595,7 @@ function refreshLocalizedChrome() {
   else if (state.view === "session") views.sessions.refresh();
   else if (state.view === "inbox") views.inbox.refresh();
   else if (state.view === "files") views.files.refresh();
+  else if (state.view === "admin") views.admin.refresh();
   refreshMesh();
   palette?.render(palette.refs.input?.value || "");
 }
@@ -653,6 +682,7 @@ function handleAuthLost(manual = false) {
   views?.inbox.closeDialog();
   views?.files.reset();
   views?.settings.reset();
+  views?.admin.reset();
   views?.mesh.reset();
   palette?.close();
   state.workspaces = [];
@@ -669,6 +699,7 @@ function showLogin(message = "") {
   if (refs.appView) refs.appView.hidden = true;
   if (refs.loginView) refs.loginView.hidden = false;
   if (refs.bottomNav) refs.bottomNav.hidden = true;
+  setAdminNavVisible(false);
   setLoginError(message);
   renderWorkspaceChrome();
   setDocumentTitle("app.title.signin");
@@ -711,6 +742,17 @@ function syncThemeButtons() {
   chrome.syncThemeButtons();
 }
 
+function setAdminNavVisible(visible) {
+  for (const id of ["tab-admin", "bn-admin"]) {
+    const node = document.getElementById(id);
+    if (node) node.hidden = !visible;
+  }
+}
+
+function syncAdminNav() {
+  setAdminNavVisible(Boolean(views?.admin?.hasAccess(state.workspaceId)));
+}
+
 function workspaceName(workspaceId) {
   return chrome.workspaceName(state, workspaceId);
 }
@@ -720,6 +762,7 @@ function buildCommands() {
     state,
     getLocale,
     getThemeChoice,
+    canAdmin: Boolean(views?.admin?.hasAccess(state.workspaceId)),
     actions: { switchView, switchWorkspace, refreshAll, toggleTheme, setLocaleChoice, signOut },
   });
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/devcxl/agent-mesh/internal/testhub"
 )
@@ -70,6 +71,10 @@ func TestWebUIRealHub(t *testing.T) {
 	})
 
 	workspaceID := hub.Bootstrap.WorkspaceID
+	// testhub's admin-console fixture grants an online worker. The run-action
+	// test below asserts the queued path when no worker is online, so keep the
+	// granted device for roster/device coverage but mark it offline here.
+	markSeedDeviceOffline(t, hub.SysPool, hub.DeviceID)
 	tagID := seedTag(t, hub.SysPool, workspaceID)
 	seedPendingApproval(t, hub.SysPool, workspaceID, hub.AgentID)
 	// A real WIP limit on Review lets the browser prove the wip_override_confirmed
@@ -81,8 +86,12 @@ func TestWebUIRealHub(t *testing.T) {
 	worktreeID := seedOfflineWorker(t, hub.SysPool, workspaceID, hub.Bootstrap.UserID)
 	suggestion := seedTagSuggestion(t, hub.SysPool, workspaceID, hub.Bootstrap.BoardID, tagID, worktreeID)
 	checkpoint := seedCheckpointSession(t, hub.SysPool, workspaceID, hub.AgentID)
+	// A viewer proves the admin console's read-only RBAC path end to end: the
+	// seeded second member is a plain member, and this viewer has a password so
+	// Playwright can sign in as a non-admin in a second browser context.
+	viewer := seedViewer(t, hub.SysPool, workspaceID)
 
-	runPlaywright(t, root, hub, tagID, suggestion, checkpoint)
+	runPlaywright(t, root, hub, tagID, suggestion, checkpoint, viewer)
 }
 
 // repoRoot walks up from this file until it finds go.mod.
@@ -398,6 +407,7 @@ func runPlaywright(
 	tagID uuid.UUID,
 	suggestion suggestionFixture,
 	checkpoint checkpointFixture,
+	viewer viewerFixture,
 ) {
 	t.Helper()
 
@@ -430,6 +440,10 @@ func runPlaywright(
 		"CHECKPOINT_LABEL="+checkpoint.Label,
 		"CHECKPOINT_BEFORE_TEXT="+checkpoint.BeforeText,
 		"CHECKPOINT_AFTER_TEXT="+checkpoint.AfterText,
+		"SECOND_MEMBER_EMAIL="+hub.SecondUserEmail,
+		"SECOND_MEMBER_PASSWORD="+hub.SecondUserPassword,
+		"VIEWER_EMAIL="+viewer.Email,
+		"VIEWER_PASSWORD="+viewer.Password,
 	)
 	if artifacts := strings.TrimSpace(os.Getenv(artifactsEnv)); artifacts != "" {
 		cmd.Env = append(cmd.Env, "WEB_UI_E2E_ARTIFACTS="+artifacts)
@@ -536,4 +550,64 @@ func seedCheckpointSession(t *testing.T, pool *pgxpool.Pool, workspaceID, agentI
 		t.Fatalf("commit checkpoint seed: %v", err)
 	}
 	return fixture
+}
+
+// viewerFixture is a seeded workspace viewer with a local password. The admin
+// console must stay hidden for it and the Hub must reject roster reads and
+// workspace mutations from this non-admin session.
+type viewerFixture struct {
+	Email    string
+	Password string
+}
+
+func seedViewer(t *testing.T, pool *pgxpool.Pool, workspaceID uuid.UUID) viewerFixture {
+	t.Helper()
+
+	fixture := viewerFixture{
+		Email:    "webui-viewer-" + uuid.NewString() + "@example.invalid",
+		Password: "webui-viewer-password-" + uuid.NewString(),
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(fixture.Password), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash viewer password: %v", err)
+	}
+	userID := uuid.New()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin viewer seed tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO users (id, email, display_name, system_role, status, auth_provider, password_hash)
+		VALUES ($1, $2, 'Web UI E2E Viewer', 'member', 'active', 'local', $3)`,
+		userID, fixture.Email, string(hash),
+	); err != nil {
+		t.Fatalf("seed viewer user: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO workspace_members (workspace_id, user_id, role)
+		VALUES ($1, $2, 'viewer')`,
+		workspaceID, userID,
+	); err != nil {
+		t.Fatalf("seed viewer membership: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit viewer seed: %v", err)
+	}
+	return fixture
+}
+
+// markSeedDeviceOffline makes the shared admin fixture device offline for this
+// browser suite: the board run test requires no online execute worker so
+// StartTaskSession persists a queued session instead of dispatching.
+func markSeedDeviceOffline(t *testing.T, pool *pgxpool.Pool, deviceID uuid.UUID) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := pool.Exec(ctx, `UPDATE devices SET status = 'offline' WHERE id = $1`, deviceID); err != nil {
+		t.Fatalf("mark seed device offline: %v", err)
+	}
 }

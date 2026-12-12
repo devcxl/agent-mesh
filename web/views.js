@@ -38,4 +38,11 @@ export const VIEWS = {
     label: "nav.settings",
     icon: "#i-settings",
   },
+  admin: {
+    panel: "view-admin",
+    tab: "tab-admin",
+    title: "app.title.admin",
+    label: "nav.admin",
+    icon: "#i-admin",
+  },
 };
