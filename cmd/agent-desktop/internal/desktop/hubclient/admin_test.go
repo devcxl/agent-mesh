@@ -19,6 +19,8 @@ import (
 )
 
 type adminStub struct {
+	adminv1connect.UnimplementedAdminServiceHandler
+
 	memberResp *adminv1.ListWorkspaceMembersResponse
 	memberErr  error
 	userResp   *adminv1.ListUsersResponse
