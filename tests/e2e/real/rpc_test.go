@@ -9,6 +9,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
+	a2av1connect "github.com/devcxl/agent-mesh/gen/proto/a2a/v1/a2av1connect"
 	adminv1connect "github.com/devcxl/agent-mesh/gen/proto/admin/v1/adminv1connect"
 	authv1connect "github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
@@ -20,6 +21,7 @@ import (
 
 type rpcClients struct {
 	auth        authv1connect.AuthServiceClient
+	a2a         a2av1connect.DelegationServiceClient
 	admin       adminv1connect.AdminServiceClient
 	board       taskv1connect.TaskBoardServiceClient
 	hub         hubv1connect.HubControlServiceClient
@@ -60,6 +62,7 @@ func newClients(hubURL, token, workspaceID string) rpcClients {
 	opts := []connect.ClientOption{connect.WithInterceptors(bearerHeaders{token: token, workspaceID: workspaceID})}
 	return rpcClients{
 		auth:        authv1connect.NewAuthServiceClient(httpClient, hubURL, opts...),
+		a2a:         a2av1connect.NewDelegationServiceClient(httpClient, hubURL, opts...),
 		admin:       adminv1connect.NewAdminServiceClient(httpClient, hubURL, opts...),
 		board:       taskv1connect.NewTaskBoardServiceClient(httpClient, hubURL, opts...),
 		hub:         hubv1connect.NewHubControlServiceClient(httpClient, hubURL, opts...),
