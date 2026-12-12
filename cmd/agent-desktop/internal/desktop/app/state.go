@@ -30,13 +30,19 @@ const (
 	TabFiles     Tab = "files"
 	TabApprovals Tab = "approvals"
 	TabTags      Tab = "tags"
+	TabAdmin     Tab = "admin"
 	TabSettings  Tab = "settings"
 )
 
 // Workspace is a workspace entry in the switcher.
 type Workspace struct {
-	ID   string
-	Name string
+	ID                    string
+	Name                  string
+	Description           string
+	Status                string
+	Mode                  string
+	MonthlyBudgetUSD      string
+	MaxConcurrentSessions int32
 }
 
 // Membership is the signed-in user's role in one workspace, from GetMe.
@@ -226,6 +232,100 @@ type TaggingPolicyState struct {
 	Err      string
 	Notice   string
 	LoadedAt time.Time
+}
+
+// AdminSection is the active admin-console section.
+type AdminSection string
+
+const (
+	AdminSectionWorkspaces AdminSection = "workspaces"
+	AdminSectionMembers    AdminSection = "members"
+	AdminSectionDevices    AdminSection = "devices"
+	AdminSectionAgents     AdminSection = "agents"
+)
+
+// AdminWorkspace is one row of the admin workspace list. Role is the
+// signed-in user's membership role, derived from GetMe.
+type AdminWorkspace struct {
+	ID                    string
+	Name                  string
+	Description           string
+	Status                string
+	Mode                  string
+	MonthlyBudgetUSD      string
+	BudgetPeriodSpentUSD  string
+	MaxConcurrentSessions int32
+	OwnerUserID           string
+	Role                  string
+}
+
+// AdminConfirmKind names a destructive action awaiting confirmation.
+type AdminConfirmKind string
+
+const (
+	AdminConfirmArchive   AdminConfirmKind = "archive"
+	AdminConfirmUnarchive AdminConfirmKind = "unarchive"
+	AdminConfirmRemove    AdminConfirmKind = "remove-member"
+	AdminConfirmRevoke    AdminConfirmKind = "revoke-device"
+)
+
+// AdminConfirm is the data behind the admin confirmation dialog.
+type AdminConfirm struct {
+	Kind        AdminConfirmKind
+	WorkspaceID string
+	UserID      string
+	DeviceID    string
+}
+
+// AdminEnrollmentToken is the one-time enrollment result. The plaintext token
+// and join command live only until the dialog is closed; they are never
+// persisted, logged, or re-fetched.
+type AdminEnrollmentToken struct {
+	TokenID      string
+	Plaintext    string
+	JoinCommand  string
+	ACLRole      string
+	WorkspaceIDs []string
+	TargetUserID string
+	ExpiresAt    time.Time
+}
+
+// AdminState is the admin console's view state (issue #123, Phase A).
+type AdminState struct {
+	Enabled bool
+	Section AdminSection
+	// Searches are the last submitted filters, kept for state tests and so a
+	// section refresh reuses them.
+	MemberSearch   string
+	DeviceStatus   string
+	IncludeRevoked bool
+
+	Workspaces []AdminWorkspace
+	Members    []hubclient.WorkspaceMember
+	Devices    []hubclient.Device
+	Agents     []hubclient.Agent
+
+	WorkspacesLoading bool
+	MembersLoading    bool
+	DevicesLoading    bool
+	AgentsLoading     bool
+
+	WorkspacesErr string
+	MembersErr    string
+	DevicesErr    string
+	AgentsErr     string
+	// Err is an action error (mutation or permission) that is not tied to a
+	// single section load.
+	Err string
+
+	Notice string
+	// Confirm is non-nil while a destructive confirmation is open.
+	Confirm *AdminConfirm
+	// EnrollmentToken is non-nil only between a successful create and the
+	// dialog close. It carries secret material and must not be re-rendered
+	// after CloseEnrollmentToken.
+	EnrollmentToken *AdminEnrollmentToken
+	LoadedAt        time.Time
 }
 
 // TaskGraphState is the dependency/review snapshot for the task open in the
@@ -486,9 +586,29 @@ type State struct {
 	Passkeys  PasskeysState
 	Approvals ApprovalsState
 	Tags      TagsState
+	Admin     AdminState
 	TaskGraph TaskGraphState
 	UpdatedAt time.Time
 }
+
+// AdminAllowed reports whether the signed-in user may administer the current
+// workspace: a system owner/admin, or a workspace owner/admin from GetMe. The
+// Hub re-checks every mutation; this only gates the UI.
+func (s State) AdminAllowed() bool {
+	switch strings.ToLower(strings.TrimSpace(s.Account.SystemRole)) {
+	case "owner", "admin":
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(s.Account.RoleFor(s.CurrentWorkspace))) {
+	case "owner", "admin":
+		return true
+	}
+	return false
+}
+
+// AdminVisible reports whether the Admin tab belongs in navigation. It is
+// always visible; non-admins see the permission state instead of controls.
+func (s State) AdminVisible() bool { return s.Phase == PhaseReady }
 
 // PendingApprovalCount returns the number of pending approvals.
 func (s State) PendingApprovalCount() int { return s.PendingApprovals }
@@ -541,6 +661,27 @@ func cloneState(s State) State {
 		out.Board.Dialog = &dialog
 	}
 	out.Approvals.Items = append([]hubclient.Approval(nil), s.Approvals.Items...)
+	out.Admin.Workspaces = append([]AdminWorkspace(nil), s.Admin.Workspaces...)
+	out.Admin.Members = append([]hubclient.WorkspaceMember(nil), s.Admin.Members...)
+	out.Admin.Devices = append([]hubclient.Device(nil), s.Admin.Devices...)
+	for i := range out.Admin.Devices {
+		out.Admin.Devices[i].Grants = append([]hubclient.DeviceWorkspaceGrant(nil), s.Admin.Devices[i].Grants...)
+		out.Admin.Devices[i].Endpoints = append([]hubclient.DeviceEndpoint(nil), s.Admin.Devices[i].Endpoints...)
+		out.Admin.Devices[i].SupportedBuiltinKeys = append([]string(nil), s.Admin.Devices[i].SupportedBuiltinKeys...)
+	}
+	out.Admin.Agents = append([]hubclient.Agent(nil), s.Admin.Agents...)
+	for i := range out.Admin.Agents {
+		out.Admin.Agents[i].ToolKeys = append([]string(nil), s.Admin.Agents[i].ToolKeys...)
+	}
+	if s.Admin.Confirm != nil {
+		confirm := *s.Admin.Confirm
+		out.Admin.Confirm = &confirm
+	}
+	if s.Admin.EnrollmentToken != nil {
+		token := *s.Admin.EnrollmentToken
+		token.WorkspaceIDs = append([]string(nil), s.Admin.EnrollmentToken.WorkspaceIDs...)
+		out.Admin.EnrollmentToken = &token
+	}
 	out.Tags.Suggestions = append([]hubclient.TagSuggestion(nil), s.Tags.Suggestions...)
 	out.Tags.Vocabulary = append([]hubclient.Tag(nil), s.Tags.Vocabulary...)
 	out.TaskGraph.Graph.Dependencies = append([]hubclient.TaskRef(nil), s.TaskGraph.Graph.Dependencies...)

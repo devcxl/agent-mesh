@@ -70,6 +70,7 @@ func (a *App) clearSession(banner string) {
 		s.Board = BoardState{Source: SourceNone, Kanban: kanban.New()}
 		s.Approvals = ApprovalsState{Source: SourceNone}
 		s.Tags = TagsState{Source: SourceNone}
+		s.Admin = AdminState{Section: AdminSectionWorkspaces}
 		s.TaskGraph = TaskGraphState{}
 		s.Session = SessionState{Source: SourceNone, FollowEnd: true}
 		s.Sessions = SessionsState{Filter: hubclient.SessionFilterAll, PageSize: defaultSessionPageSize, Source: SourceNone}
@@ -85,7 +86,15 @@ func (a *App) setWorkspaces(list []hubclient.Workspace) {
 	a.update(func(s *State) {
 		s.Workspaces = make([]Workspace, 0, len(list))
 		for _, ws := range list {
-			s.Workspaces = append(s.Workspaces, Workspace{ID: ws.ID, Name: ws.Name})
+			s.Workspaces = append(s.Workspaces, Workspace{
+				ID:                    ws.ID,
+				Name:                  ws.Name,
+				Description:           ws.Description,
+				Status:                ws.Status,
+				Mode:                  ws.Mode,
+				MonthlyBudgetUSD:      ws.MonthlyBudgetUSD,
+				MaxConcurrentSessions: ws.MaxConcurrentSessions,
+			})
 		}
 		if s.CurrentWorkspace == "" && len(s.Workspaces) > 0 {
 			s.CurrentWorkspace = s.Workspaces[0].ID
@@ -125,6 +134,7 @@ func (a *App) SelectWorkspace(ctx context.Context, workspaceID string) error {
 	a.state.Board = BoardState{Source: SourceNone, Kanban: kanban.New()}
 	a.state.Approvals = ApprovalsState{Source: SourceNone}
 	a.state.Tags = TagsState{Source: SourceNone}
+	a.state.Admin = AdminState{Section: AdminSectionWorkspaces}
 	a.state.TaskGraph = TaskGraphState{}
 	a.state.Session = SessionState{Source: SourceNone, FollowEnd: true}
 	a.state.Sessions = SessionsState{Filter: hubclient.SessionFilterAll, PageSize: defaultSessionPageSize, Source: SourceNone}
@@ -189,6 +199,9 @@ func (a *App) SetTab(tab Tab) {
 	}
 	if tab == TabFiles {
 		a.RefreshFilesAsync()
+	}
+	if tab == TabAdmin {
+		a.RefreshAdmin()
 	}
 	if tab == TabSettings {
 		a.RefreshPasskeysAsync()
