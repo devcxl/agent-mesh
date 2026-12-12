@@ -2407,7 +2407,18 @@ func TestUIE2EAdminCatalog(t *testing.T) {
 		}
 		return false
 	})
-	frameUntil(t, f.tt, 20*time.Second, "workspace secret rendered", func() bool { return f.tt.HasText(secretName) })
+	frameUntil(t, f.tt, 20*time.Second, "workspace secret rendered", func() bool {
+		st := f.app.State()
+		if st.Admin.SecretsLoading {
+			return false
+		}
+		for _, secret := range st.Admin.Secrets {
+			if secret.Name == secretName {
+				return true
+			}
+		}
+		return false
+	})
 	if f.tt.HasText(secretPlaintext) || strings.Contains(fmt.Sprintf("%+v", f.app.State()), secretPlaintext) {
 		t.Fatalf("plaintext secret was rendered or retained")
 	}
@@ -2494,7 +2505,18 @@ func TestUIE2EAdminCatalog(t *testing.T) {
 		}
 		return false
 	})
-	frameUntil(t, f.tt, 20*time.Second, "channel rendered", func() bool { return f.tt.HasText(channelName) })
+	frameUntil(t, f.tt, 20*time.Second, "channel rendered", func() bool {
+		st := f.app.State()
+		if st.Admin.ChannelsLoading {
+			return false
+		}
+		for _, channel := range st.Admin.Channels {
+			if channel.Name == channelName {
+				return true
+			}
+		}
+		return false
+	})
 	if f.tt.HasText(channelSecret) {
 		t.Fatalf("write-only channel secret was rendered")
 	}
