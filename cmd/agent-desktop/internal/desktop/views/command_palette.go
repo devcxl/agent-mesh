@@ -27,6 +27,7 @@ func (s *Shell) commandPalette(c *ui.Context, st app.State) {
 		{ID: "nav:files", Title: i18n.T("command.gotoFiles"), Keywords: "files attachments upload storage"},
 		{ID: "nav:approvals", Title: i18n.T("command.gotoApprovals"), Keywords: "approvals inbox"},
 		{ID: "nav:tags", Title: i18n.T("command.gotoTags"), Keywords: "tags vocabulary"},
+		{ID: "nav:admin", Title: i18n.T("command.gotoAdmin"), Keywords: "admin console workspaces members devices agents"},
 		{ID: "nav:settings", Title: i18n.T("command.gotoSettings"), Keywords: "settings preferences theme language"},
 		{ID: "action:refresh", Title: i18n.T("command.refresh"), Keywords: "reload sync"},
 		{ID: "action:restart-node", Title: i18n.T("command.restartNode"), Keywords: "node agent restart"},
@@ -87,6 +88,8 @@ func (s *Shell) runCommand(id string, st app.State) {
 		s.Actions.SelectTab(app.TabApprovals)
 	case id == "nav:tags":
 		s.Actions.SelectTab(app.TabTags)
+	case id == "nav:admin":
+		s.Actions.SelectTab(app.TabAdmin)
 	case id == "nav:settings":
 		s.Actions.SelectTab(app.TabSettings)
 	case id == "action:refresh":

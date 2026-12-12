@@ -181,6 +181,51 @@ func (a *liveActions) ClosePreview() { a.app.ClosePreview() }
 
 func (a *liveActions) RestartNode() { a.app.RestartNode() }
 
+// Admin console (issue #123).
+func (a *liveActions) RefreshAdmin() { a.app.RefreshAdmin() }
+func (a *liveActions) SelectAdminSection(section app.AdminSection) {
+	a.app.SelectAdminSection(section)
+}
+func (a *liveActions) AdminMemberSearch(query string) { a.app.SetAdminMemberSearch(query) }
+func (a *liveActions) AdminDeviceFilter(status string, includeRevoked bool) {
+	a.app.SetAdminDeviceFilter(status, includeRevoked)
+}
+func (a *liveActions) CreateWorkspace(in hubclient.CreateWorkspaceInput) {
+	a.app.CreateWorkspace(in)
+}
+func (a *liveActions) UpdateWorkspace(in hubclient.UpdateWorkspaceInput) {
+	a.app.UpdateWorkspace(in)
+}
+func (a *liveActions) RequestArchiveWorkspace(id string, archive bool) {
+	a.app.RequestArchiveWorkspace(id, archive)
+}
+func (a *liveActions) ArchiveWorkspace(id string, archive bool) {
+	a.app.ArchiveWorkspace(id, archive)
+}
+func (a *liveActions) AddMember(emailOrID, role string) { a.app.AddMember(emailOrID, role) }
+func (a *liveActions) RequestRemoveMember(userID string) {
+	a.app.RequestRemoveMember(userID)
+}
+func (a *liveActions) RemoveMember(userID string) { a.app.RemoveMember(userID) }
+func (a *liveActions) GrantDevice(deviceID, accessMode string) {
+	a.app.GrantDevice(deviceID, accessMode)
+}
+func (a *liveActions) RemoveDeviceGrant(deviceID string) {
+	a.app.RemoveDeviceGrant(deviceID)
+}
+func (a *liveActions) RequestRevokeDevice(deviceID string) {
+	a.app.RequestRevokeDevice(deviceID)
+}
+func (a *liveActions) RevokeDevice(deviceID string) { a.app.RevokeDevice(deviceID) }
+func (a *liveActions) CreateEnrollmentToken(in hubclient.EnrollmentTokenInput) {
+	a.app.CreateEnrollmentToken(in)
+}
+func (a *liveActions) CloseEnrollmentToken()          { a.app.CloseEnrollmentToken() }
+func (a *liveActions) ConfirmAdmin()                  { a.app.ConfirmAdmin() }
+func (a *liveActions) CancelAdmin()                   { a.app.CancelAdmin() }
+func (a *liveActions) RefreshAgents()                 { a.app.RefreshAgents() }
+func (a *liveActions) SwitchAdminWorkspace(id string) { a.app.SwitchAdminWorkspace(id) }
+
 // uiFileDialogs is a headless app.FileDialogs for the UI gate. It never opens a
 // native dialog: the test decides the upload path and the download directory.
 type uiFileDialogs struct {
@@ -260,9 +305,14 @@ func newUIFixture(t *testing.T) *uiFixture {
 	if os.Getenv("AGENT_MESH_DESKTOP_UI_E2E") != "1" {
 		t.Skip("set AGENT_MESH_DESKTOP_UI_E2E=1 to run the real desktop UI/Hub gate")
 	}
+	return newUIFixtureWithHub(t, testhub.New(t, testhub.Options{}))
+}
 
-	hub := testhub.New(t, testhub.Options{})
-
+// newUIFixtureWithHub mounts a second real app against an existing Hub. Each
+// fixture gets a fresh device fingerprint, so a different user can sign in on
+// a different desktop without tripping the Hub's fingerprint ownership check.
+func newUIFixtureWithHub(t *testing.T, hub *testhub.Hub) *uiFixture {
+	t.Helper()
 	client, err := hubclient.New(hubclient.Config{
 		BaseURL:  hub.PublicURL,
 		Store:    &hubclient.MemoryTokenStore{},
@@ -292,6 +342,7 @@ func newUIFixture(t *testing.T) *uiFixture {
 	opts.Sessions = client
 	opts.Account = client
 	opts.Passkeys = client
+	opts.Admin = client
 	opts.Streams = client
 	opts.Files = client
 	opts.SessionHistory = client
@@ -1486,6 +1537,330 @@ func TestUIE2EFilesAndSessionHistory(t *testing.T) {
 	}
 	if want := int64(len(pngData) + len(uploadData)); f.app.State().Files.Usage.TotalBytes != want {
 		t.Fatalf("usage after delete = %d, want %d", f.app.State().Files.Usage.TotalBytes, want)
+	}
+}
+
+// seedUIAdminUser inserts a real user that is not a workspace member yet, so
+// the admin console can add and remove them through the real RPCs.
+func seedUIAdminUser(t *testing.T, f *uiFixture) (uuid.UUID, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	userID := uuid.New()
+	email := "ui-admin-" + uuid.NewString() + "@example.invalid"
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO users (id, email, display_name, system_role, status, auth_provider, password_hash)
+			VALUES ($1, $2, 'UI Added Member', 'member', 'active', 'local', 'x')`,
+			userID, email)
+		return err
+	}); err != nil {
+		t.Fatalf("seed admin user: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = db.WithSystemTx(cleanCtx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, _ = tx.Exec(ctx, `DELETE FROM workspace_members WHERE user_id = $1`, userID)
+			_, _ = tx.Exec(ctx, `DELETE FROM devices WHERE owner_user_id = $1`, userID)
+			_, _ = tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
+			return nil
+		})
+	})
+	return userID, email
+}
+
+// TestUIE2EAdminConsole drives the real admin console against the real Hub:
+// roster/device/agent reads, workspace edit, member add/remove, device grant
+// removal/re-grant, one-time enrollment token, and the non-admin denial path.
+func TestUIE2EAdminConsole(t *testing.T) {
+	f := newUIFixture(t)
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+	workspaceID := f.hub.Bootstrap.WorkspaceID.String()
+	ctx := context.Background()
+	// Logging in as the second user creates a device owned by them; the Hub's
+	// tenant cleanup only removes devices owned by the bootstrap user.
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = db.WithSystemTx(cleanCtx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM devices WHERE owner_user_id = $1`, f.hub.SecondUserID)
+			return err
+		})
+	})
+
+	// Open Admin from the rail and wait for all sections to load.
+	if err := f.tt.Click("Admin"); err != nil {
+		t.Fatalf("open admin: %v", err)
+	}
+	frameUntil(t, f.tt, 30*time.Second, "admin console loaded", func() bool {
+		st := f.app.State()
+		return st.Tab == app.TabAdmin && st.Admin.Enabled && st.Admin.Err == "" &&
+			!st.Admin.WorkspacesLoading && len(st.Admin.Workspaces) > 0 &&
+			!st.Admin.MembersLoading && len(st.Admin.Members) > 0 &&
+			!st.Admin.DevicesLoading && len(st.Admin.Devices) > 0 &&
+			!st.Admin.AgentsLoading && len(st.Admin.Agents) > 0
+	})
+	if !f.tt.HasText("E2E Workspace") {
+		t.Fatalf("workspaces section missing the seeded workspace; texts=%v", f.tt.Texts())
+	}
+
+	// Edit the current workspace's name through the real form.
+	clickRole(t, f.tt, ui.RoleButton, "Edit workspace E2E Workspace")
+	const renamed = "E2E Workspace Renamed"
+	replaceField(t, f.tt, "Workspace name", renamed)
+	if err := f.tt.Click("Save workspace"); err != nil {
+		t.Fatalf("save workspace: %v", err)
+	}
+	frameUntil(t, f.tt, 30*time.Second, "workspace renamed on the Hub", func() bool {
+		workspaces, err := f.client.ListAdminWorkspaces(ctx)
+		if err != nil {
+			return false
+		}
+		for _, ws := range workspaces {
+			if ws.ID == workspaceID {
+				return ws.Name == renamed
+			}
+		}
+		return false
+	})
+
+	// Members: the seeded roster renders; add a fresh user, then remove them.
+	clickRole(t, f.tt, ui.RoleTab, "Members")
+	frameUntil(t, f.tt, 20*time.Second, "members section", func() bool {
+		return f.app.State().Admin.Section == app.AdminSectionMembers
+	})
+	if !f.tt.HasText(f.hub.SecondUserEmail) || !f.tt.HasText(f.hub.OwnerEmail) {
+		t.Fatalf("member roster missing seeded users; texts=%v", f.tt.Texts())
+	}
+	memberID, memberEmail := seedUIAdminUser(t, f)
+	typeInto(t, f.tt, "Email or user ID", memberEmail)
+	if err := f.tt.Click("Add member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+	frameUntil(t, f.tt, 30*time.Second, "member added on the Hub", func() bool {
+		page, err := f.client.ListWorkspaceMembers(ctx, workspaceID, "", 200, 0)
+		if err != nil {
+			return false
+		}
+		for _, member := range page.Members {
+			if member.UserID == memberID.String() {
+				return true
+			}
+		}
+		return false
+	})
+	frameUntil(t, f.tt, 20*time.Second, "member rendered", func() bool {
+		if f.app.State().Admin.MembersLoading {
+			return false
+		}
+		for _, member := range f.app.State().Admin.Members {
+			if member.UserID == memberID.String() {
+				return true
+			}
+		}
+		return false
+	})
+	clickRole(t, f.tt, ui.RoleButton, "Remove member UI Added Member")
+	frameUntil(t, f.tt, 10*time.Second, "remove member confirmation", func() bool {
+		confirm := f.app.State().Admin.Confirm
+		return confirm != nil && confirm.Kind == app.AdminConfirmRemove && confirm.UserID == memberID.String()
+	})
+	clickRole(t, f.tt, ui.RoleButton, "Remove")
+	frameUntil(t, f.tt, 30*time.Second, "member removed on the Hub", func() bool {
+		page, err := f.client.ListWorkspaceMembers(ctx, workspaceID, "", 200, 0)
+		if err != nil {
+			return false
+		}
+		for _, member := range page.Members {
+			if member.UserID == memberID.String() {
+				return false
+			}
+		}
+		return true
+	})
+
+	// Devices: seeded device with its endpoint; remove then re-grant access.
+	clickRole(t, f.tt, ui.RoleTab, "Devices")
+	frameUntil(t, f.tt, 20*time.Second, "devices section", func() bool {
+		return f.app.State().Admin.Section == app.AdminSectionDevices
+	})
+	if !f.tt.HasText("e2e-granted-device") {
+		t.Fatalf("devices section missing seeded device; texts=%v", f.tt.Texts())
+	}
+	// Flip the seeded grant to read-only directly, then prove Grant access
+	// upserts it back to execute through ManageDeviceWorkspace.
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE device_workspaces SET access_mode = 'read_only' WHERE device_id = $1 AND workspace_id = $2`,
+			f.hub.DeviceID, workspaceID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed read-only grant: %v", err)
+	}
+	f.app.RefreshAdmin()
+	frameUntil(t, f.tt, 20*time.Second, "read-only grant rendered", func() bool {
+		for _, device := range f.app.State().Admin.Devices {
+			if device.ID != f.hub.DeviceID.String() {
+				continue
+			}
+			for _, grant := range device.Grants {
+				if grant.WorkspaceID == workspaceID && grant.AccessMode == "read_only" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	clickRole(t, f.tt, ui.RoleButton, "Grant access for e2e-granted-device")
+	frameUntil(t, f.tt, 30*time.Second, "device grant upgraded on the Hub", func() bool {
+		page, err := f.client.ListDevices(ctx, hubclient.ListDevicesInput{WorkspaceID: workspaceID, IncludeRevoked: true})
+		if err != nil {
+			return false
+		}
+		for _, device := range page.Devices {
+			if device.ID != f.hub.DeviceID.String() {
+				continue
+			}
+			for _, grant := range device.Grants {
+				if grant.WorkspaceID == workspaceID && grant.AccessMode == "execute" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	frameUntil(t, f.tt, 20*time.Second, "upgraded grant rendered", func() bool {
+		if f.app.State().Admin.DevicesLoading {
+			return false
+		}
+		for _, device := range f.app.State().Admin.Devices {
+			if device.ID != f.hub.DeviceID.String() {
+				continue
+			}
+			for _, grant := range device.Grants {
+				if grant.WorkspaceID == workspaceID && grant.AccessMode == "execute" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	// Revocation confirmation shows the blast-radius copy and cancel is safe.
+	clickRole(t, f.tt, ui.RoleButton, "Revoke device e2e-granted-device")
+	frameUntil(t, f.tt, 10*time.Second, "revoke confirmation", func() bool {
+		confirm := f.app.State().Admin.Confirm
+		return confirm != nil && confirm.Kind == app.AdminConfirmRevoke
+	})
+	if !f.tt.HasText("This revokes the device everywhere") {
+		t.Fatalf("revoke confirmation missing blast-radius copy; texts=%v", f.tt.Texts())
+	}
+	clickRole(t, f.tt, ui.RoleButton, "Cancel")
+	frameUntil(t, f.tt, 10*time.Second, "revoke cancelled", func() bool {
+		return f.app.State().Admin.Confirm == nil
+	})
+
+	clickRole(t, f.tt, ui.RoleButton, "Remove access for e2e-granted-device")
+	frameUntil(t, f.tt, 30*time.Second, "device grant removed on the Hub", func() bool {
+		page, err := f.client.ListDevices(ctx, hubclient.ListDevicesInput{WorkspaceID: workspaceID, IncludeRevoked: true})
+		if err != nil {
+			return false
+		}
+		for _, device := range page.Devices {
+			if device.ID == f.hub.DeviceID.String() {
+				for _, grant := range device.Grants {
+					if grant.WorkspaceID == workspaceID {
+						return false
+					}
+				}
+			}
+		}
+		return true
+	})
+
+	// Enrollment token: shown once, then gone after Done and never restored.
+	if err := f.tt.Click("Create enrollment token"); err != nil {
+		t.Fatalf("create enrollment token: %v", err)
+	}
+	frameUntil(t, f.tt, 30*time.Second, "token dialog", func() bool {
+		return f.app.State().Admin.EnrollmentToken != nil
+	})
+	token := f.app.State().Admin.EnrollmentToken
+	if token == nil || token.Plaintext == "" || token.JoinCommand == "" {
+		t.Fatalf("token = %+v", token)
+	}
+	if !f.tt.HasText(token.Plaintext) || !f.tt.HasText(token.JoinCommand) {
+		t.Fatalf("token dialog missing plaintext/command; texts=%v", f.tt.Texts())
+	}
+	if err := f.tt.Click("Done"); err != nil {
+		t.Fatalf("close token dialog: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "token dialog closed", func() bool {
+		return f.app.State().Admin.EnrollmentToken == nil
+	})
+	f.tt.Frame()
+	if f.tt.HasText(token.Plaintext) {
+		t.Fatalf("plaintext token still rendered after close; texts=%v", f.tt.Texts())
+	}
+	f.app.RefreshAdmin()
+	frameUntil(t, f.tt, 20*time.Second, "admin refresh after token", func() bool {
+		return !f.app.State().Admin.WorkspacesLoading && f.app.State().Admin.EnrollmentToken == nil
+	})
+
+	// Agents: read-only inventory from AdminService.ListAgents.
+	clickRole(t, f.tt, ui.RoleTab, "Agents")
+	frameUntil(t, f.tt, 20*time.Second, "agents section", func() bool {
+		return f.app.State().Admin.Section == app.AdminSectionAgents
+	})
+	if !f.tt.HasText("e2e-agent") || !f.tt.HasText("E2E Model") {
+		t.Fatalf("agents section missing seeded agent; texts=%v", f.tt.Texts())
+	}
+
+	// Non-admin: a second desktop signs in as the seeded member and proves both
+	// the UI permission state and the Hub's own denial.
+	secondary := newUIFixtureWithHub(t, f.hub)
+	secondary.login(t, f.hub.SecondUserEmail, f.hub.SecondUserPassword)
+	frameUntil(t, secondary.tt, 45*time.Second, "member login attempted", func() bool {
+		st := secondary.app.State()
+		return st.Phase == app.PhaseReady || st.LastError != ""
+	})
+	if st := secondary.app.State(); st.Phase != app.PhaseReady {
+		t.Fatalf("member login failed: phase=%q err=%q texts=%v", st.Phase, st.LastError, secondary.tt.Texts())
+	}
+	frameUntil(t, secondary.tt, 20*time.Second, "member workspace ready", func() bool {
+		return secondary.app.State().CurrentWorkspace == workspaceID
+	})
+	if err := secondary.tt.Click("Admin"); err != nil {
+		t.Fatalf("open admin as member: %v", err)
+	}
+	frameUntil(t, secondary.tt, 20*time.Second, "member permission state", func() bool {
+		st := secondary.app.State()
+		return st.Tab == app.TabAdmin && !st.Admin.Enabled && st.Admin.Err != ""
+	})
+	if !secondary.tt.HasText("Workspace administrator access required") {
+		t.Fatalf("permission state missing; texts=%v", secondary.tt.Texts())
+	}
+	if secondary.tt.HasText("New workspace") {
+		t.Fatalf("member sees admin write controls; texts=%v", secondary.tt.Texts())
+	}
+
+	denied, err := hubclient.New(hubclient.Config{
+		BaseURL:  f.hub.PublicURL,
+		Store:    &hubclient.MemoryTokenStore{},
+		DeviceID: "desktop-ui-denied-" + uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("denied client: %v", err)
+	}
+	if err := denied.Load(ctx); err != nil {
+		t.Fatalf("denied load: %v", err)
+	}
+	if _, err := denied.LoginLocal(ctx, f.hub.SecondUserEmail, f.hub.SecondUserPassword); err != nil {
+		t.Fatalf("member login: %v", err)
+	}
+	if _, err := denied.ListWorkspaceMembers(ctx, workspaceID, "", 10, 0); !hubclient.IsPermissionDenied(err) {
+		t.Fatalf("member ListWorkspaceMembers = %v, want PermissionDenied", err)
 	}
 }
 

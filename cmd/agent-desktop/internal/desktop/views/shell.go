@@ -131,6 +131,29 @@ type Actions interface {
 
 	// Node supervision.
 	RestartNode()
+
+	// Admin console (issue #123).
+	RefreshAdmin()
+	SelectAdminSection(section app.AdminSection)
+	AdminMemberSearch(query string)
+	AdminDeviceFilter(status string, includeRevoked bool)
+	CreateWorkspace(in hubclient.CreateWorkspaceInput)
+	UpdateWorkspace(in hubclient.UpdateWorkspaceInput)
+	RequestArchiveWorkspace(workspaceID string, archive bool)
+	ArchiveWorkspace(workspaceID string, archive bool)
+	AddMember(emailOrID, role string)
+	RequestRemoveMember(userID string)
+	RemoveMember(userID string)
+	GrantDevice(deviceID, accessMode string)
+	RemoveDeviceGrant(deviceID string)
+	RequestRevokeDevice(deviceID string)
+	RevokeDevice(deviceID string)
+	CreateEnrollmentToken(in hubclient.EnrollmentTokenInput)
+	CloseEnrollmentToken()
+	ConfirmAdmin()
+	CancelAdmin()
+	RefreshAgents()
+	SwitchAdminWorkspace(workspaceID string)
 }
 
 // Shell is the root MyGo view. Its fields are mutated only on the UI thread;
@@ -208,6 +231,37 @@ type Shell struct {
 	overrideNote  string
 	decomposeOpen bool
 	decomposeText string
+
+	// Admin console drafts (issue #123). Nothing here is secret material.
+	adminCreateOpen        bool
+	adminCreateName        string
+	adminCreateDescription string
+	adminCreateMode        int
+	adminCreateBudget      string
+	adminCreateConcurrency string
+
+	adminEditOpen        bool
+	adminEditID          string
+	adminEditName        string
+	adminEditDescription string
+	adminEditMode        int
+	adminEditBudget      string
+	adminEditConcurrency string
+
+	adminMemberSearch   string
+	adminAddMember      string
+	adminAddRole        int
+	adminMemberRole     map[string]string
+	adminDeviceFilter   int
+	adminIncludeRevoked bool
+	adminGrantMode      map[string]int
+	adminTokenRole      int
+	adminTokenNote      string
+	adminTokenTTL       string
+
+	adminWorkspaceList *ui.ListState
+	adminMemberList    *ui.ListState
+	adminDeviceList    *ui.ListState
 }
 
 func (s *Shell) currentBoard(st app.State) app.BoardState {
@@ -259,6 +313,20 @@ func (s *Shell) resetWorkspaceScoped() {
 	s.overrideNote = ""
 	s.editTaskID = ""
 	s.policySeen = false
+	s.adminCreateOpen = false
+	s.adminEditOpen = false
+	s.adminEditID = ""
+	s.adminMemberRole = nil
+	s.adminGrantMode = nil
+	s.adminWorkspaceList = nil
+	s.adminMemberList = nil
+	s.adminDeviceList = nil
+	s.adminAddMember = ""
+	s.adminMemberSearch = ""
+	s.adminDeviceFilter = 0
+	s.adminIncludeRevoked = false
+	s.adminTokenNote = ""
+	s.adminTokenTTL = ""
 }
 
 func (s *Shell) listFor(columnID string) *ui.ListState {
