@@ -3,18 +3,29 @@
 // text nodes, never innerHTML. Tokens are rendered exactly once from the
 // in-memory enrollment result and are never written to storage.
 
-import { describeError } from "./api.js";
 import { clear, el, formatTime, humanizeEnum, shortID } from "./dom.js";
 import { t, tn } from "./i18n/index.js";
-
-const STATUS_TONES = {
-  active: "chip--success",
-  archived: "chip--warn",
-  online: "chip--success",
-  offline: "",
-  busy: "chip--accent",
-  revoked: "chip--danger",
-};
+import {
+  STATUS_TONES,
+  chip,
+  countLine,
+  detailState,
+  errorLine,
+  fact,
+  fieldInput,
+  inlineError,
+  listState,
+  rowButton,
+  rowHead,
+  rowMeta,
+  textArea,
+  textInput,
+} from "./admin-kit.js";
+import {
+  renderCatalogList,
+  renderCatalogDetail,
+  renderCatalogFilters,
+} from "./admin-catalog-render.js";
 
 const DEVICE_DOT = {
   online: "is-online is-live",
@@ -62,122 +73,12 @@ export function aclRoleLabel(role) {
   return humanizeEnum(`ACL_ROLE_${String(role).toUpperCase()}`, "ACL_ROLE_") || role;
 }
 
-function chip(text, tone = "") {
-  return el("span", { class: `chip ${tone}`.trim(), text });
-}
-
 function statusChip(status) {
   return chip(workspaceStatusLabel(status), STATUS_TONES[status] || "");
 }
 
 function deviceStatusChip(status) {
   return chip(deviceStatusLabel(status), STATUS_TONES[status] || "");
-}
-
-function detailState(title, desc) {
-  return el("div", { class: "admin-state" }, [
-    el("p", { class: "state-title", text: title }),
-    el("p", { class: "state-desc", text: desc }),
-  ]);
-}
-
-function listState(kind, { title, desc, action } = {}) {
-  const node = el("div", { class: "admin-state", attrs: { "data-testid": `admin-state-${kind}` } });
-  if (kind === "loading") {
-    node.appendChild(el("p", { class: "state-desc", text: t("admin.loading") }));
-    return node;
-  }
-  node.appendChild(el("p", { class: "state-title", text: title || t("admin.empty.title") }));
-  node.appendChild(el("p", { class: "state-desc", text: desc || "" }));
-  if (action) node.appendChild(el("div", { class: "state-actions" }, [action]));
-  return node;
-}
-
-function rowButton(view, testId, id, onClick, children) {
-  const selected = view.selectedId === id;
-  return el(
-    "button",
-    {
-      class: `admin-row${selected ? " is-active" : ""}`,
-      type: "button",
-      attrs: {
-        "data-testid": testId,
-        "aria-pressed": selected ? "true" : "false",
-        "data-id": id,
-      },
-      onClick,
-    },
-    children,
-  );
-}
-
-function rowHead(title, chips = []) {
-  return el("span", { class: "admin-row-head" }, [
-    el("span", { class: "admin-row-name", text: title }),
-    ...chips,
-  ]);
-}
-
-function rowMeta(parts) {
-  return el(
-    "span",
-    { class: "admin-row-meta" },
-    parts.filter(Boolean).map((part) => el("span", { text: part })),
-  );
-}
-
-function fact(label, value, testId) {
-  return el("div", { class: "admin-fact" }, [
-    el("span", { class: "admin-fact-label", text: label }),
-    el("span", {
-      class: "admin-fact-value",
-      text: value || "—",
-      attrs: testId ? { "data-testid": testId } : undefined,
-    }),
-  ]);
-}
-
-function fieldInput(label, control) {
-  return el("label", { class: "field" }, [el("span", { text: label }), control]);
-}
-
-function textInput(testId, value, extra = {}) {
-  return el("input", {
-    class: "input",
-    type: "text",
-    autocomplete: "off",
-    value: value || "",
-    attrs: { "data-testid": testId },
-    ...extra,
-  });
-}
-
-function textArea(testId, value) {
-  return el("textarea", {
-    class: "textarea",
-    rows: 4,
-    spellcheck: false,
-    value: value || "",
-    attrs: { "data-testid": testId },
-  });
-}
-
-function errorLine(testId) {
-  return el("p", {
-    class: "inline-error",
-    attrs: { "data-testid": testId, role: "alert" },
-    hidden: true,
-  });
-}
-
-function inlineError(node, err) {
-  if (!node) return;
-  node.textContent = err && err.name === "Error" ? err.message : describeError(err);
-  node.hidden = false;
-}
-
-function countLine(text) {
-  return el("span", { class: "set-note", attrs: { "data-testid": "admin-count" }, text });
 }
 
 // render paints the whole admin surface from current state.
@@ -224,6 +125,20 @@ function renderToolbar(view) {
     } else if (section === "devices") {
       primary.textContent = t("admin.devices.enroll");
       primary.hidden = !edit;
+    } else if (section === "models") {
+      if (view.modelView === "models") {
+        primary.textContent = t("admin.models.addModel");
+        primary.hidden = !view.isSystemAdmin();
+      } else {
+        primary.textContent = t("admin.models.add");
+        primary.hidden = !view.isSystemAdmin();
+      }
+    } else if (section === "secrets") {
+      primary.textContent = t("admin.secrets.add");
+      primary.hidden = !view.canCreateActiveSecret();
+    } else if (section === "notifications") {
+      primary.textContent = t("admin.notifications.add");
+      primary.hidden = !view.hasAccess(view.getState().workspaceId || "");
     } else {
       primary.hidden = true;
     }
@@ -267,6 +182,10 @@ function renderFilters(view) {
     container.appendChild(countLine(tn("admin.devices.count", view.devices.length)));
     return;
   }
+  if (view.section === "models" || view.section === "secrets" || view.section === "notifications") {
+    renderCatalogFilters(view, container);
+    return;
+  }
   container.appendChild(countLine(tn("admin.agents.count", view.agents.length)));
 }
 
@@ -297,13 +216,20 @@ function renderList(view) {
   if (view.section === "workspaces") renderWorkspaceRows(view, rows);
   else if (view.section === "members") renderMemberRows(view, rows);
   else if (view.section === "devices") renderDeviceRows(view, rows);
-  else renderAgentRows(view, rows);
+  else if (view.section === "models" || view.section === "secrets" || view.section === "notifications") {
+    renderCatalogList(view, rows);
+  } else renderAgentRows(view, rows);
 }
 
 function hasRows(view) {
   if (view.section === "workspaces") return view.workspaces.length > 0;
   if (view.section === "members") return view.members.length > 0;
   if (view.section === "devices") return view.devices.length > 0;
+  if (view.section === "models") {
+    return view.modelView === "providers" ? view.providers.length > 0 : view.models.length > 0;
+  }
+  if (view.section === "secrets") return view.secrets.length > 0;
+  if (view.section === "notifications") return view.channels.length > 0;
   return view.agents.length > 0;
 }
 
@@ -427,6 +353,10 @@ function renderDetail(view) {
   clear(detail);
   if (view.section === "agents") {
     detail.appendChild(detailState(t("admin.agents.readonly"), t("admin.agents.readonlyDesc")));
+    return;
+  }
+  if (view.section === "models" || view.section === "secrets" || view.section === "notifications") {
+    renderCatalogDetail(view, detail);
     return;
   }
   if (view.section === "workspaces") renderWorkspaceDetail(view, detail);

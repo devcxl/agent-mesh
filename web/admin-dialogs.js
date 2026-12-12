@@ -8,7 +8,7 @@ import { dialogHead, field, mountDialog, openDialog } from "./dialog-kit.js";
 import { el } from "./dom.js";
 import { t } from "./i18n/index.js";
 
-function errorNode(testId) {
+export function errorNode(testId) {
   return el("p", {
     class: "inline-error",
     attrs: { "data-testid": testId, role: "alert" },
@@ -16,7 +16,7 @@ function errorNode(testId) {
   });
 }
 
-function showError(node, err) {
+export function showError(node, err) {
   if (!node) return;
   // Locally thrown validation Errors carry catalog copy; Connect errors go
   // through describeError so the code mapping stays consistent.
@@ -24,13 +24,13 @@ function showError(node, err) {
   node.hidden = false;
 }
 
-function clearError(node) {
+export function clearError(node) {
   if (!node) return;
   node.textContent = "";
   node.hidden = true;
 }
 
-function submitButton(text, testId) {
+export function submitButton(text, testId) {
   return el("button", {
     class: "btn btn--primary",
     type: "submit",
@@ -39,7 +39,7 @@ function submitButton(text, testId) {
   });
 }
 
-function cancelButton(close, testId) {
+export function cancelButton(close, testId) {
   return el("button", {
     class: "btn",
     type: "button",
@@ -49,7 +49,7 @@ function cancelButton(close, testId) {
   });
 }
 
-function foot(cancel, submit) {
+export function foot(cancel, submit) {
   return el("div", { class: "dialog-foot" }, [el("span", { class: "spacer" }), cancel, submit]);
 }
 

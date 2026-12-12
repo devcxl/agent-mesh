@@ -26,6 +26,19 @@ import {
 } from "./admin-api.js";
 import { confirmAction, openAddMember, openCreateWorkspace, openEnrollment } from "./admin-dialogs.js";
 import { render } from "./admin-render.js";
+import {
+  canWriteSecret,
+  ensureCatalogSelection,
+  loadCatalogSection,
+  loadNotificationsSection,
+  loadSecretsSection,
+} from "./admin-catalog.js";
+import {
+  openChannelDialog,
+  openModelDialog,
+  openProviderDialog,
+  openSecretDialog,
+} from "./admin-catalog-dialogs.js";
 
 const BUDGET_RE = /^\d{1,12}(\.\d{1,6})?$/;
 const ADMIN_ROLES = new Set(["owner", "admin"]);
@@ -58,9 +71,26 @@ export class AdminView {
     this.members = [];
     this.devices = [];
     this.agents = [];
+    this.providers = [];
+    this.models = [];
+    this.globalSecrets = [];
+    this.secrets = [];
+    this.channels = [];
+    this.channelTest = null;
+    this.modelView = "providers";
+    this.secretScope = "workspace";
+    this.channelFilter = "all";
     this.membersQuery = "";
     this.deviceFilter = "all";
-    this.selection = { workspaces: "", members: "", devices: "" };
+    this.selection = {
+      workspaces: "",
+      members: "",
+      devices: "",
+      providers: "",
+      models: "",
+      secrets: "",
+      channels: "",
+    };
     this.enrollment = null;
     this.loading = false;
     this.error = "";
@@ -90,12 +120,20 @@ export class AdminView {
     this.refs.search?.addEventListener("input", () => this.onMemberSearch());
   }
 
+  get selectedKey() {
+    if (this.section === "models") {
+      return this.modelView === "providers" ? "providers" : "models";
+    }
+    if (this.section === "notifications") return "channels";
+    return this.section;
+  }
+
   get selectedId() {
-    return this.selection[this.section] || "";
+    return this.selection[this.selectedKey] || "";
   }
 
   set selectedId(value) {
-    this.selection[this.section] = value || "";
+    this.selection[this.selectedKey] = value || "";
   }
 
   // --- permissions -------------------------------------------------------
@@ -188,9 +226,26 @@ export class AdminView {
     this.members = [];
     this.devices = [];
     this.agents = [];
+    this.providers = [];
+    this.models = [];
+    this.globalSecrets = [];
+    this.secrets = [];
+    this.channels = [];
+    this.channelTest = null;
+    this.modelView = "providers";
+    this.secretScope = "workspace";
+    this.channelFilter = "all";
     this.membersQuery = "";
     this.deviceFilter = "all";
-    this.selection = { workspaces: "", members: "", devices: "" };
+    this.selection = {
+      workspaces: "",
+      members: "",
+      devices: "",
+      providers: "",
+      models: "",
+      secrets: "",
+      channels: "",
+    };
     this.enrollment = null;
     this.loading = false;
     this.error = "";
@@ -222,6 +277,9 @@ export class AdminView {
       if (this.section === "workspaces") await this.loadWorkspaces();
       else if (this.section === "members") await this.loadMembers();
       else if (this.section === "devices") await this.loadDevices();
+      else if (this.section === "models") await loadCatalogSection(this);
+      else if (this.section === "secrets") await loadSecretsSection(this);
+      else if (this.section === "notifications") await loadNotificationsSection(this);
       else await this.loadAgents();
       if (seq !== this.loadSeq) return;
       this.ensureSelection();
@@ -238,6 +296,10 @@ export class AdminView {
 
   ensureSelection() {
     if (this.section === "agents") return;
+    if (this.section === "models" || this.section === "secrets" || this.section === "notifications") {
+      ensureCatalogSelection(this);
+      return;
+    }
     const list = this.section === "workspaces" ? this.workspaces : this.section === "members" ? this.members : this.devices;
     const key = this.section === "members" ? "userId" : "id";
     if (this.selectedId && !list.some((item) => item[key] === this.selectedId)) {
@@ -291,6 +353,34 @@ export class AdminView {
     this.load();
   }
 
+  setModelView(viewName) {
+    const next = viewName === "models" ? "models" : "providers";
+    if (next === this.modelView) return;
+    this.modelView = next;
+    this.error = "";
+    render(this);
+  }
+
+  setSecretScope(scope) {
+    const next = scope === "global" ? "global" : "workspace";
+    if (next === this.secretScope) return;
+    this.secretScope = next;
+    this.loading = true;
+    render(this);
+    this.load();
+  }
+
+  setChannelFilter(filter) {
+    const next = filter === "enabled" ? "enabled" : "all";
+    if (next === this.channelFilter) return;
+    this.channelFilter = next;
+    render(this);
+  }
+
+  canCreateActiveSecret() {
+    return canWriteSecret(this, this.secretScope === "global" ? "global" : "workspace");
+  }
+
   onMemberSearch() {
     this.membersQuery = String(this.refs.search?.value || "");
     if (this.memberSearchTimer) window.clearTimeout(this.memberSearchTimer);
@@ -312,6 +402,15 @@ export class AdminView {
     if (this.section === "workspaces") openCreateWorkspace(this);
     else if (this.section === "members") openAddMember(this);
     else if (this.section === "devices") openEnrollment(this);
+    else if (this.section === "models") {
+      if (!this.isSystemAdmin()) return;
+      if (this.modelView === "models") openModelDialog(this);
+      else openProviderDialog(this);
+    } else if (this.section === "secrets") {
+      if (this.canCreateActiveSecret()) openSecretDialog(this);
+    } else if (this.section === "notifications") {
+      if (this.hasAccess((this.getState() || {}).workspaceId || "")) openChannelDialog(this);
+    }
   }
 
   // --- workspace mutations ----------------------------------------------
