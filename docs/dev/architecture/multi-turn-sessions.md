@@ -1,7 +1,8 @@
 # Multi-turn interactive sessions
 
-Status: implemented Hub-side foundation (phase 1). The follow-mode node that
-consumes it lives in a separate change.
+Status: implemented Hub-side foundation (phase 1) and the `agent-node --follow`
+consumer (phase 2 node loop). Connect-side rendering and headless dispatch of a
+pending turn remain out of scope (see the end of this document).
 
 An interactive session is not a one-shot job. It finishes a turn, stays
 non-terminal, waits for the next user message, and runs another turn on the same
@@ -133,17 +134,51 @@ clients.
 The Hub validates metadata at append time; `llmgw` re-validates the loaded bytes
 before forwarding to a provider. Errors name the attachment id, never bytes.
 
+## Node follow mode
+
+`agent-node --follow` is the phase 2 consumer of this contract (the default
+one-shot path is unchanged):
+
+1. The process acquires the first lease as before and runs `RunTurn`.
+2. After a successful turn it calls `SessionTurnEnd` with the current fencing
+   token and the assistant message id, stops the session heartbeat, releases the
+   local lease guard, and calls `Guard.ResetForNextTurn`. The local epoch is
+   forgotten (a `waiting_input` session has no `execution_fencing_token`, so the
+   next acquire must not send an expected token), while the process and local
+   worktree flock stay held.
+3. It records `waiting_input` in the local status store and long-polls
+   `WaitForTurn` with the last assistant message id as the cursor. Idle timeouts
+   poll again; transient transport errors retry with 1s → 15s exponential
+   backoff. A terminal/`closed` answer exits 0 without calling `SessionFinish`.
+4. On `ready` it re-acquires the lease (new epoch), restarts the session
+   heartbeat, and calls `RunTurn` with `TurnInput{}`. The runtime reloads the
+   snapshot and continues from the appended head; the user message is not
+   duplicated. Approval adapter state, MCP connections, and tool state live in
+   the same process across turns.
+5. `--max-turns=N` stops after N successful turns, leaving the session in
+   `waiting_input` without a terminal transition. Turn errors, acquire failures,
+   non-retryable wait errors, and context cancellation call `SessionFinish` with
+   `failed`/`aborted` and exit non-zero.
+
+The real-binary E2E (`tests/e2e/real/follow_test.go`) drives three consecutive
+turns in one process: seeded prompt, public `AppendUserMessage` text, then a
+verified PNG attachment that reaches the model stub as an OpenAI `image_url`
+part. It asserts `ListMessages` order (`user, assistant, user, assistant, user,
+assistant`) with no duplicate user message, lease release between turns, the
+node staying alive in `waiting_input`, rejection of unsupported-MIME and
+cross-workspace attachments before dispatch, and a clean exit after public
+`CloseSession` with task/board automation.
+
 ## What phase 2 still needs
 
-This change keeps the API and persistence, but a follow-up node must still:
+This change keeps the API and persistence and adds the node follow loop. The
+following remain future work:
 
-1. run a follow-mode process that acquires the lease, runs `RunTurn` against the
-   existing head, calls `SessionTurnEnd`, then `WaitForTurn` in a loop;
-2. clear `sessions.execution_fencing_token` on every turn-end (already provided
-   by `SessionTurnEnd`) so a new process can take over after a restart;
-3. handle `closed` from `WaitForTurn` by exiting cleanly and flushing any
-   remaining blocks;
-4. headless dispatch of a pending turn when no node is online (the queue
-   dispatcher currently only mutates the DB; it does not hand off to a device);
-5. client rendering of `role` on deltas plus session-list labels for
+1. Headless dispatch of a pending turn when no node is online (the queue
+   dispatcher currently only mutates the DB; it does not hand off to a device).
+2. Desktop/supervisor auto-follow wiring (`--follow` is opt-in; the desktop
+   supervisor does not yet enable it automatically).
+3. Multi-turn approval continuity across a process restart: the approval adapter
+   keeps `batch_id -> approval_ids` in memory, so a restarted node fails closed.
+4. Client rendering of `role` on deltas plus session-list labels for
    `WAITING_INPUT` (Web/Desktop lane).

@@ -204,6 +204,40 @@ func TestGuard_RejectsNonMonotonicToken(t *testing.T) {
 	}
 }
 
+func TestGuard_ResetForNextTurnStartsWithUnsetExpectedToken(t *testing.T) {
+	hub := &fakeHub{}
+	g := newTestGuard(t, hub)
+
+	tok1, err := g.Acquire(context.Background())
+	if err != nil || tok1 != 1 {
+		t.Fatalf("first Acquire = (%d, %v)", tok1, err)
+	}
+	if err := g.Release(context.Background()); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	g.ResetForNextTurn()
+	if g.Held() {
+		t.Fatal("guard still held after ResetForNextTurn")
+	}
+	if got := g.FencingToken(); got != 0 {
+		t.Fatalf("fencing token after reset = %d, want 0", got)
+	}
+
+	tok2, err := g.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("second Acquire: %v", err)
+	}
+	if tok2 != 2 {
+		t.Fatalf("second token = %d, want 2", tok2)
+	}
+	hub.mu.Lock()
+	expected := hub.lastAcquire.ExpectedFencingToken
+	hub.mu.Unlock()
+	if expected != nil {
+		t.Fatalf("Acquire after reset sent expected token %d, want nil", *expected)
+	}
+}
+
 func TestGuard_RenewRequiresHeldLease(t *testing.T) {
 	hub := &fakeHub{}
 	g := newTestGuard(t, hub)

@@ -1,5 +1,7 @@
 package real_e2e
 
+import "strconv"
+
 type nodeRunArgs struct {
 	name       string
 	hubURL     string
@@ -11,6 +13,8 @@ type nodeRunArgs struct {
 	token      string
 	stateDir   string
 	socket     string
+	follow     bool
+	maxTurns   int
 }
 
 func (h *harness) startNode(args nodeRunArgs) *managedProcess {
@@ -25,7 +29,7 @@ func (h *harness) startNode(args nodeRunArgs) *managedProcess {
 		"AGENT_MESH_TOKEN":     args.token,
 		"AGENT_MESH_STATE_DIR": args.stateDir,
 	})
-	return h.startProcessWithBinary(name, "agent-node", env,
+	argv := []string{
 		"--hub-url", args.hubURL,
 		"--workspace-id", args.workspace,
 		"--session-id", args.sessionID,
@@ -38,5 +42,12 @@ func (h *harness) startNode(args nodeRunArgs) *managedProcess {
 		"--execution-timeout-seconds", "120",
 		"--node-id", "real-e2e-node",
 		"--system-prompt", "You are a deterministic smoke-test responder.",
-	)
+	}
+	if args.follow {
+		argv = append(argv, "--follow")
+	}
+	if args.maxTurns > 0 {
+		argv = append(argv, "--max-turns", strconv.Itoa(args.maxTurns))
+	}
+	return h.startProcessWithBinary(name, "agent-node", env, argv...)
 }

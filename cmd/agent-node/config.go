@@ -53,6 +53,12 @@ type Config struct {
 	SystemPrompt            string
 	MCPConfigPath           string
 
+	// Follow keeps the process alive after a turn so a Hub-queued follow-up
+	// (AppendUserMessage) can run on the same transcript. MaxTurns caps the
+	// number of successful turns; 0 means unlimited.
+	Follow   bool
+	MaxTurns int
+
 	WGEnabled       bool
 	WGPrivateKey    string
 	WGHubPublicKey  string
@@ -110,6 +116,8 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 		ModelID:                 envOr("AGENT_MESH_MODEL_ID", ""),
 		SystemPrompt:            envOr("AGENT_MESH_SYSTEM_PROMPT", ""),
 		MCPConfigPath:           envOr("AGENT_MESH_MCP_CONFIG", ""),
+		Follow:                  envBool("AGENT_MESH_FOLLOW", false),
+		MaxTurns:                envInt("AGENT_MESH_MAX_TURNS", 0),
 		WGEnabled:               false,
 		WGPrivateKey:            envOr("AGENT_MESH_WG_PRIVATE_KEY", ""),
 		WGHubPublicKey:          envOr("AGENT_MESH_WG_HUB_PUBLIC_KEY", ""),
@@ -157,6 +165,8 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	fs.StringVar(&cfg.ModelID, "model-id", cfg.ModelID, "Model UUID or name for StreamChat")
 	fs.StringVar(&cfg.SystemPrompt, "system-prompt", cfg.SystemPrompt, "System prompt")
 	fs.StringVar(&cfg.MCPConfigPath, "mcp-config", cfg.MCPConfigPath, "JSON file with MCP server definitions")
+	fs.BoolVar(&cfg.Follow, "follow", cfg.Follow, "Stay alive after a turn and run Hub-queued follow-up turns in the same session")
+	fs.IntVar(&cfg.MaxTurns, "max-turns", cfg.MaxTurns, "Maximum successful turns in follow mode (0 = unlimited)")
 	fs.BoolVar(&cfg.WGEnabled, "wg-enabled", cfg.WGEnabled, "Route Hub RPCs through the userspace WireGuard dataplane")
 	fs.StringVar(&cfg.WGPrivateKey, "wg-private-key", cfg.WGPrivateKey, "WireGuard private key (base64)")
 	fs.StringVar(&cfg.WGHubPublicKey, "wg-hub-public-key", cfg.WGHubPublicKey, "Hub WireGuard public key (base64)")
@@ -249,6 +259,9 @@ func (c *Config) Validate() error {
 	}
 	if c.ExecutionTimeoutSeconds < 30 || c.ExecutionTimeoutSeconds > 86400 {
 		return errors.New("agent-node: execution timeout seconds must be between 30 and 86400")
+	}
+	if c.MaxTurns < 0 {
+		return errors.New("agent-node: max turns must be >= 0")
 	}
 	if err := c.validateFallback(); err != nil {
 		return err

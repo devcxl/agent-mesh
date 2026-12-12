@@ -97,6 +97,21 @@ func (p *managedProcess) wait(timeout time.Duration) error {
 	}
 }
 
+// exited reports whether the process has already exited without blocking. The
+// exit status is recorded so a later wait returns it instead of hanging.
+func (p *managedProcess) exited() bool {
+	if p.waited {
+		return true
+	}
+	select {
+	case p.err = <-p.done:
+		p.waited = true
+		return true
+	default:
+		return false
+	}
+}
+
 func (p *managedProcess) stop(sig os.Signal, timeout time.Duration) error {
 	if p.waited {
 		return p.err

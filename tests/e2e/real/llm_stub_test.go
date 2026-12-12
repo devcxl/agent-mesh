@@ -19,6 +19,14 @@ const (
 	// realE2EApprovalPrompt starts a turn whose first model response asks for a
 	// write_file tool call. rule_based policy requires approval for that write.
 	realE2EApprovalPrompt = "REAL-E2E-APPROVAL-PROMPT: request the write that needs approval."
+	// realE2EFollowPrompt is the public-plane follow-up appended after turn 1 in
+	// follow mode; it proves the second turn reads the appended user message.
+	realE2EFollowPrompt = "REAL-E2E-FOLLOW-PROMPT: reply to the follow-up."
+	realE2EFollowReply  = "REAL-E2E-FOLLOW-OK: deterministic follow-up reply"
+	// realE2EAttachmentFollowPrompt is appended together with a verified PNG so
+	// the model request carries an OpenAI image_url part.
+	realE2EAttachmentFollowPrompt = "REAL-E2E-ATTACHMENT-PROMPT: reply after reading the attached image."
+	realE2EAttachmentFollowReply  = "REAL-E2E-ATTACHMENT-OK: deterministic attachment reply"
 	// realE2EApprovalPath is written by the real Node only after the approval is
 	// resolved through the real ApprovalService.
 	realE2EApprovalPath    = "approval-marker.txt"
@@ -30,7 +38,47 @@ const (
 	stubKindToolCall     = "tool_call"
 	stubKindPostToolText = "post_tool_text"
 	stubKindClassifier   = "classifier"
+	stubKindImage        = "image"
 )
+
+// stubMessageContent decodes an OpenAI message content field that may be a plain
+// string or a multimodal array of text/image_url parts (follow-up attachments).
+type stubMessageContent struct {
+	Text     string
+	HasImage bool
+}
+
+func (c *stubMessageContent) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return nil
+	}
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		c.Text = text
+		return nil
+	}
+	var parts []struct {
+		Type     string          `json:"type"`
+		Text     string          `json:"text"`
+		ImageURL json.RawMessage `json:"image_url"`
+	}
+	if err := json.Unmarshal(data, &parts); err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, part := range parts {
+		switch part.Type {
+		case "text":
+			b.WriteString(part.Text)
+		case "image_url":
+			if len(part.ImageURL) > 0 && string(part.ImageURL) != "null" {
+				c.HasImage = true
+			}
+		}
+	}
+	c.Text = b.String()
+	return nil
+}
 
 // modelStub is a local OpenAI-compatible endpoint. It is the only in-process
 // component; every Agent-Mesh component runs as a real binary.
@@ -100,8 +148,8 @@ type stubRequest struct {
 	Stream   bool   `json:"stream"`
 	Model    string `json:"model"`
 	Messages []struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
+		Role    string             `json:"role"`
+		Content stubMessageContent `json:"content"`
 	} `json:"messages"`
 	Tools          []json.RawMessage `json:"tools"`
 	ResponseFormat *struct {
@@ -133,7 +181,7 @@ func (s *modelStub) handleClassification(w http.ResponseWriter, req stubRequest)
 	var subject string
 	for _, msg := range req.Messages {
 		if msg.Role == "user" {
-			subject = msg.Content
+			subject = msg.Content.Text
 			break
 		}
 	}
@@ -182,18 +230,36 @@ func (s *modelStub) handleStreaming(w http.ResponseWriter, req stubRequest) {
 
 	var prompt string
 	hasToolResult := false
+	hasImage := false
 	for _, msg := range req.Messages {
 		if msg.Role == "tool" {
 			hasToolResult = true
 		}
-		if msg.Role == "user" && (msg.Content == realE2EPrompt || msg.Content == realE2EApprovalPrompt) {
-			prompt = msg.Content
+		if msg.Role != "user" {
+			continue
+		}
+		if msg.Content.HasImage {
+			hasImage = true
+		}
+		text := msg.Content.Text
+		switch {
+		case strings.Contains(text, realE2EAttachmentFollowPrompt):
+			prompt = realE2EAttachmentFollowPrompt
+		case strings.Contains(text, realE2EFollowPrompt):
+			prompt = realE2EFollowPrompt
+		case strings.Contains(text, realE2EApprovalPrompt):
+			prompt = realE2EApprovalPrompt
+		case strings.Contains(text, realE2EPrompt):
+			prompt = realE2EPrompt
 		}
 	}
 	if prompt == "" {
 		s.setError("expected user prompt missing from model request")
 		http.Error(w, "expected user prompt missing", http.StatusBadRequest)
 		return
+	}
+	if hasImage {
+		s.record(stubKindImage)
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -203,19 +269,25 @@ func (s *modelStub) handleStreaming(w http.ResponseWriter, req stubRequest) {
 	switch {
 	case hasToolResult:
 		s.record(stubKindPostToolText)
-		s.writeTextStream(w)
+		s.writeTextStream(w, realE2EReply)
 	case prompt == realE2EApprovalPrompt:
 		s.record(stubKindToolCall)
 		s.writeToolCallStream(w)
+	case prompt == realE2EFollowPrompt:
+		s.record(stubKindText)
+		s.writeTextStream(w, realE2EFollowReply)
+	case prompt == realE2EAttachmentFollowPrompt:
+		s.record(stubKindText)
+		s.writeTextStream(w, realE2EAttachmentFollowReply)
 	default:
 		s.record(stubKindText)
-		s.writeTextStream(w)
+		s.writeTextStream(w, realE2EReply)
 	}
 }
 
-func (s *modelStub) writeTextStream(w http.ResponseWriter) {
+func (s *modelStub) writeTextStream(w http.ResponseWriter, reply string) {
 	chunks := []string{
-		`{"id":"chatcmpl-real-e2e","object":"chat.completion.chunk","created":0,"model":"real-e2e","choices":[{"index":0,"delta":{"role":"assistant","content":"` + realE2EReply + `"},"finish_reason":null}]}`,
+		`{"id":"chatcmpl-real-e2e","object":"chat.completion.chunk","created":0,"model":"real-e2e","choices":[{"index":0,"delta":{"role":"assistant","content":"` + reply + `"},"finish_reason":null}]}`,
 		`{"id":"chatcmpl-real-e2e","object":"chat.completion.chunk","created":0,"model":"real-e2e","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":16,"completion_tokens":8}}`,
 	}
 	writeSSE(w, chunks)
