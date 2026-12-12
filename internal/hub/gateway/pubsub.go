@@ -222,6 +222,7 @@ func (b *Broker) PublishSessionDelta(sessionID string, delta *hubv1.BlockDeltaEv
 		Payload    string `json:"payload_json,omitempty"`
 		ToolCallID string `json:"tool_call_id,omitempty"`
 		IsFinal    bool   `json:"is_final"`
+		Role       string `json:"role,omitempty"`
 	}{
 		Type:       "block_delta",
 		MessageID:  delta.GetMessageId(),
@@ -231,6 +232,7 @@ func (b *Broker) PublishSessionDelta(sessionID string, delta *hubv1.BlockDeltaEv
 		Payload:    delta.GetPayloadJson(),
 		ToolCallID: delta.GetToolCallId(),
 		IsFinal:    delta.GetIsFinal(),
+		Role:       delta.GetRole().String(),
 	})
 	if err != nil {
 		return protocol.SSEEvent{}, err

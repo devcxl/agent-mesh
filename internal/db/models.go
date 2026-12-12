@@ -404,6 +404,7 @@ type Session struct {
 	CallChain              []pgtype.UUID      `json:"call_chain"`
 	LeaseOwnerID           *string            `json:"lease_owner_id"`
 	LastHeartbeatAt        pgtype.Timestamptz `json:"last_heartbeat_at"`
+	PendingTurnAt          pgtype.Timestamptz `json:"pending_turn_at"`
 }
 
 type StorageObject struct {

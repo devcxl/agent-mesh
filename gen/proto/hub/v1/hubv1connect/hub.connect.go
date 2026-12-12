@@ -68,6 +68,18 @@ const (
 	// HubControlServicePushMessageBlocksProcedure is the fully-qualified name of the
 	// HubControlService's PushMessageBlocks RPC.
 	HubControlServicePushMessageBlocksProcedure = "/hub.v1.HubControlService/PushMessageBlocks"
+	// HubControlServiceAppendUserMessageProcedure is the fully-qualified name of the
+	// HubControlService's AppendUserMessage RPC.
+	HubControlServiceAppendUserMessageProcedure = "/hub.v1.HubControlService/AppendUserMessage"
+	// HubControlServiceSessionTurnEndProcedure is the fully-qualified name of the HubControlService's
+	// SessionTurnEnd RPC.
+	HubControlServiceSessionTurnEndProcedure = "/hub.v1.HubControlService/SessionTurnEnd"
+	// HubControlServiceWaitForTurnProcedure is the fully-qualified name of the HubControlService's
+	// WaitForTurn RPC.
+	HubControlServiceWaitForTurnProcedure = "/hub.v1.HubControlService/WaitForTurn"
+	// HubControlServiceCloseSessionProcedure is the fully-qualified name of the HubControlService's
+	// CloseSession RPC.
+	HubControlServiceCloseSessionProcedure = "/hub.v1.HubControlService/CloseSession"
 	// HubControlServiceListMessagesProcedure is the fully-qualified name of the HubControlService's
 	// ListMessages RPC.
 	HubControlServiceListMessagesProcedure = "/hub.v1.HubControlService/ListMessages"
@@ -161,6 +173,21 @@ type HubControlServiceClient interface {
 	ReportDeviceEndpoints(context.Context, *connect.Request[v1.ReportDeviceEndpointsRequest]) (*connect.Response[v1.ReportDeviceEndpointsResponse], error)
 	StreamChat(context.Context) *connect.BidiStreamForClient[v1.StreamChatRequest, v1.StreamChatResponse]
 	PushMessageBlocks(context.Context, *connect.Request[v1.PushMessageBlocksRequest]) (*connect.Response[v1.PushMessageBlocksResponse], error)
+	// AppendUserMessage appends one user follow-up turn to an idle
+	// `waiting_input` session. It is a public-plane RPC: workspace writers (and
+	// `execute` devices) use it from Web/Desktop instead of the internal,
+	// fencing-oriented PushMessageBlocks.
+	AppendUserMessage(context.Context, *connect.Request[v1.AppendUserMessageRequest]) (*connect.Response[v1.AppendUserMessageResponse], error)
+	// SessionTurnEnd is the internal node RPC that retires the current execution
+	// epoch between turns: it releases the worktree lease, clears the deadline
+	// and fencing token, and parks the session in `waiting_input`.
+	SessionTurnEnd(context.Context, *connect.Request[v1.SessionTurnEndRequest]) (*connect.Response[v1.SessionTurnEndResponse], error)
+	// WaitForTurn is the internal node long-poll used by a follow-mode node. It
+	// returns as soon as a follow-up is appended, or when the session closes.
+	WaitForTurn(context.Context, *connect.Request[v1.WaitForTurnRequest]) (*connect.Response[v1.WaitForTurnResponse], error)
+	// CloseSession terminally closes an idle interactive session from the public
+	// plane (completed, or aborted on user abort).
+	CloseSession(context.Context, *connect.Request[v1.CloseSessionRequest]) (*connect.Response[v1.CloseSessionResponse], error)
 	ListMessages(context.Context, *connect.Request[v1.ListMessagesRequest]) (*connect.Response[v1.ListMessagesResponse], error)
 	// ListSessions backs the Web/Desktop session browser and history view. It is
 	// read-only and safe for `read_only` devices.
@@ -238,6 +265,30 @@ func NewHubControlServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(hubControlServiceMethods.ByName("PushMessageBlocks")),
 			connect.WithClientOptions(opts...),
 		),
+		appendUserMessage: connect.NewClient[v1.AppendUserMessageRequest, v1.AppendUserMessageResponse](
+			httpClient,
+			baseURL+HubControlServiceAppendUserMessageProcedure,
+			connect.WithSchema(hubControlServiceMethods.ByName("AppendUserMessage")),
+			connect.WithClientOptions(opts...),
+		),
+		sessionTurnEnd: connect.NewClient[v1.SessionTurnEndRequest, v1.SessionTurnEndResponse](
+			httpClient,
+			baseURL+HubControlServiceSessionTurnEndProcedure,
+			connect.WithSchema(hubControlServiceMethods.ByName("SessionTurnEnd")),
+			connect.WithClientOptions(opts...),
+		),
+		waitForTurn: connect.NewClient[v1.WaitForTurnRequest, v1.WaitForTurnResponse](
+			httpClient,
+			baseURL+HubControlServiceWaitForTurnProcedure,
+			connect.WithSchema(hubControlServiceMethods.ByName("WaitForTurn")),
+			connect.WithClientOptions(opts...),
+		),
+		closeSession: connect.NewClient[v1.CloseSessionRequest, v1.CloseSessionResponse](
+			httpClient,
+			baseURL+HubControlServiceCloseSessionProcedure,
+			connect.WithSchema(hubControlServiceMethods.ByName("CloseSession")),
+			connect.WithClientOptions(opts...),
+		),
 		listMessages: connect.NewClient[v1.ListMessagesRequest, v1.ListMessagesResponse](
 			httpClient,
 			baseURL+HubControlServiceListMessagesProcedure,
@@ -282,6 +333,10 @@ type hubControlServiceClient struct {
 	reportDeviceEndpoints  *connect.Client[v1.ReportDeviceEndpointsRequest, v1.ReportDeviceEndpointsResponse]
 	streamChat             *connect.Client[v1.StreamChatRequest, v1.StreamChatResponse]
 	pushMessageBlocks      *connect.Client[v1.PushMessageBlocksRequest, v1.PushMessageBlocksResponse]
+	appendUserMessage      *connect.Client[v1.AppendUserMessageRequest, v1.AppendUserMessageResponse]
+	sessionTurnEnd         *connect.Client[v1.SessionTurnEndRequest, v1.SessionTurnEndResponse]
+	waitForTurn            *connect.Client[v1.WaitForTurnRequest, v1.WaitForTurnResponse]
+	closeSession           *connect.Client[v1.CloseSessionRequest, v1.CloseSessionResponse]
 	listMessages           *connect.Client[v1.ListMessagesRequest, v1.ListMessagesResponse]
 	listSessions           *connect.Client[v1.ListSessionsRequest, v1.ListSessionsResponse]
 	subscribeSessionStream *connect.Client[v1.SubscribeSessionStreamRequest, v1.SubscribeSessionStreamResponse]
@@ -334,6 +389,26 @@ func (c *hubControlServiceClient) PushMessageBlocks(ctx context.Context, req *co
 	return c.pushMessageBlocks.CallUnary(ctx, req)
 }
 
+// AppendUserMessage calls hub.v1.HubControlService.AppendUserMessage.
+func (c *hubControlServiceClient) AppendUserMessage(ctx context.Context, req *connect.Request[v1.AppendUserMessageRequest]) (*connect.Response[v1.AppendUserMessageResponse], error) {
+	return c.appendUserMessage.CallUnary(ctx, req)
+}
+
+// SessionTurnEnd calls hub.v1.HubControlService.SessionTurnEnd.
+func (c *hubControlServiceClient) SessionTurnEnd(ctx context.Context, req *connect.Request[v1.SessionTurnEndRequest]) (*connect.Response[v1.SessionTurnEndResponse], error) {
+	return c.sessionTurnEnd.CallUnary(ctx, req)
+}
+
+// WaitForTurn calls hub.v1.HubControlService.WaitForTurn.
+func (c *hubControlServiceClient) WaitForTurn(ctx context.Context, req *connect.Request[v1.WaitForTurnRequest]) (*connect.Response[v1.WaitForTurnResponse], error) {
+	return c.waitForTurn.CallUnary(ctx, req)
+}
+
+// CloseSession calls hub.v1.HubControlService.CloseSession.
+func (c *hubControlServiceClient) CloseSession(ctx context.Context, req *connect.Request[v1.CloseSessionRequest]) (*connect.Response[v1.CloseSessionResponse], error) {
+	return c.closeSession.CallUnary(ctx, req)
+}
+
 // ListMessages calls hub.v1.HubControlService.ListMessages.
 func (c *hubControlServiceClient) ListMessages(ctx context.Context, req *connect.Request[v1.ListMessagesRequest]) (*connect.Response[v1.ListMessagesResponse], error) {
 	return c.listMessages.CallUnary(ctx, req)
@@ -370,6 +445,21 @@ type HubControlServiceHandler interface {
 	ReportDeviceEndpoints(context.Context, *connect.Request[v1.ReportDeviceEndpointsRequest]) (*connect.Response[v1.ReportDeviceEndpointsResponse], error)
 	StreamChat(context.Context, *connect.BidiStream[v1.StreamChatRequest, v1.StreamChatResponse]) error
 	PushMessageBlocks(context.Context, *connect.Request[v1.PushMessageBlocksRequest]) (*connect.Response[v1.PushMessageBlocksResponse], error)
+	// AppendUserMessage appends one user follow-up turn to an idle
+	// `waiting_input` session. It is a public-plane RPC: workspace writers (and
+	// `execute` devices) use it from Web/Desktop instead of the internal,
+	// fencing-oriented PushMessageBlocks.
+	AppendUserMessage(context.Context, *connect.Request[v1.AppendUserMessageRequest]) (*connect.Response[v1.AppendUserMessageResponse], error)
+	// SessionTurnEnd is the internal node RPC that retires the current execution
+	// epoch between turns: it releases the worktree lease, clears the deadline
+	// and fencing token, and parks the session in `waiting_input`.
+	SessionTurnEnd(context.Context, *connect.Request[v1.SessionTurnEndRequest]) (*connect.Response[v1.SessionTurnEndResponse], error)
+	// WaitForTurn is the internal node long-poll used by a follow-mode node. It
+	// returns as soon as a follow-up is appended, or when the session closes.
+	WaitForTurn(context.Context, *connect.Request[v1.WaitForTurnRequest]) (*connect.Response[v1.WaitForTurnResponse], error)
+	// CloseSession terminally closes an idle interactive session from the public
+	// plane (completed, or aborted on user abort).
+	CloseSession(context.Context, *connect.Request[v1.CloseSessionRequest]) (*connect.Response[v1.CloseSessionResponse], error)
 	ListMessages(context.Context, *connect.Request[v1.ListMessagesRequest]) (*connect.Response[v1.ListMessagesResponse], error)
 	// ListSessions backs the Web/Desktop session browser and history view. It is
 	// read-only and safe for `read_only` devices.
@@ -443,6 +533,30 @@ func NewHubControlServiceHandler(svc HubControlServiceHandler, opts ...connect.H
 		connect.WithSchema(hubControlServiceMethods.ByName("PushMessageBlocks")),
 		connect.WithHandlerOptions(opts...),
 	)
+	hubControlServiceAppendUserMessageHandler := connect.NewUnaryHandler(
+		HubControlServiceAppendUserMessageProcedure,
+		svc.AppendUserMessage,
+		connect.WithSchema(hubControlServiceMethods.ByName("AppendUserMessage")),
+		connect.WithHandlerOptions(opts...),
+	)
+	hubControlServiceSessionTurnEndHandler := connect.NewUnaryHandler(
+		HubControlServiceSessionTurnEndProcedure,
+		svc.SessionTurnEnd,
+		connect.WithSchema(hubControlServiceMethods.ByName("SessionTurnEnd")),
+		connect.WithHandlerOptions(opts...),
+	)
+	hubControlServiceWaitForTurnHandler := connect.NewUnaryHandler(
+		HubControlServiceWaitForTurnProcedure,
+		svc.WaitForTurn,
+		connect.WithSchema(hubControlServiceMethods.ByName("WaitForTurn")),
+		connect.WithHandlerOptions(opts...),
+	)
+	hubControlServiceCloseSessionHandler := connect.NewUnaryHandler(
+		HubControlServiceCloseSessionProcedure,
+		svc.CloseSession,
+		connect.WithSchema(hubControlServiceMethods.ByName("CloseSession")),
+		connect.WithHandlerOptions(opts...),
+	)
 	hubControlServiceListMessagesHandler := connect.NewUnaryHandler(
 		HubControlServiceListMessagesProcedure,
 		svc.ListMessages,
@@ -493,6 +607,14 @@ func NewHubControlServiceHandler(svc HubControlServiceHandler, opts ...connect.H
 			hubControlServiceStreamChatHandler.ServeHTTP(w, r)
 		case HubControlServicePushMessageBlocksProcedure:
 			hubControlServicePushMessageBlocksHandler.ServeHTTP(w, r)
+		case HubControlServiceAppendUserMessageProcedure:
+			hubControlServiceAppendUserMessageHandler.ServeHTTP(w, r)
+		case HubControlServiceSessionTurnEndProcedure:
+			hubControlServiceSessionTurnEndHandler.ServeHTTP(w, r)
+		case HubControlServiceWaitForTurnProcedure:
+			hubControlServiceWaitForTurnHandler.ServeHTTP(w, r)
+		case HubControlServiceCloseSessionProcedure:
+			hubControlServiceCloseSessionHandler.ServeHTTP(w, r)
 		case HubControlServiceListMessagesProcedure:
 			hubControlServiceListMessagesHandler.ServeHTTP(w, r)
 		case HubControlServiceListSessionsProcedure:
@@ -546,6 +668,22 @@ func (UnimplementedHubControlServiceHandler) StreamChat(context.Context, *connec
 
 func (UnimplementedHubControlServiceHandler) PushMessageBlocks(context.Context, *connect.Request[v1.PushMessageBlocksRequest]) (*connect.Response[v1.PushMessageBlocksResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.PushMessageBlocks is not implemented"))
+}
+
+func (UnimplementedHubControlServiceHandler) AppendUserMessage(context.Context, *connect.Request[v1.AppendUserMessageRequest]) (*connect.Response[v1.AppendUserMessageResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.AppendUserMessage is not implemented"))
+}
+
+func (UnimplementedHubControlServiceHandler) SessionTurnEnd(context.Context, *connect.Request[v1.SessionTurnEndRequest]) (*connect.Response[v1.SessionTurnEndResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.SessionTurnEnd is not implemented"))
+}
+
+func (UnimplementedHubControlServiceHandler) WaitForTurn(context.Context, *connect.Request[v1.WaitForTurnRequest]) (*connect.Response[v1.WaitForTurnResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.WaitForTurn is not implemented"))
+}
+
+func (UnimplementedHubControlServiceHandler) CloseSession(context.Context, *connect.Request[v1.CloseSessionRequest]) (*connect.Response[v1.CloseSessionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.CloseSession is not implemented"))
 }
 
 func (UnimplementedHubControlServiceHandler) ListMessages(context.Context, *connect.Request[v1.ListMessagesRequest]) (*connect.Response[v1.ListMessagesResponse], error) {

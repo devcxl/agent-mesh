@@ -168,6 +168,8 @@ func protoSessionStatusToDB(s hubv1.SessionStatus) (*string, error) {
 		status = "active"
 	case hubv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL:
 		status = "waiting_approval"
+	case hubv1.SessionStatus_SESSION_STATUS_WAITING_INPUT:
+		status = "waiting_input"
 	case hubv1.SessionStatus_SESSION_STATUS_PAUSED:
 		status = "paused"
 	case hubv1.SessionStatus_SESSION_STATUS_COMPLETED:
