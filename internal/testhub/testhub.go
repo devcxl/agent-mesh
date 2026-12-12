@@ -489,12 +489,6 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	if err != nil {
 		t.Fatalf("testhub: init board service: %v", err)
 	}
-	// A2A read monitor: ticket issuance stays disabled (nil issuer) so only the
-	// read-only ListDelegations/GetDelegation surface is exercised, over real RLS.
-	delegationSvc, err := orchestrator.NewDelegationService(appPool, nil)
-	if err != nil {
-		t.Fatalf("testhub: init delegation service: %v", err)
-	}
 	tagPolicyCache := tagging.NewPolicyCache(tagging.PolicyCacheConfig{})
 	tagAPI, err := tagging.NewAPI(tagging.APIConfig{
 		Pool:           appPool,
