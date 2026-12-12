@@ -181,6 +181,7 @@ func withHub(opts *app.Options, hub *hubclient.Client) {
 	opts.Sessions = hub
 	opts.Account = hub
 	opts.Passkeys = hub
+	opts.Admin = hub
 	opts.Streams = hub
 	opts.Files = hub
 	opts.SessionHistory = hub
@@ -494,6 +495,55 @@ func (s *shellActions) PreviewAttachment(id string) {
 func (s *shellActions) ClosePreview() { s.app.ClosePreview() }
 
 func (s *shellActions) RestartNode() { s.app.RestartNode() }
+
+// Admin console (issue #123).
+func (s *shellActions) RefreshAdmin() { s.app.RefreshAdmin() }
+func (s *shellActions) SelectAdminSection(section app.AdminSection) {
+	s.app.SelectAdminSection(section)
+}
+func (s *shellActions) AdminMemberSearch(query string) { s.app.SetAdminMemberSearch(query) }
+func (s *shellActions) AdminDeviceFilter(status string, includeRevoked bool) {
+	s.app.SetAdminDeviceFilter(status, includeRevoked)
+}
+func (s *shellActions) CreateWorkspace(in hubclient.CreateWorkspaceInput) {
+	s.app.CreateWorkspace(in)
+}
+func (s *shellActions) UpdateWorkspace(in hubclient.UpdateWorkspaceInput) {
+	s.app.UpdateWorkspace(in)
+}
+func (s *shellActions) RequestArchiveWorkspace(id string, archive bool) {
+	s.app.RequestArchiveWorkspace(id, archive)
+}
+func (s *shellActions) ArchiveWorkspace(id string, archive bool) {
+	s.app.ArchiveWorkspace(id, archive)
+}
+func (s *shellActions) AddMember(emailOrID, role string) {
+	s.app.AddMember(emailOrID, role)
+}
+func (s *shellActions) RequestRemoveMember(userID string) {
+	s.app.RequestRemoveMember(userID)
+}
+func (s *shellActions) RemoveMember(userID string) { s.app.RemoveMember(userID) }
+func (s *shellActions) GrantDevice(deviceID, accessMode string) {
+	s.app.GrantDevice(deviceID, accessMode)
+}
+func (s *shellActions) RemoveDeviceGrant(deviceID string) {
+	s.app.RemoveDeviceGrant(deviceID)
+}
+func (s *shellActions) RequestRevokeDevice(deviceID string) {
+	s.app.RequestRevokeDevice(deviceID)
+}
+func (s *shellActions) RevokeDevice(deviceID string) { s.app.RevokeDevice(deviceID) }
+func (s *shellActions) CreateEnrollmentToken(in hubclient.EnrollmentTokenInput) {
+	s.app.CreateEnrollmentToken(in)
+}
+func (s *shellActions) CloseEnrollmentToken() { s.app.CloseEnrollmentToken() }
+func (s *shellActions) ConfirmAdmin()         { s.app.ConfirmAdmin() }
+func (s *shellActions) CancelAdmin()          { s.app.CancelAdmin() }
+func (s *shellActions) RefreshAgents()        { s.app.RefreshAgents() }
+func (s *shellActions) SwitchAdminWorkspace(id string) {
+	s.app.SwitchAdminWorkspace(id)
+}
 
 type cacheAdapter struct{ store *cache.Store }
 

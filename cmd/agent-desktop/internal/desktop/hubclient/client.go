@@ -12,8 +12,10 @@ import (
 
 	"connectrpc.com/connect"
 
+	adminv1connect "github.com/devcxl/agent-mesh/gen/proto/admin/v1/adminv1connect"
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
+	enrollmentv1connect "github.com/devcxl/agent-mesh/gen/proto/enrollment/v1/enrollmentv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/tagging/v1/taggingv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/task/v1/taskv1connect"
@@ -94,6 +96,8 @@ type Client struct {
 	objects *http.Client
 
 	auth       authv1connect.AuthServiceClient
+	admin      adminv1connect.AdminServiceClient
+	enrollment enrollmentv1connect.EnrollmentServiceClient
 	task       taskv1connect.TaskBoardServiceClient
 	graph      taskv1connect.TaskGraphServiceClient
 	tagging    taggingv1connect.TaggingServiceClient
@@ -152,6 +156,8 @@ func New(cfg Config) (*Client, error) {
 		onTokensChanged: cfg.OnTokensChanged,
 	}
 	c.auth = authv1connect.NewAuthServiceClient(hc, base)
+	c.admin = adminv1connect.NewAdminServiceClient(hc, base)
+	c.enrollment = enrollmentv1connect.NewEnrollmentServiceClient(hc, base)
 	c.task = taskv1connect.NewTaskBoardServiceClient(hc, base)
 	c.graph = taskv1connect.NewTaskGraphServiceClient(hc, base)
 	c.tagging = taggingv1connect.NewTaggingServiceClient(hc, base)
@@ -180,6 +186,14 @@ func (c *Client) Fingerprint() string { return c.fingerprint }
 
 // AuthService exposes the generated auth client for future lanes.
 func (c *Client) AuthService() authv1connect.AuthServiceClient { return c.auth }
+
+// AdminService exposes the generated admin read client (issue #123).
+func (c *Client) AdminService() adminv1connect.AdminServiceClient { return c.admin }
+
+// EnrollmentService exposes the generated enrollment client.
+func (c *Client) EnrollmentService() enrollmentv1connect.EnrollmentServiceClient {
+	return c.enrollment
+}
 
 // TaskBoardService exposes the generated board client for future lanes.
 func (c *Client) TaskBoardService() taskv1connect.TaskBoardServiceClient { return c.task }

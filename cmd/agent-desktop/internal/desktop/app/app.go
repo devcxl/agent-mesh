@@ -86,6 +86,26 @@ type AccountAPI interface {
 	GetMe(ctx context.Context) (hubclient.UserProfile, error)
 }
 
+// AdminAPI is the admin console surface (issue #123): read rosters, devices
+// and agents, plus the workspace/member/device/enrollment mutations the Hub
+// authorizes server-side.
+type AdminAPI interface {
+	ListAdminWorkspaces(ctx context.Context) ([]hubclient.Workspace, error)
+	ListWorkspaceMembers(ctx context.Context, workspaceID, query string, limit, offset int32) (hubclient.WorkspaceMemberPage, error)
+	ListUsers(ctx context.Context, query string, limit, offset int32) (hubclient.SystemUserPage, error)
+	ListDevices(ctx context.Context, in hubclient.ListDevicesInput) (hubclient.DevicePage, error)
+	ListAgents(ctx context.Context, in hubclient.ListAgentsInput) (hubclient.AgentPage, error)
+	CreateWorkspace(ctx context.Context, in hubclient.CreateWorkspaceInput) (hubclient.Workspace, error)
+	UpdateWorkspace(ctx context.Context, in hubclient.UpdateWorkspaceInput) (hubclient.Workspace, error)
+	ArchiveWorkspace(ctx context.Context, workspaceID string, archive bool, idempotencyKey string) (hubclient.Workspace, error)
+	AddWorkspaceMember(ctx context.Context, workspaceID, userID, email, role, idempotencyKey string) (hubclient.WorkspaceMember, error)
+	RemoveWorkspaceMember(ctx context.Context, workspaceID, userID, email, idempotencyKey string) (bool, error)
+	GrantDeviceWorkspace(ctx context.Context, workspaceID, deviceID, accessMode, idempotencyKey string) (hubclient.DeviceWorkspaceGrant, error)
+	RemoveDeviceWorkspace(ctx context.Context, workspaceID, deviceID, idempotencyKey string) (bool, error)
+	CreateEnrollmentToken(ctx context.Context, in hubclient.EnrollmentTokenInput) (hubclient.EnrollmentToken, error)
+	RevokeDevice(ctx context.Context, deviceID, reason, idempotencyKey string) (bool, error)
+}
+
 // PasskeyAPI lists and removes registered WebAuthn credentials. Registration
 // itself lives in the Web client.
 type PasskeyAPI interface {
@@ -167,6 +187,7 @@ type Options struct {
 	Sessions        SessionsAPI
 	Account         AccountAPI
 	Passkeys        PasskeyAPI
+	Admin           AdminAPI
 	Streams         StreamAPI
 	Files           FilesAPI
 	SessionHistory  SessionHistoryAPI
@@ -215,6 +236,7 @@ type App struct {
 	sessionLister      SessionsAPI
 	account            AccountAPI
 	passkeys           PasskeyAPI
+	admin              AdminAPI
 	files              FilesAPI
 	sessionHistory     SessionHistoryAPI
 	dialogs            FileDialogs
@@ -250,6 +272,9 @@ type App struct {
 	// filesEpoch orders attachment list refreshes so a stale response cannot
 	// resurrect a row deleted after the request started.
 	filesEpoch uint64
+	// adminEpoch orders admin refreshes so a slow workspace's roster cannot
+	// overwrite a newer selection.
+	adminEpoch uint64
 	// tagSeq/tagOps order concurrent manual tag mutations per task+tag so a
 	// slow add reply cannot resurrect a tag the user already removed.
 	tagSeq uint64
@@ -301,6 +326,7 @@ func New(opts Options) *App {
 		sessionLister:      opts.Sessions,
 		account:            opts.Account,
 		passkeys:           opts.Passkeys,
+		admin:              opts.Admin,
 		files:              opts.Files,
 		sessionHistory:     opts.SessionHistory,
 		dialogs:            opts.Dialogs,
@@ -363,6 +389,7 @@ func (a *App) Configure(hubURL string, opts Options) error {
 	a.sessionLister = opts.Sessions
 	a.account = opts.Account
 	a.passkeys = opts.Passkeys
+	a.admin = opts.Admin
 	a.files = opts.Files
 	a.sessionHistory = opts.SessionHistory
 	a.dialogs = opts.Dialogs

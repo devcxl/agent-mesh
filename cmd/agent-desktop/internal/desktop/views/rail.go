@@ -94,6 +94,7 @@ func (s *Shell) railNav(c *ui.Context, st app.State) {
 				{app.TabSessions, i18n.T("nav.sessions")},
 				{app.TabFiles, i18n.T("nav.files")},
 				{app.TabTags, i18n.T("nav.tags")},
+				{app.TabAdmin, i18n.T("nav.admin")},
 				{app.TabSettings, i18n.T("nav.settings")},
 			}
 			for _, item := range items {

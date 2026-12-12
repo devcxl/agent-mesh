@@ -43,6 +43,10 @@ func (a *App) setAccount(profile hubclient.UserProfile) {
 		if account.DisplayName != "" {
 			s.UserName = account.DisplayName
 		}
+		s.Admin.Enabled = s.AdminAllowed()
+		if !s.Admin.Enabled {
+			clearAdminSecret(&s.Admin)
+		}
 	})
 }
 

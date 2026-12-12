@@ -91,6 +91,33 @@ type fakeActions struct {
 	filesPreview    string
 	filesClosed     int
 	olderLoaded     int
+
+	adminRefreshes      int
+	adminSection        app.AdminSection
+	adminSearch         string
+	adminDeviceStatus   string
+	adminIncludeRevoked bool
+	adminCreate         hubclient.CreateWorkspaceInput
+	adminUpdate         hubclient.UpdateWorkspaceInput
+	adminArchiveReq     adminArchiveRequest
+	adminArchive        adminArchiveRequest
+	adminMemberAdd      [2]string
+	adminRemoveReq      string
+	adminRemove         string
+	adminGrant          [2]string
+	adminGrantRemove    string
+	adminRevokeReq      string
+	adminRevoke         string
+	adminTokenCreate    hubclient.EnrollmentTokenInput
+	adminTokenClosed    int
+	adminConfirmed      int
+	adminCancelled      int
+	adminSwitch         string
+}
+
+type adminArchiveRequest struct {
+	ID      string
+	Archive bool
 }
 
 type resolvedApproval struct {
@@ -242,6 +269,45 @@ func (f *fakeActions) PreviewAttachment(id string) {
 func (f *fakeActions) ClosePreview() { f.filesClosed++ }
 
 func (f *fakeActions) RestartNode() { f.nodeRestarts++ }
+
+func (f *fakeActions) RefreshAdmin()                         { f.adminRefreshes++ }
+func (f *fakeActions) SelectAdminSection(s app.AdminSection) { f.adminSection = s }
+func (f *fakeActions) AdminMemberSearch(q string)            { f.adminSearch = q }
+func (f *fakeActions) AdminDeviceFilter(status string, includeRevoked bool) {
+	f.adminDeviceStatus = status
+	f.adminIncludeRevoked = includeRevoked
+}
+func (f *fakeActions) CreateWorkspace(in hubclient.CreateWorkspaceInput) {
+	f.adminCreate = in
+}
+func (f *fakeActions) UpdateWorkspace(in hubclient.UpdateWorkspaceInput) {
+	f.adminUpdate = in
+}
+func (f *fakeActions) RequestArchiveWorkspace(id string, archive bool) {
+	f.adminArchiveReq = adminArchiveRequest{ID: id, Archive: archive}
+}
+func (f *fakeActions) ArchiveWorkspace(id string, archive bool) {
+	f.adminArchive = adminArchiveRequest{ID: id, Archive: archive}
+}
+func (f *fakeActions) AddMember(emailOrID, role string) {
+	f.adminMemberAdd = [2]string{emailOrID, role}
+}
+func (f *fakeActions) RequestRemoveMember(userID string) { f.adminRemoveReq = userID }
+func (f *fakeActions) RemoveMember(userID string)        { f.adminRemove = userID }
+func (f *fakeActions) GrantDevice(deviceID, mode string) {
+	f.adminGrant = [2]string{deviceID, mode}
+}
+func (f *fakeActions) RemoveDeviceGrant(deviceID string)   { f.adminGrantRemove = deviceID }
+func (f *fakeActions) RequestRevokeDevice(deviceID string) { f.adminRevokeReq = deviceID }
+func (f *fakeActions) RevokeDevice(deviceID string)        { f.adminRevoke = deviceID }
+func (f *fakeActions) CreateEnrollmentToken(in hubclient.EnrollmentTokenInput) {
+	f.adminTokenCreate = in
+}
+func (f *fakeActions) CloseEnrollmentToken()          { f.adminTokenClosed++ }
+func (f *fakeActions) ConfirmAdmin()                  { f.adminConfirmed++ }
+func (f *fakeActions) CancelAdmin()                   { f.adminCancelled++ }
+func (f *fakeActions) RefreshAgents()                 { f.adminRefreshes++ }
+func (f *fakeActions) SwitchAdminWorkspace(id string) { f.adminSwitch = id }
 
 func (f *fakeActions) RefreshTags() { f.refreshTags++ }
 func (f *fakeActions) AcceptTagSuggestion(taskID, runID, tagID, proposedName string) {

@@ -59,6 +59,8 @@ func (s *Shell) View(c *ui.Context) {
 					s.approvalsView(c, st)
 				case app.TabTags:
 					s.tagsView(c, st)
+				case app.TabAdmin:
+					s.adminView(c, st)
 				case app.TabSettings:
 					s.settingsView(c, st)
 				default:
@@ -82,6 +84,8 @@ func pageTitle(tab app.Tab) string {
 		return i18n.T("nav.approvals")
 	case app.TabTags:
 		return i18n.T("nav.tags")
+	case app.TabAdmin:
+		return i18n.T("nav.admin")
 	case app.TabSettings:
 		return i18n.T("nav.settings")
 	default:

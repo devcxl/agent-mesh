@@ -1,0 +1,549 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
+)
+
+type fakeAccount struct {
+	profile hubclient.UserProfile
+	err     error
+}
+
+func (f *fakeAccount) GetMe(context.Context) (hubclient.UserProfile, error) {
+	if f.err != nil {
+		return hubclient.UserProfile{}, f.err
+	}
+	return f.profile, nil
+}
+
+type fakeAdmin struct {
+	mu sync.Mutex
+
+	workspaces []hubclient.Workspace
+	members    []hubclient.WorkspaceMember
+	devices    []hubclient.Device
+	agents     []hubclient.Agent
+
+	listWorkspaceCalls int
+	listMemberCalls    int
+	listDeviceCalls    int
+	listAgentCalls     int
+
+	lastMemberQuery string
+	lastDeviceInput hubclient.ListDevicesInput
+
+	createCalls  int
+	createInput  hubclient.CreateWorkspaceInput
+	updateCalls  int
+	updateInput  hubclient.UpdateWorkspaceInput
+	archiveCalls int
+	archiveID    string
+	archiveFlag  bool
+
+	addMemberCalls int
+	addMemberID    string
+	addMemberEmail string
+	addMemberRole  string
+	removeCalls    int
+	removeUserID   string
+
+	grantCalls     int
+	grantDevice    string
+	grantWorkspace string
+	grantMode      string
+	ungrantCalls   int
+	ungrantDevice  string
+
+	tokenInput hubclient.EnrollmentTokenInput
+	tokenCalls int
+	token      hubclient.EnrollmentToken
+
+	revokeCalls  int
+	revokeDevice string
+
+	listErr    error
+	memberErr  error
+	deviceErr  error
+	agentErr   error
+	createErr  error
+	updateErr  error
+	archiveErr error
+	addErr     error
+	removeErr  error
+	grantErr   error
+	tokenErr   error
+	revokeErr  error
+}
+
+func (f *fakeAdmin) ListAdminWorkspaces(context.Context) ([]hubclient.Workspace, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listWorkspaceCalls++
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.workspaces, nil
+}
+
+func (f *fakeAdmin) ListWorkspaceMembers(_ context.Context, _ string, query string, _ int32, _ int32) (hubclient.WorkspaceMemberPage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listMemberCalls++
+	f.lastMemberQuery = query
+	if f.memberErr != nil {
+		return hubclient.WorkspaceMemberPage{}, f.memberErr
+	}
+	return hubclient.WorkspaceMemberPage{Members: f.members, Total: int64(len(f.members))}, nil
+}
+
+func (f *fakeAdmin) ListUsers(context.Context, string, int32, int32) (hubclient.SystemUserPage, error) {
+	return hubclient.SystemUserPage{}, nil
+}
+
+func (f *fakeAdmin) ListDevices(_ context.Context, in hubclient.ListDevicesInput) (hubclient.DevicePage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listDeviceCalls++
+	f.lastDeviceInput = in
+	if f.deviceErr != nil {
+		return hubclient.DevicePage{}, f.deviceErr
+	}
+	return hubclient.DevicePage{Devices: f.devices, Total: int64(len(f.devices))}, nil
+}
+
+func (f *fakeAdmin) ListAgents(_ context.Context, _ hubclient.ListAgentsInput) (hubclient.AgentPage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listAgentCalls++
+	if f.agentErr != nil {
+		return hubclient.AgentPage{}, f.agentErr
+	}
+	return hubclient.AgentPage{Agents: f.agents, Total: int64(len(f.agents))}, nil
+}
+
+func (f *fakeAdmin) CreateWorkspace(_ context.Context, in hubclient.CreateWorkspaceInput) (hubclient.Workspace, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.createCalls++
+	f.createInput = in
+	if f.createErr != nil {
+		return hubclient.Workspace{}, f.createErr
+	}
+	return hubclient.Workspace{ID: "ws-new", Name: in.Name, Description: in.Description, Mode: in.Mode, Status: "active"}, nil
+}
+
+func (f *fakeAdmin) UpdateWorkspace(_ context.Context, in hubclient.UpdateWorkspaceInput) (hubclient.Workspace, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updateCalls++
+	f.updateInput = in
+	if f.updateErr != nil {
+		return hubclient.Workspace{}, f.updateErr
+	}
+	return hubclient.Workspace{ID: in.WorkspaceID, Name: in.Name, Description: in.Description, Mode: in.Mode, Status: "active"}, nil
+}
+
+func (f *fakeAdmin) ArchiveWorkspace(_ context.Context, id string, archive bool, _ string) (hubclient.Workspace, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.archiveCalls++
+	f.archiveID = id
+	f.archiveFlag = archive
+	if f.archiveErr != nil {
+		return hubclient.Workspace{}, f.archiveErr
+	}
+	status := "active"
+	if archive {
+		status = "archived"
+	}
+	return hubclient.Workspace{ID: id, Name: "One", Status: status}, nil
+}
+
+func (f *fakeAdmin) AddWorkspaceMember(_ context.Context, _, userID, email, role, _ string) (hubclient.WorkspaceMember, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.addMemberCalls++
+	f.addMemberID, f.addMemberEmail, f.addMemberRole = userID, email, role
+	if f.addErr != nil {
+		return hubclient.WorkspaceMember{}, f.addErr
+	}
+	return hubclient.WorkspaceMember{UserID: userID, Email: email, Role: role, DisplayName: "Bob"}, nil
+}
+
+func (f *fakeAdmin) RemoveWorkspaceMember(_ context.Context, _, userID, _, _ string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removeCalls++
+	f.removeUserID = userID
+	if f.removeErr != nil {
+		return false, f.removeErr
+	}
+	return true, nil
+}
+
+func (f *fakeAdmin) GrantDeviceWorkspace(_ context.Context, workspaceID, deviceID, mode, _ string) (hubclient.DeviceWorkspaceGrant, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.grantCalls++
+	f.grantWorkspace, f.grantDevice, f.grantMode = workspaceID, deviceID, mode
+	if f.grantErr != nil {
+		return hubclient.DeviceWorkspaceGrant{}, f.grantErr
+	}
+	return hubclient.DeviceWorkspaceGrant{WorkspaceID: workspaceID, AccessMode: mode}, nil
+}
+
+func (f *fakeAdmin) RemoveDeviceWorkspace(_ context.Context, _, deviceID, _ string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ungrantCalls++
+	f.ungrantDevice = deviceID
+	return true, nil
+}
+
+func (f *fakeAdmin) CreateEnrollmentToken(_ context.Context, in hubclient.EnrollmentTokenInput) (hubclient.EnrollmentToken, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tokenCalls++
+	f.tokenInput = in
+	if f.tokenErr != nil {
+		return hubclient.EnrollmentToken{}, f.tokenErr
+	}
+	return f.token, nil
+}
+
+func (f *fakeAdmin) RevokeDevice(_ context.Context, deviceID, _, _ string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.revokeCalls++
+	f.revokeDevice = deviceID
+	if f.revokeErr != nil {
+		return false, f.revokeErr
+	}
+	return true, nil
+}
+
+// fakeAdminView is a lock-free copy of the fake's call log for assertions. The
+// live fake mutates under its mutex from action goroutines.
+type fakeAdminView struct {
+	listWorkspaceCalls int
+	listMemberCalls    int
+	listDeviceCalls    int
+	listAgentCalls     int
+	lastMemberQuery    string
+	lastDeviceInput    hubclient.ListDevicesInput
+	createCalls        int
+	createInput        hubclient.CreateWorkspaceInput
+	updateCalls        int
+	updateInput        hubclient.UpdateWorkspaceInput
+	archiveCalls       int
+	archiveID          string
+	archiveFlag        bool
+	addMemberCalls     int
+	addMemberID        string
+	addMemberEmail     string
+	addMemberRole      string
+	removeCalls        int
+	removeUserID       string
+	grantCalls         int
+	grantDevice        string
+	grantWorkspace     string
+	grantMode          string
+	ungrantCalls       int
+	ungrantDevice      string
+	tokenInput         hubclient.EnrollmentTokenInput
+	tokenCalls         int
+	revokeCalls        int
+	revokeDevice       string
+}
+
+func (f *fakeAdmin) inspect() fakeAdminView {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return fakeAdminView{
+		listWorkspaceCalls: f.listWorkspaceCalls,
+		listMemberCalls:    f.listMemberCalls,
+		listDeviceCalls:    f.listDeviceCalls,
+		listAgentCalls:     f.listAgentCalls,
+		lastMemberQuery:    f.lastMemberQuery,
+		lastDeviceInput:    f.lastDeviceInput,
+		createCalls:        f.createCalls,
+		createInput:        f.createInput,
+		updateCalls:        f.updateCalls,
+		updateInput:        f.updateInput,
+		archiveCalls:       f.archiveCalls,
+		archiveID:          f.archiveID,
+		archiveFlag:        f.archiveFlag,
+		addMemberCalls:     f.addMemberCalls,
+		addMemberID:        f.addMemberID,
+		addMemberEmail:     f.addMemberEmail,
+		addMemberRole:      f.addMemberRole,
+		removeCalls:        f.removeCalls,
+		removeUserID:       f.removeUserID,
+		grantCalls:         f.grantCalls,
+		grantDevice:        f.grantDevice,
+		grantWorkspace:     f.grantWorkspace,
+		grantMode:          f.grantMode,
+		ungrantCalls:       f.ungrantCalls,
+		ungrantDevice:      f.ungrantDevice,
+		tokenInput:         f.tokenInput,
+		tokenCalls:         f.tokenCalls,
+		revokeCalls:        f.revokeCalls,
+		revokeDevice:       f.revokeDevice,
+	}
+}
+
+func ownerProfile() hubclient.UserProfile {
+	return hubclient.UserProfile{
+		ID: "u-owner", Email: "owner@example.invalid", DisplayName: "Owner",
+		SystemRole:  "owner",
+		Memberships: []hubclient.Membership{{WorkspaceID: "ws-1", Role: "owner"}},
+	}
+}
+
+func memberProfile() hubclient.UserProfile {
+	return hubclient.UserProfile{
+		ID: "u-member", Email: "member@example.invalid", DisplayName: "Member",
+		SystemRole:  "member",
+		Memberships: []hubclient.Membership{{WorkspaceID: "ws-1", Role: "member"}},
+	}
+}
+
+func newAdminApp(t *testing.T, admin *fakeAdmin, profile hubclient.UserProfile) *App {
+	t.Helper()
+	a := New(Options{
+		Auth:    &fakeAuth{workspaces: []hubclient.Workspace{{ID: "ws-1", Name: "One"}}},
+		Board:   &fakeBoard{},
+		Account: &fakeAccount{profile: profile},
+		Admin:   admin,
+		Now:     func() time.Time { return time.Unix(1000, 0) },
+	})
+	if err := a.Login(context.Background(), "owner@example.invalid", "pw"); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	return a
+}
+
+func TestRefreshAdminLoadsSectionsForOwner(t *testing.T) {
+	admin := &fakeAdmin{
+		workspaces: []hubclient.Workspace{{ID: "ws-1", Name: "One", Status: "active", Mode: "team", MonthlyBudgetUSD: "100.000000"}},
+		members:    []hubclient.WorkspaceMember{{UserID: "u-1", Email: "ada@example.invalid", Role: "owner"}},
+		devices:    []hubclient.Device{{ID: "d-1", Name: "builder", Status: "online"}},
+		agents:     []hubclient.Agent{{ID: "a-1", Name: "coder", IsDefault: true}},
+	}
+	a := newAdminApp(t, admin, ownerProfile())
+
+	a.RefreshAdmin()
+	waitFor(t, "admin loaded", func() bool {
+		st := a.State()
+		return st.Admin.Enabled && !st.Admin.WorkspacesLoading && !st.Admin.MembersLoading &&
+			!st.Admin.DevicesLoading && !st.Admin.AgentsLoading
+	})
+	st := a.State()
+	if len(st.Admin.Workspaces) != 1 || st.Admin.Workspaces[0].Role != "owner" {
+		t.Fatalf("workspaces = %+v", st.Admin.Workspaces)
+	}
+	if len(st.Admin.Members) != 1 || len(st.Admin.Devices) != 1 || len(st.Admin.Agents) != 1 {
+		t.Fatalf("sections = members %d devices %d agents %d", len(st.Admin.Members), len(st.Admin.Devices), len(st.Admin.Agents))
+	}
+	if st.Admin.Err != "" {
+		t.Fatalf("admin err = %q", st.Admin.Err)
+	}
+}
+
+func TestRefreshAdminShowsPermissionStateForMember(t *testing.T) {
+	admin := &fakeAdmin{}
+	a := newAdminApp(t, admin, memberProfile())
+
+	a.RefreshAdmin()
+	waitFor(t, "permission state", func() bool { return a.State().Admin.Err != "" })
+
+	st := a.State()
+	if st.Admin.Enabled {
+		t.Fatal("member must not be enabled for admin")
+	}
+	if st.Admin.Err == "" {
+		t.Fatal("member must see a permission error")
+	}
+	view := admin.inspect()
+	if adminCalls := view.listMemberCalls + view.listDeviceCalls + view.listAgentCalls; adminCalls != 0 {
+		t.Fatalf("admin RPCs ran for a member: %d", adminCalls)
+	}
+}
+
+func TestAdminMutationsRequirePermission(t *testing.T) {
+	admin := &fakeAdmin{}
+	a := newAdminApp(t, admin, memberProfile())
+
+	a.CreateWorkspace(hubclient.CreateWorkspaceInput{Name: "Nope"})
+	a.AddMember("bob@example.invalid", "member")
+	a.GrantDevice("d-1", "execute")
+	a.RevokeDevice("d-1")
+
+	view := admin.inspect()
+	if view.createCalls+view.addMemberCalls+view.grantCalls+view.revokeCalls != 0 {
+		t.Fatalf("mutations reached the Hub for a member")
+	}
+	if a.State().Admin.Err == "" {
+		t.Fatal("member mutation must surface a permission error")
+	}
+}
+
+func TestAdminCreateUpdateArchiveWorkspace(t *testing.T) {
+	admin := &fakeAdmin{}
+	a := newAdminApp(t, admin, ownerProfile())
+
+	a.CreateWorkspace(hubclient.CreateWorkspaceInput{
+		Name: "New Team", Description: "d", Mode: "team", MonthlyBudgetUSD: "50.00", MaxConcurrentSessions: 4,
+	})
+	waitFor(t, "create workspace", func() bool { return admin.inspect().createCalls == 1 })
+	view := admin.inspect()
+	if view.createInput.Name != "New Team" || view.createInput.Mode != "team" ||
+		view.createInput.MaxConcurrentSessions != 4 || view.createInput.IdempotencyKey == "" {
+		t.Fatalf("create input = %+v", view.createInput)
+	}
+
+	a.UpdateWorkspace(hubclient.UpdateWorkspaceInput{WorkspaceID: "ws-1", Name: "Renamed", Mode: "personal", MaxConcurrentSessions: 2})
+	waitFor(t, "update workspace", func() bool { return admin.inspect().updateCalls == 1 })
+	view = admin.inspect()
+	if view.updateInput.Name != "Renamed" || view.updateInput.IdempotencyKey == "" {
+		t.Fatalf("update input = %+v", view.updateInput)
+	}
+
+	a.RequestArchiveWorkspace("ws-1", true)
+	if confirm := a.State().Admin.Confirm; confirm == nil || confirm.Kind != AdminConfirmArchive {
+		t.Fatalf("confirm = %+v", confirm)
+	}
+	a.ConfirmAdmin()
+	waitFor(t, "archive workspace", func() bool { return admin.inspect().archiveCalls == 1 })
+	view = admin.inspect()
+	if view.archiveID != "ws-1" || !view.archiveFlag {
+		t.Fatalf("archive = %s/%v", view.archiveID, view.archiveFlag)
+	}
+	if a.State().Admin.Confirm != nil {
+		t.Fatal("confirm must clear after dispatch")
+	}
+}
+
+func TestAdminAddAndRemoveMember(t *testing.T) {
+	admin := &fakeAdmin{}
+	a := newAdminApp(t, admin, ownerProfile())
+
+	a.AddMember("bob@example.invalid", "admin")
+	waitFor(t, "add member", func() bool { return admin.inspect().addMemberCalls == 1 })
+	view := admin.inspect()
+	if view.addMemberEmail != "bob@example.invalid" || view.addMemberRole != "admin" {
+		t.Fatalf("add member = %+v", view)
+	}
+
+	a.AddMember("u-bob", "member")
+	waitFor(t, "add member by id", func() bool { return admin.inspect().addMemberCalls == 2 })
+	if got := admin.inspect().addMemberID; got != "u-bob" {
+		t.Fatalf("member id = %q", got)
+	}
+
+	a.RequestRemoveMember("u-bob")
+	a.ConfirmAdmin()
+	waitFor(t, "remove member", func() bool { return admin.inspect().removeCalls == 1 })
+	if got := admin.inspect().removeUserID; got != "u-bob" {
+		t.Fatalf("remove = %q", got)
+	}
+}
+
+func TestAdminRemoveMemberSurfacesLastOwnerError(t *testing.T) {
+	admin := &fakeAdmin{removeErr: errors.Join(hubclient.ErrLastOwner, errors.New("cannot remove the last owner of a workspace"))}
+	a := newAdminApp(t, admin, ownerProfile())
+
+	a.RemoveMember("u-owner")
+	waitFor(t, "remove error", func() bool { return a.State().Admin.Err != "" })
+	if got, want := a.State().Admin.Err, i18n.T("admin.error.lastOwner"); got != want {
+		t.Fatalf("err = %q, want %q", got, want)
+	}
+}
+
+func TestAdminGrantAndRevokeDevice(t *testing.T) {
+	admin := &fakeAdmin{}
+	a := newAdminApp(t, admin, ownerProfile())
+
+	a.GrantDevice("d-1", "read_only")
+	waitFor(t, "grant", func() bool { return admin.inspect().grantCalls == 1 })
+	view := admin.inspect()
+	if view.grantWorkspace != "ws-1" || view.grantDevice != "d-1" || view.grantMode != "read_only" {
+		t.Fatalf("grant = %+v", view)
+	}
+
+	a.RemoveDeviceGrant("d-1")
+	waitFor(t, "ungrant", func() bool { return admin.inspect().ungrantCalls == 1 })
+	if got := admin.inspect().ungrantDevice; got != "d-1" {
+		t.Fatalf("ungrant = %q", got)
+	}
+
+	a.RequestRevokeDevice("d-1")
+	if confirm := a.State().Admin.Confirm; confirm == nil || confirm.Kind != AdminConfirmRevoke {
+		t.Fatalf("confirm = %+v", confirm)
+	}
+	a.ConfirmAdmin()
+	waitFor(t, "revoke", func() bool { return admin.inspect().revokeCalls == 1 })
+	if got := admin.inspect().revokeDevice; got != "d-1" {
+		t.Fatalf("revoke = %q", got)
+	}
+}
+
+func TestAdminEnrollmentTokenDialogIsOneTime(t *testing.T) {
+	admin := &fakeAdmin{token: hubclient.EnrollmentToken{
+		TokenID:      "t-1",
+		Plaintext:    "plain-secret-token",
+		JoinCommand:  "agent-node join --token plain-secret-token",
+		ACLRole:      "worker_node",
+		WorkspaceIDs: []string{"ws-1"},
+		ExpiresAt:    time.Unix(2000, 0),
+	}}
+	a := newAdminApp(t, admin, ownerProfile())
+
+	a.CreateEnrollmentToken(hubclient.EnrollmentTokenInput{ACLRole: "worker_node", TTLSeconds: 600})
+	waitFor(t, "token dialog", func() bool {
+		token := a.State().Admin.EnrollmentToken
+		return token != nil && token.Plaintext == "plain-secret-token"
+	})
+	tokenInput := admin.inspect().tokenInput
+	if tokenInput.IdempotencyKey == "" {
+		t.Fatal("token create must carry an idempotency key")
+	}
+	if got := tokenInput.WorkspaceIDs; len(got) != 1 || got[0] != "ws-1" {
+		t.Fatalf("token workspaces = %v", got)
+	}
+
+	// A refresh must not recreate or clear the one-time token while the dialog
+	// is open.
+	a.RefreshAdmin()
+	waitFor(t, "refresh after token", func() bool { return !a.State().Admin.WorkspacesLoading })
+	if a.State().Admin.EnrollmentToken == nil {
+		t.Fatal("refresh cleared the open token dialog")
+	}
+
+	a.CloseEnrollmentToken()
+	if a.State().Admin.EnrollmentToken != nil {
+		t.Fatal("closing must drop the plaintext token")
+	}
+	a.RefreshAdmin()
+	waitFor(t, "refresh after close", func() bool { return !a.State().Admin.WorkspacesLoading })
+	if a.State().Admin.EnrollmentToken != nil {
+		t.Fatal("refresh resurrected the plaintext token")
+	}
+
+	// Logout must also drop any open token.
+	a.CreateEnrollmentToken(hubclient.EnrollmentTokenInput{ACLRole: "worker_node"})
+	waitFor(t, "token before logout", func() bool { return a.State().Admin.EnrollmentToken != nil })
+	if err := a.Logout(context.Background()); err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+	if a.State().Admin.EnrollmentToken != nil {
+		t.Fatal("logout retained the plaintext token")
+	}
+}
