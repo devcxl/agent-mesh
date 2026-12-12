@@ -147,6 +147,34 @@ func TestBoardStartDeniesReadOnlyDevice(t *testing.T) {
 	}
 }
 
+func TestQueueStartPrefersWorkspaceAgentOverGlobal(t *testing.T) {
+	h := newQueueDispatchHarness(t)
+	globalAgentID := uuid.New()
+	if _, err := h.sysPool.Exec(context.Background(), `
+		INSERT INTO agents (id, workspace_id, name, model_id, is_default)
+		VALUES ($1, NULL, 'deps-global-agent', $2, true)`,
+		globalAgentID, h.f.modelID); err != nil {
+		t.Fatalf("seed global agent: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = h.sysPool.Exec(context.Background(), `DELETE FROM agents WHERE id = $1`, globalAgentID)
+	})
+
+	task := depsAddTask(t, h.sysPool, h.f, "prefer-workspace-agent", "ready", nil, &h.f.offlineDev)
+	resp, err := h.start(t, &taskv1.StartTaskSessionRequest{
+		WorkspaceId:       h.f.wsID.String(),
+		TaskId:            task.String(),
+		PreferredDeviceId: h.f.offlineDev.String(),
+	})
+	if err != nil {
+		t.Fatalf("queue start: %v", err)
+	}
+	sessionID := uuid.MustParse(resp.GetQueuedSessionId())
+	if agentID := depsScalar[uuid.UUID](t, h.sysPool, `SELECT agent_id FROM sessions WHERE id = $1`, sessionID); agentID != h.f.agentID {
+		t.Fatalf("session agent = %s, want workspace agent %s (global agent must not shadow it)", agentID, h.f.agentID)
+	}
+}
+
 func TestQueueDispatcherClaimsOnceAndSetsActiveSession(t *testing.T) {
 	h := newQueueDispatchHarness(t)
 	task := depsAddTask(t, h.sysPool, h.f, "dispatch", "ready", nil, &h.f.offlineDev)

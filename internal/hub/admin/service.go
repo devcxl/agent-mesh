@@ -25,6 +25,7 @@ import (
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/memory"
 )
 
 const (
@@ -34,18 +35,39 @@ const (
 
 // Service implements adminv1connect.AdminServiceHandler.
 type Service struct {
-	pool *pgxpool.Pool
+	pool      *pgxpool.Pool
+	retriever *memory.Retriever
 }
 
 var _ adminv1connect.AdminServiceHandler = (*Service)(nil)
 
+// Option customizes the admin service.
+type Option func(*Service)
+
+// WithMemoryRetriever injects the hybrid memory retriever used by
+// SearchMemories. The zero value builds a default RRF retriever.
+func WithMemoryRetriever(retriever *memory.Retriever) Option {
+	return func(s *Service) {
+		if retriever != nil {
+			s.retriever = retriever
+		}
+	}
+}
+
 // NewService constructs an AdminService. Reads run through the RLS-enforcing
-// pool exactly like the other hub services.
-func NewService(pool *pgxpool.Pool) (*Service, error) {
+// pool exactly like the other hub services; the retriever is stateless and only
+// reuses the same transaction, so it is safe to share with other callers.
+func NewService(pool *pgxpool.Pool, opts ...Option) (*Service, error) {
 	if pool == nil {
 		return nil, db.ErrNilPool
 	}
-	return &Service{pool: pool}, nil
+	s := &Service{pool: pool, retriever: memory.NewRetriever(0)}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s, nil
 }
 
 // requireUserPrincipal returns the authenticated human user. Device principals

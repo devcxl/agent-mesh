@@ -26,6 +26,7 @@ func TestRealBinariesEndToEnd(t *testing.T) {
 	t.Run("multiturn_follow_node", func(t *testing.T) { testFollowModeNode(t, f) })
 	t.Run("admin_phase_a", func(t *testing.T) { testAdminPhaseA(t, f) })
 	t.Run("admin_a2a_list", func(t *testing.T) { testAdminA2AList(t, f) })
+	t.Run("admin_phase_b1", func(t *testing.T) { testAdminPhaseB1(t, f) })
 
 	// The Hub must drain on its own signal and exit 0 after every feature path.
 	f.shutdown(t)

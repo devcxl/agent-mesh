@@ -78,6 +78,220 @@ func (DeviceStatus) EnumDescriptor() ([]byte, []int) {
 	return file_admin_v1_admin_proto_rawDescGZIP(), []int{0}
 }
 
+type UsageGroupBy int32
+
+const (
+	UsageGroupBy_USAGE_GROUP_BY_UNSPECIFIED UsageGroupBy = 0
+	UsageGroupBy_USAGE_GROUP_BY_MODEL       UsageGroupBy = 1
+	UsageGroupBy_USAGE_GROUP_BY_DEVICE      UsageGroupBy = 2
+	UsageGroupBy_USAGE_GROUP_BY_DAY         UsageGroupBy = 3
+	UsageGroupBy_USAGE_GROUP_BY_AGENT       UsageGroupBy = 4
+)
+
+// Enum value maps for UsageGroupBy.
+var (
+	UsageGroupBy_name = map[int32]string{
+		0: "USAGE_GROUP_BY_UNSPECIFIED",
+		1: "USAGE_GROUP_BY_MODEL",
+		2: "USAGE_GROUP_BY_DEVICE",
+		3: "USAGE_GROUP_BY_DAY",
+		4: "USAGE_GROUP_BY_AGENT",
+	}
+	UsageGroupBy_value = map[string]int32{
+		"USAGE_GROUP_BY_UNSPECIFIED": 0,
+		"USAGE_GROUP_BY_MODEL":       1,
+		"USAGE_GROUP_BY_DEVICE":      2,
+		"USAGE_GROUP_BY_DAY":         3,
+		"USAGE_GROUP_BY_AGENT":       4,
+	}
+)
+
+func (x UsageGroupBy) Enum() *UsageGroupBy {
+	p := new(UsageGroupBy)
+	*p = x
+	return p
+}
+
+func (x UsageGroupBy) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (UsageGroupBy) Descriptor() protoreflect.EnumDescriptor {
+	return file_admin_v1_admin_proto_enumTypes[1].Descriptor()
+}
+
+func (UsageGroupBy) Type() protoreflect.EnumType {
+	return &file_admin_v1_admin_proto_enumTypes[1]
+}
+
+func (x UsageGroupBy) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use UsageGroupBy.Descriptor instead.
+func (UsageGroupBy) EnumDescriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{1}
+}
+
+type UsageRecordKind int32
+
+const (
+	UsageRecordKind_USAGE_RECORD_KIND_UNSPECIFIED UsageRecordKind = 0
+	UsageRecordKind_USAGE_RECORD_KIND_SESSION     UsageRecordKind = 1
+	UsageRecordKind_USAGE_RECORD_KIND_MESSAGE     UsageRecordKind = 2
+	UsageRecordKind_USAGE_RECORD_KIND_DELEGATION  UsageRecordKind = 3
+)
+
+// Enum value maps for UsageRecordKind.
+var (
+	UsageRecordKind_name = map[int32]string{
+		0: "USAGE_RECORD_KIND_UNSPECIFIED",
+		1: "USAGE_RECORD_KIND_SESSION",
+		2: "USAGE_RECORD_KIND_MESSAGE",
+		3: "USAGE_RECORD_KIND_DELEGATION",
+	}
+	UsageRecordKind_value = map[string]int32{
+		"USAGE_RECORD_KIND_UNSPECIFIED": 0,
+		"USAGE_RECORD_KIND_SESSION":     1,
+		"USAGE_RECORD_KIND_MESSAGE":     2,
+		"USAGE_RECORD_KIND_DELEGATION":  3,
+	}
+)
+
+func (x UsageRecordKind) Enum() *UsageRecordKind {
+	p := new(UsageRecordKind)
+	*p = x
+	return p
+}
+
+func (x UsageRecordKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (UsageRecordKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_admin_v1_admin_proto_enumTypes[2].Descriptor()
+}
+
+func (UsageRecordKind) Type() protoreflect.EnumType {
+	return &file_admin_v1_admin_proto_enumTypes[2]
+}
+
+func (x UsageRecordKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use UsageRecordKind.Descriptor instead.
+func (UsageRecordKind) EnumDescriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{2}
+}
+
+type MemoryType int32
+
+const (
+	MemoryType_MEMORY_TYPE_UNSPECIFIED MemoryType = 0
+	MemoryType_MEMORY_TYPE_FACT        MemoryType = 1
+	MemoryType_MEMORY_TYPE_PREFERENCE  MemoryType = 2
+	MemoryType_MEMORY_TYPE_EPISODIC    MemoryType = 3
+	MemoryType_MEMORY_TYPE_PROCEDURAL  MemoryType = 4
+)
+
+// Enum value maps for MemoryType.
+var (
+	MemoryType_name = map[int32]string{
+		0: "MEMORY_TYPE_UNSPECIFIED",
+		1: "MEMORY_TYPE_FACT",
+		2: "MEMORY_TYPE_PREFERENCE",
+		3: "MEMORY_TYPE_EPISODIC",
+		4: "MEMORY_TYPE_PROCEDURAL",
+	}
+	MemoryType_value = map[string]int32{
+		"MEMORY_TYPE_UNSPECIFIED": 0,
+		"MEMORY_TYPE_FACT":        1,
+		"MEMORY_TYPE_PREFERENCE":  2,
+		"MEMORY_TYPE_EPISODIC":    3,
+		"MEMORY_TYPE_PROCEDURAL":  4,
+	}
+)
+
+func (x MemoryType) Enum() *MemoryType {
+	p := new(MemoryType)
+	*p = x
+	return p
+}
+
+func (x MemoryType) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (MemoryType) Descriptor() protoreflect.EnumDescriptor {
+	return file_admin_v1_admin_proto_enumTypes[3].Descriptor()
+}
+
+func (MemoryType) Type() protoreflect.EnumType {
+	return &file_admin_v1_admin_proto_enumTypes[3]
+}
+
+func (x MemoryType) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use MemoryType.Descriptor instead.
+func (MemoryType) EnumDescriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{3}
+}
+
+type MemoryTrustLevel int32
+
+const (
+	MemoryTrustLevel_MEMORY_TRUST_LEVEL_UNSPECIFIED    MemoryTrustLevel = 0
+	MemoryTrustLevel_MEMORY_TRUST_LEVEL_VERIFIED       MemoryTrustLevel = 1
+	MemoryTrustLevel_MEMORY_TRUST_LEVEL_AGENT_INFERRED MemoryTrustLevel = 2
+	MemoryTrustLevel_MEMORY_TRUST_LEVEL_UNVERIFIED     MemoryTrustLevel = 3
+)
+
+// Enum value maps for MemoryTrustLevel.
+var (
+	MemoryTrustLevel_name = map[int32]string{
+		0: "MEMORY_TRUST_LEVEL_UNSPECIFIED",
+		1: "MEMORY_TRUST_LEVEL_VERIFIED",
+		2: "MEMORY_TRUST_LEVEL_AGENT_INFERRED",
+		3: "MEMORY_TRUST_LEVEL_UNVERIFIED",
+	}
+	MemoryTrustLevel_value = map[string]int32{
+		"MEMORY_TRUST_LEVEL_UNSPECIFIED":    0,
+		"MEMORY_TRUST_LEVEL_VERIFIED":       1,
+		"MEMORY_TRUST_LEVEL_AGENT_INFERRED": 2,
+		"MEMORY_TRUST_LEVEL_UNVERIFIED":     3,
+	}
+)
+
+func (x MemoryTrustLevel) Enum() *MemoryTrustLevel {
+	p := new(MemoryTrustLevel)
+	*p = x
+	return p
+}
+
+func (x MemoryTrustLevel) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (MemoryTrustLevel) Descriptor() protoreflect.EnumDescriptor {
+	return file_admin_v1_admin_proto_enumTypes[4].Descriptor()
+}
+
+func (MemoryTrustLevel) Type() protoreflect.EnumType {
+	return &file_admin_v1_admin_proto_enumTypes[4]
+}
+
+func (x MemoryTrustLevel) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use MemoryTrustLevel.Descriptor instead.
+func (MemoryTrustLevel) EnumDescriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{4}
+}
+
 type WorkspaceMemberSummary struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	UserId        string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
@@ -1191,6 +1405,1650 @@ func (x *ListAgentsResponse) GetTotalCount() int64 {
 	return 0
 }
 
+type UsageSeriesPoint struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Model id, device id, agent id, or YYYY-MM-DD (UTC), depending on group_by.
+	// Empty keys collect rows whose grouping column is NULL.
+	Key string `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	// Fixed-point USD string with 6 decimal places.
+	SpentUsd string `protobuf:"bytes,2,opt,name=spent_usd,json=spentUsd,proto3" json:"spent_usd,omitempty"`
+	// Token counters summed from messages.token_usage. Only populated for the
+	// MODEL/DEVICE/DAY/AGENT series that read message rows.
+	InputTokens  int64 `protobuf:"varint,3,opt,name=input_tokens,json=inputTokens,proto3" json:"input_tokens,omitempty"`
+	OutputTokens int64 `protobuf:"varint,4,opt,name=output_tokens,json=outputTokens,proto3" json:"output_tokens,omitempty"`
+	// Distinct sessions that contributed at least one settled message.
+	SessionCount  int64 `protobuf:"varint,5,opt,name=session_count,json=sessionCount,proto3" json:"session_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UsageSeriesPoint) Reset() {
+	*x = UsageSeriesPoint{}
+	mi := &file_admin_v1_admin_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UsageSeriesPoint) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UsageSeriesPoint) ProtoMessage() {}
+
+func (x *UsageSeriesPoint) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UsageSeriesPoint.ProtoReflect.Descriptor instead.
+func (*UsageSeriesPoint) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *UsageSeriesPoint) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *UsageSeriesPoint) GetSpentUsd() string {
+	if x != nil {
+		return x.SpentUsd
+	}
+	return ""
+}
+
+func (x *UsageSeriesPoint) GetInputTokens() int64 {
+	if x != nil {
+		return x.InputTokens
+	}
+	return 0
+}
+
+func (x *UsageSeriesPoint) GetOutputTokens() int64 {
+	if x != nil {
+		return x.OutputTokens
+	}
+	return 0
+}
+
+func (x *UsageSeriesPoint) GetSessionCount() int64 {
+	if x != nil {
+		return x.SessionCount
+	}
+	return 0
+}
+
+type GetUsageSummaryRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required. Must match the authenticated X-Workspace-Id header when present.
+	WorkspaceId string `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	// Optional window. Both default to the workspace's current budget period
+	// [budget_period_start, budget_period_start + 1 month). When only one bound is
+	// supplied the other is derived: period_end defaults to period_start + 1
+	// month, and period_start defaults to period_end - 1 month.
+	PeriodStart *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=period_start,json=periodStart,proto3" json:"period_start,omitempty"`
+	PeriodEnd   *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=period_end,json=periodEnd,proto3" json:"period_end,omitempty"`
+	// Optional series grouping; UNSPECIFIED returns no series.
+	GroupBy UsageGroupBy `protobuf:"varint,4,opt,name=group_by,json=groupBy,proto3,enum=admin.v1.UsageGroupBy" json:"group_by,omitempty"`
+	// Optional cap on series points. Defaults to 50, values above 200 are
+	// clamped to 200. Points are ordered by spent_usd DESC, except DAY which is
+	// ordered by date ASC.
+	Limit         int32 `protobuf:"varint,5,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetUsageSummaryRequest) Reset() {
+	*x = GetUsageSummaryRequest{}
+	mi := &file_admin_v1_admin_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetUsageSummaryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetUsageSummaryRequest) ProtoMessage() {}
+
+func (x *GetUsageSummaryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetUsageSummaryRequest.ProtoReflect.Descriptor instead.
+func (*GetUsageSummaryRequest) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *GetUsageSummaryRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *GetUsageSummaryRequest) GetPeriodStart() *timestamppb.Timestamp {
+	if x != nil {
+		return x.PeriodStart
+	}
+	return nil
+}
+
+func (x *GetUsageSummaryRequest) GetPeriodEnd() *timestamppb.Timestamp {
+	if x != nil {
+		return x.PeriodEnd
+	}
+	return nil
+}
+
+func (x *GetUsageSummaryRequest) GetGroupBy() UsageGroupBy {
+	if x != nil {
+		return x.GroupBy
+	}
+	return UsageGroupBy_USAGE_GROUP_BY_UNSPECIFIED
+}
+
+func (x *GetUsageSummaryRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type GetUsageSummaryResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Sum of sessions.spent_usd for sessions created in the period. This is the
+	// single accounting source for total spend: delegation and child-session
+	// spend are not added on top.
+	TotalSpentUsd string `protobuf:"bytes,1,opt,name=total_spent_usd,json=totalSpentUsd,proto3" json:"total_spent_usd,omitempty"`
+	// Sum of sessions.reserved_budget_usd for sessions created in the period.
+	ReservedUsd string `protobuf:"bytes,2,opt,name=reserved_usd,json=reservedUsd,proto3" json:"reserved_usd,omitempty"`
+	// workspaces.monthly_budget_usd, or "0.000000" when unlimited.
+	BudgetUsd string `protobuf:"bytes,3,opt,name=budget_usd,json=budgetUsd,proto3" json:"budget_usd,omitempty"`
+	// Start of the workspace's current budget period.
+	BudgetPeriodStart *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=budget_period_start,json=budgetPeriodStart,proto3" json:"budget_period_start,omitempty"`
+	// total_spent_usd / budget_usd, clamped to [0, 1] when a budget is set;
+	// 0 when the workspace is unlimited.
+	Utilization  float64 `protobuf:"fixed64,5,opt,name=utilization,proto3" json:"utilization,omitempty"`
+	SessionCount int64   `protobuf:"varint,6,opt,name=session_count,json=sessionCount,proto3" json:"session_count,omitempty"`
+	// Number of messages with settled_at set, created in the period.
+	MessageCount int64 `protobuf:"varint,7,opt,name=message_count,json=messageCount,proto3" json:"message_count,omitempty"`
+	// Sum of agent_delegations.spent_usd for delegations created in the period.
+	// Informational only; already reflected in the child session's spent_usd.
+	DelegationSpentUsd string `protobuf:"bytes,8,opt,name=delegation_spent_usd,json=delegationSpentUsd,proto3" json:"delegation_spent_usd,omitempty"`
+	// Sum of agent_delegations.reserved_budget_usd in the period.
+	DelegationReservedUsd string                 `protobuf:"bytes,9,opt,name=delegation_reserved_usd,json=delegationReservedUsd,proto3" json:"delegation_reserved_usd,omitempty"`
+	Series                []*UsageSeriesPoint    `protobuf:"bytes,10,rep,name=series,proto3" json:"series,omitempty"`
+	GeneratedAt           *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=generated_at,json=generatedAt,proto3" json:"generated_at,omitempty"`
+	// Effective window used for the aggregation.
+	PeriodStart   *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=period_start,json=periodStart,proto3" json:"period_start,omitempty"`
+	PeriodEnd     *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=period_end,json=periodEnd,proto3" json:"period_end,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetUsageSummaryResponse) Reset() {
+	*x = GetUsageSummaryResponse{}
+	mi := &file_admin_v1_admin_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetUsageSummaryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetUsageSummaryResponse) ProtoMessage() {}
+
+func (x *GetUsageSummaryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetUsageSummaryResponse.ProtoReflect.Descriptor instead.
+func (*GetUsageSummaryResponse) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *GetUsageSummaryResponse) GetTotalSpentUsd() string {
+	if x != nil {
+		return x.TotalSpentUsd
+	}
+	return ""
+}
+
+func (x *GetUsageSummaryResponse) GetReservedUsd() string {
+	if x != nil {
+		return x.ReservedUsd
+	}
+	return ""
+}
+
+func (x *GetUsageSummaryResponse) GetBudgetUsd() string {
+	if x != nil {
+		return x.BudgetUsd
+	}
+	return ""
+}
+
+func (x *GetUsageSummaryResponse) GetBudgetPeriodStart() *timestamppb.Timestamp {
+	if x != nil {
+		return x.BudgetPeriodStart
+	}
+	return nil
+}
+
+func (x *GetUsageSummaryResponse) GetUtilization() float64 {
+	if x != nil {
+		return x.Utilization
+	}
+	return 0
+}
+
+func (x *GetUsageSummaryResponse) GetSessionCount() int64 {
+	if x != nil {
+		return x.SessionCount
+	}
+	return 0
+}
+
+func (x *GetUsageSummaryResponse) GetMessageCount() int64 {
+	if x != nil {
+		return x.MessageCount
+	}
+	return 0
+}
+
+func (x *GetUsageSummaryResponse) GetDelegationSpentUsd() string {
+	if x != nil {
+		return x.DelegationSpentUsd
+	}
+	return ""
+}
+
+func (x *GetUsageSummaryResponse) GetDelegationReservedUsd() string {
+	if x != nil {
+		return x.DelegationReservedUsd
+	}
+	return ""
+}
+
+func (x *GetUsageSummaryResponse) GetSeries() []*UsageSeriesPoint {
+	if x != nil {
+		return x.Series
+	}
+	return nil
+}
+
+func (x *GetUsageSummaryResponse) GetGeneratedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.GeneratedAt
+	}
+	return nil
+}
+
+func (x *GetUsageSummaryResponse) GetPeriodStart() *timestamppb.Timestamp {
+	if x != nil {
+		return x.PeriodStart
+	}
+	return nil
+}
+
+func (x *GetUsageSummaryResponse) GetPeriodEnd() *timestamppb.Timestamp {
+	if x != nil {
+		return x.PeriodEnd
+	}
+	return nil
+}
+
+type SessionUsageRecord struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	AgentId       string                 `protobuf:"bytes,2,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	DeviceId      string                 `protobuf:"bytes,3,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	Status        string                 `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
+	SpentUsd      string                 `protobuf:"bytes,5,opt,name=spent_usd,json=spentUsd,proto3" json:"spent_usd,omitempty"`
+	ReservedUsd   string                 `protobuf:"bytes,6,opt,name=reserved_usd,json=reservedUsd,proto3" json:"reserved_usd,omitempty"`
+	MaxBudgetUsd  string                 `protobuf:"bytes,7,opt,name=max_budget_usd,json=maxBudgetUsd,proto3" json:"max_budget_usd,omitempty"`
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionUsageRecord) Reset() {
+	*x = SessionUsageRecord{}
+	mi := &file_admin_v1_admin_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionUsageRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionUsageRecord) ProtoMessage() {}
+
+func (x *SessionUsageRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionUsageRecord.ProtoReflect.Descriptor instead.
+func (*SessionUsageRecord) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *SessionUsageRecord) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *SessionUsageRecord) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *SessionUsageRecord) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *SessionUsageRecord) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *SessionUsageRecord) GetSpentUsd() string {
+	if x != nil {
+		return x.SpentUsd
+	}
+	return ""
+}
+
+func (x *SessionUsageRecord) GetReservedUsd() string {
+	if x != nil {
+		return x.ReservedUsd
+	}
+	return ""
+}
+
+func (x *SessionUsageRecord) GetMaxBudgetUsd() string {
+	if x != nil {
+		return x.MaxBudgetUsd
+	}
+	return ""
+}
+
+func (x *SessionUsageRecord) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *SessionUsageRecord) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+type MessageUsageRecord struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	ModelId       string                 `protobuf:"bytes,3,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	DeviceId      string                 `protobuf:"bytes,4,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	Role          string                 `protobuf:"bytes,5,opt,name=role,proto3" json:"role,omitempty"`
+	Status        string                 `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"`
+	CostUsd       string                 `protobuf:"bytes,7,opt,name=cost_usd,json=costUsd,proto3" json:"cost_usd,omitempty"`
+	InputTokens   int64                  `protobuf:"varint,8,opt,name=input_tokens,json=inputTokens,proto3" json:"input_tokens,omitempty"`
+	OutputTokens  int64                  `protobuf:"varint,9,opt,name=output_tokens,json=outputTokens,proto3" json:"output_tokens,omitempty"`
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	SettledAt     *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=settled_at,json=settledAt,proto3" json:"settled_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MessageUsageRecord) Reset() {
+	*x = MessageUsageRecord{}
+	mi := &file_admin_v1_admin_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MessageUsageRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MessageUsageRecord) ProtoMessage() {}
+
+func (x *MessageUsageRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MessageUsageRecord.ProtoReflect.Descriptor instead.
+func (*MessageUsageRecord) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *MessageUsageRecord) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *MessageUsageRecord) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *MessageUsageRecord) GetModelId() string {
+	if x != nil {
+		return x.ModelId
+	}
+	return ""
+}
+
+func (x *MessageUsageRecord) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *MessageUsageRecord) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+func (x *MessageUsageRecord) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *MessageUsageRecord) GetCostUsd() string {
+	if x != nil {
+		return x.CostUsd
+	}
+	return ""
+}
+
+func (x *MessageUsageRecord) GetInputTokens() int64 {
+	if x != nil {
+		return x.InputTokens
+	}
+	return 0
+}
+
+func (x *MessageUsageRecord) GetOutputTokens() int64 {
+	if x != nil {
+		return x.OutputTokens
+	}
+	return 0
+}
+
+func (x *MessageUsageRecord) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *MessageUsageRecord) GetSettledAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SettledAt
+	}
+	return nil
+}
+
+type DelegationUsageRecord struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	ParentSessionId string                 `protobuf:"bytes,2,opt,name=parent_session_id,json=parentSessionId,proto3" json:"parent_session_id,omitempty"`
+	ChildSessionId  string                 `protobuf:"bytes,3,opt,name=child_session_id,json=childSessionId,proto3" json:"child_session_id,omitempty"`
+	SourceAgentId   string                 `protobuf:"bytes,4,opt,name=source_agent_id,json=sourceAgentId,proto3" json:"source_agent_id,omitempty"`
+	TargetAgentId   string                 `protobuf:"bytes,5,opt,name=target_agent_id,json=targetAgentId,proto3" json:"target_agent_id,omitempty"`
+	Status          string                 `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"`
+	BudgetLimitUsd  string                 `protobuf:"bytes,7,opt,name=budget_limit_usd,json=budgetLimitUsd,proto3" json:"budget_limit_usd,omitempty"`
+	SpentUsd        string                 `protobuf:"bytes,8,opt,name=spent_usd,json=spentUsd,proto3" json:"spent_usd,omitempty"`
+	ReservedUsd     string                 `protobuf:"bytes,9,opt,name=reserved_usd,json=reservedUsd,proto3" json:"reserved_usd,omitempty"`
+	CreatedAt       *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	CompletedAt     *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=completed_at,json=completedAt,proto3" json:"completed_at,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *DelegationUsageRecord) Reset() {
+	*x = DelegationUsageRecord{}
+	mi := &file_admin_v1_admin_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DelegationUsageRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DelegationUsageRecord) ProtoMessage() {}
+
+func (x *DelegationUsageRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DelegationUsageRecord.ProtoReflect.Descriptor instead.
+func (*DelegationUsageRecord) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *DelegationUsageRecord) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *DelegationUsageRecord) GetParentSessionId() string {
+	if x != nil {
+		return x.ParentSessionId
+	}
+	return ""
+}
+
+func (x *DelegationUsageRecord) GetChildSessionId() string {
+	if x != nil {
+		return x.ChildSessionId
+	}
+	return ""
+}
+
+func (x *DelegationUsageRecord) GetSourceAgentId() string {
+	if x != nil {
+		return x.SourceAgentId
+	}
+	return ""
+}
+
+func (x *DelegationUsageRecord) GetTargetAgentId() string {
+	if x != nil {
+		return x.TargetAgentId
+	}
+	return ""
+}
+
+func (x *DelegationUsageRecord) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *DelegationUsageRecord) GetBudgetLimitUsd() string {
+	if x != nil {
+		return x.BudgetLimitUsd
+	}
+	return ""
+}
+
+func (x *DelegationUsageRecord) GetSpentUsd() string {
+	if x != nil {
+		return x.SpentUsd
+	}
+	return ""
+}
+
+func (x *DelegationUsageRecord) GetReservedUsd() string {
+	if x != nil {
+		return x.ReservedUsd
+	}
+	return ""
+}
+
+func (x *DelegationUsageRecord) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *DelegationUsageRecord) GetCompletedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CompletedAt
+	}
+	return nil
+}
+
+type UsageRecord struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Record:
+	//
+	//	*UsageRecord_Session
+	//	*UsageRecord_Message
+	//	*UsageRecord_Delegation
+	Record        isUsageRecord_Record `protobuf_oneof:"record"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UsageRecord) Reset() {
+	*x = UsageRecord{}
+	mi := &file_admin_v1_admin_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UsageRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UsageRecord) ProtoMessage() {}
+
+func (x *UsageRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UsageRecord.ProtoReflect.Descriptor instead.
+func (*UsageRecord) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *UsageRecord) GetRecord() isUsageRecord_Record {
+	if x != nil {
+		return x.Record
+	}
+	return nil
+}
+
+func (x *UsageRecord) GetSession() *SessionUsageRecord {
+	if x != nil {
+		if x, ok := x.Record.(*UsageRecord_Session); ok {
+			return x.Session
+		}
+	}
+	return nil
+}
+
+func (x *UsageRecord) GetMessage() *MessageUsageRecord {
+	if x != nil {
+		if x, ok := x.Record.(*UsageRecord_Message); ok {
+			return x.Message
+		}
+	}
+	return nil
+}
+
+func (x *UsageRecord) GetDelegation() *DelegationUsageRecord {
+	if x != nil {
+		if x, ok := x.Record.(*UsageRecord_Delegation); ok {
+			return x.Delegation
+		}
+	}
+	return nil
+}
+
+type isUsageRecord_Record interface {
+	isUsageRecord_Record()
+}
+
+type UsageRecord_Session struct {
+	Session *SessionUsageRecord `protobuf:"bytes,1,opt,name=session,proto3,oneof"`
+}
+
+type UsageRecord_Message struct {
+	Message *MessageUsageRecord `protobuf:"bytes,2,opt,name=message,proto3,oneof"`
+}
+
+type UsageRecord_Delegation struct {
+	Delegation *DelegationUsageRecord `protobuf:"bytes,3,opt,name=delegation,proto3,oneof"`
+}
+
+func (*UsageRecord_Session) isUsageRecord_Record() {}
+
+func (*UsageRecord_Message) isUsageRecord_Record() {}
+
+func (*UsageRecord_Delegation) isUsageRecord_Record() {}
+
+type ListUsageRecordsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required. Must match the authenticated X-Workspace-Id header when present.
+	WorkspaceId string `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	// Optional record-kind filter.
+	Kind UsageRecordKind `protobuf:"varint,2,opt,name=kind,proto3,enum=admin.v1.UsageRecordKind" json:"kind,omitempty"`
+	// Optional timestamp window on the record's created_at.
+	From *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=from,proto3" json:"from,omitempty"`
+	To   *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=to,proto3" json:"to,omitempty"`
+	// Page size. Defaults to 50, values above 200 are clamped to 200.
+	Limit int32 `protobuf:"varint,5,opt,name=limit,proto3" json:"limit,omitempty"`
+	// Zero-based row offset over the created_at DESC, id DESC ordering.
+	Offset int32 `protobuf:"varint,6,opt,name=offset,proto3" json:"offset,omitempty"`
+	// Optional exact filter. Sessions match their own id; messages match their
+	// session; delegations match parent or child session.
+	SessionId string `protobuf:"bytes,7,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	// Optional exact filter. Sessions match agent_id; messages match the owning
+	// session's agent; delegations match source or target agent.
+	AgentId       string `protobuf:"bytes,8,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListUsageRecordsRequest) Reset() {
+	*x = ListUsageRecordsRequest{}
+	mi := &file_admin_v1_admin_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListUsageRecordsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListUsageRecordsRequest) ProtoMessage() {}
+
+func (x *ListUsageRecordsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListUsageRecordsRequest.ProtoReflect.Descriptor instead.
+func (*ListUsageRecordsRequest) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *ListUsageRecordsRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *ListUsageRecordsRequest) GetKind() UsageRecordKind {
+	if x != nil {
+		return x.Kind
+	}
+	return UsageRecordKind_USAGE_RECORD_KIND_UNSPECIFIED
+}
+
+func (x *ListUsageRecordsRequest) GetFrom() *timestamppb.Timestamp {
+	if x != nil {
+		return x.From
+	}
+	return nil
+}
+
+func (x *ListUsageRecordsRequest) GetTo() *timestamppb.Timestamp {
+	if x != nil {
+		return x.To
+	}
+	return nil
+}
+
+func (x *ListUsageRecordsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListUsageRecordsRequest) GetOffset() int32 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *ListUsageRecordsRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *ListUsageRecordsRequest) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+type ListUsageRecordsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Records       []*UsageRecord         `protobuf:"bytes,1,rep,name=records,proto3" json:"records,omitempty"`
+	TotalCount    int64                  `protobuf:"varint,2,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListUsageRecordsResponse) Reset() {
+	*x = ListUsageRecordsResponse{}
+	mi := &file_admin_v1_admin_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListUsageRecordsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListUsageRecordsResponse) ProtoMessage() {}
+
+func (x *ListUsageRecordsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListUsageRecordsResponse.ProtoReflect.Descriptor instead.
+func (*ListUsageRecordsResponse) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *ListUsageRecordsResponse) GetRecords() []*UsageRecord {
+	if x != nil {
+		return x.Records
+	}
+	return nil
+}
+
+func (x *ListUsageRecordsResponse) GetTotalCount() int64 {
+	if x != nil {
+		return x.TotalCount
+	}
+	return 0
+}
+
+type MemoryProjection struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// Empty for global (workspace-less) memories.
+	WorkspaceId        string           `protobuf:"bytes,2,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	MemoryType         MemoryType       `protobuf:"varint,3,opt,name=memory_type,json=memoryType,proto3,enum=admin.v1.MemoryType" json:"memory_type,omitempty"`
+	Content            string           `protobuf:"bytes,4,opt,name=content,proto3" json:"content,omitempty"`
+	Importance         int32            `protobuf:"varint,5,opt,name=importance,proto3" json:"importance,omitempty"`
+	Confidence         float64          `protobuf:"fixed64,6,opt,name=confidence,proto3" json:"confidence,omitempty"`
+	TrustLevel         MemoryTrustLevel `protobuf:"varint,7,opt,name=trust_level,json=trustLevel,proto3,enum=admin.v1.MemoryTrustLevel" json:"trust_level,omitempty"`
+	EmbeddingModelCode string           `protobuf:"bytes,8,opt,name=embedding_model_code,json=embeddingModelCode,proto3" json:"embedding_model_code,omitempty"`
+	// True when an embedding vector is stored.
+	HasEmbedding bool `protobuf:"varint,9,opt,name=has_embedding,json=hasEmbedding,proto3" json:"has_embedding,omitempty"`
+	// Successor memory id when this row was superseded, empty otherwise.
+	SupersededBy  string                 `protobuf:"bytes,10,opt,name=superseded_by,json=supersededBy,proto3" json:"superseded_by,omitempty"`
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MemoryProjection) Reset() {
+	*x = MemoryProjection{}
+	mi := &file_admin_v1_admin_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MemoryProjection) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MemoryProjection) ProtoMessage() {}
+
+func (x *MemoryProjection) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MemoryProjection.ProtoReflect.Descriptor instead.
+func (*MemoryProjection) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *MemoryProjection) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *MemoryProjection) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *MemoryProjection) GetMemoryType() MemoryType {
+	if x != nil {
+		return x.MemoryType
+	}
+	return MemoryType_MEMORY_TYPE_UNSPECIFIED
+}
+
+func (x *MemoryProjection) GetContent() string {
+	if x != nil {
+		return x.Content
+	}
+	return ""
+}
+
+func (x *MemoryProjection) GetImportance() int32 {
+	if x != nil {
+		return x.Importance
+	}
+	return 0
+}
+
+func (x *MemoryProjection) GetConfidence() float64 {
+	if x != nil {
+		return x.Confidence
+	}
+	return 0
+}
+
+func (x *MemoryProjection) GetTrustLevel() MemoryTrustLevel {
+	if x != nil {
+		return x.TrustLevel
+	}
+	return MemoryTrustLevel_MEMORY_TRUST_LEVEL_UNSPECIFIED
+}
+
+func (x *MemoryProjection) GetEmbeddingModelCode() string {
+	if x != nil {
+		return x.EmbeddingModelCode
+	}
+	return ""
+}
+
+func (x *MemoryProjection) GetHasEmbedding() bool {
+	if x != nil {
+		return x.HasEmbedding
+	}
+	return false
+}
+
+func (x *MemoryProjection) GetSupersededBy() string {
+	if x != nil {
+		return x.SupersededBy
+	}
+	return ""
+}
+
+func (x *MemoryProjection) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *MemoryProjection) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+func (x *MemoryProjection) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+type ListMemoriesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Optional. Empty means "global memories only" and requires a system
+	// owner/admin. A non-empty value must match the authenticated X-Workspace-Id
+	// header when present and requires workspace membership.
+	WorkspaceId string `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	// Include global (workspace-less) memories in a workspace listing. Defaults
+	// to true; ignored for global-only listings.
+	IncludeGlobal *bool `protobuf:"varint,2,opt,name=include_global,json=includeGlobal,proto3,oneof" json:"include_global,omitempty"`
+	// Optional exact filters.
+	MemoryType MemoryType       `protobuf:"varint,3,opt,name=memory_type,json=memoryType,proto3,enum=admin.v1.MemoryType" json:"memory_type,omitempty"`
+	TrustLevel MemoryTrustLevel `protobuf:"varint,4,opt,name=trust_level,json=trustLevel,proto3,enum=admin.v1.MemoryTrustLevel" json:"trust_level,omitempty"`
+	// Include superseded and expired (soft-deleted) rows for audit. Defaults to
+	// false, in which case only active rows are returned.
+	IncludeSuperseded bool `protobuf:"varint,5,opt,name=include_superseded,json=includeSuperseded,proto3" json:"include_superseded,omitempty"`
+	// Optional case-insensitive substring match on content.
+	Query string `protobuf:"bytes,6,opt,name=query,proto3" json:"query,omitempty"`
+	// Page size. Defaults to 50, values above 200 are clamped to 200.
+	Limit int32 `protobuf:"varint,7,opt,name=limit,proto3" json:"limit,omitempty"`
+	// Zero-based row offset. Ordered by importance DESC, created_at DESC, id DESC.
+	Offset        int32 `protobuf:"varint,8,opt,name=offset,proto3" json:"offset,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListMemoriesRequest) Reset() {
+	*x = ListMemoriesRequest{}
+	mi := &file_admin_v1_admin_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListMemoriesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListMemoriesRequest) ProtoMessage() {}
+
+func (x *ListMemoriesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListMemoriesRequest.ProtoReflect.Descriptor instead.
+func (*ListMemoriesRequest) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *ListMemoriesRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *ListMemoriesRequest) GetIncludeGlobal() bool {
+	if x != nil && x.IncludeGlobal != nil {
+		return *x.IncludeGlobal
+	}
+	return false
+}
+
+func (x *ListMemoriesRequest) GetMemoryType() MemoryType {
+	if x != nil {
+		return x.MemoryType
+	}
+	return MemoryType_MEMORY_TYPE_UNSPECIFIED
+}
+
+func (x *ListMemoriesRequest) GetTrustLevel() MemoryTrustLevel {
+	if x != nil {
+		return x.TrustLevel
+	}
+	return MemoryTrustLevel_MEMORY_TRUST_LEVEL_UNSPECIFIED
+}
+
+func (x *ListMemoriesRequest) GetIncludeSuperseded() bool {
+	if x != nil {
+		return x.IncludeSuperseded
+	}
+	return false
+}
+
+func (x *ListMemoriesRequest) GetQuery() string {
+	if x != nil {
+		return x.Query
+	}
+	return ""
+}
+
+func (x *ListMemoriesRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListMemoriesRequest) GetOffset() int32 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+type ListMemoriesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Memories      []*MemoryProjection    `protobuf:"bytes,1,rep,name=memories,proto3" json:"memories,omitempty"`
+	TotalCount    int64                  `protobuf:"varint,2,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListMemoriesResponse) Reset() {
+	*x = ListMemoriesResponse{}
+	mi := &file_admin_v1_admin_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListMemoriesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListMemoriesResponse) ProtoMessage() {}
+
+func (x *ListMemoriesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListMemoriesResponse.ProtoReflect.Descriptor instead.
+func (*ListMemoriesResponse) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *ListMemoriesResponse) GetMemories() []*MemoryProjection {
+	if x != nil {
+		return x.Memories
+	}
+	return nil
+}
+
+func (x *ListMemoriesResponse) GetTotalCount() int64 {
+	if x != nil {
+		return x.TotalCount
+	}
+	return 0
+}
+
+type SearchMemoriesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required. Must match the authenticated X-Workspace-Id header when present.
+	WorkspaceId string `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	// Required text query, max 2048 characters.
+	Query string `protobuf:"bytes,2,opt,name=query,proto3" json:"query,omitempty"`
+	// Maximum hits. Defaults to 20, values above 100 are clamped to 100.
+	Limit int32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	// Include global memories. Defaults to true.
+	IncludeGlobal *bool `protobuf:"varint,4,opt,name=include_global,json=includeGlobal,proto3,oneof" json:"include_global,omitempty"`
+	// Optional trust-level filter. UNSPECIFIED means no filter.
+	TrustLevel    MemoryTrustLevel `protobuf:"varint,5,opt,name=trust_level,json=trustLevel,proto3,enum=admin.v1.MemoryTrustLevel" json:"trust_level,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SearchMemoriesRequest) Reset() {
+	*x = SearchMemoriesRequest{}
+	mi := &file_admin_v1_admin_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SearchMemoriesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SearchMemoriesRequest) ProtoMessage() {}
+
+func (x *SearchMemoriesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SearchMemoriesRequest.ProtoReflect.Descriptor instead.
+func (*SearchMemoriesRequest) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *SearchMemoriesRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *SearchMemoriesRequest) GetQuery() string {
+	if x != nil {
+		return x.Query
+	}
+	return ""
+}
+
+func (x *SearchMemoriesRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *SearchMemoriesRequest) GetIncludeGlobal() bool {
+	if x != nil && x.IncludeGlobal != nil {
+		return *x.IncludeGlobal
+	}
+	return false
+}
+
+func (x *SearchMemoriesRequest) GetTrustLevel() MemoryTrustLevel {
+	if x != nil {
+		return x.TrustLevel
+	}
+	return MemoryTrustLevel_MEMORY_TRUST_LEVEL_UNSPECIFIED
+}
+
+type ScoredMemory struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Memory *MemoryProjection      `protobuf:"bytes,1,opt,name=memory,proto3" json:"memory,omitempty"`
+	// Reciprocal Rank Fusion score from the hybrid retriever.
+	Score         float64 `protobuf:"fixed64,2,opt,name=score,proto3" json:"score,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ScoredMemory) Reset() {
+	*x = ScoredMemory{}
+	mi := &file_admin_v1_admin_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ScoredMemory) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ScoredMemory) ProtoMessage() {}
+
+func (x *ScoredMemory) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ScoredMemory.ProtoReflect.Descriptor instead.
+func (*ScoredMemory) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *ScoredMemory) GetMemory() *MemoryProjection {
+	if x != nil {
+		return x.Memory
+	}
+	return nil
+}
+
+func (x *ScoredMemory) GetScore() float64 {
+	if x != nil {
+		return x.Score
+	}
+	return 0
+}
+
+type SearchMemoriesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Memories      []*ScoredMemory        `protobuf:"bytes,1,rep,name=memories,proto3" json:"memories,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SearchMemoriesResponse) Reset() {
+	*x = SearchMemoriesResponse{}
+	mi := &file_admin_v1_admin_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SearchMemoriesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SearchMemoriesResponse) ProtoMessage() {}
+
+func (x *SearchMemoriesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SearchMemoriesResponse.ProtoReflect.Descriptor instead.
+func (*SearchMemoriesResponse) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *SearchMemoriesResponse) GetMemories() []*ScoredMemory {
+	if x != nil {
+		return x.Memories
+	}
+	return nil
+}
+
+type DeleteMemoryRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Optional. Empty operates on a global memory (system owner/admin only).
+	WorkspaceId string `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	// Required.
+	MemoryId string `protobuf:"bytes,2,opt,name=memory_id,json=memoryId,proto3" json:"memory_id,omitempty"`
+	// Optional <=160 char idempotency key for workspace-scoped deletes.
+	IdempotencyKey string `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *DeleteMemoryRequest) Reset() {
+	*x = DeleteMemoryRequest{}
+	mi := &file_admin_v1_admin_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteMemoryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteMemoryRequest) ProtoMessage() {}
+
+func (x *DeleteMemoryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteMemoryRequest.ProtoReflect.Descriptor instead.
+func (*DeleteMemoryRequest) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *DeleteMemoryRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *DeleteMemoryRequest) GetMemoryId() string {
+	if x != nil {
+		return x.MemoryId
+	}
+	return ""
+}
+
+func (x *DeleteMemoryRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type DeleteMemoryResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// True when this call expired a still-active memory; false when it was
+	// already superseded, expired, or absent (idempotent outcome).
+	Deleted       bool `protobuf:"varint,1,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteMemoryResponse) Reset() {
+	*x = DeleteMemoryResponse{}
+	mi := &file_admin_v1_admin_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteMemoryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteMemoryResponse) ProtoMessage() {}
+
+func (x *DeleteMemoryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteMemoryResponse.ProtoReflect.Descriptor instead.
+func (*DeleteMemoryResponse) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *DeleteMemoryResponse) GetDeleted() bool {
+	if x != nil {
+		return x.Deleted
+	}
+	return false
+}
+
+type VerifyMemoryRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Optional. Empty operates on a global memory (system owner/admin only).
+	WorkspaceId string `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	// Required.
+	MemoryId string `protobuf:"bytes,2,opt,name=memory_id,json=memoryId,proto3" json:"memory_id,omitempty"`
+	// Required. MEMORY_TRUST_LEVEL_VERIFIED or MEMORY_TRUST_LEVEL_UNVERIFIED.
+	TrustLevel MemoryTrustLevel `protobuf:"varint,3,opt,name=trust_level,json=trustLevel,proto3,enum=admin.v1.MemoryTrustLevel" json:"trust_level,omitempty"`
+	// Optional <=160 char idempotency key for workspace-scoped verifies.
+	IdempotencyKey string `protobuf:"bytes,4,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *VerifyMemoryRequest) Reset() {
+	*x = VerifyMemoryRequest{}
+	mi := &file_admin_v1_admin_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyMemoryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyMemoryRequest) ProtoMessage() {}
+
+func (x *VerifyMemoryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyMemoryRequest.ProtoReflect.Descriptor instead.
+func (*VerifyMemoryRequest) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *VerifyMemoryRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *VerifyMemoryRequest) GetMemoryId() string {
+	if x != nil {
+		return x.MemoryId
+	}
+	return ""
+}
+
+func (x *VerifyMemoryRequest) GetTrustLevel() MemoryTrustLevel {
+	if x != nil {
+		return x.TrustLevel
+	}
+	return MemoryTrustLevel_MEMORY_TRUST_LEVEL_UNSPECIFIED
+}
+
+func (x *VerifyMemoryRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type VerifyMemoryResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Memory        *MemoryProjection      `protobuf:"bytes,1,opt,name=memory,proto3" json:"memory,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyMemoryResponse) Reset() {
+	*x = VerifyMemoryResponse{}
+	mi := &file_admin_v1_admin_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyMemoryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyMemoryResponse) ProtoMessage() {}
+
+func (x *VerifyMemoryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyMemoryResponse.ProtoReflect.Descriptor instead.
+func (*VerifyMemoryResponse) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *VerifyMemoryResponse) GetMemory() *MemoryProjection {
+	if x != nil {
+		return x.Memory
+	}
+	return nil
+}
+
 var File_admin_v1_admin_proto protoreflect.FileDescriptor
 
 const file_admin_v1_admin_proto_rawDesc = "" +
@@ -1301,19 +3159,208 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\x12ListAgentsResponse\x12.\n" +
 	"\x06agents\x18\x01 \x03(\v2\x16.admin.v1.AgentSummaryR\x06agents\x12\x1f\n" +
 	"\vtotal_count\x18\x02 \x01(\x03R\n" +
-	"totalCount*\x95\x01\n" +
+	"totalCount\"\xae\x01\n" +
+	"\x10UsageSeriesPoint\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x1b\n" +
+	"\tspent_usd\x18\x02 \x01(\tR\bspentUsd\x12!\n" +
+	"\finput_tokens\x18\x03 \x01(\x03R\vinputTokens\x12#\n" +
+	"\routput_tokens\x18\x04 \x01(\x03R\foutputTokens\x12#\n" +
+	"\rsession_count\x18\x05 \x01(\x03R\fsessionCount\"\xfe\x01\n" +
+	"\x16GetUsageSummaryRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12=\n" +
+	"\fperiod_start\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\vperiodStart\x129\n" +
+	"\n" +
+	"period_end\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tperiodEnd\x121\n" +
+	"\bgroup_by\x18\x04 \x01(\x0e2\x16.admin.v1.UsageGroupByR\agroupBy\x12\x14\n" +
+	"\x05limit\x18\x05 \x01(\x05R\x05limit\"\x92\x05\n" +
+	"\x17GetUsageSummaryResponse\x12&\n" +
+	"\x0ftotal_spent_usd\x18\x01 \x01(\tR\rtotalSpentUsd\x12!\n" +
+	"\freserved_usd\x18\x02 \x01(\tR\vreservedUsd\x12\x1d\n" +
+	"\n" +
+	"budget_usd\x18\x03 \x01(\tR\tbudgetUsd\x12J\n" +
+	"\x13budget_period_start\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x11budgetPeriodStart\x12 \n" +
+	"\vutilization\x18\x05 \x01(\x01R\vutilization\x12#\n" +
+	"\rsession_count\x18\x06 \x01(\x03R\fsessionCount\x12#\n" +
+	"\rmessage_count\x18\a \x01(\x03R\fmessageCount\x120\n" +
+	"\x14delegation_spent_usd\x18\b \x01(\tR\x12delegationSpentUsd\x126\n" +
+	"\x17delegation_reserved_usd\x18\t \x01(\tR\x15delegationReservedUsd\x122\n" +
+	"\x06series\x18\n" +
+	" \x03(\v2\x1a.admin.v1.UsageSeriesPointR\x06series\x12=\n" +
+	"\fgenerated_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\vgeneratedAt\x12=\n" +
+	"\fperiod_start\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\vperiodStart\x129\n" +
+	"\n" +
+	"period_end\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\tperiodEnd\"\xd0\x02\n" +
+	"\x12SessionUsageRecord\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
+	"\bagent_id\x18\x02 \x01(\tR\aagentId\x12\x1b\n" +
+	"\tdevice_id\x18\x03 \x01(\tR\bdeviceId\x12\x16\n" +
+	"\x06status\x18\x04 \x01(\tR\x06status\x12\x1b\n" +
+	"\tspent_usd\x18\x05 \x01(\tR\bspentUsd\x12!\n" +
+	"\freserved_usd\x18\x06 \x01(\tR\vreservedUsd\x12$\n" +
+	"\x0emax_budget_usd\x18\a \x01(\tR\fmaxBudgetUsd\x129\n" +
+	"\n" +
+	"created_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
+	"\n" +
+	"updated_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\x80\x03\n" +
+	"\x12MessageUsageRecord\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x19\n" +
+	"\bmodel_id\x18\x03 \x01(\tR\amodelId\x12\x1b\n" +
+	"\tdevice_id\x18\x04 \x01(\tR\bdeviceId\x12\x12\n" +
+	"\x04role\x18\x05 \x01(\tR\x04role\x12\x16\n" +
+	"\x06status\x18\x06 \x01(\tR\x06status\x12\x19\n" +
+	"\bcost_usd\x18\a \x01(\tR\acostUsd\x12!\n" +
+	"\finput_tokens\x18\b \x01(\x03R\vinputTokens\x12#\n" +
+	"\routput_tokens\x18\t \x01(\x03R\foutputTokens\x129\n" +
+	"\n" +
+	"created_at\x18\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
+	"\n" +
+	"settled_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tsettledAt\"\xc9\x03\n" +
+	"\x15DelegationUsageRecord\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12*\n" +
+	"\x11parent_session_id\x18\x02 \x01(\tR\x0fparentSessionId\x12(\n" +
+	"\x10child_session_id\x18\x03 \x01(\tR\x0echildSessionId\x12&\n" +
+	"\x0fsource_agent_id\x18\x04 \x01(\tR\rsourceAgentId\x12&\n" +
+	"\x0ftarget_agent_id\x18\x05 \x01(\tR\rtargetAgentId\x12\x16\n" +
+	"\x06status\x18\x06 \x01(\tR\x06status\x12(\n" +
+	"\x10budget_limit_usd\x18\a \x01(\tR\x0ebudgetLimitUsd\x12\x1b\n" +
+	"\tspent_usd\x18\b \x01(\tR\bspentUsd\x12!\n" +
+	"\freserved_usd\x18\t \x01(\tR\vreservedUsd\x129\n" +
+	"\n" +
+	"created_at\x18\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12=\n" +
+	"\fcompleted_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\vcompletedAt\"\xce\x01\n" +
+	"\vUsageRecord\x128\n" +
+	"\asession\x18\x01 \x01(\v2\x1c.admin.v1.SessionUsageRecordH\x00R\asession\x128\n" +
+	"\amessage\x18\x02 \x01(\v2\x1c.admin.v1.MessageUsageRecordH\x00R\amessage\x12A\n" +
+	"\n" +
+	"delegation\x18\x03 \x01(\v2\x1f.admin.v1.DelegationUsageRecordH\x00R\n" +
+	"delegationB\b\n" +
+	"\x06record\"\xaf\x02\n" +
+	"\x17ListUsageRecordsRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12-\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x19.admin.v1.UsageRecordKindR\x04kind\x12.\n" +
+	"\x04from\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x04from\x12*\n" +
+	"\x02to\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x02to\x12\x14\n" +
+	"\x05limit\x18\x05 \x01(\x05R\x05limit\x12\x16\n" +
+	"\x06offset\x18\x06 \x01(\x05R\x06offset\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\a \x01(\tR\tsessionId\x12\x19\n" +
+	"\bagent_id\x18\b \x01(\tR\aagentId\"l\n" +
+	"\x18ListUsageRecordsResponse\x12/\n" +
+	"\arecords\x18\x01 \x03(\v2\x15.admin.v1.UsageRecordR\arecords\x12\x1f\n" +
+	"\vtotal_count\x18\x02 \x01(\x03R\n" +
+	"totalCount\"\xc0\x04\n" +
+	"\x10MemoryProjection\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
+	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x125\n" +
+	"\vmemory_type\x18\x03 \x01(\x0e2\x14.admin.v1.MemoryTypeR\n" +
+	"memoryType\x12\x18\n" +
+	"\acontent\x18\x04 \x01(\tR\acontent\x12\x1e\n" +
+	"\n" +
+	"importance\x18\x05 \x01(\x05R\n" +
+	"importance\x12\x1e\n" +
+	"\n" +
+	"confidence\x18\x06 \x01(\x01R\n" +
+	"confidence\x12;\n" +
+	"\vtrust_level\x18\a \x01(\x0e2\x1a.admin.v1.MemoryTrustLevelR\n" +
+	"trustLevel\x120\n" +
+	"\x14embedding_model_code\x18\b \x01(\tR\x12embeddingModelCode\x12#\n" +
+	"\rhas_embedding\x18\t \x01(\bR\fhasEmbedding\x12#\n" +
+	"\rsuperseded_by\x18\n" +
+	" \x01(\tR\fsupersededBy\x129\n" +
+	"\n" +
+	"created_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
+	"\n" +
+	"updated_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n" +
+	"\n" +
+	"expires_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\xde\x02\n" +
+	"\x13ListMemoriesRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12*\n" +
+	"\x0einclude_global\x18\x02 \x01(\bH\x00R\rincludeGlobal\x88\x01\x01\x125\n" +
+	"\vmemory_type\x18\x03 \x01(\x0e2\x14.admin.v1.MemoryTypeR\n" +
+	"memoryType\x12;\n" +
+	"\vtrust_level\x18\x04 \x01(\x0e2\x1a.admin.v1.MemoryTrustLevelR\n" +
+	"trustLevel\x12-\n" +
+	"\x12include_superseded\x18\x05 \x01(\bR\x11includeSuperseded\x12\x14\n" +
+	"\x05query\x18\x06 \x01(\tR\x05query\x12\x14\n" +
+	"\x05limit\x18\a \x01(\x05R\x05limit\x12\x16\n" +
+	"\x06offset\x18\b \x01(\x05R\x06offsetB\x11\n" +
+	"\x0f_include_global\"o\n" +
+	"\x14ListMemoriesResponse\x126\n" +
+	"\bmemories\x18\x01 \x03(\v2\x1a.admin.v1.MemoryProjectionR\bmemories\x12\x1f\n" +
+	"\vtotal_count\x18\x02 \x01(\x03R\n" +
+	"totalCount\"\xe2\x01\n" +
+	"\x15SearchMemoriesRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x14\n" +
+	"\x05query\x18\x02 \x01(\tR\x05query\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12*\n" +
+	"\x0einclude_global\x18\x04 \x01(\bH\x00R\rincludeGlobal\x88\x01\x01\x12;\n" +
+	"\vtrust_level\x18\x05 \x01(\x0e2\x1a.admin.v1.MemoryTrustLevelR\n" +
+	"trustLevelB\x11\n" +
+	"\x0f_include_global\"X\n" +
+	"\fScoredMemory\x122\n" +
+	"\x06memory\x18\x01 \x01(\v2\x1a.admin.v1.MemoryProjectionR\x06memory\x12\x14\n" +
+	"\x05score\x18\x02 \x01(\x01R\x05score\"L\n" +
+	"\x16SearchMemoriesResponse\x122\n" +
+	"\bmemories\x18\x01 \x03(\v2\x16.admin.v1.ScoredMemoryR\bmemories\"~\n" +
+	"\x13DeleteMemoryRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x1b\n" +
+	"\tmemory_id\x18\x02 \x01(\tR\bmemoryId\x12'\n" +
+	"\x0fidempotency_key\x18\x03 \x01(\tR\x0eidempotencyKey\"0\n" +
+	"\x14DeleteMemoryResponse\x12\x18\n" +
+	"\adeleted\x18\x01 \x01(\bR\adeleted\"\xbb\x01\n" +
+	"\x13VerifyMemoryRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x1b\n" +
+	"\tmemory_id\x18\x02 \x01(\tR\bmemoryId\x12;\n" +
+	"\vtrust_level\x18\x03 \x01(\x0e2\x1a.admin.v1.MemoryTrustLevelR\n" +
+	"trustLevel\x12'\n" +
+	"\x0fidempotency_key\x18\x04 \x01(\tR\x0eidempotencyKey\"J\n" +
+	"\x14VerifyMemoryResponse\x122\n" +
+	"\x06memory\x18\x01 \x01(\v2\x1a.admin.v1.MemoryProjectionR\x06memory*\x95\x01\n" +
 	"\fDeviceStatus\x12\x1d\n" +
 	"\x19DEVICE_STATUS_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14DEVICE_STATUS_ONLINE\x10\x01\x12\x19\n" +
 	"\x15DEVICE_STATUS_OFFLINE\x10\x02\x12\x16\n" +
 	"\x12DEVICE_STATUS_BUSY\x10\x03\x12\x19\n" +
-	"\x15DEVICE_STATUS_REVOKED\x10\x042\xd0\x02\n" +
+	"\x15DEVICE_STATUS_REVOKED\x10\x04*\x95\x01\n" +
+	"\fUsageGroupBy\x12\x1e\n" +
+	"\x1aUSAGE_GROUP_BY_UNSPECIFIED\x10\x00\x12\x18\n" +
+	"\x14USAGE_GROUP_BY_MODEL\x10\x01\x12\x19\n" +
+	"\x15USAGE_GROUP_BY_DEVICE\x10\x02\x12\x16\n" +
+	"\x12USAGE_GROUP_BY_DAY\x10\x03\x12\x18\n" +
+	"\x14USAGE_GROUP_BY_AGENT\x10\x04*\x94\x01\n" +
+	"\x0fUsageRecordKind\x12!\n" +
+	"\x1dUSAGE_RECORD_KIND_UNSPECIFIED\x10\x00\x12\x1d\n" +
+	"\x19USAGE_RECORD_KIND_SESSION\x10\x01\x12\x1d\n" +
+	"\x19USAGE_RECORD_KIND_MESSAGE\x10\x02\x12 \n" +
+	"\x1cUSAGE_RECORD_KIND_DELEGATION\x10\x03*\x91\x01\n" +
+	"\n" +
+	"MemoryType\x12\x1b\n" +
+	"\x17MEMORY_TYPE_UNSPECIFIED\x10\x00\x12\x14\n" +
+	"\x10MEMORY_TYPE_FACT\x10\x01\x12\x1a\n" +
+	"\x16MEMORY_TYPE_PREFERENCE\x10\x02\x12\x18\n" +
+	"\x14MEMORY_TYPE_EPISODIC\x10\x03\x12\x1a\n" +
+	"\x16MEMORY_TYPE_PROCEDURAL\x10\x04*\xa1\x01\n" +
+	"\x10MemoryTrustLevel\x12\"\n" +
+	"\x1eMEMORY_TRUST_LEVEL_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bMEMORY_TRUST_LEVEL_VERIFIED\x10\x01\x12%\n" +
+	"!MEMORY_TRUST_LEVEL_AGENT_INFERRED\x10\x02\x12!\n" +
+	"\x1dMEMORY_TRUST_LEVEL_UNVERIFIED\x10\x032\xc5\x06\n" +
 	"\fAdminService\x12e\n" +
 	"\x14ListWorkspaceMembers\x12%.admin.v1.ListWorkspaceMembersRequest\x1a&.admin.v1.ListWorkspaceMembersResponse\x12D\n" +
 	"\tListUsers\x12\x1a.admin.v1.ListUsersRequest\x1a\x1b.admin.v1.ListUsersResponse\x12J\n" +
 	"\vListDevices\x12\x1c.admin.v1.ListDevicesRequest\x1a\x1d.admin.v1.ListDevicesResponse\x12G\n" +
 	"\n" +
-	"ListAgents\x12\x1b.admin.v1.ListAgentsRequest\x1a\x1c.admin.v1.ListAgentsResponseB\x94\x01\n" +
+	"ListAgents\x12\x1b.admin.v1.ListAgentsRequest\x1a\x1c.admin.v1.ListAgentsResponse\x12V\n" +
+	"\x0fGetUsageSummary\x12 .admin.v1.GetUsageSummaryRequest\x1a!.admin.v1.GetUsageSummaryResponse\x12Y\n" +
+	"\x10ListUsageRecords\x12!.admin.v1.ListUsageRecordsRequest\x1a\".admin.v1.ListUsageRecordsResponse\x12M\n" +
+	"\fListMemories\x12\x1d.admin.v1.ListMemoriesRequest\x1a\x1e.admin.v1.ListMemoriesResponse\x12S\n" +
+	"\x0eSearchMemories\x12\x1f.admin.v1.SearchMemoriesRequest\x1a .admin.v1.SearchMemoriesResponse\x12M\n" +
+	"\fDeleteMemory\x12\x1d.admin.v1.DeleteMemoryRequest\x1a\x1e.admin.v1.DeleteMemoryResponse\x12M\n" +
+	"\fVerifyMemory\x12\x1d.admin.v1.VerifyMemoryRequest\x1a\x1e.admin.v1.VerifyMemoryResponseB\x94\x01\n" +
 	"\fcom.admin.v1B\n" +
 	"AdminProtoP\x01Z7github.com/devcxl/agent-mesh/gen/proto/admin/v1;adminv1\xa2\x02\x03AXX\xaa\x02\bAdmin.V1\xca\x02\bAdmin\\V1\xe2\x02\x14Admin\\V1\\GPBMetadata\xea\x02\tAdmin::V1b\x06proto3"
 
@@ -1329,68 +3376,137 @@ func file_admin_v1_admin_proto_rawDescGZIP() []byte {
 	return file_admin_v1_admin_proto_rawDescData
 }
 
-var file_admin_v1_admin_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_admin_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_admin_v1_admin_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_admin_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 33)
 var file_admin_v1_admin_proto_goTypes = []any{
 	(DeviceStatus)(0),                    // 0: admin.v1.DeviceStatus
-	(*WorkspaceMemberSummary)(nil),       // 1: admin.v1.WorkspaceMemberSummary
-	(*ListWorkspaceMembersRequest)(nil),  // 2: admin.v1.ListWorkspaceMembersRequest
-	(*ListWorkspaceMembersResponse)(nil), // 3: admin.v1.ListWorkspaceMembersResponse
-	(*SystemUserSummary)(nil),            // 4: admin.v1.SystemUserSummary
-	(*ListUsersRequest)(nil),             // 5: admin.v1.ListUsersRequest
-	(*ListUsersResponse)(nil),            // 6: admin.v1.ListUsersResponse
-	(*DeviceSummary)(nil),                // 7: admin.v1.DeviceSummary
-	(*DeviceWorkspaceGrant)(nil),         // 8: admin.v1.DeviceWorkspaceGrant
-	(*DeviceEndpointSummary)(nil),        // 9: admin.v1.DeviceEndpointSummary
-	(*ListDevicesRequest)(nil),           // 10: admin.v1.ListDevicesRequest
-	(*ListDevicesResponse)(nil),          // 11: admin.v1.ListDevicesResponse
-	(*AgentSummary)(nil),                 // 12: admin.v1.AgentSummary
-	(*ListAgentsRequest)(nil),            // 13: admin.v1.ListAgentsRequest
-	(*ListAgentsResponse)(nil),           // 14: admin.v1.ListAgentsResponse
-	(v1.WorkspaceRole)(0),                // 15: auth.v1.WorkspaceRole
-	(*timestamppb.Timestamp)(nil),        // 16: google.protobuf.Timestamp
-	(v1.SystemRole)(0),                   // 17: auth.v1.SystemRole
-	(v1.UserStatus)(0),                   // 18: auth.v1.UserStatus
-	(v1.AuthProvider)(0),                 // 19: auth.v1.AuthProvider
-	(v1.DeviceAccessMode)(0),             // 20: auth.v1.DeviceAccessMode
+	(UsageGroupBy)(0),                    // 1: admin.v1.UsageGroupBy
+	(UsageRecordKind)(0),                 // 2: admin.v1.UsageRecordKind
+	(MemoryType)(0),                      // 3: admin.v1.MemoryType
+	(MemoryTrustLevel)(0),                // 4: admin.v1.MemoryTrustLevel
+	(*WorkspaceMemberSummary)(nil),       // 5: admin.v1.WorkspaceMemberSummary
+	(*ListWorkspaceMembersRequest)(nil),  // 6: admin.v1.ListWorkspaceMembersRequest
+	(*ListWorkspaceMembersResponse)(nil), // 7: admin.v1.ListWorkspaceMembersResponse
+	(*SystemUserSummary)(nil),            // 8: admin.v1.SystemUserSummary
+	(*ListUsersRequest)(nil),             // 9: admin.v1.ListUsersRequest
+	(*ListUsersResponse)(nil),            // 10: admin.v1.ListUsersResponse
+	(*DeviceSummary)(nil),                // 11: admin.v1.DeviceSummary
+	(*DeviceWorkspaceGrant)(nil),         // 12: admin.v1.DeviceWorkspaceGrant
+	(*DeviceEndpointSummary)(nil),        // 13: admin.v1.DeviceEndpointSummary
+	(*ListDevicesRequest)(nil),           // 14: admin.v1.ListDevicesRequest
+	(*ListDevicesResponse)(nil),          // 15: admin.v1.ListDevicesResponse
+	(*AgentSummary)(nil),                 // 16: admin.v1.AgentSummary
+	(*ListAgentsRequest)(nil),            // 17: admin.v1.ListAgentsRequest
+	(*ListAgentsResponse)(nil),           // 18: admin.v1.ListAgentsResponse
+	(*UsageSeriesPoint)(nil),             // 19: admin.v1.UsageSeriesPoint
+	(*GetUsageSummaryRequest)(nil),       // 20: admin.v1.GetUsageSummaryRequest
+	(*GetUsageSummaryResponse)(nil),      // 21: admin.v1.GetUsageSummaryResponse
+	(*SessionUsageRecord)(nil),           // 22: admin.v1.SessionUsageRecord
+	(*MessageUsageRecord)(nil),           // 23: admin.v1.MessageUsageRecord
+	(*DelegationUsageRecord)(nil),        // 24: admin.v1.DelegationUsageRecord
+	(*UsageRecord)(nil),                  // 25: admin.v1.UsageRecord
+	(*ListUsageRecordsRequest)(nil),      // 26: admin.v1.ListUsageRecordsRequest
+	(*ListUsageRecordsResponse)(nil),     // 27: admin.v1.ListUsageRecordsResponse
+	(*MemoryProjection)(nil),             // 28: admin.v1.MemoryProjection
+	(*ListMemoriesRequest)(nil),          // 29: admin.v1.ListMemoriesRequest
+	(*ListMemoriesResponse)(nil),         // 30: admin.v1.ListMemoriesResponse
+	(*SearchMemoriesRequest)(nil),        // 31: admin.v1.SearchMemoriesRequest
+	(*ScoredMemory)(nil),                 // 32: admin.v1.ScoredMemory
+	(*SearchMemoriesResponse)(nil),       // 33: admin.v1.SearchMemoriesResponse
+	(*DeleteMemoryRequest)(nil),          // 34: admin.v1.DeleteMemoryRequest
+	(*DeleteMemoryResponse)(nil),         // 35: admin.v1.DeleteMemoryResponse
+	(*VerifyMemoryRequest)(nil),          // 36: admin.v1.VerifyMemoryRequest
+	(*VerifyMemoryResponse)(nil),         // 37: admin.v1.VerifyMemoryResponse
+	(v1.WorkspaceRole)(0),                // 38: auth.v1.WorkspaceRole
+	(*timestamppb.Timestamp)(nil),        // 39: google.protobuf.Timestamp
+	(v1.SystemRole)(0),                   // 40: auth.v1.SystemRole
+	(v1.UserStatus)(0),                   // 41: auth.v1.UserStatus
+	(v1.AuthProvider)(0),                 // 42: auth.v1.AuthProvider
+	(v1.DeviceAccessMode)(0),             // 43: auth.v1.DeviceAccessMode
 }
 var file_admin_v1_admin_proto_depIdxs = []int32{
-	15, // 0: admin.v1.WorkspaceMemberSummary.role:type_name -> auth.v1.WorkspaceRole
-	16, // 1: admin.v1.WorkspaceMemberSummary.created_at:type_name -> google.protobuf.Timestamp
-	1,  // 2: admin.v1.ListWorkspaceMembersResponse.members:type_name -> admin.v1.WorkspaceMemberSummary
-	17, // 3: admin.v1.SystemUserSummary.system_role:type_name -> auth.v1.SystemRole
-	18, // 4: admin.v1.SystemUserSummary.status:type_name -> auth.v1.UserStatus
-	19, // 5: admin.v1.SystemUserSummary.auth_provider:type_name -> auth.v1.AuthProvider
-	16, // 6: admin.v1.SystemUserSummary.created_at:type_name -> google.protobuf.Timestamp
-	17, // 7: admin.v1.ListUsersRequest.system_role:type_name -> auth.v1.SystemRole
-	18, // 8: admin.v1.ListUsersRequest.status:type_name -> auth.v1.UserStatus
-	4,  // 9: admin.v1.ListUsersResponse.users:type_name -> admin.v1.SystemUserSummary
-	16, // 10: admin.v1.DeviceSummary.last_seen_at:type_name -> google.protobuf.Timestamp
-	16, // 11: admin.v1.DeviceSummary.wg_last_handshake_at:type_name -> google.protobuf.Timestamp
-	8,  // 12: admin.v1.DeviceSummary.workspace_grants:type_name -> admin.v1.DeviceWorkspaceGrant
-	9,  // 13: admin.v1.DeviceSummary.endpoints:type_name -> admin.v1.DeviceEndpointSummary
-	16, // 14: admin.v1.DeviceSummary.created_at:type_name -> google.protobuf.Timestamp
-	16, // 15: admin.v1.DeviceSummary.updated_at:type_name -> google.protobuf.Timestamp
-	20, // 16: admin.v1.DeviceWorkspaceGrant.access_mode:type_name -> auth.v1.DeviceAccessMode
-	16, // 17: admin.v1.DeviceEndpointSummary.last_health_check_at:type_name -> google.protobuf.Timestamp
+	38, // 0: admin.v1.WorkspaceMemberSummary.role:type_name -> auth.v1.WorkspaceRole
+	39, // 1: admin.v1.WorkspaceMemberSummary.created_at:type_name -> google.protobuf.Timestamp
+	5,  // 2: admin.v1.ListWorkspaceMembersResponse.members:type_name -> admin.v1.WorkspaceMemberSummary
+	40, // 3: admin.v1.SystemUserSummary.system_role:type_name -> auth.v1.SystemRole
+	41, // 4: admin.v1.SystemUserSummary.status:type_name -> auth.v1.UserStatus
+	42, // 5: admin.v1.SystemUserSummary.auth_provider:type_name -> auth.v1.AuthProvider
+	39, // 6: admin.v1.SystemUserSummary.created_at:type_name -> google.protobuf.Timestamp
+	40, // 7: admin.v1.ListUsersRequest.system_role:type_name -> auth.v1.SystemRole
+	41, // 8: admin.v1.ListUsersRequest.status:type_name -> auth.v1.UserStatus
+	8,  // 9: admin.v1.ListUsersResponse.users:type_name -> admin.v1.SystemUserSummary
+	39, // 10: admin.v1.DeviceSummary.last_seen_at:type_name -> google.protobuf.Timestamp
+	39, // 11: admin.v1.DeviceSummary.wg_last_handshake_at:type_name -> google.protobuf.Timestamp
+	12, // 12: admin.v1.DeviceSummary.workspace_grants:type_name -> admin.v1.DeviceWorkspaceGrant
+	13, // 13: admin.v1.DeviceSummary.endpoints:type_name -> admin.v1.DeviceEndpointSummary
+	39, // 14: admin.v1.DeviceSummary.created_at:type_name -> google.protobuf.Timestamp
+	39, // 15: admin.v1.DeviceSummary.updated_at:type_name -> google.protobuf.Timestamp
+	43, // 16: admin.v1.DeviceWorkspaceGrant.access_mode:type_name -> auth.v1.DeviceAccessMode
+	39, // 17: admin.v1.DeviceEndpointSummary.last_health_check_at:type_name -> google.protobuf.Timestamp
 	0,  // 18: admin.v1.ListDevicesRequest.status:type_name -> admin.v1.DeviceStatus
-	7,  // 19: admin.v1.ListDevicesResponse.devices:type_name -> admin.v1.DeviceSummary
-	16, // 20: admin.v1.AgentSummary.created_at:type_name -> google.protobuf.Timestamp
-	16, // 21: admin.v1.AgentSummary.updated_at:type_name -> google.protobuf.Timestamp
-	12, // 22: admin.v1.ListAgentsResponse.agents:type_name -> admin.v1.AgentSummary
-	2,  // 23: admin.v1.AdminService.ListWorkspaceMembers:input_type -> admin.v1.ListWorkspaceMembersRequest
-	5,  // 24: admin.v1.AdminService.ListUsers:input_type -> admin.v1.ListUsersRequest
-	10, // 25: admin.v1.AdminService.ListDevices:input_type -> admin.v1.ListDevicesRequest
-	13, // 26: admin.v1.AdminService.ListAgents:input_type -> admin.v1.ListAgentsRequest
-	3,  // 27: admin.v1.AdminService.ListWorkspaceMembers:output_type -> admin.v1.ListWorkspaceMembersResponse
-	6,  // 28: admin.v1.AdminService.ListUsers:output_type -> admin.v1.ListUsersResponse
-	11, // 29: admin.v1.AdminService.ListDevices:output_type -> admin.v1.ListDevicesResponse
-	14, // 30: admin.v1.AdminService.ListAgents:output_type -> admin.v1.ListAgentsResponse
-	27, // [27:31] is the sub-list for method output_type
-	23, // [23:27] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	11, // 19: admin.v1.ListDevicesResponse.devices:type_name -> admin.v1.DeviceSummary
+	39, // 20: admin.v1.AgentSummary.created_at:type_name -> google.protobuf.Timestamp
+	39, // 21: admin.v1.AgentSummary.updated_at:type_name -> google.protobuf.Timestamp
+	16, // 22: admin.v1.ListAgentsResponse.agents:type_name -> admin.v1.AgentSummary
+	39, // 23: admin.v1.GetUsageSummaryRequest.period_start:type_name -> google.protobuf.Timestamp
+	39, // 24: admin.v1.GetUsageSummaryRequest.period_end:type_name -> google.protobuf.Timestamp
+	1,  // 25: admin.v1.GetUsageSummaryRequest.group_by:type_name -> admin.v1.UsageGroupBy
+	39, // 26: admin.v1.GetUsageSummaryResponse.budget_period_start:type_name -> google.protobuf.Timestamp
+	19, // 27: admin.v1.GetUsageSummaryResponse.series:type_name -> admin.v1.UsageSeriesPoint
+	39, // 28: admin.v1.GetUsageSummaryResponse.generated_at:type_name -> google.protobuf.Timestamp
+	39, // 29: admin.v1.GetUsageSummaryResponse.period_start:type_name -> google.protobuf.Timestamp
+	39, // 30: admin.v1.GetUsageSummaryResponse.period_end:type_name -> google.protobuf.Timestamp
+	39, // 31: admin.v1.SessionUsageRecord.created_at:type_name -> google.protobuf.Timestamp
+	39, // 32: admin.v1.SessionUsageRecord.updated_at:type_name -> google.protobuf.Timestamp
+	39, // 33: admin.v1.MessageUsageRecord.created_at:type_name -> google.protobuf.Timestamp
+	39, // 34: admin.v1.MessageUsageRecord.settled_at:type_name -> google.protobuf.Timestamp
+	39, // 35: admin.v1.DelegationUsageRecord.created_at:type_name -> google.protobuf.Timestamp
+	39, // 36: admin.v1.DelegationUsageRecord.completed_at:type_name -> google.protobuf.Timestamp
+	22, // 37: admin.v1.UsageRecord.session:type_name -> admin.v1.SessionUsageRecord
+	23, // 38: admin.v1.UsageRecord.message:type_name -> admin.v1.MessageUsageRecord
+	24, // 39: admin.v1.UsageRecord.delegation:type_name -> admin.v1.DelegationUsageRecord
+	2,  // 40: admin.v1.ListUsageRecordsRequest.kind:type_name -> admin.v1.UsageRecordKind
+	39, // 41: admin.v1.ListUsageRecordsRequest.from:type_name -> google.protobuf.Timestamp
+	39, // 42: admin.v1.ListUsageRecordsRequest.to:type_name -> google.protobuf.Timestamp
+	25, // 43: admin.v1.ListUsageRecordsResponse.records:type_name -> admin.v1.UsageRecord
+	3,  // 44: admin.v1.MemoryProjection.memory_type:type_name -> admin.v1.MemoryType
+	4,  // 45: admin.v1.MemoryProjection.trust_level:type_name -> admin.v1.MemoryTrustLevel
+	39, // 46: admin.v1.MemoryProjection.created_at:type_name -> google.protobuf.Timestamp
+	39, // 47: admin.v1.MemoryProjection.updated_at:type_name -> google.protobuf.Timestamp
+	39, // 48: admin.v1.MemoryProjection.expires_at:type_name -> google.protobuf.Timestamp
+	3,  // 49: admin.v1.ListMemoriesRequest.memory_type:type_name -> admin.v1.MemoryType
+	4,  // 50: admin.v1.ListMemoriesRequest.trust_level:type_name -> admin.v1.MemoryTrustLevel
+	28, // 51: admin.v1.ListMemoriesResponse.memories:type_name -> admin.v1.MemoryProjection
+	4,  // 52: admin.v1.SearchMemoriesRequest.trust_level:type_name -> admin.v1.MemoryTrustLevel
+	28, // 53: admin.v1.ScoredMemory.memory:type_name -> admin.v1.MemoryProjection
+	32, // 54: admin.v1.SearchMemoriesResponse.memories:type_name -> admin.v1.ScoredMemory
+	4,  // 55: admin.v1.VerifyMemoryRequest.trust_level:type_name -> admin.v1.MemoryTrustLevel
+	28, // 56: admin.v1.VerifyMemoryResponse.memory:type_name -> admin.v1.MemoryProjection
+	6,  // 57: admin.v1.AdminService.ListWorkspaceMembers:input_type -> admin.v1.ListWorkspaceMembersRequest
+	9,  // 58: admin.v1.AdminService.ListUsers:input_type -> admin.v1.ListUsersRequest
+	14, // 59: admin.v1.AdminService.ListDevices:input_type -> admin.v1.ListDevicesRequest
+	17, // 60: admin.v1.AdminService.ListAgents:input_type -> admin.v1.ListAgentsRequest
+	20, // 61: admin.v1.AdminService.GetUsageSummary:input_type -> admin.v1.GetUsageSummaryRequest
+	26, // 62: admin.v1.AdminService.ListUsageRecords:input_type -> admin.v1.ListUsageRecordsRequest
+	29, // 63: admin.v1.AdminService.ListMemories:input_type -> admin.v1.ListMemoriesRequest
+	31, // 64: admin.v1.AdminService.SearchMemories:input_type -> admin.v1.SearchMemoriesRequest
+	34, // 65: admin.v1.AdminService.DeleteMemory:input_type -> admin.v1.DeleteMemoryRequest
+	36, // 66: admin.v1.AdminService.VerifyMemory:input_type -> admin.v1.VerifyMemoryRequest
+	7,  // 67: admin.v1.AdminService.ListWorkspaceMembers:output_type -> admin.v1.ListWorkspaceMembersResponse
+	10, // 68: admin.v1.AdminService.ListUsers:output_type -> admin.v1.ListUsersResponse
+	15, // 69: admin.v1.AdminService.ListDevices:output_type -> admin.v1.ListDevicesResponse
+	18, // 70: admin.v1.AdminService.ListAgents:output_type -> admin.v1.ListAgentsResponse
+	21, // 71: admin.v1.AdminService.GetUsageSummary:output_type -> admin.v1.GetUsageSummaryResponse
+	27, // 72: admin.v1.AdminService.ListUsageRecords:output_type -> admin.v1.ListUsageRecordsResponse
+	30, // 73: admin.v1.AdminService.ListMemories:output_type -> admin.v1.ListMemoriesResponse
+	33, // 74: admin.v1.AdminService.SearchMemories:output_type -> admin.v1.SearchMemoriesResponse
+	35, // 75: admin.v1.AdminService.DeleteMemory:output_type -> admin.v1.DeleteMemoryResponse
+	37, // 76: admin.v1.AdminService.VerifyMemory:output_type -> admin.v1.VerifyMemoryResponse
+	67, // [67:77] is the sub-list for method output_type
+	57, // [57:67] is the sub-list for method input_type
+	57, // [57:57] is the sub-list for extension type_name
+	57, // [57:57] is the sub-list for extension extendee
+	0,  // [0:57] is the sub-list for field type_name
 }
 
 func init() { file_admin_v1_admin_proto_init() }
@@ -1399,13 +3515,20 @@ func file_admin_v1_admin_proto_init() {
 		return
 	}
 	file_admin_v1_admin_proto_msgTypes[12].OneofWrappers = []any{}
+	file_admin_v1_admin_proto_msgTypes[20].OneofWrappers = []any{
+		(*UsageRecord_Session)(nil),
+		(*UsageRecord_Message)(nil),
+		(*UsageRecord_Delegation)(nil),
+	}
+	file_admin_v1_admin_proto_msgTypes[24].OneofWrappers = []any{}
+	file_admin_v1_admin_proto_msgTypes[26].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_admin_v1_admin_proto_rawDesc), len(file_admin_v1_admin_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   14,
+			NumEnums:      5,
+			NumMessages:   33,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
