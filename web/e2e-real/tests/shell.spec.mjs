@@ -67,10 +67,11 @@ test("the sessions browser lists real sessions and opens a live transcript", asy
   await menu.getByRole("menuitem").first().click();
   await expect(menu).toBeHidden();
 
-  // Filters re-query the Hub and can be cleared again.
+  // Filters re-query the Hub and can be cleared again. Failed stays empty in
+  // this workspace (the multi-turn suite legitimately completes a session).
   await page.locator('[data-session-filter="ACTIVE"]').click();
   await expect(page.getByTestId("session-row").filter({ hasText: "Web UI E2E session" })).toBeVisible();
-  await page.locator('[data-session-filter="COMPLETED"]').click();
+  await page.locator('[data-session-filter="FAILED"]').click();
   await expect(page.getByTestId("session-row")).toHaveCount(0);
   await expect(page.getByTestId("sessions-empty")).toBeVisible();
   await page.locator('[data-session-filter=""]').click();
