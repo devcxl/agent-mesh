@@ -61,6 +61,9 @@ const (
 	// AdminServiceVerifyMemoryProcedure is the fully-qualified name of the AdminService's VerifyMemory
 	// RPC.
 	AdminServiceVerifyMemoryProcedure = "/admin.v1.AdminService/VerifyMemory"
+	// AdminServiceListAuditEventsProcedure is the fully-qualified name of the AdminService's
+	// ListAuditEvents RPC.
+	AdminServiceListAuditEventsProcedure = "/admin.v1.AdminService/ListAuditEvents"
 )
 
 // AdminServiceClient is a client for the admin.v1.AdminService service.
@@ -109,6 +112,12 @@ type AdminServiceClient interface {
 	// or unverified. Same authorization as DeleteMemory. The updated projection
 	// is returned.
 	VerifyMemory(context.Context, *connect.Request[v1.VerifyMemoryRequest]) (*connect.Response[v1.VerifyMemoryResponse], error)
+	// ListAuditEvents returns a read-only, tenant-scoped union of existing task
+	// lifecycle events (task_events) and tool-approval events (tool_approvals).
+	// No audit table is introduced: rows are projected from the source tables on
+	// every call. Workspace membership is required; approval arguments, modified
+	// arguments, and decision notes are never returned.
+	ListAuditEvents(context.Context, *connect.Request[v1.ListAuditEventsRequest]) (*connect.Response[v1.ListAuditEventsResponse], error)
 }
 
 // NewAdminServiceClient constructs a client for the admin.v1.AdminService service. By default, it
@@ -182,6 +191,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("VerifyMemory")),
 			connect.WithClientOptions(opts...),
 		),
+		listAuditEvents: connect.NewClient[v1.ListAuditEventsRequest, v1.ListAuditEventsResponse](
+			httpClient,
+			baseURL+AdminServiceListAuditEventsProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListAuditEvents")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -197,6 +212,7 @@ type adminServiceClient struct {
 	searchMemories       *connect.Client[v1.SearchMemoriesRequest, v1.SearchMemoriesResponse]
 	deleteMemory         *connect.Client[v1.DeleteMemoryRequest, v1.DeleteMemoryResponse]
 	verifyMemory         *connect.Client[v1.VerifyMemoryRequest, v1.VerifyMemoryResponse]
+	listAuditEvents      *connect.Client[v1.ListAuditEventsRequest, v1.ListAuditEventsResponse]
 }
 
 // ListWorkspaceMembers calls admin.v1.AdminService.ListWorkspaceMembers.
@@ -249,6 +265,11 @@ func (c *adminServiceClient) VerifyMemory(ctx context.Context, req *connect.Requ
 	return c.verifyMemory.CallUnary(ctx, req)
 }
 
+// ListAuditEvents calls admin.v1.AdminService.ListAuditEvents.
+func (c *adminServiceClient) ListAuditEvents(ctx context.Context, req *connect.Request[v1.ListAuditEventsRequest]) (*connect.Response[v1.ListAuditEventsResponse], error) {
+	return c.listAuditEvents.CallUnary(ctx, req)
+}
+
 // AdminServiceHandler is an implementation of the admin.v1.AdminService service.
 type AdminServiceHandler interface {
 	// ListWorkspaceMembers returns the roster of a workspace. Callers must be
@@ -295,6 +316,12 @@ type AdminServiceHandler interface {
 	// or unverified. Same authorization as DeleteMemory. The updated projection
 	// is returned.
 	VerifyMemory(context.Context, *connect.Request[v1.VerifyMemoryRequest]) (*connect.Response[v1.VerifyMemoryResponse], error)
+	// ListAuditEvents returns a read-only, tenant-scoped union of existing task
+	// lifecycle events (task_events) and tool-approval events (tool_approvals).
+	// No audit table is introduced: rows are projected from the source tables on
+	// every call. Workspace membership is required; approval arguments, modified
+	// arguments, and decision notes are never returned.
+	ListAuditEvents(context.Context, *connect.Request[v1.ListAuditEventsRequest]) (*connect.Response[v1.ListAuditEventsResponse], error)
 }
 
 // NewAdminServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -364,6 +391,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("VerifyMemory")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceListAuditEventsHandler := connect.NewUnaryHandler(
+		AdminServiceListAuditEventsProcedure,
+		svc.ListAuditEvents,
+		connect.WithSchema(adminServiceMethods.ByName("ListAuditEvents")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/admin.v1.AdminService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AdminServiceListWorkspaceMembersProcedure:
@@ -386,6 +419,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceDeleteMemoryHandler.ServeHTTP(w, r)
 		case AdminServiceVerifyMemoryProcedure:
 			adminServiceVerifyMemoryHandler.ServeHTTP(w, r)
+		case AdminServiceListAuditEventsProcedure:
+			adminServiceListAuditEventsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -433,4 +468,8 @@ func (UnimplementedAdminServiceHandler) DeleteMemory(context.Context, *connect.R
 
 func (UnimplementedAdminServiceHandler) VerifyMemory(context.Context, *connect.Request[v1.VerifyMemoryRequest]) (*connect.Response[v1.VerifyMemoryResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.VerifyMemory is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListAuditEvents(context.Context, *connect.Request[v1.ListAuditEventsRequest]) (*connect.Response[v1.ListAuditEventsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.ListAuditEvents is not implemented"))
 }

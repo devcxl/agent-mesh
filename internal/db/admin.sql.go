@@ -31,6 +31,127 @@ func (q *Queries) AdminCountAgents(ctx context.Context, arg AdminCountAgentsPara
 	return column_1, err
 }
 
+const adminCountAuditEvents = `-- name: AdminCountAuditEvents :one
+WITH audit_events AS (
+    SELECT
+        te.id                        AS id,
+        'task'::text                 AS source,
+        te.event_type                AS event_type,
+        te.actor_type                AS actor_type,
+        te.actor_user_id             AS actor_user_id,
+        te.actor_device_id           AS actor_device_id,
+        te.actor_agent_id            AS actor_agent_id,
+        te.task_id                   AS task_id,
+        CASE
+            WHEN te.payload->>'session_id' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+                THEN (te.payload->>'session_id')::uuid
+            ELSE NULL::uuid
+        END                          AS session_id,
+        NULL::uuid                   AS approval_id,
+        from_col.name                AS from_column_name,
+        to_col.name                  AS to_column_name,
+        NULL::text                   AS tool_name,
+        NULL::text                   AS risk_reason,
+        te.payload                   AS payload,
+        te.created_at                AS created_at
+    FROM task_events te
+    LEFT JOIN task_columns from_col
+        ON from_col.id = te.from_column_id AND from_col.workspace_id = te.workspace_id
+    LEFT JOIN task_columns to_col
+        ON to_col.id = te.to_column_id AND to_col.workspace_id = te.workspace_id
+    WHERE te.workspace_id = $6::uuid
+      AND $7::boolean
+
+    UNION ALL
+
+    SELECT
+        a.id                         AS id,
+        'approval'::text             AS source,
+        CASE a.status
+            WHEN 'pending'           THEN 'approval.created'
+            WHEN 'approved'          THEN 'approval.approved'
+            WHEN 'modified_approved' THEN 'approval.modified_approved'
+            WHEN 'rejected'          THEN 'approval.rejected'
+            WHEN 'expired'           THEN 'approval.expired'
+            WHEN 'cancelled'         THEN 'approval.cancelled'
+            ELSE 'approval.created'
+        END                          AS event_type,
+        CASE
+            WHEN a.status IN ('approved', 'modified_approved', 'rejected', 'expired', 'cancelled') THEN
+                CASE
+                    WHEN a.decided_by_user_id IS NOT NULL   THEN 'user'
+                    WHEN a.decided_by_device_id IS NOT NULL THEN 'agent'
+                    ELSE 'system'
+                END
+            ELSE
+                CASE
+                    WHEN a.requested_by_user_id IS NOT NULL   THEN 'user'
+                    WHEN a.requested_by_device_id IS NOT NULL THEN 'agent'
+                    ELSE 'system'
+                END
+        END                          AS actor_type,
+        CASE
+            WHEN a.status IN ('approved', 'modified_approved', 'rejected', 'expired', 'cancelled')
+                THEN a.decided_by_user_id
+            ELSE a.requested_by_user_id
+        END                          AS actor_user_id,
+        CASE
+            WHEN a.status IN ('approved', 'modified_approved', 'rejected', 'expired', 'cancelled')
+                THEN a.decided_by_device_id
+            ELSE a.requested_by_device_id
+        END                          AS actor_device_id,
+        NULL::uuid                   AS actor_agent_id,
+        s.task_id                    AS task_id,
+        a.session_id                 AS session_id,
+        a.id                         AS approval_id,
+        NULL::text                   AS from_column_name,
+        NULL::text                   AS to_column_name,
+        a.tool_name                  AS tool_name,
+        a.risk_reason                AS risk_reason,
+        NULL::jsonb                  AS payload,
+        COALESCE(a.decided_at, a.created_at) AS created_at
+    FROM tool_approvals a
+    LEFT JOIN sessions s
+        ON s.id = a.session_id AND s.workspace_id = a.workspace_id
+    WHERE a.workspace_id = $6::uuid
+      AND $8::boolean
+)
+SELECT count(*)::bigint
+FROM audit_events
+WHERE ($1::text[] IS NULL OR event_type = ANY($1::text[]))
+  AND ($2::uuid IS NULL OR actor_user_id = $2::uuid)
+  AND ($3::uuid IS NULL OR actor_device_id = $3::uuid)
+  AND created_at >= COALESCE($4::timestamptz, '-infinity'::timestamptz)
+  AND created_at < COALESCE($5::timestamptz, 'infinity'::timestamptz)
+`
+
+type AdminCountAuditEventsParams struct {
+	EventTypes      []string           `json:"event_types"`
+	ActorUserID     pgtype.UUID        `json:"actor_user_id"`
+	ActorDeviceID   pgtype.UUID        `json:"actor_device_id"`
+	FromTs          pgtype.Timestamptz `json:"from_ts"`
+	ToTs            pgtype.Timestamptz `json:"to_ts"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	IncludeTask     bool               `json:"include_task"`
+	IncludeApproval bool               `json:"include_approval"`
+}
+
+func (q *Queries) AdminCountAuditEvents(ctx context.Context, arg AdminCountAuditEventsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountAuditEvents,
+		arg.EventTypes,
+		arg.ActorUserID,
+		arg.ActorDeviceID,
+		arg.FromTs,
+		arg.ToTs,
+		arg.WorkspaceID,
+		arg.IncludeTask,
+		arg.IncludeApproval,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const adminCountDevicesByWorkspace = `-- name: AdminCountDevicesByWorkspace :one
 SELECT count(*)::bigint
 FROM devices d
@@ -642,6 +763,215 @@ func (q *Queries) AdminListAgents(ctx context.Context, arg AdminListAgentsParams
 			&i.DefaultBudgetUsd,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const adminListAuditEvents = `-- name: AdminListAuditEvents :many
+
+WITH audit_events AS (
+    SELECT
+        te.id                        AS id,
+        'task'::text                 AS source,
+        te.event_type                AS event_type,
+        te.actor_type                AS actor_type,
+        te.actor_user_id             AS actor_user_id,
+        te.actor_device_id           AS actor_device_id,
+        te.actor_agent_id            AS actor_agent_id,
+        te.task_id                   AS task_id,
+        CASE
+            WHEN te.payload->>'session_id' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+                THEN (te.payload->>'session_id')::uuid
+            ELSE NULL::uuid
+        END                          AS session_id,
+        NULL::uuid                   AS approval_id,
+        from_col.name                AS from_column_name,
+        to_col.name                  AS to_column_name,
+        NULL::text                   AS tool_name,
+        NULL::text                   AS risk_reason,
+        te.payload                   AS payload,
+        te.created_at                AS created_at
+    FROM task_events te
+    LEFT JOIN task_columns from_col
+        ON from_col.id = te.from_column_id AND from_col.workspace_id = te.workspace_id
+    LEFT JOIN task_columns to_col
+        ON to_col.id = te.to_column_id AND to_col.workspace_id = te.workspace_id
+    WHERE te.workspace_id = $8::uuid
+      AND $9::boolean
+
+    UNION ALL
+
+    SELECT
+        a.id                         AS id,
+        'approval'::text             AS source,
+        CASE a.status
+            WHEN 'pending'           THEN 'approval.created'
+            WHEN 'approved'          THEN 'approval.approved'
+            WHEN 'modified_approved' THEN 'approval.modified_approved'
+            WHEN 'rejected'          THEN 'approval.rejected'
+            WHEN 'expired'           THEN 'approval.expired'
+            WHEN 'cancelled'         THEN 'approval.cancelled'
+            ELSE 'approval.created'
+        END                          AS event_type,
+        CASE
+            WHEN a.status IN ('approved', 'modified_approved', 'rejected', 'expired', 'cancelled') THEN
+                CASE
+                    WHEN a.decided_by_user_id IS NOT NULL   THEN 'user'
+                    WHEN a.decided_by_device_id IS NOT NULL THEN 'agent'
+                    ELSE 'system'
+                END
+            ELSE
+                CASE
+                    WHEN a.requested_by_user_id IS NOT NULL   THEN 'user'
+                    WHEN a.requested_by_device_id IS NOT NULL THEN 'agent'
+                    ELSE 'system'
+                END
+        END                          AS actor_type,
+        CASE
+            WHEN a.status IN ('approved', 'modified_approved', 'rejected', 'expired', 'cancelled')
+                THEN a.decided_by_user_id
+            ELSE a.requested_by_user_id
+        END                          AS actor_user_id,
+        CASE
+            WHEN a.status IN ('approved', 'modified_approved', 'rejected', 'expired', 'cancelled')
+                THEN a.decided_by_device_id
+            ELSE a.requested_by_device_id
+        END                          AS actor_device_id,
+        NULL::uuid                   AS actor_agent_id,
+        s.task_id                    AS task_id,
+        a.session_id                 AS session_id,
+        a.id                         AS approval_id,
+        NULL::text                   AS from_column_name,
+        NULL::text                   AS to_column_name,
+        a.tool_name                  AS tool_name,
+        a.risk_reason                AS risk_reason,
+        NULL::jsonb                  AS payload,
+        COALESCE(a.decided_at, a.created_at) AS created_at
+    FROM tool_approvals a
+    LEFT JOIN sessions s
+        ON s.id = a.session_id AND s.workspace_id = a.workspace_id
+    WHERE a.workspace_id = $8::uuid
+      AND $10::boolean
+)
+SELECT
+    id,
+    source,
+    event_type,
+    actor_type,
+    actor_user_id,
+    actor_device_id,
+    actor_agent_id,
+    task_id,
+    session_id,
+    approval_id,
+    from_column_name,
+    to_column_name,
+    tool_name,
+    risk_reason,
+    payload,
+    created_at
+FROM audit_events
+WHERE ($1::text[] IS NULL OR event_type = ANY($1::text[]))
+  AND ($2::uuid IS NULL OR actor_user_id = $2::uuid)
+  AND ($3::uuid IS NULL OR actor_device_id = $3::uuid)
+  AND created_at >= COALESCE($4::timestamptz, '-infinity'::timestamptz)
+  AND created_at < COALESCE($5::timestamptz, 'infinity'::timestamptz)
+ORDER BY created_at DESC, id DESC
+LIMIT $7
+OFFSET $6
+`
+
+type AdminListAuditEventsParams struct {
+	EventTypes      []string           `json:"event_types"`
+	ActorUserID     pgtype.UUID        `json:"actor_user_id"`
+	ActorDeviceID   pgtype.UUID        `json:"actor_device_id"`
+	FromTs          pgtype.Timestamptz `json:"from_ts"`
+	ToTs            pgtype.Timestamptz `json:"to_ts"`
+	PageOffset      int32              `json:"page_offset"`
+	PageLimit       int32              `json:"page_limit"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	IncludeTask     bool               `json:"include_task"`
+	IncludeApproval bool               `json:"include_approval"`
+}
+
+type AdminListAuditEventsRow struct {
+	ID             pgtype.UUID        `json:"id"`
+	Source         string             `json:"source"`
+	EventType      string             `json:"event_type"`
+	ActorType      string             `json:"actor_type"`
+	ActorUserID    pgtype.UUID        `json:"actor_user_id"`
+	ActorDeviceID  pgtype.UUID        `json:"actor_device_id"`
+	ActorAgentID   pgtype.UUID        `json:"actor_agent_id"`
+	TaskID         pgtype.UUID        `json:"task_id"`
+	SessionID      pgtype.UUID        `json:"session_id"`
+	ApprovalID     pgtype.UUID        `json:"approval_id"`
+	FromColumnName *string            `json:"from_column_name"`
+	ToColumnName   *string            `json:"to_column_name"`
+	ToolName       *string            `json:"tool_name"`
+	RiskReason     *string            `json:"risk_reason"`
+	Payload        []byte             `json:"payload"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
+// ============================================================================
+// Audit / event feed (Phase B3)
+//
+// A read-only union of the two existing workspace-scoped audit sources:
+// task_events (append-only task lifecycle) and tool_approvals (one row per
+// approval, projected as a single event derived from its current status). No
+// global audit table and no notification-delivery table exist; this query does
+// not create one. Approval arguments, modified arguments, and decision notes
+// are deliberately NOT selected. Callers re-check workspace membership in
+// internal/hub/admin on top of RLS.
+//
+// Approval event time is COALESCE(decided_at, created_at), so a decided row is
+// ordered and filtered by the decision instant while a pending/cancelled row
+// stays at its request instant.
+// ============================================================================
+func (q *Queries) AdminListAuditEvents(ctx context.Context, arg AdminListAuditEventsParams) ([]AdminListAuditEventsRow, error) {
+	rows, err := q.db.Query(ctx, adminListAuditEvents,
+		arg.EventTypes,
+		arg.ActorUserID,
+		arg.ActorDeviceID,
+		arg.FromTs,
+		arg.ToTs,
+		arg.PageOffset,
+		arg.PageLimit,
+		arg.WorkspaceID,
+		arg.IncludeTask,
+		arg.IncludeApproval,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminListAuditEventsRow
+	for rows.Next() {
+		var i AdminListAuditEventsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Source,
+			&i.EventType,
+			&i.ActorType,
+			&i.ActorUserID,
+			&i.ActorDeviceID,
+			&i.ActorAgentID,
+			&i.TaskID,
+			&i.SessionID,
+			&i.ApprovalID,
+			&i.FromColumnName,
+			&i.ToColumnName,
+			&i.ToolName,
+			&i.RiskReason,
+			&i.Payload,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}

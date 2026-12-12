@@ -13,6 +13,7 @@ writing.
 | `ListUsers` | denied | denied | allowed |
 | Devices/agents | read | read | read |
 | Usage summary/records | read | read | read any workspace |
+| `ListAuditEvents` (task/approval feed) | read | read | read only where a membership row exists |
 | `ListMemories` / `SearchMemories` | read | read | read any workspace + global-only |
 | `DeleteMemory` / `VerifyMemory` (workspace) | denied | allowed | allowed |
 | Global memory read/write | denied | denied | allowed |
@@ -57,6 +58,45 @@ Budget rollover still overwrites `workspaces.budget_period_spent_usd`; the
 console does not reconstruct prior periods from that column. Explicit
 `period_start`/`period_end` remain the way to look at older windows.
 
+## Audit / event feed (Phase B3)
+
+`ListAuditEvents` is a **read-only union of existing rows**; Phase B3 adds no
+audit table, no notification-delivery table, and no writes.
+
+* **Sources.** `task_events` (append-only task lifecycle: created/updated/moved/
+  assigned, session_*, tag_*, classification_*, archive/unarchive) and
+  `tool_approvals` (exactly one feed row per approval row). The feed does not
+  invent per-decision history: an approval that moved pending→approved appears
+  once with `approval.approved`. A cancelled approval appears as
+  `approval.cancelled` (the five required statuses plus the existing cancelled
+  terminal state).
+* **Event time and order.** Task rows use `task_events.created_at`; approval
+  rows use `COALESCE(decided_at, created_at)`, so a decided approval is ordered
+  and time-filtered at the decision instant. The union orders by
+  `created_at DESC, id DESC` and paginates the merged result; `total_count` is
+  the filtered union count.
+* **Filters.** `source` selects TASK/APPROVAL (empty means both), `event_type`
+  matches exact task names or dotted `approval.*` names, `actor_user_id` /
+  `actor_device_id` match the effective actor, and `from`/`to` bound event time
+  (`to` exclusive).
+* **Actors.** Task events carry their persisted actor. For approvals the actor
+  is the requester (`requested_by_user_id`/`requested_by_device_id`) while
+  pending/cancelled and the decision maker (`decided_by_user_id`/
+  `decided_by_device_id`) once decided; a device-only actor is reported with
+  `actor_type=agent`.
+* **Redaction / exclusions.** Task `payload_json` is re-redacted with
+  `protocol.RedactJSON` on read and capped at 4 KiB (oversized payloads become
+  `{"truncated":true}`). Approval rows **never select** `arguments_snapshot`,
+  `modified_arguments`, or `decision_note`; their `payload_json` is always empty
+  and `summary` is tool name plus risk reason. Tickets, secrets, prompts, and
+  message content are never part of the projection. Session-only lifecycle rows
+  are not synthesized: a session appears only through an existing `task_events`
+  row or an approval's `session_id`.
+* **Tenant scope.** The feed always requires a workspace membership row, even
+  for system owner/admins. Unlike usage reporting there is no Phase B3
+  cross-workspace admin read; a body/header mismatch is rejected before the
+  membership check.
+
 ## Memory semantics (Phase B1)
 
 * **Scope.** `memories.workspace_id IS NULL` rows are global and readable by any
@@ -83,10 +123,15 @@ console does not reconstruct prior periods from that column. Explicit
 
 ## Indexes
 
-No migration is added. Usage aggregates reuse `idx_sessions_workspace_updated`,
+Usage aggregates reuse `idx_sessions_workspace_updated`,
 `idx_messages_session_created`, and the partial `idx_messages_created_cost`;
 memory listings reuse `idx_memories_active_scope` (active variants avoid
-`OR`-ing the partial predicate) and the existing trigram/HNSW indexes. If usage
+`OR`-ing the partial predicate) and the existing trigram/HNSW indexes. Migration
+`00015_admin_audit_indexes.sql` adds the only Phase B3 schema objects:
+`idx_task_events_ws_created` and the matching expression index
+`idx_tool_approvals_ws_event_time` on
+`(workspace_id, COALESCE(decided_at, created_at), id)`. They support the audit
+feed's per-source scan and `created_at DESC, id DESC` merge. If usage
 volume ever makes the message→session join the bottleneck, a covering
 `messages (session_id, created_at)` index already exists, so the next step is a
 query-plan review rather than a schema change.

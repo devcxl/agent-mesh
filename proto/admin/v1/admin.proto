@@ -69,6 +69,13 @@ service AdminService {
   // or unverified. Same authorization as DeleteMemory. The updated projection
   // is returned.
   rpc VerifyMemory(VerifyMemoryRequest) returns (VerifyMemoryResponse);
+
+  // ListAuditEvents returns a read-only, tenant-scoped union of existing task
+  // lifecycle events (task_events) and tool-approval events (tool_approvals).
+  // No audit table is introduced: rows are projected from the source tables on
+  // every call. Workspace membership is required; approval arguments, modified
+  // arguments, and decision notes are never returned.
+  rpc ListAuditEvents(ListAuditEventsRequest) returns (ListAuditEventsResponse);
 }
 
 enum DeviceStatus {
@@ -487,4 +494,75 @@ message VerifyMemoryRequest {
 
 message VerifyMemoryResponse {
   MemoryProjection memory = 1;
+}
+
+// ============================================================================
+// Audit / event feed (Phase B3)
+// ============================================================================
+
+enum AuditEventSource {
+  AUDIT_EVENT_SOURCE_UNSPECIFIED = 0;
+  AUDIT_EVENT_SOURCE_TASK = 1;
+  AUDIT_EVENT_SOURCE_APPROVAL = 2;
+}
+
+// AuditEvent is one row of the read-only feed. `source` says which existing
+// table produced it. IDs are the source row id, so a task event and an approval
+// can never collide. `payload_json` is present only for task events and is
+// redacted and length-bounded; approval events never carry arguments, modified
+// arguments, or decision notes.
+message AuditEvent {
+  string id = 1;
+  AuditEventSource source = 2;
+  // Task event type (e.g. "created", "moved", "tag_added") or approval event
+  // type ("approval.created", "approval.approved", "approval.modified_approved",
+  // "approval.rejected", "approval.expired", "approval.cancelled").
+  string event_type = 3;
+  // "user", "agent", or "system".
+  string actor_type = 4;
+  string actor_user_id = 5;
+  string actor_device_id = 6;
+  string actor_agent_id = 7;
+  string task_id = 8;
+  // Session id for task session events and for approvals (from the approval
+  // row). Empty when the source row has no session.
+  string session_id = 9;
+  // Approval row id for approval events; empty for task events.
+  string approval_id = 10;
+  // Human-readable, bounded summary that never includes tool arguments or
+  // decision notes.
+  string summary = 11;
+  // Redacted, length-bounded task event payload JSON. Empty for approval
+  // events by design.
+  string payload_json = 12;
+  google.protobuf.Timestamp created_at = 13;
+}
+
+message ListAuditEventsRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  // Optional source filter. Empty means both TASK and APPROVAL.
+  repeated AuditEventSource source = 2;
+  // Optional exact event-type filter. Empty means no event-type filter.
+  // Task event types are matched verbatim; approval filters use the dotted
+  // "approval.*" names documented on AuditEvent.
+  repeated string event_type = 3;
+  // Optional exact actor filters. For approvals, the actor is the decision
+  // maker for decided rows and the requester for pending/cancelled rows.
+  string actor_user_id = 4;
+  string actor_device_id = 5;
+  // Optional created_at bounds. `to` is exclusive. Approval rows use
+  // COALESCE(decided_at, created_at) as their event time.
+  google.protobuf.Timestamp from = 6;
+  google.protobuf.Timestamp to = 7;
+  // Page size. Defaults to 50, values above 200 are clamped to 200.
+  int32 limit = 8;
+  // Zero-based row offset. Ordered by created_at DESC, id DESC.
+  int32 offset = 9;
+}
+
+message ListAuditEventsResponse {
+  repeated AuditEvent events = 1;
+  // Number of events matching the filters, independent of limit/offset.
+  int64 total_count = 2;
 }
