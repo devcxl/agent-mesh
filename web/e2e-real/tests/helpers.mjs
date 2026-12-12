@@ -68,6 +68,18 @@ export const MEMORY_VERIFIED_ID = requiredEnv("MEMORY_VERIFIED_ID");
 export const MEMORY_UNVERIFIED_ID = requiredEnv("MEMORY_UNVERIFIED_ID");
 export const MEMORY_GLOBAL_ID = requiredEnv("MEMORY_GLOBAL_ID");
 export const XSS_MEMORY_ID = requiredEnv("XSS_MEMORY_ID");
+export const AUDIT_ACTOR_USER_ID = requiredEnv("AUDIT_ACTOR_USER_ID");
+export const AUDIT_TASK_ID = requiredEnv("AUDIT_TASK_ID");
+export const AUDIT_EVENT_ID = requiredEnv("AUDIT_EVENT_ID");
+export const AUDIT_APPROVAL_ID = requiredEnv("AUDIT_APPROVAL_ID");
+export const AUDIT_SESSION_ID = requiredEnv("AUDIT_SESSION_ID");
+export const AUDIT_OLD_EVENT_ID = requiredEnv("AUDIT_OLD_EVENT_ID");
+export const AUDIT_PAGINATION_TOTAL = requiredEnv("AUDIT_PAGINATION_TOTAL");
+export const AUDIT_APPROVAL_SECRET = requiredEnv("AUDIT_APPROVAL_SECRET");
+export const AUDIT_DECISION_NOTE = requiredEnv("AUDIT_DECISION_NOTE");
+export const AUDIT_PAYLOAD_TOKEN = requiredEnv("AUDIT_PAYLOAD_TOKEN");
+export const AUDIT_PAYLOAD_JWT = requiredEnv("AUDIT_PAYLOAD_JWT");
+export const AUDIT_XSS_MARKER = requiredEnv("AUDIT_XSS_MARKER");
 export const HUB_URL = requiredEnv("HUB_URL");
 
 function requiredEnv(name) {

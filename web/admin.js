@@ -29,6 +29,7 @@ import { render } from "./admin-render.js";
 import { loadUsageSection } from "./admin-usage.js";
 import { loadMemorySection } from "./admin-memory.js";
 import { loadDelegationsSection, selectDelegation } from "./admin-a2a.js";
+import { loadAuditSection } from "./admin-audit.js";
 import {
   canWriteSecret,
   ensureCatalogSelection,
@@ -92,6 +93,7 @@ export class AdminView {
       usage: "",
       memory: "",
       a2a: "",
+      audit: "",
       providers: "",
       models: "",
       secrets: "",
@@ -150,10 +152,22 @@ export class AdminView {
     this.delegationDetailLoading = false;
     this.delegationDetailSeq = 0;
 
+    this.auditEvents = [];
+    this.auditTotal = 0;
+    this.auditOffset = 0;
+    this.auditPageSize = 10;
+    this.auditSource = "all";
+    this.auditEventType = "";
+    this.auditActorUserId = "";
+    this.auditActorDeviceId = "";
+    this.auditFrom = "";
+    this.auditTo = "";
+
     if (this.selection) {
       this.selection.usage = "";
       this.selection.memory = "";
       this.selection.a2a = "";
+      this.selection.audit = "";
     }
   }
 
@@ -303,6 +317,7 @@ export class AdminView {
       usage: "",
       memory: "",
       a2a: "",
+      audit: "",
       providers: "",
       models: "",
       secrets: "",
@@ -347,6 +362,7 @@ export class AdminView {
       else if (this.section === "usage") await loadUsageSection(this);
       else if (this.section === "memory") await loadMemorySection(this);
       else if (this.section === "a2a") await loadDelegationsSection(this);
+      else if (this.section === "audit") await loadAuditSection(this);
       else await this.loadAgents();
       if (seq !== this.loadSeq) return;
       this.ensureSelection();
@@ -365,6 +381,7 @@ export class AdminView {
     if (this.section === "agents") return;
     if (this.section === "usage") return;
     if (this.section === "memory" || this.section === "a2a") return;
+    if (this.section === "audit") return;
     if (this.section === "models" || this.section === "secrets" || this.section === "notifications") {
       ensureCatalogSelection(this);
       return;

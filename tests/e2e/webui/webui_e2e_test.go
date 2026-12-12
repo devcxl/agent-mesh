@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -104,8 +105,11 @@ func TestWebUIRealHub(t *testing.T) {
 	// and a stored XSS payload proves memory content is rendered as text.
 	seedUsageBudget(t, hub.SysPool, workspaceID, "10.000000")
 	xssMemoryID := seedXSSMemory(t, hub.SysPool, workspaceID)
+	// Phase B3 audit feed (issue #123): real task_events rows plus a decided
+	// approval whose arguments and decision note must never reach the browser.
+	audit := seedAuditFeed(t, hub.SysPool, workspaceID, hub.Bootstrap.BoardID, hub.Bootstrap.UserID, hub.AgentID, suggestion.TaskID)
 
-	runPlaywright(t, root, hub, tagID, suggestion, checkpoint, viewer, workspaceAdmin, approval, multiturn, attachmentSession, closeSession, sseSession, xssMemoryID)
+	runPlaywright(t, root, hub, tagID, suggestion, checkpoint, viewer, workspaceAdmin, approval, multiturn, attachmentSession, closeSession, sseSession, xssMemoryID, audit)
 }
 
 // seedUsageBudget sets the seeded workspace budget and pins the current budget
@@ -144,6 +148,159 @@ func seedXSSMemory(t *testing.T, pool *pgxpool.Pool, workspaceID uuid.UUID) uuid
 		t.Fatalf("seed xss memory: %v", err)
 	}
 	return id
+}
+
+// Audit feed fixtures (issue #123, Phase B3). The token/secret/note strings are
+// deliberately credential-shaped so the browser suite can prove the redaction
+// and projection boundaries: task payloads arrive redacted, and approval
+// arguments/decision notes are never part of the response at all.
+const (
+	auditApprovalSecret = "sk-webuiauditapproval00000000000001"
+	auditDecisionNote   = "SECRET_WEBUI_AUDIT_DECISION_NOTE"
+	auditPayloadToken   = "ghp_webuiaudittaskpayloadtoken00000001"
+	// Assembled from segments so the scanner never sees a literal JWT.
+	auditPayloadJWT     = "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiJ3ZWJ1aS1hdWRpdCJ9" + "." + "c2lnbmF0dXJl"
+	auditXSSMarker      = `<img src=x onerror=window.__pwned=1>webui-audit-xss`
+	auditPageSize       = 10
+	auditPaginationRows = 12
+)
+
+// auditFixture is the deterministic slice of the audit feed the browser asserts
+// on: one tag_added task event carrying a redaction/XSS payload, one decided
+// approval, and a fixed set of older events owned by a dedicated actor so the
+// actor filter and pagination are exact.
+type auditFixture struct {
+	ActorUserID     uuid.UUID
+	TaskID          uuid.UUID
+	EventID         uuid.UUID
+	ApprovalID      uuid.UUID
+	SessionID       uuid.UUID
+	OldEventID      uuid.UUID
+	PaginationTotal int
+}
+
+// seedAuditFeed inserts real task_events and a decided tool_approvals row. The
+// featured event is created "now" (so date filters include it) and the twelve
+// pagination events are old and exclusively owned by a seeded actor, which keeps
+// the actor filter total at exactly twelve regardless of other suite activity.
+func seedAuditFeed(
+	t *testing.T,
+	pool *pgxpool.Pool,
+	workspaceID, boardID, ownerID, agentID, taskID uuid.UUID,
+) auditFixture {
+	t.Helper()
+
+	fixture := auditFixture{
+		ActorUserID:     uuid.New(),
+		TaskID:          taskID,
+		EventID:         uuid.New(),
+		ApprovalID:      uuid.New(),
+		SessionID:       uuid.New(),
+		PaginationTotal: auditPaginationRows,
+	}
+	messageID := uuid.New()
+	blockID := uuid.New()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin audit seed tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO users (id, email, display_name, system_role, status, auth_provider)
+		VALUES ($1, $2, 'Web UI E2E Audit Actor', 'member', 'active', 'local')`,
+		fixture.ActorUserID, "webui-audit-actor-"+fixture.ActorUserID.String()+"@example.invalid",
+	); err != nil {
+		t.Fatalf("seed audit actor: %v", err)
+	}
+
+	var toColumnID uuid.UUID
+	if err := tx.QueryRow(ctx, `
+		SELECT id FROM task_columns WHERE board_id = $1
+		ORDER BY position ASC LIMIT 1`, boardID,
+	).Scan(&toColumnID); err != nil {
+		t.Fatalf("resolve audit column: %v", err)
+	}
+
+	// Featured task event: a tag_added row whose payload carries a redactable
+	// token, a JWT, and HTML that must render as text.
+	payload := fmt.Sprintf(
+		`{"tag":"release","api_key":%q,"authorization":"Bearer %s","note":%q}`,
+		auditPayloadToken, auditPayloadJWT, auditXSSMarker,
+	)
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO task_events (
+			id, workspace_id, task_id, actor_type, actor_user_id, event_type, payload, created_at
+		) VALUES ($1, $2, $3, 'user', $4, 'tag_added', $5::jsonb, now())`,
+		fixture.EventID, workspaceID, taskID, ownerID, payload,
+	); err != nil {
+		t.Fatalf("seed audit featured event: %v", err)
+	}
+
+	// Twelve older events owned by the dedicated actor: exact actor-filter total
+	// and two pages at the 10-row page size.
+	for i := 0; i < auditPaginationRows; i += 1 {
+		eventID := uuid.New()
+		if i == 0 {
+			fixture.OldEventID = eventID
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO task_events (
+				id, workspace_id, task_id, actor_type, actor_user_id, event_type,
+				to_column_id, payload, created_at
+			) VALUES ($1, $2, $3, 'user', $4, 'moved', $5, $6::jsonb,
+				now() - interval '40 days' + ($7 * interval '1 day'))`,
+			eventID, workspaceID, taskID, fixture.ActorUserID, toColumnID,
+			fmt.Sprintf(`{"position":"%d"}`, i), i,
+		); err != nil {
+			t.Fatalf("seed audit paged event %d: %v", i, err)
+		}
+	}
+
+	// A decided approval with credential-shaped arguments and a decision note.
+	// Neither column is part of the audit projection.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO sessions (id, workspace_id, agent_id, task_id, title, max_budget_usd, status)
+		VALUES ($1, $2, $3, $4, 'Web UI E2E audit approval', 5.000000, 'completed')`,
+		fixture.SessionID, workspaceID, agentID, taskID,
+	); err != nil {
+		t.Fatalf("seed audit session: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO messages (id, session_id, role, status)
+		VALUES ($1, $2, 'assistant', 'completed')`,
+		messageID, fixture.SessionID,
+	); err != nil {
+		t.Fatalf("seed audit message: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO message_blocks (id, message_id, seq_index, block_type, content)
+		VALUES ($1, $2, 0, 'tool_use', 'write_file')`,
+		blockID, messageID,
+	); err != nil {
+		t.Fatalf("seed audit block: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO tool_approvals (
+			id, workspace_id, session_id, message_block_id, requested_by_user_id,
+			tool_name, arguments_snapshot, risk_reason, status, decision_note,
+			decided_by_user_id, expires_at, created_at, decided_at
+		) VALUES ($1, $2, $3, $4, $5, 'write_file', $6::jsonb,
+			'writes a privileged file', 'rejected', $7, $5,
+			now() + interval '1 hour', now() - interval '1 minute', now())`,
+		fixture.ApprovalID, workspaceID, fixture.SessionID, blockID, ownerID,
+		fmt.Sprintf(`{"path":"/etc/shadow","token":%q}`, auditApprovalSecret), auditDecisionNote,
+	); err != nil {
+		t.Fatalf("seed audit approval: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit audit seed: %v", err)
+	}
+	return fixture
 }
 
 // repoRoot walks up from this file until it finds go.mod.
@@ -468,6 +625,7 @@ func runPlaywright(
 	closeSession multiturnFixture,
 	sseSession multiturnFixture,
 	xssMemoryID uuid.UUID,
+	audit auditFixture,
 ) {
 	t.Helper()
 
@@ -527,6 +685,18 @@ func runPlaywright(
 		"MEMORY_UNVERIFIED_ID="+hub.MemoryUnverifiedID.String(),
 		"MEMORY_GLOBAL_ID="+hub.MemoryGlobalID.String(),
 		"XSS_MEMORY_ID="+xssMemoryID.String(),
+		"AUDIT_ACTOR_USER_ID="+audit.ActorUserID.String(),
+		"AUDIT_TASK_ID="+audit.TaskID.String(),
+		"AUDIT_EVENT_ID="+audit.EventID.String(),
+		"AUDIT_APPROVAL_ID="+audit.ApprovalID.String(),
+		"AUDIT_SESSION_ID="+audit.SessionID.String(),
+		"AUDIT_OLD_EVENT_ID="+audit.OldEventID.String(),
+		"AUDIT_PAGINATION_TOTAL="+strconv.Itoa(audit.PaginationTotal),
+		"AUDIT_APPROVAL_SECRET="+auditApprovalSecret,
+		"AUDIT_DECISION_NOTE="+auditDecisionNote,
+		"AUDIT_PAYLOAD_TOKEN="+auditPayloadToken,
+		"AUDIT_PAYLOAD_JWT="+auditPayloadJWT,
+		"AUDIT_XSS_MARKER="+auditXSSMarker,
 	)
 	if artifacts := strings.TrimSpace(os.Getenv(artifactsEnv)); artifacts != "" {
 		cmd.Env = append(cmd.Env, "WEB_UI_E2E_ARTIFACTS="+artifacts)
