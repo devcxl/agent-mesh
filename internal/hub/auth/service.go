@@ -726,10 +726,12 @@ func (s *Service) CreateWorkspace(
 	}), nil
 }
 
-// validateWorkspaceGitSecretTx enforces secret ownership at workspace creation.
-// A non-admin may never bind a global (workspace_id IS NULL) secret, and no
-// caller may bind another workspace's secret. The target workspace has no
-// secrets of its own yet, so any workspace-scoped binding is rejected.
+// validateWorkspaceGitSecretTx enforces secret ownership when binding a git
+// credential to a workspace. A non-admin may never bind a global
+// (workspace_id IS NULL) secret, and no caller may bind another workspace's
+// secret. A workspace-scoped secret is only accepted when it belongs to the
+// target workspace (relevant for UpdateWorkspace; CreateWorkspace always uses a
+// fresh id).
 func validateWorkspaceGitSecretTx(ctx context.Context, tx pgx.Tx, callerID, targetWorkspaceID, secretID uuid.UUID) error {
 	var secretWorkspaceID *uuid.UUID
 	err := tx.QueryRow(ctx, `SELECT workspace_id FROM secrets WHERE id = $1`, secretID).Scan(&secretWorkspaceID)
@@ -743,7 +745,10 @@ func validateWorkspaceGitSecretTx(ctx context.Context, tx pgx.Tx, callerID, targ
 		if *secretWorkspaceID != targetWorkspaceID {
 			return connect.NewError(connect.CodePermissionDenied, errors.New("git_secret_id belongs to another workspace"))
 		}
-		return connect.NewError(connect.CodePermissionDenied, errors.New("git_secret_id must be a global secret created by an administrator"))
+		// A workspace may bind its own secret. CreateWorkspace always generates a
+		// fresh workspace id, so this branch only matters for UpdateWorkspace,
+		// where the caller was already verified as workspace owner/admin.
+		return nil
 	}
 	admin, err := isSystemAdminTx(ctx, tx, callerID)
 	if err != nil {

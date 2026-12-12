@@ -128,6 +128,14 @@ func (f *fakeAuth) ListWorkspaces(_ context.Context, req *connect.Request[authv1
 	}), nil
 }
 
+func (f *fakeAuth) UpdateWorkspace(context.Context, *connect.Request[authv1.UpdateWorkspaceRequest]) (*connect.Response[authv1.UpdateWorkspaceResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not used"))
+}
+
+func (f *fakeAuth) ArchiveWorkspace(context.Context, *connect.Request[authv1.ArchiveWorkspaceRequest]) (*connect.Response[authv1.ArchiveWorkspaceResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not used"))
+}
+
 func (f *fakeAuth) ManageWorkspaceMember(context.Context, *connect.Request[authv1.ManageWorkspaceMemberRequest]) (*connect.Response[authv1.ManageWorkspaceMemberResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not used"))
 }

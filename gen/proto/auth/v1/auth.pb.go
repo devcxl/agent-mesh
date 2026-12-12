@@ -2593,6 +2593,294 @@ func (x *CreateWorkspaceResponse) GetWorkspace() *Workspace {
 	return nil
 }
 
+// UpdateWorkspace applies a partial update. Only fields whose `optional`
+// presence is set are changed; an explicitly empty git_secret_id clears the
+// binding. Callers must be owner or admin of the workspace.
+type UpdateWorkspaceRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Optional. Defaults to the X-Workspace-Id header scope.
+	WorkspaceId   *string        `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3,oneof" json:"workspace_id,omitempty"`
+	Name          *string        `protobuf:"bytes,2,opt,name=name,proto3,oneof" json:"name,omitempty"`
+	Description   *string        `protobuf:"bytes,3,opt,name=description,proto3,oneof" json:"description,omitempty"`
+	RepoUrl       *string        `protobuf:"bytes,4,opt,name=repo_url,json=repoUrl,proto3,oneof" json:"repo_url,omitempty"`
+	DefaultBranch *string        `protobuf:"bytes,5,opt,name=default_branch,json=defaultBranch,proto3,oneof" json:"default_branch,omitempty"`
+	GitSecretId   *string        `protobuf:"bytes,6,opt,name=git_secret_id,json=gitSecretId,proto3,oneof" json:"git_secret_id,omitempty"`
+	SystemPrompt  *string        `protobuf:"bytes,7,opt,name=system_prompt,json=systemPrompt,proto3,oneof" json:"system_prompt,omitempty"`
+	SettingsJson  *string        `protobuf:"bytes,8,opt,name=settings_json,json=settingsJson,proto3,oneof" json:"settings_json,omitempty"`
+	WorkspaceMode *WorkspaceMode `protobuf:"varint,9,opt,name=workspace_mode,json=workspaceMode,proto3,enum=auth.v1.WorkspaceMode,oneof" json:"workspace_mode,omitempty"`
+	// Fixed-point USD string with 6 decimal places. Explicit empty clears the cap.
+	MonthlyBudgetUsd      *string `protobuf:"bytes,10,opt,name=monthly_budget_usd,json=monthlyBudgetUsd,proto3,oneof" json:"monthly_budget_usd,omitempty"`
+	MaxConcurrentSessions *int32  `protobuf:"varint,11,opt,name=max_concurrent_sessions,json=maxConcurrentSessions,proto3,oneof" json:"max_concurrent_sessions,omitempty"`
+	// Idempotency key scoped to the target workspace. Replays with a different
+	// payload are rejected with AlreadyExists.
+	IdempotencyKey string `protobuf:"bytes,12,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *UpdateWorkspaceRequest) Reset() {
+	*x = UpdateWorkspaceRequest{}
+	mi := &file_auth_v1_auth_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateWorkspaceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateWorkspaceRequest) ProtoMessage() {}
+
+func (x *UpdateWorkspaceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateWorkspaceRequest.ProtoReflect.Descriptor instead.
+func (*UpdateWorkspaceRequest) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *UpdateWorkspaceRequest) GetWorkspaceId() string {
+	if x != nil && x.WorkspaceId != nil {
+		return *x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *UpdateWorkspaceRequest) GetName() string {
+	if x != nil && x.Name != nil {
+		return *x.Name
+	}
+	return ""
+}
+
+func (x *UpdateWorkspaceRequest) GetDescription() string {
+	if x != nil && x.Description != nil {
+		return *x.Description
+	}
+	return ""
+}
+
+func (x *UpdateWorkspaceRequest) GetRepoUrl() string {
+	if x != nil && x.RepoUrl != nil {
+		return *x.RepoUrl
+	}
+	return ""
+}
+
+func (x *UpdateWorkspaceRequest) GetDefaultBranch() string {
+	if x != nil && x.DefaultBranch != nil {
+		return *x.DefaultBranch
+	}
+	return ""
+}
+
+func (x *UpdateWorkspaceRequest) GetGitSecretId() string {
+	if x != nil && x.GitSecretId != nil {
+		return *x.GitSecretId
+	}
+	return ""
+}
+
+func (x *UpdateWorkspaceRequest) GetSystemPrompt() string {
+	if x != nil && x.SystemPrompt != nil {
+		return *x.SystemPrompt
+	}
+	return ""
+}
+
+func (x *UpdateWorkspaceRequest) GetSettingsJson() string {
+	if x != nil && x.SettingsJson != nil {
+		return *x.SettingsJson
+	}
+	return ""
+}
+
+func (x *UpdateWorkspaceRequest) GetWorkspaceMode() WorkspaceMode {
+	if x != nil && x.WorkspaceMode != nil {
+		return *x.WorkspaceMode
+	}
+	return WorkspaceMode_WORKSPACE_MODE_UNSPECIFIED
+}
+
+func (x *UpdateWorkspaceRequest) GetMonthlyBudgetUsd() string {
+	if x != nil && x.MonthlyBudgetUsd != nil {
+		return *x.MonthlyBudgetUsd
+	}
+	return ""
+}
+
+func (x *UpdateWorkspaceRequest) GetMaxConcurrentSessions() int32 {
+	if x != nil && x.MaxConcurrentSessions != nil {
+		return *x.MaxConcurrentSessions
+	}
+	return 0
+}
+
+func (x *UpdateWorkspaceRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type UpdateWorkspaceResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Workspace     *Workspace             `protobuf:"bytes,1,opt,name=workspace,proto3" json:"workspace,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateWorkspaceResponse) Reset() {
+	*x = UpdateWorkspaceResponse{}
+	mi := &file_auth_v1_auth_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateWorkspaceResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateWorkspaceResponse) ProtoMessage() {}
+
+func (x *UpdateWorkspaceResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateWorkspaceResponse.ProtoReflect.Descriptor instead.
+func (*UpdateWorkspaceResponse) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *UpdateWorkspaceResponse) GetWorkspace() *Workspace {
+	if x != nil {
+		return x.Workspace
+	}
+	return nil
+}
+
+type ArchiveWorkspaceRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	// true moves active -> archived; false moves archived -> active.
+	Archive        bool   `protobuf:"varint,2,opt,name=archive,proto3" json:"archive,omitempty"`
+	IdempotencyKey string `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ArchiveWorkspaceRequest) Reset() {
+	*x = ArchiveWorkspaceRequest{}
+	mi := &file_auth_v1_auth_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ArchiveWorkspaceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ArchiveWorkspaceRequest) ProtoMessage() {}
+
+func (x *ArchiveWorkspaceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ArchiveWorkspaceRequest.ProtoReflect.Descriptor instead.
+func (*ArchiveWorkspaceRequest) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *ArchiveWorkspaceRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *ArchiveWorkspaceRequest) GetArchive() bool {
+	if x != nil {
+		return x.Archive
+	}
+	return false
+}
+
+func (x *ArchiveWorkspaceRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type ArchiveWorkspaceResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Workspace     *Workspace             `protobuf:"bytes,1,opt,name=workspace,proto3" json:"workspace,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ArchiveWorkspaceResponse) Reset() {
+	*x = ArchiveWorkspaceResponse{}
+	mi := &file_auth_v1_auth_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ArchiveWorkspaceResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ArchiveWorkspaceResponse) ProtoMessage() {}
+
+func (x *ArchiveWorkspaceResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_v1_auth_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ArchiveWorkspaceResponse.ProtoReflect.Descriptor instead.
+func (*ArchiveWorkspaceResponse) Descriptor() ([]byte, []int) {
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *ArchiveWorkspaceResponse) GetWorkspace() *Workspace {
+	if x != nil {
+		return x.Workspace
+	}
+	return nil
+}
+
 type ListWorkspacesRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	IncludeArchived bool                   `protobuf:"varint,1,opt,name=include_archived,json=includeArchived,proto3" json:"include_archived,omitempty"`
@@ -2604,7 +2892,7 @@ type ListWorkspacesRequest struct {
 
 func (x *ListWorkspacesRequest) Reset() {
 	*x = ListWorkspacesRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[30]
+	mi := &file_auth_v1_auth_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2616,7 +2904,7 @@ func (x *ListWorkspacesRequest) String() string {
 func (*ListWorkspacesRequest) ProtoMessage() {}
 
 func (x *ListWorkspacesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[30]
+	mi := &file_auth_v1_auth_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2629,7 +2917,7 @@ func (x *ListWorkspacesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWorkspacesRequest.ProtoReflect.Descriptor instead.
 func (*ListWorkspacesRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{30}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *ListWorkspacesRequest) GetIncludeArchived() bool {
@@ -2663,7 +2951,7 @@ type ListWorkspacesResponse struct {
 
 func (x *ListWorkspacesResponse) Reset() {
 	*x = ListWorkspacesResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[31]
+	mi := &file_auth_v1_auth_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2675,7 +2963,7 @@ func (x *ListWorkspacesResponse) String() string {
 func (*ListWorkspacesResponse) ProtoMessage() {}
 
 func (x *ListWorkspacesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[31]
+	mi := &file_auth_v1_auth_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2688,7 +2976,7 @@ func (x *ListWorkspacesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWorkspacesResponse.ProtoReflect.Descriptor instead.
 func (*ListWorkspacesResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{31}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *ListWorkspacesResponse) GetWorkspaces() []*Workspace {
@@ -2719,7 +3007,7 @@ type ManageWorkspaceMemberRequest struct {
 
 func (x *ManageWorkspaceMemberRequest) Reset() {
 	*x = ManageWorkspaceMemberRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[32]
+	mi := &file_auth_v1_auth_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2731,7 +3019,7 @@ func (x *ManageWorkspaceMemberRequest) String() string {
 func (*ManageWorkspaceMemberRequest) ProtoMessage() {}
 
 func (x *ManageWorkspaceMemberRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[32]
+	mi := &file_auth_v1_auth_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2744,7 +3032,7 @@ func (x *ManageWorkspaceMemberRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManageWorkspaceMemberRequest.ProtoReflect.Descriptor instead.
 func (*ManageWorkspaceMemberRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{32}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ManageWorkspaceMemberRequest) GetWorkspaceId() string {
@@ -2799,7 +3087,7 @@ type ManageWorkspaceMemberResponse struct {
 
 func (x *ManageWorkspaceMemberResponse) Reset() {
 	*x = ManageWorkspaceMemberResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[33]
+	mi := &file_auth_v1_auth_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2811,7 +3099,7 @@ func (x *ManageWorkspaceMemberResponse) String() string {
 func (*ManageWorkspaceMemberResponse) ProtoMessage() {}
 
 func (x *ManageWorkspaceMemberResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[33]
+	mi := &file_auth_v1_auth_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2824,7 +3112,7 @@ func (x *ManageWorkspaceMemberResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManageWorkspaceMemberResponse.ProtoReflect.Descriptor instead.
 func (*ManageWorkspaceMemberResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{33}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ManageWorkspaceMemberResponse) GetMembership() *WorkspaceMembership {
@@ -2854,7 +3142,7 @@ type ManageDeviceWorkspaceRequest struct {
 
 func (x *ManageDeviceWorkspaceRequest) Reset() {
 	*x = ManageDeviceWorkspaceRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[34]
+	mi := &file_auth_v1_auth_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2866,7 +3154,7 @@ func (x *ManageDeviceWorkspaceRequest) String() string {
 func (*ManageDeviceWorkspaceRequest) ProtoMessage() {}
 
 func (x *ManageDeviceWorkspaceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[34]
+	mi := &file_auth_v1_auth_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2879,7 +3167,7 @@ func (x *ManageDeviceWorkspaceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManageDeviceWorkspaceRequest.ProtoReflect.Descriptor instead.
 func (*ManageDeviceWorkspaceRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{34}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ManageDeviceWorkspaceRequest) GetWorkspaceId() string {
@@ -2927,7 +3215,7 @@ type ManageDeviceWorkspaceResponse struct {
 
 func (x *ManageDeviceWorkspaceResponse) Reset() {
 	*x = ManageDeviceWorkspaceResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[35]
+	mi := &file_auth_v1_auth_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2939,7 +3227,7 @@ func (x *ManageDeviceWorkspaceResponse) String() string {
 func (*ManageDeviceWorkspaceResponse) ProtoMessage() {}
 
 func (x *ManageDeviceWorkspaceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[35]
+	mi := &file_auth_v1_auth_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2952,7 +3240,7 @@ func (x *ManageDeviceWorkspaceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManageDeviceWorkspaceResponse.ProtoReflect.Descriptor instead.
 func (*ManageDeviceWorkspaceResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{35}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *ManageDeviceWorkspaceResponse) GetDeviceWorkspace() *DeviceWorkspace {
@@ -2988,7 +3276,7 @@ type CreateNotificationChannelRequest struct {
 
 func (x *CreateNotificationChannelRequest) Reset() {
 	*x = CreateNotificationChannelRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[36]
+	mi := &file_auth_v1_auth_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3000,7 +3288,7 @@ func (x *CreateNotificationChannelRequest) String() string {
 func (*CreateNotificationChannelRequest) ProtoMessage() {}
 
 func (x *CreateNotificationChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[36]
+	mi := &file_auth_v1_auth_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3013,7 +3301,7 @@ func (x *CreateNotificationChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateNotificationChannelRequest.ProtoReflect.Descriptor instead.
 func (*CreateNotificationChannelRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{36}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *CreateNotificationChannelRequest) GetWorkspaceId() string {
@@ -3088,7 +3376,7 @@ type CreateNotificationChannelResponse struct {
 
 func (x *CreateNotificationChannelResponse) Reset() {
 	*x = CreateNotificationChannelResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[37]
+	mi := &file_auth_v1_auth_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3100,7 +3388,7 @@ func (x *CreateNotificationChannelResponse) String() string {
 func (*CreateNotificationChannelResponse) ProtoMessage() {}
 
 func (x *CreateNotificationChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[37]
+	mi := &file_auth_v1_auth_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3113,7 +3401,7 @@ func (x *CreateNotificationChannelResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use CreateNotificationChannelResponse.ProtoReflect.Descriptor instead.
 func (*CreateNotificationChannelResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{37}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *CreateNotificationChannelResponse) GetChannel() *NotificationChannel {
@@ -3132,7 +3420,7 @@ type ListNotificationChannelsRequest struct {
 
 func (x *ListNotificationChannelsRequest) Reset() {
 	*x = ListNotificationChannelsRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[38]
+	mi := &file_auth_v1_auth_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3144,7 +3432,7 @@ func (x *ListNotificationChannelsRequest) String() string {
 func (*ListNotificationChannelsRequest) ProtoMessage() {}
 
 func (x *ListNotificationChannelsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[38]
+	mi := &file_auth_v1_auth_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3157,7 +3445,7 @@ func (x *ListNotificationChannelsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNotificationChannelsRequest.ProtoReflect.Descriptor instead.
 func (*ListNotificationChannelsRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{38}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ListNotificationChannelsRequest) GetWorkspaceId() string {
@@ -3176,7 +3464,7 @@ type ListNotificationChannelsResponse struct {
 
 func (x *ListNotificationChannelsResponse) Reset() {
 	*x = ListNotificationChannelsResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[39]
+	mi := &file_auth_v1_auth_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3188,7 +3476,7 @@ func (x *ListNotificationChannelsResponse) String() string {
 func (*ListNotificationChannelsResponse) ProtoMessage() {}
 
 func (x *ListNotificationChannelsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[39]
+	mi := &file_auth_v1_auth_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3201,7 +3489,7 @@ func (x *ListNotificationChannelsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNotificationChannelsResponse.ProtoReflect.Descriptor instead.
 func (*ListNotificationChannelsResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{39}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ListNotificationChannelsResponse) GetChannels() []*NotificationChannel {
@@ -3221,7 +3509,7 @@ type DeleteNotificationChannelRequest struct {
 
 func (x *DeleteNotificationChannelRequest) Reset() {
 	*x = DeleteNotificationChannelRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[40]
+	mi := &file_auth_v1_auth_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3233,7 +3521,7 @@ func (x *DeleteNotificationChannelRequest) String() string {
 func (*DeleteNotificationChannelRequest) ProtoMessage() {}
 
 func (x *DeleteNotificationChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[40]
+	mi := &file_auth_v1_auth_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3246,7 +3534,7 @@ func (x *DeleteNotificationChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteNotificationChannelRequest.ProtoReflect.Descriptor instead.
 func (*DeleteNotificationChannelRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{40}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *DeleteNotificationChannelRequest) GetChannelId() string {
@@ -3272,7 +3560,7 @@ type DeleteNotificationChannelResponse struct {
 
 func (x *DeleteNotificationChannelResponse) Reset() {
 	*x = DeleteNotificationChannelResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[41]
+	mi := &file_auth_v1_auth_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3284,7 +3572,7 @@ func (x *DeleteNotificationChannelResponse) String() string {
 func (*DeleteNotificationChannelResponse) ProtoMessage() {}
 
 func (x *DeleteNotificationChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[41]
+	mi := &file_auth_v1_auth_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3297,7 +3585,7 @@ func (x *DeleteNotificationChannelResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use DeleteNotificationChannelResponse.ProtoReflect.Descriptor instead.
 func (*DeleteNotificationChannelResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{41}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *DeleteNotificationChannelResponse) GetDeleted() bool {
@@ -3318,7 +3606,7 @@ type TestNotificationChannelRequest struct {
 
 func (x *TestNotificationChannelRequest) Reset() {
 	*x = TestNotificationChannelRequest{}
-	mi := &file_auth_v1_auth_proto_msgTypes[42]
+	mi := &file_auth_v1_auth_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3330,7 +3618,7 @@ func (x *TestNotificationChannelRequest) String() string {
 func (*TestNotificationChannelRequest) ProtoMessage() {}
 
 func (x *TestNotificationChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[42]
+	mi := &file_auth_v1_auth_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3343,7 +3631,7 @@ func (x *TestNotificationChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestNotificationChannelRequest.ProtoReflect.Descriptor instead.
 func (*TestNotificationChannelRequest) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{42}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *TestNotificationChannelRequest) GetChannelId() string {
@@ -3378,7 +3666,7 @@ type TestNotificationChannelResponse struct {
 
 func (x *TestNotificationChannelResponse) Reset() {
 	*x = TestNotificationChannelResponse{}
-	mi := &file_auth_v1_auth_proto_msgTypes[43]
+	mi := &file_auth_v1_auth_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3390,7 +3678,7 @@ func (x *TestNotificationChannelResponse) String() string {
 func (*TestNotificationChannelResponse) ProtoMessage() {}
 
 func (x *TestNotificationChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_auth_v1_auth_proto_msgTypes[43]
+	mi := &file_auth_v1_auth_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3403,7 +3691,7 @@ func (x *TestNotificationChannelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestNotificationChannelResponse.ProtoReflect.Descriptor instead.
 func (*TestNotificationChannelResponse) Descriptor() ([]byte, []int) {
-	return file_auth_v1_auth_proto_rawDescGZIP(), []int{43}
+	return file_auth_v1_auth_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *TestNotificationChannelResponse) GetDelivered() bool {
@@ -3614,6 +3902,40 @@ const file_auth_v1_auth_proto_rawDesc = "" +
 	" \x01(\x05R\x15maxConcurrentSessions\x12'\n" +
 	"\x0fidempotency_key\x18\v \x01(\tR\x0eidempotencyKey\"K\n" +
 	"\x17CreateWorkspaceResponse\x120\n" +
+	"\tworkspace\x18\x01 \x01(\v2\x12.auth.v1.WorkspaceR\tworkspace\"\xec\x05\n" +
+	"\x16UpdateWorkspaceRequest\x12&\n" +
+	"\fworkspace_id\x18\x01 \x01(\tH\x00R\vworkspaceId\x88\x01\x01\x12\x17\n" +
+	"\x04name\x18\x02 \x01(\tH\x01R\x04name\x88\x01\x01\x12%\n" +
+	"\vdescription\x18\x03 \x01(\tH\x02R\vdescription\x88\x01\x01\x12\x1e\n" +
+	"\brepo_url\x18\x04 \x01(\tH\x03R\arepoUrl\x88\x01\x01\x12*\n" +
+	"\x0edefault_branch\x18\x05 \x01(\tH\x04R\rdefaultBranch\x88\x01\x01\x12'\n" +
+	"\rgit_secret_id\x18\x06 \x01(\tH\x05R\vgitSecretId\x88\x01\x01\x12(\n" +
+	"\rsystem_prompt\x18\a \x01(\tH\x06R\fsystemPrompt\x88\x01\x01\x12(\n" +
+	"\rsettings_json\x18\b \x01(\tH\aR\fsettingsJson\x88\x01\x01\x12B\n" +
+	"\x0eworkspace_mode\x18\t \x01(\x0e2\x16.auth.v1.WorkspaceModeH\bR\rworkspaceMode\x88\x01\x01\x121\n" +
+	"\x12monthly_budget_usd\x18\n" +
+	" \x01(\tH\tR\x10monthlyBudgetUsd\x88\x01\x01\x12;\n" +
+	"\x17max_concurrent_sessions\x18\v \x01(\x05H\n" +
+	"R\x15maxConcurrentSessions\x88\x01\x01\x12'\n" +
+	"\x0fidempotency_key\x18\f \x01(\tR\x0eidempotencyKeyB\x0f\n" +
+	"\r_workspace_idB\a\n" +
+	"\x05_nameB\x0e\n" +
+	"\f_descriptionB\v\n" +
+	"\t_repo_urlB\x11\n" +
+	"\x0f_default_branchB\x10\n" +
+	"\x0e_git_secret_idB\x10\n" +
+	"\x0e_system_promptB\x10\n" +
+	"\x0e_settings_jsonB\x11\n" +
+	"\x0f_workspace_modeB\x15\n" +
+	"\x13_monthly_budget_usdB\x1a\n" +
+	"\x18_max_concurrent_sessions\"K\n" +
+	"\x17UpdateWorkspaceResponse\x120\n" +
+	"\tworkspace\x18\x01 \x01(\v2\x12.auth.v1.WorkspaceR\tworkspace\"\x7f\n" +
+	"\x17ArchiveWorkspaceRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x18\n" +
+	"\aarchive\x18\x02 \x01(\bR\aarchive\x12'\n" +
+	"\x0fidempotency_key\x18\x03 \x01(\tR\x0eidempotencyKey\"L\n" +
+	"\x18ArchiveWorkspaceResponse\x120\n" +
 	"\tworkspace\x18\x01 \x01(\v2\x12.auth.v1.WorkspaceR\tworkspace\"~\n" +
 	"\x15ListWorkspacesRequest\x12)\n" +
 	"\x10include_archived\x18\x01 \x01(\bR\x0fincludeArchived\x12\x1b\n" +
@@ -3729,8 +4051,7 @@ const file_auth_v1_auth_proto_rawDesc = "" +
 	"\x1fNOTIFICATION_CHANNEL_TYPE_SLACK\x10\x06\x12$\n" +
 	" NOTIFICATION_CHANNEL_TYPE_FEISHU\x10\a\x12#\n" +
 	"\x1fNOTIFICATION_CHANNEL_TYPE_WECOM\x10\b\x12#\n" +
-	"\x1fNOTIFICATION_CHANNEL_TYPE_EMAIL\x10\t2\x8e\n" +
-	"\n" +
+	"\x1fNOTIFICATION_CHANNEL_TYPE_EMAIL\x10\t2\xbd\v\n" +
 	"\vAuthService\x12E\n" +
 	"\n" +
 	"LoginLocal\x12\x1a.auth.v1.LoginLocalRequest\x1a\x1b.auth.v1.LoginLocalResponse\x12B\n" +
@@ -3739,7 +4060,9 @@ const file_auth_v1_auth_proto_rawDesc = "" +
 	"\x06Logout\x12\x16.auth.v1.LogoutRequest\x1a\x17.auth.v1.LogoutResponse\x126\n" +
 	"\x05GetMe\x12\x15.auth.v1.GetMeRequest\x1a\x16.auth.v1.GetMeResponse\x12T\n" +
 	"\x0fCreateWorkspace\x12\x1f.auth.v1.CreateWorkspaceRequest\x1a .auth.v1.CreateWorkspaceResponse\x12Q\n" +
-	"\x0eListWorkspaces\x12\x1e.auth.v1.ListWorkspacesRequest\x1a\x1f.auth.v1.ListWorkspacesResponse\x12f\n" +
+	"\x0eListWorkspaces\x12\x1e.auth.v1.ListWorkspacesRequest\x1a\x1f.auth.v1.ListWorkspacesResponse\x12T\n" +
+	"\x0fUpdateWorkspace\x12\x1f.auth.v1.UpdateWorkspaceRequest\x1a .auth.v1.UpdateWorkspaceResponse\x12W\n" +
+	"\x10ArchiveWorkspace\x12 .auth.v1.ArchiveWorkspaceRequest\x1a!.auth.v1.ArchiveWorkspaceResponse\x12f\n" +
 	"\x15ManageWorkspaceMember\x12%.auth.v1.ManageWorkspaceMemberRequest\x1a&.auth.v1.ManageWorkspaceMemberResponse\x12f\n" +
 	"\x15ManageDeviceWorkspace\x12%.auth.v1.ManageDeviceWorkspaceRequest\x1a&.auth.v1.ManageDeviceWorkspaceResponse\x12o\n" +
 	"\x18BeginPasskeyRegistration\x12(.auth.v1.BeginPasskeyRegistrationRequest\x1a).auth.v1.BeginPasskeyRegistrationResponse\x12r\n" +
@@ -3768,7 +4091,7 @@ func file_auth_v1_auth_proto_rawDescGZIP() []byte {
 }
 
 var file_auth_v1_auth_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_auth_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
+var file_auth_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 48)
 var file_auth_v1_auth_proto_goTypes = []any{
 	(SystemRole)(0),                           // 0: auth.v1.SystemRole
 	(UserStatus)(0),                           // 1: auth.v1.UserStatus
@@ -3809,111 +4132,122 @@ var file_auth_v1_auth_proto_goTypes = []any{
 	(*GetMeResponse)(nil),                     // 36: auth.v1.GetMeResponse
 	(*CreateWorkspaceRequest)(nil),            // 37: auth.v1.CreateWorkspaceRequest
 	(*CreateWorkspaceResponse)(nil),           // 38: auth.v1.CreateWorkspaceResponse
-	(*ListWorkspacesRequest)(nil),             // 39: auth.v1.ListWorkspacesRequest
-	(*ListWorkspacesResponse)(nil),            // 40: auth.v1.ListWorkspacesResponse
-	(*ManageWorkspaceMemberRequest)(nil),      // 41: auth.v1.ManageWorkspaceMemberRequest
-	(*ManageWorkspaceMemberResponse)(nil),     // 42: auth.v1.ManageWorkspaceMemberResponse
-	(*ManageDeviceWorkspaceRequest)(nil),      // 43: auth.v1.ManageDeviceWorkspaceRequest
-	(*ManageDeviceWorkspaceResponse)(nil),     // 44: auth.v1.ManageDeviceWorkspaceResponse
-	(*CreateNotificationChannelRequest)(nil),  // 45: auth.v1.CreateNotificationChannelRequest
-	(*CreateNotificationChannelResponse)(nil), // 46: auth.v1.CreateNotificationChannelResponse
-	(*ListNotificationChannelsRequest)(nil),   // 47: auth.v1.ListNotificationChannelsRequest
-	(*ListNotificationChannelsResponse)(nil),  // 48: auth.v1.ListNotificationChannelsResponse
-	(*DeleteNotificationChannelRequest)(nil),  // 49: auth.v1.DeleteNotificationChannelRequest
-	(*DeleteNotificationChannelResponse)(nil), // 50: auth.v1.DeleteNotificationChannelResponse
-	(*TestNotificationChannelRequest)(nil),    // 51: auth.v1.TestNotificationChannelRequest
-	(*TestNotificationChannelResponse)(nil),   // 52: auth.v1.TestNotificationChannelResponse
-	(*timestamppb.Timestamp)(nil),             // 53: google.protobuf.Timestamp
+	(*UpdateWorkspaceRequest)(nil),            // 39: auth.v1.UpdateWorkspaceRequest
+	(*UpdateWorkspaceResponse)(nil),           // 40: auth.v1.UpdateWorkspaceResponse
+	(*ArchiveWorkspaceRequest)(nil),           // 41: auth.v1.ArchiveWorkspaceRequest
+	(*ArchiveWorkspaceResponse)(nil),          // 42: auth.v1.ArchiveWorkspaceResponse
+	(*ListWorkspacesRequest)(nil),             // 43: auth.v1.ListWorkspacesRequest
+	(*ListWorkspacesResponse)(nil),            // 44: auth.v1.ListWorkspacesResponse
+	(*ManageWorkspaceMemberRequest)(nil),      // 45: auth.v1.ManageWorkspaceMemberRequest
+	(*ManageWorkspaceMemberResponse)(nil),     // 46: auth.v1.ManageWorkspaceMemberResponse
+	(*ManageDeviceWorkspaceRequest)(nil),      // 47: auth.v1.ManageDeviceWorkspaceRequest
+	(*ManageDeviceWorkspaceResponse)(nil),     // 48: auth.v1.ManageDeviceWorkspaceResponse
+	(*CreateNotificationChannelRequest)(nil),  // 49: auth.v1.CreateNotificationChannelRequest
+	(*CreateNotificationChannelResponse)(nil), // 50: auth.v1.CreateNotificationChannelResponse
+	(*ListNotificationChannelsRequest)(nil),   // 51: auth.v1.ListNotificationChannelsRequest
+	(*ListNotificationChannelsResponse)(nil),  // 52: auth.v1.ListNotificationChannelsResponse
+	(*DeleteNotificationChannelRequest)(nil),  // 53: auth.v1.DeleteNotificationChannelRequest
+	(*DeleteNotificationChannelResponse)(nil), // 54: auth.v1.DeleteNotificationChannelResponse
+	(*TestNotificationChannelRequest)(nil),    // 55: auth.v1.TestNotificationChannelRequest
+	(*TestNotificationChannelResponse)(nil),   // 56: auth.v1.TestNotificationChannelResponse
+	(*timestamppb.Timestamp)(nil),             // 57: google.protobuf.Timestamp
 }
 var file_auth_v1_auth_proto_depIdxs = []int32{
 	0,  // 0: auth.v1.User.system_role:type_name -> auth.v1.SystemRole
 	1,  // 1: auth.v1.User.status:type_name -> auth.v1.UserStatus
 	2,  // 2: auth.v1.User.auth_provider:type_name -> auth.v1.AuthProvider
-	53, // 3: auth.v1.User.created_at:type_name -> google.protobuf.Timestamp
-	53, // 4: auth.v1.User.updated_at:type_name -> google.protobuf.Timestamp
+	57, // 3: auth.v1.User.created_at:type_name -> google.protobuf.Timestamp
+	57, // 4: auth.v1.User.updated_at:type_name -> google.protobuf.Timestamp
 	5,  // 5: auth.v1.Workspace.status:type_name -> auth.v1.WorkspaceStatus
 	4,  // 6: auth.v1.Workspace.workspace_mode:type_name -> auth.v1.WorkspaceMode
-	53, // 7: auth.v1.Workspace.budget_period_start:type_name -> google.protobuf.Timestamp
-	53, // 8: auth.v1.Workspace.created_at:type_name -> google.protobuf.Timestamp
-	53, // 9: auth.v1.Workspace.updated_at:type_name -> google.protobuf.Timestamp
+	57, // 7: auth.v1.Workspace.budget_period_start:type_name -> google.protobuf.Timestamp
+	57, // 8: auth.v1.Workspace.created_at:type_name -> google.protobuf.Timestamp
+	57, // 9: auth.v1.Workspace.updated_at:type_name -> google.protobuf.Timestamp
 	3,  // 10: auth.v1.WorkspaceMembership.role:type_name -> auth.v1.WorkspaceRole
-	53, // 11: auth.v1.WorkspaceMembership.created_at:type_name -> google.protobuf.Timestamp
+	57, // 11: auth.v1.WorkspaceMembership.created_at:type_name -> google.protobuf.Timestamp
 	6,  // 12: auth.v1.DeviceWorkspace.access_mode:type_name -> auth.v1.DeviceAccessMode
-	53, // 13: auth.v1.DeviceWorkspace.created_at:type_name -> google.protobuf.Timestamp
+	57, // 13: auth.v1.DeviceWorkspace.created_at:type_name -> google.protobuf.Timestamp
 	8,  // 14: auth.v1.NotificationChannel.channel_type:type_name -> auth.v1.NotificationChannelType
-	53, // 15: auth.v1.NotificationChannel.created_at:type_name -> google.protobuf.Timestamp
-	53, // 16: auth.v1.NotificationChannel.updated_at:type_name -> google.protobuf.Timestamp
-	53, // 17: auth.v1.LoginLocalResponse.expires_at:type_name -> google.protobuf.Timestamp
+	57, // 15: auth.v1.NotificationChannel.created_at:type_name -> google.protobuf.Timestamp
+	57, // 16: auth.v1.NotificationChannel.updated_at:type_name -> google.protobuf.Timestamp
+	57, // 17: auth.v1.LoginLocalResponse.expires_at:type_name -> google.protobuf.Timestamp
 	9,  // 18: auth.v1.LoginLocalResponse.user:type_name -> auth.v1.User
-	53, // 19: auth.v1.PasskeyCredential.created_at:type_name -> google.protobuf.Timestamp
-	53, // 20: auth.v1.PasskeyCredential.last_used_at:type_name -> google.protobuf.Timestamp
+	57, // 19: auth.v1.PasskeyCredential.created_at:type_name -> google.protobuf.Timestamp
+	57, // 20: auth.v1.PasskeyCredential.last_used_at:type_name -> google.protobuf.Timestamp
 	16, // 21: auth.v1.FinishPasskeyRegistrationResponse.credential:type_name -> auth.v1.PasskeyCredential
-	53, // 22: auth.v1.FinishPasskeyLoginResponse.expires_at:type_name -> google.protobuf.Timestamp
+	57, // 22: auth.v1.FinishPasskeyLoginResponse.expires_at:type_name -> google.protobuf.Timestamp
 	9,  // 23: auth.v1.FinishPasskeyLoginResponse.user:type_name -> auth.v1.User
 	16, // 24: auth.v1.ListPasskeysResponse.credentials:type_name -> auth.v1.PasskeyCredential
-	53, // 25: auth.v1.LoginOIDCResponse.expires_at:type_name -> google.protobuf.Timestamp
+	57, // 25: auth.v1.LoginOIDCResponse.expires_at:type_name -> google.protobuf.Timestamp
 	9,  // 26: auth.v1.LoginOIDCResponse.user:type_name -> auth.v1.User
-	53, // 27: auth.v1.RefreshTokenResponse.expires_at:type_name -> google.protobuf.Timestamp
+	57, // 27: auth.v1.RefreshTokenResponse.expires_at:type_name -> google.protobuf.Timestamp
 	9,  // 28: auth.v1.RefreshTokenResponse.user:type_name -> auth.v1.User
-	53, // 29: auth.v1.LogoutResponse.revoked_at:type_name -> google.protobuf.Timestamp
+	57, // 29: auth.v1.LogoutResponse.revoked_at:type_name -> google.protobuf.Timestamp
 	9,  // 30: auth.v1.GetMeResponse.user:type_name -> auth.v1.User
 	11, // 31: auth.v1.GetMeResponse.memberships:type_name -> auth.v1.WorkspaceMembership
 	4,  // 32: auth.v1.CreateWorkspaceRequest.workspace_mode:type_name -> auth.v1.WorkspaceMode
 	10, // 33: auth.v1.CreateWorkspaceResponse.workspace:type_name -> auth.v1.Workspace
-	10, // 34: auth.v1.ListWorkspacesResponse.workspaces:type_name -> auth.v1.Workspace
-	3,  // 35: auth.v1.ManageWorkspaceMemberRequest.role:type_name -> auth.v1.WorkspaceRole
-	7,  // 36: auth.v1.ManageWorkspaceMemberRequest.action:type_name -> auth.v1.MembershipAction
-	11, // 37: auth.v1.ManageWorkspaceMemberResponse.membership:type_name -> auth.v1.WorkspaceMembership
-	6,  // 38: auth.v1.ManageDeviceWorkspaceRequest.access_mode:type_name -> auth.v1.DeviceAccessMode
-	7,  // 39: auth.v1.ManageDeviceWorkspaceRequest.action:type_name -> auth.v1.MembershipAction
-	12, // 40: auth.v1.ManageDeviceWorkspaceResponse.device_workspace:type_name -> auth.v1.DeviceWorkspace
-	8,  // 41: auth.v1.CreateNotificationChannelRequest.channel_type:type_name -> auth.v1.NotificationChannelType
-	13, // 42: auth.v1.CreateNotificationChannelResponse.channel:type_name -> auth.v1.NotificationChannel
-	13, // 43: auth.v1.ListNotificationChannelsResponse.channels:type_name -> auth.v1.NotificationChannel
-	53, // 44: auth.v1.TestNotificationChannelResponse.tested_at:type_name -> google.protobuf.Timestamp
-	14, // 45: auth.v1.AuthService.LoginLocal:input_type -> auth.v1.LoginLocalRequest
-	29, // 46: auth.v1.AuthService.LoginOIDC:input_type -> auth.v1.LoginOIDCRequest
-	31, // 47: auth.v1.AuthService.RefreshToken:input_type -> auth.v1.RefreshTokenRequest
-	33, // 48: auth.v1.AuthService.Logout:input_type -> auth.v1.LogoutRequest
-	35, // 49: auth.v1.AuthService.GetMe:input_type -> auth.v1.GetMeRequest
-	37, // 50: auth.v1.AuthService.CreateWorkspace:input_type -> auth.v1.CreateWorkspaceRequest
-	39, // 51: auth.v1.AuthService.ListWorkspaces:input_type -> auth.v1.ListWorkspacesRequest
-	41, // 52: auth.v1.AuthService.ManageWorkspaceMember:input_type -> auth.v1.ManageWorkspaceMemberRequest
-	43, // 53: auth.v1.AuthService.ManageDeviceWorkspace:input_type -> auth.v1.ManageDeviceWorkspaceRequest
-	17, // 54: auth.v1.AuthService.BeginPasskeyRegistration:input_type -> auth.v1.BeginPasskeyRegistrationRequest
-	19, // 55: auth.v1.AuthService.FinishPasskeyRegistration:input_type -> auth.v1.FinishPasskeyRegistrationRequest
-	21, // 56: auth.v1.AuthService.BeginPasskeyLogin:input_type -> auth.v1.BeginPasskeyLoginRequest
-	23, // 57: auth.v1.AuthService.FinishPasskeyLogin:input_type -> auth.v1.FinishPasskeyLoginRequest
-	25, // 58: auth.v1.AuthService.ListPasskeys:input_type -> auth.v1.ListPasskeysRequest
-	27, // 59: auth.v1.AuthService.DeletePasskey:input_type -> auth.v1.DeletePasskeyRequest
-	45, // 60: auth.v1.NotificationChannelService.CreateNotificationChannel:input_type -> auth.v1.CreateNotificationChannelRequest
-	47, // 61: auth.v1.NotificationChannelService.ListNotificationChannels:input_type -> auth.v1.ListNotificationChannelsRequest
-	49, // 62: auth.v1.NotificationChannelService.DeleteNotificationChannel:input_type -> auth.v1.DeleteNotificationChannelRequest
-	51, // 63: auth.v1.NotificationChannelService.TestNotificationChannel:input_type -> auth.v1.TestNotificationChannelRequest
-	15, // 64: auth.v1.AuthService.LoginLocal:output_type -> auth.v1.LoginLocalResponse
-	30, // 65: auth.v1.AuthService.LoginOIDC:output_type -> auth.v1.LoginOIDCResponse
-	32, // 66: auth.v1.AuthService.RefreshToken:output_type -> auth.v1.RefreshTokenResponse
-	34, // 67: auth.v1.AuthService.Logout:output_type -> auth.v1.LogoutResponse
-	36, // 68: auth.v1.AuthService.GetMe:output_type -> auth.v1.GetMeResponse
-	38, // 69: auth.v1.AuthService.CreateWorkspace:output_type -> auth.v1.CreateWorkspaceResponse
-	40, // 70: auth.v1.AuthService.ListWorkspaces:output_type -> auth.v1.ListWorkspacesResponse
-	42, // 71: auth.v1.AuthService.ManageWorkspaceMember:output_type -> auth.v1.ManageWorkspaceMemberResponse
-	44, // 72: auth.v1.AuthService.ManageDeviceWorkspace:output_type -> auth.v1.ManageDeviceWorkspaceResponse
-	18, // 73: auth.v1.AuthService.BeginPasskeyRegistration:output_type -> auth.v1.BeginPasskeyRegistrationResponse
-	20, // 74: auth.v1.AuthService.FinishPasskeyRegistration:output_type -> auth.v1.FinishPasskeyRegistrationResponse
-	22, // 75: auth.v1.AuthService.BeginPasskeyLogin:output_type -> auth.v1.BeginPasskeyLoginResponse
-	24, // 76: auth.v1.AuthService.FinishPasskeyLogin:output_type -> auth.v1.FinishPasskeyLoginResponse
-	26, // 77: auth.v1.AuthService.ListPasskeys:output_type -> auth.v1.ListPasskeysResponse
-	28, // 78: auth.v1.AuthService.DeletePasskey:output_type -> auth.v1.DeletePasskeyResponse
-	46, // 79: auth.v1.NotificationChannelService.CreateNotificationChannel:output_type -> auth.v1.CreateNotificationChannelResponse
-	48, // 80: auth.v1.NotificationChannelService.ListNotificationChannels:output_type -> auth.v1.ListNotificationChannelsResponse
-	50, // 81: auth.v1.NotificationChannelService.DeleteNotificationChannel:output_type -> auth.v1.DeleteNotificationChannelResponse
-	52, // 82: auth.v1.NotificationChannelService.TestNotificationChannel:output_type -> auth.v1.TestNotificationChannelResponse
-	64, // [64:83] is the sub-list for method output_type
-	45, // [45:64] is the sub-list for method input_type
-	45, // [45:45] is the sub-list for extension type_name
-	45, // [45:45] is the sub-list for extension extendee
-	0,  // [0:45] is the sub-list for field type_name
+	4,  // 34: auth.v1.UpdateWorkspaceRequest.workspace_mode:type_name -> auth.v1.WorkspaceMode
+	10, // 35: auth.v1.UpdateWorkspaceResponse.workspace:type_name -> auth.v1.Workspace
+	10, // 36: auth.v1.ArchiveWorkspaceResponse.workspace:type_name -> auth.v1.Workspace
+	10, // 37: auth.v1.ListWorkspacesResponse.workspaces:type_name -> auth.v1.Workspace
+	3,  // 38: auth.v1.ManageWorkspaceMemberRequest.role:type_name -> auth.v1.WorkspaceRole
+	7,  // 39: auth.v1.ManageWorkspaceMemberRequest.action:type_name -> auth.v1.MembershipAction
+	11, // 40: auth.v1.ManageWorkspaceMemberResponse.membership:type_name -> auth.v1.WorkspaceMembership
+	6,  // 41: auth.v1.ManageDeviceWorkspaceRequest.access_mode:type_name -> auth.v1.DeviceAccessMode
+	7,  // 42: auth.v1.ManageDeviceWorkspaceRequest.action:type_name -> auth.v1.MembershipAction
+	12, // 43: auth.v1.ManageDeviceWorkspaceResponse.device_workspace:type_name -> auth.v1.DeviceWorkspace
+	8,  // 44: auth.v1.CreateNotificationChannelRequest.channel_type:type_name -> auth.v1.NotificationChannelType
+	13, // 45: auth.v1.CreateNotificationChannelResponse.channel:type_name -> auth.v1.NotificationChannel
+	13, // 46: auth.v1.ListNotificationChannelsResponse.channels:type_name -> auth.v1.NotificationChannel
+	57, // 47: auth.v1.TestNotificationChannelResponse.tested_at:type_name -> google.protobuf.Timestamp
+	14, // 48: auth.v1.AuthService.LoginLocal:input_type -> auth.v1.LoginLocalRequest
+	29, // 49: auth.v1.AuthService.LoginOIDC:input_type -> auth.v1.LoginOIDCRequest
+	31, // 50: auth.v1.AuthService.RefreshToken:input_type -> auth.v1.RefreshTokenRequest
+	33, // 51: auth.v1.AuthService.Logout:input_type -> auth.v1.LogoutRequest
+	35, // 52: auth.v1.AuthService.GetMe:input_type -> auth.v1.GetMeRequest
+	37, // 53: auth.v1.AuthService.CreateWorkspace:input_type -> auth.v1.CreateWorkspaceRequest
+	43, // 54: auth.v1.AuthService.ListWorkspaces:input_type -> auth.v1.ListWorkspacesRequest
+	39, // 55: auth.v1.AuthService.UpdateWorkspace:input_type -> auth.v1.UpdateWorkspaceRequest
+	41, // 56: auth.v1.AuthService.ArchiveWorkspace:input_type -> auth.v1.ArchiveWorkspaceRequest
+	45, // 57: auth.v1.AuthService.ManageWorkspaceMember:input_type -> auth.v1.ManageWorkspaceMemberRequest
+	47, // 58: auth.v1.AuthService.ManageDeviceWorkspace:input_type -> auth.v1.ManageDeviceWorkspaceRequest
+	17, // 59: auth.v1.AuthService.BeginPasskeyRegistration:input_type -> auth.v1.BeginPasskeyRegistrationRequest
+	19, // 60: auth.v1.AuthService.FinishPasskeyRegistration:input_type -> auth.v1.FinishPasskeyRegistrationRequest
+	21, // 61: auth.v1.AuthService.BeginPasskeyLogin:input_type -> auth.v1.BeginPasskeyLoginRequest
+	23, // 62: auth.v1.AuthService.FinishPasskeyLogin:input_type -> auth.v1.FinishPasskeyLoginRequest
+	25, // 63: auth.v1.AuthService.ListPasskeys:input_type -> auth.v1.ListPasskeysRequest
+	27, // 64: auth.v1.AuthService.DeletePasskey:input_type -> auth.v1.DeletePasskeyRequest
+	49, // 65: auth.v1.NotificationChannelService.CreateNotificationChannel:input_type -> auth.v1.CreateNotificationChannelRequest
+	51, // 66: auth.v1.NotificationChannelService.ListNotificationChannels:input_type -> auth.v1.ListNotificationChannelsRequest
+	53, // 67: auth.v1.NotificationChannelService.DeleteNotificationChannel:input_type -> auth.v1.DeleteNotificationChannelRequest
+	55, // 68: auth.v1.NotificationChannelService.TestNotificationChannel:input_type -> auth.v1.TestNotificationChannelRequest
+	15, // 69: auth.v1.AuthService.LoginLocal:output_type -> auth.v1.LoginLocalResponse
+	30, // 70: auth.v1.AuthService.LoginOIDC:output_type -> auth.v1.LoginOIDCResponse
+	32, // 71: auth.v1.AuthService.RefreshToken:output_type -> auth.v1.RefreshTokenResponse
+	34, // 72: auth.v1.AuthService.Logout:output_type -> auth.v1.LogoutResponse
+	36, // 73: auth.v1.AuthService.GetMe:output_type -> auth.v1.GetMeResponse
+	38, // 74: auth.v1.AuthService.CreateWorkspace:output_type -> auth.v1.CreateWorkspaceResponse
+	44, // 75: auth.v1.AuthService.ListWorkspaces:output_type -> auth.v1.ListWorkspacesResponse
+	40, // 76: auth.v1.AuthService.UpdateWorkspace:output_type -> auth.v1.UpdateWorkspaceResponse
+	42, // 77: auth.v1.AuthService.ArchiveWorkspace:output_type -> auth.v1.ArchiveWorkspaceResponse
+	46, // 78: auth.v1.AuthService.ManageWorkspaceMember:output_type -> auth.v1.ManageWorkspaceMemberResponse
+	48, // 79: auth.v1.AuthService.ManageDeviceWorkspace:output_type -> auth.v1.ManageDeviceWorkspaceResponse
+	18, // 80: auth.v1.AuthService.BeginPasskeyRegistration:output_type -> auth.v1.BeginPasskeyRegistrationResponse
+	20, // 81: auth.v1.AuthService.FinishPasskeyRegistration:output_type -> auth.v1.FinishPasskeyRegistrationResponse
+	22, // 82: auth.v1.AuthService.BeginPasskeyLogin:output_type -> auth.v1.BeginPasskeyLoginResponse
+	24, // 83: auth.v1.AuthService.FinishPasskeyLogin:output_type -> auth.v1.FinishPasskeyLoginResponse
+	26, // 84: auth.v1.AuthService.ListPasskeys:output_type -> auth.v1.ListPasskeysResponse
+	28, // 85: auth.v1.AuthService.DeletePasskey:output_type -> auth.v1.DeletePasskeyResponse
+	50, // 86: auth.v1.NotificationChannelService.CreateNotificationChannel:output_type -> auth.v1.CreateNotificationChannelResponse
+	52, // 87: auth.v1.NotificationChannelService.ListNotificationChannels:output_type -> auth.v1.ListNotificationChannelsResponse
+	54, // 88: auth.v1.NotificationChannelService.DeleteNotificationChannel:output_type -> auth.v1.DeleteNotificationChannelResponse
+	56, // 89: auth.v1.NotificationChannelService.TestNotificationChannel:output_type -> auth.v1.TestNotificationChannelResponse
+	69, // [69:90] is the sub-list for method output_type
+	48, // [48:69] is the sub-list for method input_type
+	48, // [48:48] is the sub-list for extension type_name
+	48, // [48:48] is the sub-list for extension extendee
+	0,  // [0:48] is the sub-list for field type_name
 }
 
 func init() { file_auth_v1_auth_proto_init() }
@@ -3921,13 +4255,14 @@ func file_auth_v1_auth_proto_init() {
 	if File_auth_v1_auth_proto != nil {
 		return
 	}
+	file_auth_v1_auth_proto_msgTypes[30].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_auth_v1_auth_proto_rawDesc), len(file_auth_v1_auth_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   44,
+			NumMessages:   48,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

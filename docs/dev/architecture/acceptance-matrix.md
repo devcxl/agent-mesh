@@ -73,6 +73,7 @@ covered the surface. Local commands were run against a disposable
 | --- | --- | --- | --- |
 | Hub health probes `/healthz`, `/readyz` (DB-backed readiness) | unit, real binary, production | `go test ./internal/hub/gateway/...`; deploy check | PASS 2026-12-12 local. Production `/healthz` + `/readyz` re-checked on deploy. |
 | Task board, sessions, orchestrator, leases, approvals, storage, memory, tagging services | unit, DB integration, real binary | `go test -race -count=1 ./...`; `tests/e2e/real` | PASS 2026-12-12 local: all packages ok; real-binary matrix 7/7 subtests. |
+| Admin console Phase A backend (#123): `AdminService.ListWorkspaceMembers`/`ListUsers`/`ListDevices`/`ListAgents` plus `AuthService.UpdateWorkspace`/`ArchiveWorkspace` over both planes. Owner/admin roster, system owner/admin user list, workspace-granted device and workspace+global agent reads (no PSK/token material), partial workspace update with scoped idempotency, archive blocked while non-terminal sessions exist | DB integration, real binary | `go test -race ./internal/hub/admin/...`; `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race ./tests/e2e/real/... -run 'TestRealBinariesEndToEnd/admin_phase_a' -v` | PASS 2026-12-12 local: admin integration suite covers member/viewer/cross-workspace denial, filtered rosters, member-vs-system user RBAC, revoked-device filtering, foreign-device absence, endpoint/PSK absence, agent global toggle, update validation/idempotency conflict, archive/unarchive and active-session rejection. Real-binary `admin_phase_a` exercises the public listener: owner roster/devices/agents, workspace rename, throwaway archive/unarchive, body/header mismatch and foreign-member `PermissionDenied`. |
 | Session history listing for clients (`HubControlService.ListSessions` over the public HTTPS/WSS plane): workspace/task/status filters, limit/offset pagination, `created_at DESC, id DESC` ordering, tenant isolation | DB integration, real binary | `go test -race ./internal/hub/gateway/... -run ListSessions`; `tests/e2e/real` `session_listing` subtest | PASS 2026-12-12 local: owner token over the public listener sees the session's task/title/status/budget; a foreign workspace's session is absent and cross-workspace requests are denied. Web (`shell.spec.mjs`) and Desktop (`TestUIE2EFilesAndSessionHistory`) consume the RPC. |
 | Real-binary feature matrix: no-tool turn, attachments, tagging, manual task tags, checkpoints, approvals, session listing (#109) | real binary + DB integration | `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race -count=1 ./tests/e2e/real/... -v` | PASS 2026-12-12 local: `TestRealBinariesEndToEnd` 36.5s, 7/7 subtests including `manual_task_tags` and `session_listing`. CI run [48886034735](https://github.com/devcxl/agent-mesh/actions/runs/48886034735) on `89be8b6` (`.github/workflows/e2e-real.yml`, dispatch/nightly/labeled). |
 | Attachments: presigned PUT/GET, verified state, idempotent confirm, tombstones, quota | real binary | `tests/e2e/real` `attachments` subtest | PASS 2026-12-12 local. |
@@ -134,9 +135,13 @@ layer above; do not read a green matrix as covering them.
   Both clients can read history and live transcripts, but cannot append a user
   message or attach a file to an existing session.
 - **Admin console ([#123](https://github.com/devcxl/agent-mesh/issues/123)).**
-  Workspaces, members/RBAC, devices, agents, model providers/Vault secrets,
-  notification channels, memory, usage, audit, and A2A delegations remain
-  API-only; no Web/Desktop management surface.
+  Phase A backend is shipped and covered above (workspace update/archive,
+  member roster, user list, granted-device list, workspace+global agent list).
+  Phase B gaps remain: usage/billing, memory, audit log, and A2A delegation
+  listing have no admin RPCs; device/agent/provider/channel **writes** are not
+  exposed; there is still no Web/Desktop management surface. Global secrets can
+  only be minted through the Vault admin path, so their binding to workspaces is
+  deliberately not idempotent.
 
 ## Human-only release items
 

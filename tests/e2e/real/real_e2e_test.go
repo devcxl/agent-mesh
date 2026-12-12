@@ -23,6 +23,7 @@ func TestRealBinariesEndToEnd(t *testing.T) {
 	t.Run("approval_flow", func(t *testing.T) { testApprovalFlow(t, f) })
 	t.Run("session_listing", func(t *testing.T) { testSessionListing(t, f) })
 	t.Run("multi_turn_session", func(t *testing.T) { testMultiTurnSession(t, f) })
+	t.Run("admin_phase_a", func(t *testing.T) { testAdminPhaseA(t, f) })
 
 	// The Hub must drain on its own signal and exit 0 after every feature path.
 	f.shutdown(t)
