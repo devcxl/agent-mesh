@@ -281,6 +281,26 @@ const SERVER_MESSAGE_KEYS = new Map([
   ["permission denied by workspace policy", "error.server.policyDenied"],
   ["user is not a member of workspace", "error.server.notMember"],
   ["device is revoked", "error.server.deviceRevoked"],
+  ["only workspace owner or admin can update the workspace", "error.server.workspaceAdminRequired"],
+  ["only workspace owner or admin can manage members", "error.server.memberAdminRequired"],
+  ["only workspace owner or admin can manage device access", "error.server.memberAdminRequired"],
+  ["cannot remove the last owner of a workspace", "error.server.lastOwner"],
+  ["cannot demote the last owner of a workspace", "error.server.lastOwnerDemote"],
+  ["admin cannot grant or modify owner role", "error.server.ownerRoleAdmin"],
+  [
+    "only the device owner or a system admin can manage its workspace access",
+    "error.server.deviceManageOwner",
+  ],
+  ["cannot grant workspace access to a revoked device", "error.server.deviceGrantRevoked"],
+  ["caller is not authorized to revoke this device", "error.server.deviceRevokeDenied"],
+  [
+    "caller must be owner or admin of every requested workspace",
+    "error.server.enrollWorkspaceAdmin",
+  ],
+  [
+    "only system owner or admin can mint owner_device enrollment tokens",
+    "error.server.enrollOwnerDevice",
+  ],
 ]);
 
 export function describeError(err) {

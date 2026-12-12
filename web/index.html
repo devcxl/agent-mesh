@@ -108,6 +108,10 @@
           <path d="M2 9.2l1.8-5.4h8.4L14 9.2v3.6H2z" />
           <path d="M2 9.2h3.3l.9 1.6h3.6l.9-1.6H14" />
         </symbol>
+        <symbol id="i-admin" viewBox="0 0 16 16">
+          <path d="M8 1.8l5 2v4.4c0 3-2.1 5.3-5 6-2.9-.7-5-3-5-6V3.8l5-2z" />
+          <path d="M6.2 8.2l1.3 1.4 2.5-2.7" />
+        </symbol>
       </defs>
     </svg>
 
@@ -384,6 +388,21 @@
               <svg class="nav-ico" width="16" height="16" aria-hidden="true"><use href="#i-approval" /></svg>
               <span class="nav-label" data-i18n="nav.inbox">Approvals</span>
               <span class="nav-alert" id="inbox-count" data-testid="inbox-count">0</span>
+            </button>
+            <button
+              id="tab-admin"
+              class="nav-item"
+              type="button"
+              role="tab"
+              data-view="admin"
+              data-testid="tab-admin"
+              aria-selected="false"
+              aria-controls="view-admin"
+              tabindex="-1"
+              hidden
+            >
+              <svg class="nav-ico" width="16" height="16" aria-hidden="true"><use href="#i-admin" /></svg>
+              <span class="nav-label" data-i18n="nav.admin">Admin</span>
             </button>
             <button
               id="tab-settings"
@@ -1071,6 +1090,54 @@
               </p>
             </div>
           </section>
+
+          <!-- Admin console -->
+          <section id="view-admin" class="view" role="tabpanel" aria-labelledby="tab-admin" data-testid="view-admin" data-view="admin" hidden>
+            <div class="admin" id="admin-root" data-testid="admin-root">
+              <div class="admin-toolbar">
+                <div id="admin-tabs" class="admin-tabs" role="tablist" aria-label="Admin sections" data-testid="admin-tabs" data-i18n-attr="aria-label:admin.tabsAria">
+                  <button class="filter-chip" type="button" role="tab" data-admin-section="workspaces" data-testid="admin-tab-workspaces" aria-selected="true" tabindex="0" data-i18n="admin.section.workspaces">Workspaces</button>
+                  <button class="filter-chip" type="button" role="tab" data-admin-section="members" data-testid="admin-tab-members" aria-selected="false" tabindex="-1" data-i18n="admin.section.members">Members</button>
+                  <button class="filter-chip" type="button" role="tab" data-admin-section="devices" data-testid="admin-tab-devices" aria-selected="false" tabindex="-1" data-i18n="admin.section.devices">Devices</button>
+                  <button class="filter-chip" type="button" role="tab" data-admin-section="agents" data-testid="admin-tab-agents" aria-selected="false" tabindex="-1" data-i18n="admin.section.agents">Agents</button>
+                </div>
+                <span class="ctx-spacer"></span>
+                <button id="admin-refresh" class="btn btn--sm btn--ghost" type="button" data-testid="admin-refresh" data-i18n="admin.refresh">Refresh</button>
+                <button id="admin-primary-action" class="btn btn--sm btn--primary" type="button" data-testid="admin-primary-action" hidden>New</button>
+              </div>
+
+              <div class="state-wrap admin-denied" id="admin-denied" data-testid="admin-denied" hidden>
+                <div class="state">
+                  <span class="state-mark" aria-hidden="true">
+                    <svg width="18" height="18"><use href="#i-admin" /></svg>
+                  </span>
+                  <p class="state-title" data-i18n="admin.denied.title">Admin access required</p>
+                  <p class="state-desc" data-i18n="admin.denied.desc">You need owner or admin access in this workspace to open the admin console.</p>
+                </div>
+              </div>
+
+              <div class="admin-body" id="admin-body" data-testid="admin-body" hidden>
+                <div class="admin-list">
+                  <div class="list-toolbar admin-list-toolbar">
+                    <label class="sr-only" for="admin-search" data-i18n="admin.members.search">Search members</label>
+                    <input
+                      id="admin-search"
+                      class="input input--sm admin-search"
+                      type="search"
+                      autocomplete="off"
+                      data-testid="admin-search"
+                      placeholder="Search by email or name"
+                      data-i18n-attr="placeholder:admin.members.search"
+                      hidden
+                    />
+                    <div id="admin-filters" class="admin-filters" data-testid="admin-filters"></div>
+                  </div>
+                  <div id="admin-rows" class="admin-rows" data-testid="admin-rows" aria-live="polite"></div>
+                </div>
+                <div id="admin-detail" class="admin-detail" data-testid="admin-detail"></div>
+              </div>
+            </div>
+          </section>
         </main>
       </div>
     </div>
@@ -1093,6 +1160,10 @@
         <svg width="18" height="18" aria-hidden="true"><use href="#i-approval" /></svg>
         <span data-i18n="nav.inbox">Approvals</span>
         <span class="bn-badge" id="bn-inbox-count" hidden>0</span>
+      </button>
+      <button class="bn-item" type="button" data-view="admin" data-testid="bn-admin" hidden>
+        <svg width="18" height="18" aria-hidden="true"><use href="#i-admin" /></svg>
+        <span data-i18n="nav.admin">Admin</span>
       </button>
       <button class="bn-item" type="button" data-view="settings" data-testid="bn-settings">
         <svg width="18" height="18" aria-hidden="true"><use href="#i-settings" /></svg>
