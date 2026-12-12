@@ -134,6 +134,30 @@ func (f *fakeFilesAPI) DeleteAttachment(_ context.Context, _, attachmentID, _ st
 	return hubclient.DeleteAttachmentResult{AttachmentID: attachmentID, Deleted: true}, nil
 }
 
+// UploadAttachment mirrors the real client's reserve → PUT → confirm flow so
+// composer tests exercise the same path.
+func (f *fakeFilesAPI) UploadAttachment(ctx context.Context, in hubclient.AttachmentUploadInput) (hubclient.Attachment, error) {
+	ticket, err := f.CreateUploadURL(ctx, hubclient.CreateUploadInput{
+		WorkspaceID:    in.WorkspaceID,
+		SessionID:      in.SessionID,
+		Filename:       in.Filename,
+		MimeType:       in.MimeType,
+		SizeBytes:      in.SizeBytes,
+		SHA256:         in.SHA256,
+		Kind:           hubclient.AttachmentKindUserUpload,
+		IdempotencyKey: in.IdempotencyKey,
+	})
+	if err != nil {
+		return hubclient.Attachment{}, err
+	}
+	if !ticket.AlreadyVerified {
+		if err := f.PutObject(ctx, ticket.URL, ticket.Headers, in.Data); err != nil {
+			return hubclient.Attachment{}, err
+		}
+	}
+	return f.ConfirmUpload(ctx, in.WorkspaceID, ticket.AttachmentID, in.IdempotencyKey)
+}
+
 type fakeFileDialogs struct {
 	mu       sync.Mutex
 	pick     string

@@ -356,6 +356,10 @@ type SessionBlockDelta struct {
 	AttachmentID string `json:"attachment_id"`
 	IsFinal      bool   `json:"is_final"`
 	Status       string `json:"status,omitempty"`
+	// Role is the author of the message this delta belongs to ("user",
+	// "MESSAGE_ROLE_USER", …). Gateways that predate the field omit it; such
+	// deltas keep the historical assistant default.
+	Role string `json:"role,omitempty"`
 }
 
 // SessionStatusEvent reports a session status transition.

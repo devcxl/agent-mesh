@@ -38,6 +38,7 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/testhub"
 )
@@ -153,6 +154,18 @@ func (a *liveActions) SelectCheckpointForRestore(ref app.CheckpointRef) {
 func (a *liveActions) RequestRestoreCheckpoint(id string) { a.app.RequestRestoreCheckpoint(id) }
 func (a *liveActions) ConfirmRestoreCheckpoint()          { a.app.ConfirmRestoreCheckpoint() }
 func (a *liveActions) CancelRestoreCheckpoint()           { a.app.CancelRestoreCheckpoint() }
+
+func (a *liveActions) SetSessionDraft(text string) { a.app.SetSessionDraft(text) }
+func (a *liveActions) AddSessionAttachment()       { a.app.AddSessionAttachment() }
+func (a *liveActions) AddSessionAttachmentFromPath(path string) {
+	a.app.AddSessionAttachmentFromPath(path)
+}
+func (a *liveActions) RemoveSessionAttachment(id string) { a.app.RemoveSessionAttachment(id) }
+func (a *liveActions) SendSessionMessage()               { a.app.SendSessionMessage() }
+func (a *liveActions) CloseSession()                     { a.app.CloseSession() }
+func (a *liveActions) RequestCloseSession()              { a.app.RequestCloseSession() }
+func (a *liveActions) ConfirmCloseSession()              { a.app.ConfirmCloseSession() }
+func (a *liveActions) CancelCloseSession()               { a.app.CancelCloseSession() }
 
 func (a *liveActions) RefreshApprovals() { a.app.RefreshApprovalsAsync() }
 func (a *liveActions) SelectApproval(id string) {
@@ -346,6 +359,7 @@ func newUIFixtureWithHub(t *testing.T, hub *testhub.Hub) *uiFixture {
 	opts.Streams = client
 	opts.Files = client
 	opts.SessionHistory = client
+	opts.Composer = client
 	dialogs := newUIFileDialogs(t)
 	opts.Dialogs = dialogs
 
@@ -1537,6 +1551,362 @@ func TestUIE2EFilesAndSessionHistory(t *testing.T) {
 	}
 	if want := int64(len(pngData) + len(uploadData)); f.app.State().Files.Usage.TotalBytes != want {
 		t.Fatalf("usage after delete = %d, want %d", f.app.State().Files.Usage.TotalBytes, want)
+	}
+}
+
+// seedWaitingInputSession inserts an idle interactive session with a user and
+// an assistant message, so the desktop composer has a real transcript branch to
+// follow up on.
+func seedWaitingInputSession(t *testing.T, f *uiFixture, title string) (sessionID, assistantMessageID uuid.UUID) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	sessionID, userMessageID, assistantMessageID := uuid.New(), uuid.New(), uuid.New()
+	now := time.Now().UTC()
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO sessions (
+				id, workspace_id, agent_id, title, max_budget_usd, spent_usd,
+				reserved_budget_usd, status, head_message_id, session_depth, call_chain,
+				created_at, updated_at
+			) VALUES ($1, $2, $3, $4, 5.000000, 0.250000, 0.000000, 'waiting_input', NULL, 0, '{}', $5, $5)`,
+			sessionID, f.hub.Bootstrap.WorkspaceID, f.hub.AgentID, title, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO messages (id, session_id, parent_id, role, status, created_at)
+			VALUES ($1, $3, NULL, 'user', 'completed', $4),
+			       ($2, $3, $1, 'assistant', 'completed', $5)`,
+			userMessageID, assistantMessageID, sessionID, now.Add(-2*time.Minute), now.Add(-time.Minute)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (id, message_id, seq_index, block_type, content, payload, created_at)
+			VALUES ($1, $2, 0, 'text', 'E2E compose prompt', '{}'::jsonb, $3),
+			       ($4, $5, 0, 'text', 'E2E assistant reply', '{}'::jsonb, $6)`,
+			uuid.New(), userMessageID, now.Add(-2*time.Minute),
+			uuid.New(), assistantMessageID, now.Add(-time.Minute)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id = $2 WHERE id = $1`, sessionID, assistantMessageID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed waiting_input session: %v", err)
+	}
+	return sessionID, assistantMessageID
+}
+
+// seedStatusSession inserts a session with an arbitrary lifecycle status.
+func seedStatusSession(t *testing.T, f *uiFixture, title, status string) uuid.UUID {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	sessionID := uuid.New()
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO sessions (
+				id, workspace_id, agent_id, title, max_budget_usd, spent_usd,
+				reserved_budget_usd, status, session_depth, call_chain,
+				created_at, updated_at
+			) VALUES ($1, $2, $3, $4, 5.000000, 0.000000, 0.000000, $5, 0, '{}', $6, $6)`,
+			sessionID, f.hub.Bootstrap.WorkspaceID, f.hub.AgentID, title, status, time.Now().UTC())
+		return err
+	}); err != nil {
+		t.Fatalf("seed %s session: %v", status, err)
+	}
+	return sessionID
+}
+
+type persistedBlock struct {
+	SeqIndex     int32
+	BlockType    string
+	Content      string
+	AttachmentID string
+}
+
+func persistedMessageBlocks(t *testing.T, f *uiFixture, sessionID, messageID uuid.UUID) []persistedBlock {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var out []persistedBlock
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT seq_index, block_type, COALESCE(content, ''), COALESCE(attachment_id::text, '')
+			FROM message_blocks WHERE session_id = $1 AND message_id = $2 ORDER BY seq_index`,
+			sessionID, messageID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var b persistedBlock
+			if err := rows.Scan(&b.SeqIndex, &b.BlockType, &b.Content, &b.AttachmentID); err != nil {
+				return err
+			}
+			out = append(out, b)
+		}
+		return rows.Err()
+	}); err != nil {
+		t.Fatalf("read persisted blocks: %v", err)
+	}
+	return out
+}
+
+func sessionStatus(t *testing.T, f *uiFixture, sessionID uuid.UUID) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var status string
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT status FROM sessions WHERE id = $1`, sessionID).Scan(&status)
+	}); err != nil {
+		t.Fatalf("read session status: %v", err)
+	}
+	return status
+}
+
+// openSeededSession refreshes the browser and opens one seeded session.
+func openSeededSession(t *testing.T, f *uiFixture, sessionID uuid.UUID, title string) {
+	t.Helper()
+	if f.app.State().Tab != app.TabSessions {
+		if err := f.tt.Click("Sessions"); err != nil {
+			t.Fatalf("open Sessions: %v", err)
+		}
+	}
+	if err := f.tt.Click("Refresh sessions"); err != nil {
+		t.Fatalf("refresh sessions: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "seeded session listed", func() bool {
+		for _, item := range f.app.State().Sessions.Items {
+			if item.ID == sessionID.String() {
+				return true
+			}
+		}
+		return false
+	})
+	frameUntil(t, f.tt, 10*time.Second, "session row rendered", func() bool {
+		_, ok := f.tt.AccessByRole(ui.RoleButton, title)
+		return ok
+	})
+	clickRole(t, f.tt, ui.RoleButton, title)
+	frameUntil(t, f.tt, 30*time.Second, "session transcript loaded", func() bool {
+		st := f.app.State()
+		return st.Session.SessionID == sessionID.String() && st.Session.Source == app.SourceLive
+	})
+}
+
+// TestUIE2EMultiTurnComposerWaitingInput drives the real composer against the
+// real Hub: type a follow-up, attach a file through the app upload action,
+// assert the optimistic and then persisted user message, and complete the
+// session with confirmation.
+func TestUIE2EMultiTurnComposerWaitingInput(t *testing.T) {
+	f := newUIFixture(t)
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+
+	const title = "E2E Multi-turn Composer"
+	sessionID, assistantID := seedWaitingInputSession(t, f, title)
+	openSeededSession(t, f, sessionID, title)
+
+	if !f.tt.HasText("Ready for your next message") {
+		t.Fatalf("ready status missing; texts=%v", f.tt.Texts())
+	}
+	if st := f.app.State(); !st.SessionCanCompose() || !st.SessionCanClose() {
+		t.Fatalf("waiting_input composer should be enabled: %+v", st.Session)
+	}
+
+	// Attach through the real action; the fake dialog only supplies the path.
+	pngData := e2ePNG(t, 6, 6, color.NRGBA{R: 0xcc, G: 0x44, A: 0xff})
+	path := filepath.Join(t.TempDir(), "follow-up.png")
+	if err := os.WriteFile(path, pngData, 0o600); err != nil {
+		t.Fatalf("write attachment: %v", err)
+	}
+	f.dialogs.setPick(path)
+	clickRole(t, f.tt, ui.RoleButton, "Attach file")
+	frameUntil(t, f.tt, 45*time.Second, "attachment staged", func() bool {
+		st := f.app.State()
+		return !st.Session.Composer.Uploading && len(st.Session.Composer.Attachments) == 1
+	})
+	if st := f.app.State(); st.Session.Composer.Err != "" {
+		t.Fatalf("attach error: %s", st.Session.Composer.Err)
+	}
+	if !f.tt.HasText("follow-up.png") {
+		t.Fatalf("attachment chip missing; texts=%v", f.tt.Texts())
+	}
+
+	typeInto(t, f.tt, "Follow-up message", "E2E follow-up text")
+	preTail := f.app.State().Session.Messages[len(f.app.State().Session.Messages)-1]
+	if preTail.ID != assistantID.String() || preTail.Role != "assistant" {
+		t.Fatalf("seeded transcript tail = %+v", preTail)
+	}
+	if err := f.tt.Click("Send message"); err != nil {
+		t.Fatalf("send follow-up: %v", err)
+	}
+
+	// Optimistic insert: the user message appears at the tail before the Hub
+	// confirms it.
+	optimisticLocal := ""
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		f.tt.Frame()
+		st := f.app.State()
+		if len(st.Session.Messages) > 0 {
+			last := st.Session.Messages[len(st.Session.Messages)-1]
+			optimisticLocal = last.ID
+			if last.Role == "user" {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("optimistic user message missing: draft=%q canSend=%v sending=%v pending=%+v err=%q messages=%+v",
+				st.Session.Composer.Draft, st.SessionCanSend(), st.Session.Composer.Sending,
+				st.Session.Composer.Pending, st.Session.Composer.Err, st.Session.Messages)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if optimisticLocal == assistantID.String() {
+		t.Fatalf("optimistic message did not append: %q", optimisticLocal)
+	}
+
+	frameUntil(t, f.tt, 45*time.Second, "follow-up persisted", func() bool {
+		st := f.app.State()
+		p := st.Session.Composer.Pending
+		return p != nil && p.MessageID != "" && !st.Session.Composer.Sending
+	})
+	st := f.app.State()
+	pending := st.Session.Composer.Pending
+	userMessageID := pending.MessageID
+	if optimisticLocal != userMessageID && !strings.HasPrefix(optimisticLocal, "local-") {
+		t.Fatalf("optimistic id %q not reconciled to %q", optimisticLocal, userMessageID)
+	}
+	if st.Session.HeadMessageID != userMessageID {
+		t.Fatalf("head = %q, want %q", st.Session.HeadMessageID, userMessageID)
+	}
+	if mode := st.SessionComposerMode(); mode != app.ComposerModeWaiting {
+		t.Fatalf("mode after send = %q", mode)
+	}
+
+	// Refreshing reconnects the real stream and the snapshot must still show
+	// the persisted user message once, in the correct role and order.
+	if err := f.tt.Click("Refresh session"); err != nil {
+		t.Fatalf("refresh session: %v", err)
+	}
+	frameUntil(t, f.tt, 30*time.Second, "persisted follow-up after refresh", func() bool {
+		st := f.app.State()
+		var matches int
+		for _, m := range st.Session.Messages {
+			if m.ID == userMessageID {
+				matches++
+			}
+		}
+		return matches == 1
+	})
+	// The reconnected stream sends a fresh snapshot; wait for it to replace the
+	// delta-built block (the delta form carries no attachment_id column).
+	frameUntil(t, f.tt, 30*time.Second, "snapshot attachment block", func() bool {
+		for _, b := range f.app.State().Session.Blocks {
+			if b.MessageID == userMessageID && b.Type == sessions.BlockAttachment && b.AttachmentID != "" {
+				return true
+			}
+		}
+		return false
+	})
+	st = f.app.State()
+	last := st.Session.Messages[len(st.Session.Messages)-1]
+	if last.ID != userMessageID || last.Role != "user" {
+		t.Fatalf("tail message = %+v, want the persisted user follow-up", last)
+	}
+	var attachmentID string
+	for _, b := range st.Session.Blocks {
+		if b.MessageID == userMessageID && b.Type == sessions.BlockAttachment {
+			attachmentID = b.AttachmentID
+		}
+	}
+	if attachmentID == "" {
+		t.Fatalf("attachment block missing from persisted message %q (head %q): %+v", userMessageID, st.Session.HeadMessageID, st.Session.Blocks)
+	}
+	if st.Session.Attachments[attachmentID].Filename != "follow-up.png" {
+		frameUntil(t, f.tt, 20*time.Second, "attachment metadata", func() bool {
+			return f.app.State().Session.Attachments[attachmentID].Filename == "follow-up.png"
+		})
+	}
+	if !f.tt.HasText("follow-up.png") {
+		t.Fatalf("attachment filename missing from the transcript; texts=%v", f.tt.Texts())
+	}
+	// The Hub persisted the user message with both blocks, in order.
+	persisted := persistedMessageBlocks(t, f, sessionID, mustUUID(t, userMessageID))
+	if len(persisted) != 2 || persisted[0].BlockType != "text" || persisted[0].Content != "E2E follow-up text" {
+		t.Fatalf("persisted blocks = %+v", persisted)
+	}
+	if persisted[1].BlockType != "attachment" || persisted[1].AttachmentID != attachmentID || persisted[1].Content != "follow-up.png" {
+		t.Fatalf("persisted attachment block = %+v (block id %q)", persisted[1], attachmentID)
+	}
+
+	// Complete the session through the confirmation; the Hub enforces the
+	// terminal transition and the composer becomes read-only.
+	clickRole(t, f.tt, ui.RoleButton, "Complete session")
+	frameUntil(t, f.tt, 10*time.Second, "close confirmation", func() bool {
+		return f.app.State().Session.Composer.CloseConfirm
+	})
+	clickRole(t, f.tt, ui.RoleButton, "Confirm complete session")
+	frameUntil(t, f.tt, 45*time.Second, "session completed", func() bool {
+		return f.app.State().SessionStatusName() == "completed"
+	})
+	frameUntil(t, f.tt, 20*time.Second, "terminal composer state", func() bool {
+		st := f.app.State()
+		return !st.SessionCanCompose() && !st.SessionCanClose() && st.SessionComposerMode() == app.ComposerModeTerminal
+	})
+	if got := sessionStatus(t, f, sessionID); got != "completed" {
+		t.Fatalf("Hub session status = %q, want completed", got)
+	}
+	if !f.tt.HasText("Completed") {
+		t.Fatalf("completed status missing; texts=%v", f.tt.Texts())
+	}
+}
+
+// TestUIE2EMultiTurnComposerDisabledStates proves the composer is disabled for
+// sessions the Hub would reject: active (a turn is running) and
+// waiting_approval (the agent is blocked on a tool decision).
+func TestUIE2EMultiTurnComposerDisabledStates(t *testing.T) {
+	f := newUIFixture(t)
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+
+	activeTitle := "E2E Active Composer"
+	activeID := seedStatusSession(t, f, activeTitle, "active")
+	openSeededSession(t, f, activeID, activeTitle)
+	frameUntil(t, f.tt, 20*time.Second, "active status rendered", func() bool {
+		return f.tt.HasText("Agent is working")
+	})
+	st := f.app.State()
+	if st.SessionCanCompose() || st.SessionCanAttach() || st.SessionCanClose() {
+		t.Fatalf("active session composer enabled: %+v", st.Session)
+	}
+	for _, name := range []string{"Send message", "Attach file", "Complete session"} {
+		access, ok := f.tt.AccessByRole(ui.RoleButton, name)
+		if !ok {
+			t.Fatalf("button %q missing; accessible=%v", name, accessibleNames(f.tt))
+		}
+		if !access.Disabled {
+			t.Fatalf("button %q should be disabled for an active session", name)
+		}
+	}
+
+	approvalTitle := "E2E Approval Composer"
+	approvalID := seedStatusSession(t, f, approvalTitle, "waiting_approval")
+	openSeededSession(t, f, approvalID, approvalTitle)
+	frameUntil(t, f.tt, 20*time.Second, "approval status rendered", func() bool {
+		st := f.app.State()
+		return st.Session.SessionID == approvalID.String() && !st.SessionCanCompose()
+	})
+	st = f.app.State()
+	if st.SessionStatusName() != "waiting_approval" {
+		t.Fatalf("status = %q", st.SessionStatusName())
+	}
+	if st.SessionCanClose() {
+		t.Fatal("waiting_approval session must not offer Complete session")
 	}
 }
 

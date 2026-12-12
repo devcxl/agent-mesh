@@ -213,6 +213,7 @@ func sessionBlockDeltaFromProto(d *hubv1.BlockDeltaEvent) SessionBlockDelta {
 		Payload:    d.GetPayloadJson(),
 		ToolCallID: d.GetToolCallId(),
 		IsFinal:    d.GetIsFinal(),
+		Role:       d.GetRole().String(),
 	}
 }
 

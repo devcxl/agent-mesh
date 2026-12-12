@@ -60,6 +60,105 @@ func TestSessionViewRendersBlocks(t *testing.T) {
 	}
 }
 
+func TestSessionComposerRendersAndActs(t *testing.T) {
+	st := readyState()
+	st.Tab = app.TabSessions
+	st.Session = sessionState()
+	st.Session.Status = "SESSION_STATUS_WAITING_INPUT"
+	st.Session.Streaming = false
+	st.Session.Composer = app.SessionComposer{
+		Draft: "next step",
+		Attachments: []app.ComposerAttachment{
+			{ID: "att-1", Filename: "pixel.png", MimeType: "image/png", SizeBytes: 2048},
+		},
+	}
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+
+	for _, want := range []string{
+		"Ready for your next message", "Complete session", "Send message", "Attach file",
+		"pixel.png",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("missing composer text %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTextField, "Follow-up message"); !ok {
+		t.Fatalf("composer field missing; accessible=%v", accessibleNames(tt))
+	}
+	if err := tt.Click("Send message"); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if actions.composerSends != 1 {
+		t.Fatalf("send calls = %d", actions.composerSends)
+	}
+	if err := tt.Click("Attach file"); err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	if actions.composerAttach != 1 {
+		t.Fatalf("attach calls = %d", actions.composerAttach)
+	}
+	if err := tt.Click("Remove pixel.png"); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if actions.composerRemove != "att-1" {
+		t.Fatalf("remove = %q", actions.composerRemove)
+	}
+	if err := tt.Click("Complete session"); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	if actions.composerCloseReq != 1 {
+		t.Fatalf("close requests = %d", actions.composerCloseReq)
+	}
+}
+
+func TestSessionComposerEnterSendsShiftEnterNewline(t *testing.T) {
+	st := readyState()
+	st.Tab = app.TabSessions
+	st.Session = sessionState()
+	st.Session.Status = "SESSION_STATUS_WAITING_INPUT"
+	st.Session.Streaming = false
+	st.Session.Composer = app.SessionComposer{Draft: "hello"}
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	clickField(t, tt, "Follow-up message")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if actions.composerSends != 1 {
+		t.Fatalf("Enter sent %d times, want 1", actions.composerSends)
+	}
+	tt.Key(ui.Shift, ui.KeyEnter)
+	tt.Frame()
+	if actions.composerSends != 1 {
+		t.Fatalf("Shift+Enter sent the message (%d times)", actions.composerSends)
+	}
+}
+
+func TestSessionComposerDisabledWhileAgentWorks(t *testing.T) {
+	st := readyState()
+	st.Tab = app.TabSessions
+	st.Session = sessionState() // active
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	if !tt.HasText("Agent is working") {
+		t.Fatalf("working status missing; texts=%v", tt.Texts())
+	}
+	for _, name := range []string{"Send message", "Attach file", "Complete session"} {
+		access, ok := tt.AccessByRole(ui.RoleButton, name)
+		if !ok {
+			t.Fatalf("button %q missing; accessible=%v", name, accessibleNames(tt))
+		}
+		if !access.Disabled {
+			t.Fatalf("button %q should be disabled while the agent works", name)
+		}
+	}
+}
+
 func TestSessionFollowControls(t *testing.T) {
 	st := readyState()
 	st.Tab = app.TabSessions

@@ -206,6 +206,148 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
+func TestDeltaRoleCreatesUserMessage(t *testing.T) {
+	var st Store
+	st.Reset("s1", "ws-1")
+	if !st.ApplyDelta(hubclient.SessionBlockDelta{
+		MessageID: "u1", SeqIndex: 0, BlockType: BlockText, Delta: "next", IsFinal: true,
+		Role: "MESSAGE_ROLE_USER",
+	}, "1:u") {
+		t.Fatal("delta should apply")
+	}
+	state := st.Snapshot()
+	if len(state.Messages) != 1 || state.Messages[0].Role != "user" {
+		t.Fatalf("messages = %+v", state.Messages)
+	}
+	if len(state.Blocks) != 1 || state.Blocks[0].Role != "user" || state.Blocks[0].Content != "next" {
+		t.Fatalf("blocks = %+v", state.Blocks)
+	}
+
+	// Gated by the cursor: a replay does not duplicate the message or block.
+	if st.ApplyDelta(hubclient.SessionBlockDelta{
+		MessageID: "u1", SeqIndex: 0, BlockType: BlockText, Delta: "next", IsFinal: true,
+		Role: "MESSAGE_ROLE_USER",
+	}, "1:u") {
+		t.Fatal("replayed cursor must be ignored")
+	}
+	state = st.Snapshot()
+	if len(state.Messages) != 1 || len(state.Blocks) != 1 || state.Blocks[0].Content != "next" {
+		t.Fatalf("replay duplicated content: %+v / %+v", state.Messages, state.Blocks)
+	}
+
+	// An unknown sender keeps the historical assistant default.
+	st.ApplyDelta(hubclient.SessionBlockDelta{
+		MessageID: "a1", SeqIndex: 0, BlockType: BlockText, Delta: "reply", IsFinal: true,
+	}, "2:a")
+	state = st.Snapshot()
+	if len(state.Messages) != 2 || state.Messages[1].Role != "assistant" {
+		t.Fatalf("messages = %+v", state.Messages)
+	}
+}
+
+func TestOptimisticUserMessageReconcileAndReplace(t *testing.T) {
+	var st Store
+	st.Reset("s1", "ws-1")
+	if !st.InsertUserMessage("local-1", []UserBlock{
+		{Type: BlockText, Content: "next", SeqIndex: 0},
+		{Type: BlockAttachment, Content: "pixel.png", AttachmentID: "att-1", SeqIndex: 1},
+	}) {
+		t.Fatal("optimistic insert failed")
+	}
+	state := st.Snapshot()
+	if len(state.Messages) != 1 || state.Messages[0].Role != "user" || !state.Messages[0].Optimistic {
+		t.Fatalf("messages = %+v", state.Messages)
+	}
+	if len(state.Blocks) != 2 || state.Blocks[0].Content != "next" || state.Blocks[1].AttachmentID != "att-1" {
+		t.Fatalf("blocks = %+v", state.Blocks)
+	}
+
+	if !st.RenameMessage("local-1", "m2") {
+		t.Fatal("rename failed")
+	}
+	if !st.HasMessage("m2") || st.HasMessage("local-1") {
+		t.Fatal("message id was not reconciled")
+	}
+	// The Hub republishes the persisted final block; it replaces the optimistic
+	// content instead of appending a second copy.
+	st.ApplyDelta(hubclient.SessionBlockDelta{
+		MessageID: "m2", SeqIndex: 0, BlockType: BlockText, Delta: "next", IsFinal: true,
+		Role: "MESSAGE_ROLE_USER",
+	}, "3:r")
+	state = st.Snapshot()
+	var text int
+	for _, b := range state.Blocks {
+		if b.MessageID == "m2" && b.Type == BlockText {
+			text++
+			if b.Content != "next" || b.Optimistic {
+				t.Fatalf("text block = %+v", b)
+			}
+		}
+	}
+	if text != 1 {
+		t.Fatalf("blocks = %+v", state.Blocks)
+	}
+
+	if !st.RemoveMessage("m2") || st.HasMessage("m2") || len(st.Snapshot().Blocks) != 0 {
+		t.Fatal("rollback did not drop the optimistic message")
+	}
+}
+
+func TestOptimisticUserMessageIsNotDuplicatedWhenDeltaArrivesFirst(t *testing.T) {
+	var st Store
+	st.Reset("s1", "ws-1")
+	st.ApplyDelta(hubclient.SessionBlockDelta{
+		MessageID: "m2", SeqIndex: 0, BlockType: BlockText, Delta: "next", IsFinal: true,
+		Role: "MESSAGE_ROLE_USER",
+	}, "1:d")
+	st.InsertUserMessage("local-1", []UserBlock{{Type: BlockText, Content: "next"}})
+	if !st.RenameMessage("local-1", "m2") {
+		t.Fatal("rename failed")
+	}
+	state := st.Snapshot()
+	if len(state.Messages) != 1 || len(state.Blocks) != 1 || state.Blocks[0].Content != "next" {
+		t.Fatalf("duplicate after reconcile: %+v / %+v", state.Messages, state.Blocks)
+	}
+}
+
+func TestDeltaRoleUpgradesDefaultedAssistantMessage(t *testing.T) {
+	var st Store
+	st.Reset("s1", "ws-1")
+	st.ApplyDelta(hubclient.SessionBlockDelta{
+		MessageID: "u1", SeqIndex: 0, BlockType: BlockText, Delta: "first",
+	}, "1:a")
+	if got := st.Snapshot().Messages[0].Role; got != "assistant" {
+		t.Fatalf("defaulted role = %q", got)
+	}
+	st.ApplyDelta(hubclient.SessionBlockDelta{
+		MessageID: "u1", SeqIndex: 1, BlockType: BlockText, Delta: "second", IsFinal: true,
+		Role: "MESSAGE_ROLE_USER",
+	}, "2:b")
+	state := st.Snapshot()
+	if len(state.Messages) != 1 || state.Messages[0].Role != "user" {
+		t.Fatalf("messages = %+v", state.Messages)
+	}
+	for _, b := range state.Blocks {
+		if b.Role != "user" {
+			t.Fatalf("block role not upgraded: %+v", b)
+		}
+	}
+}
+
+func TestDeltaAttachmentPayloadEnrichesAttachmentID(t *testing.T) {
+	var st Store
+	st.Reset("s1", "ws-1")
+	st.ApplyDelta(hubclient.SessionBlockDelta{
+		MessageID: "m2", SeqIndex: 1, BlockType: BlockAttachment, Delta: "pixel.png",
+		Payload: `{"attachment_id":"att-1","filename":"pixel.png"}`, IsFinal: true,
+		Role: "MESSAGE_ROLE_USER",
+	}, "1:d")
+	block := st.Snapshot().Blocks[0]
+	if block.AttachmentID != "att-1" {
+		t.Fatalf("attachment id = %q", block.AttachmentID)
+	}
+}
+
 func TestToolUsePayloadExposesNameAndArguments(t *testing.T) {
 	st := Store{}
 	st.ApplySnapshot(hubclient.SessionSnapshot{

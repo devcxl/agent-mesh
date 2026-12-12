@@ -120,6 +120,11 @@ type Block struct {
 	Status        string
 	Diff          *Diff
 
+	// Optimistic marks a block the desktop inserted before the Hub confirmed
+	// it. A final delta for the same (message, seq) replaces its content
+	// instead of appending, so a user follow-up is not duplicated.
+	Optimistic bool
+
 	// ApprovalID links this tool block to the pending approval that guards
 	// it, resolved by message block id or tool id.
 	ApprovalID string
@@ -134,6 +139,16 @@ type BlockKey struct {
 	SeqIndex  int32
 }
 
+// UserBlock is one block of a locally composed user follow-up. It is what the
+// transcript store and the Hub request both need; the Hub numbers seq indexes
+// by request order.
+type UserBlock struct {
+	Type         string
+	Content      string
+	AttachmentID string
+	SeqIndex     int32
+}
+
 // Message is the metadata of one transcript message. Blocks are exposed flat
 // in State.Blocks and carry the same role, so views can render a virtualized
 // list without nesting.
@@ -145,6 +160,13 @@ type Message struct {
 	Role     string
 	Status   string
 	CostUSD  string
+	// Optimistic marks a locally inserted user follow-up that the Hub has not
+	// confirmed yet. It is reconciled by message id or dropped on failure.
+	Optimistic bool
+	// roleDefaulted marks a message created from a delta without a sender,
+	// which used the historical assistant default. A later delta or snapshot
+	// carrying the real role may correct it.
+	roleDefaulted bool
 }
 
 // State is an immutable snapshot of the assembled session.
@@ -407,7 +429,7 @@ func (s *Store) ApplyDelta(d hubclient.SessionBlockDelta, eventID string) bool {
 	key := BlockKey{MessageID: messageID, SeqIndex: d.SeqIndex}
 	b := s.block(key)
 	if b == nil {
-		role := s.addDeltaMessage(messageID)
+		role := s.addDeltaMessage(messageID, d.Role)
 		b = &Block{
 			MessageID: messageID,
 			SeqIndex:  d.SeqIndex,
@@ -420,7 +442,17 @@ func (s *Store) ApplyDelta(d hubclient.SessionBlockDelta, eventID string) bool {
 		b.Type = blockType
 	}
 	if d.Delta != "" {
-		b.Content += d.Delta
+		if b.Optimistic && d.IsFinal {
+			// The Hub republishes the persisted user block verbatim. Replace
+			// the optimistic content instead of appending it twice.
+			b.Content = d.Delta
+			b.Optimistic = false
+		} else {
+			b.Content += d.Delta
+		}
+	}
+	if d.IsFinal {
+		b.Optimistic = false
 	}
 	if d.Payload != "" {
 		b.PayloadJSON = mergePayloadJSON(b.PayloadJSON, d.Payload)
@@ -433,6 +465,9 @@ func (s *Store) ApplyDelta(d hubclient.SessionBlockDelta, eventID string) bool {
 	}
 	if d.AttachmentID != "" {
 		b.AttachmentID = d.AttachmentID
+	}
+	if b.AttachmentID == "" {
+		b.AttachmentID = attachmentIDFromPayload(b.PayloadJSON)
 	}
 	if d.Status != "" {
 		b.Status = normalizeBlockStatus(d.Status)

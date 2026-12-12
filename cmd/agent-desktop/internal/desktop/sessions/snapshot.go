@@ -1,7 +1,9 @@
 package sessions
 
 import (
+	"encoding/json"
 	"sort"
+	"strings"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 )
@@ -56,19 +58,164 @@ func (s *Store) Snapshot() State {
 	return out
 }
 
-func (s *Store) addDeltaMessage(messageID string) string {
+func (s *Store) addDeltaMessage(messageID, roleRaw string) string {
 	if idx, ok := s.messageIdx[messageID]; ok && idx < len(s.messageList) {
 		m := s.messageList[idx]
 		if m.Status == MessageCompleted || m.Status == "" {
 			m.Status = MessageStreaming
 		}
+		if role := normalizeMessageRole(roleRaw); role != "" && m.roleDefaulted {
+			m.Role = role
+			m.roleDefaulted = false
+			for _, b := range s.blocks[messageID] {
+				b.Role = role
+			}
+		}
 		return m.Role
 	}
-	role := "assistant"
-	m := &Message{ID: messageID, Role: role, Status: MessageStreaming}
+	role := normalizeMessageRole(roleRaw)
+	defaulted := false
+	if role == "" {
+		// Gateways that predate BlockDeltaEvent.role only stream assistant
+		// output; user follow-ups always carry the role field.
+		role = "assistant"
+		defaulted = true
+	}
+	m := &Message{ID: messageID, Role: role, Status: MessageStreaming, roleDefaulted: defaulted}
 	s.messageIdx[messageID] = len(s.messageList)
 	s.messageList = append(s.messageList, m)
 	return role
+}
+
+// attachmentIDFromPayload extracts the enriched attachment id the Hub writes
+// into an attachment block payload.
+func attachmentIDFromPayload(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var payload struct {
+		AttachmentID string `json:"attachment_id"`
+	}
+	if json.Unmarshal([]byte(raw), &payload) != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.AttachmentID)
+}
+
+// normalizeMessageRole maps "MESSAGE_ROLE_USER" and "user" to "user" and
+// returns "" for an unknown/unspecified sender.
+func normalizeMessageRole(raw string) string {
+	role := normalizeRole(raw)
+	switch role {
+	case "user", "assistant", "tool", "system":
+		return role
+	default:
+		return ""
+	}
+}
+
+// HasMessage reports whether the transcript already contains messageID.
+func (s *Store) HasMessage(messageID string) bool {
+	_, ok := s.messageIdx[messageID]
+	return ok
+}
+
+// InsertUserMessage inserts a locally known user message and its blocks. It is
+// used for the optimistic transcript entry and to repair it after a snapshot.
+// A message that already exists is left untouched.
+func (s *Store) InsertUserMessage(messageID string, blocks []UserBlock) bool {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return false
+	}
+	s.ensure()
+	if _, ok := s.messageIdx[messageID]; ok {
+		return false
+	}
+	m := &Message{ID: messageID, Role: "user", Status: MessageCompleted, Optimistic: true}
+	s.messageIdx[messageID] = len(s.messageList)
+	s.messageList = append(s.messageList, m)
+	for i, blk := range blocks {
+		seq := blk.SeqIndex
+		if seq < 0 {
+			seq = int32(i)
+		}
+		key := BlockKey{MessageID: messageID, SeqIndex: seq}
+		b := &Block{
+			MessageID:    messageID,
+			SeqIndex:     seq,
+			Type:         normalizeBlockType(blk.Type),
+			Role:         "user",
+			Content:      blk.Content,
+			AttachmentID: blk.AttachmentID,
+			Status:       BlockCompleted,
+			Optimistic:   true,
+		}
+		if b.Type == "" {
+			b.Type = BlockText
+		}
+		s.putBlock(key, b)
+	}
+	return true
+}
+
+// RenameMessage moves a message and its blocks from oldID to newID. When the
+// Hub already streamed the confirmed message under newID, the optimistic copy
+// is dropped instead of duplicated.
+func (s *Store) RenameMessage(oldID, newID string) bool {
+	oldID, newID = strings.TrimSpace(oldID), strings.TrimSpace(newID)
+	if oldID == "" || newID == "" || oldID == newID {
+		return false
+	}
+	idx, ok := s.messageIdx[oldID]
+	if !ok {
+		return false
+	}
+	if s.HasMessage(newID) {
+		// The Hub streamed the confirmed message first. Move over any block
+		// the stream has not delivered yet, then drop the optimistic copy.
+		if seq := s.blocks[oldID]; seq != nil {
+			for idx, b := range seq {
+				if _, ok := s.blocks[newID][idx]; ok {
+					continue
+				}
+				copied := *b
+				copied.MessageID = newID
+				s.putBlock(BlockKey{MessageID: newID, SeqIndex: idx}, &copied)
+			}
+		}
+		s.RemoveMessage(oldID)
+		return true
+	}
+	s.messageList[idx].ID = newID
+	s.messageList[idx].Optimistic = false
+	delete(s.messageIdx, oldID)
+	s.messageIdx[newID] = idx
+	if seq := s.blocks[oldID]; seq != nil {
+		delete(s.blocks, oldID)
+		for _, b := range seq {
+			b.MessageID = newID
+		}
+		s.blocks[newID] = seq
+	}
+	return true
+}
+
+// RemoveMessage drops a message and its blocks. It is the rollback path for an
+// optimistic insert whose append failed.
+func (s *Store) RemoveMessage(messageID string) bool {
+	idx, ok := s.messageIdx[messageID]
+	if !ok {
+		return false
+	}
+	s.messageList = append(s.messageList[:idx], s.messageList[idx+1:]...)
+	delete(s.blocks, messageID)
+	s.messageIdx = make(map[string]int, len(s.messageList))
+	for i, m := range s.messageList {
+		s.messageIdx[m.ID] = i
+	}
+	return true
 }
 
 func (s *Store) markMessageCompleteIfDone(messageID string) {

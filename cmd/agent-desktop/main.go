@@ -185,6 +185,7 @@ func withHub(opts *app.Options, hub *hubclient.Client) {
 	opts.Streams = hub
 	opts.Files = hub
 	opts.SessionHistory = hub
+	opts.Composer = hub
 }
 
 func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntime, error) {
@@ -468,6 +469,18 @@ func (s *shellActions) SelectCheckpointForRestore(ref app.CheckpointRef) {
 func (s *shellActions) RequestRestoreCheckpoint(id string) { s.app.RequestRestoreCheckpoint(id) }
 func (s *shellActions) ConfirmRestoreCheckpoint()          { s.app.ConfirmRestoreCheckpoint() }
 func (s *shellActions) CancelRestoreCheckpoint()           { s.app.CancelRestoreCheckpoint() }
+
+func (s *shellActions) SetSessionDraft(text string) { s.app.SetSessionDraft(text) }
+func (s *shellActions) AddSessionAttachment()       { s.app.AddSessionAttachment() }
+func (s *shellActions) AddSessionAttachmentFromPath(path string) {
+	s.app.AddSessionAttachmentFromPath(path)
+}
+func (s *shellActions) RemoveSessionAttachment(id string) { s.app.RemoveSessionAttachment(id) }
+func (s *shellActions) SendSessionMessage()               { s.app.SendSessionMessage() }
+func (s *shellActions) CloseSession()                     { s.app.CloseSession() }
+func (s *shellActions) RequestCloseSession()              { s.app.RequestCloseSession() }
+func (s *shellActions) ConfirmCloseSession()              { s.app.ConfirmCloseSession() }
+func (s *shellActions) CancelCloseSession()               { s.app.CancelCloseSession() }
 
 func (s *shellActions) RefreshApprovals() { s.app.RefreshApprovalsAsync() }
 func (s *shellActions) SelectApproval(id string) {

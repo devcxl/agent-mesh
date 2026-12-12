@@ -69,6 +69,11 @@ func (s *Shell) sessionView(c *ui.Context, st app.State) {
 		emptyPanel(c, i18n.T("session.empty"))
 		return
 	}
+	if s.sessionDraft != session.Composer.Draft {
+		// A send, rollback or session switch changed the draft in app state;
+		// adopt it so the bound TextArea shows the authoritative text.
+		s.sessionDraft = session.Composer.Draft
+	}
 	ui.Column(c).Grow(1).FillHeight().Gap(8).Children(func() {
 		s.sessionHeader(c, st, session)
 		if session.Restore != nil {
@@ -80,6 +85,7 @@ func (s *Shell) sessionView(c *ui.Context, st app.State) {
 			})
 		}
 		s.sessionBlocks(c, st, session)
+		s.sessionComposer(c, st, session)
 	})
 }
 
@@ -625,6 +631,171 @@ func (s *Shell) approvalJump(c *ui.Context, st app.State, block sessions.Block) 
 			}
 		})
 	})
+}
+
+// sessionComposer is the follow-up message footer. Enter sends, Shift+Enter
+// inserts a newline (MyGo's TextArea OnTextKey). Attachments upload through the
+// app action with a session-scoped presigned URL.
+func (s *Shell) sessionComposer(c *ui.Context, st app.State, session app.SessionState) {
+	t := c.Theme()
+	composer := session.Composer
+	mode := st.SessionComposerMode()
+	statusColor := t.TextMuted
+	switch mode {
+	case app.ComposerModeReady:
+		statusColor = t.Success
+	case app.ComposerModeWorking, app.ComposerModeWaiting:
+		statusColor = t.Warning
+	case app.ComposerModeTerminal:
+		statusColor = t.TextMuted
+	}
+	ui.Box(c).FillWidth().Padding(8, 10).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
+		ui.Column(c).Gap(6).Children(func() {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Text(c, composerStatusLabel(st)).FontSize(11).Bold().TextColor(statusColor)
+				if composer.Pending != nil {
+					ui.Badge(c, i18n.T("session.composer.pending")).FontSize(9).TextColor(t.Warning)
+				}
+				if composer.Sending {
+					ui.Spinner(c)
+					ui.Text(c, i18n.T("session.composer.sending")).FontSize(9).TextColor(t.TextMuted)
+				}
+				if composer.Uploading {
+					ui.Spinner(c)
+					ui.Text(c, i18n.T("session.composer.uploading", composer.UploadName)).FontSize(9).TextColor(t.TextMuted)
+				}
+				ui.Box(c).Grow(1)
+				ui.Button(c, i18n.T("session.composer.close")).
+					Label(i18n.T("session.composer.close")).
+					Disabled(!st.SessionCanClose()).
+					OnClick(func() {
+						if s.Actions != nil {
+							s.Actions.RequestCloseSession()
+						}
+					})
+			})
+			if composer.CloseConfirm {
+				s.sessionCloseConfirm(c, st, session)
+			}
+			if composer.Err != "" {
+				ui.Text(c, composer.Err).FontSize(10).TextColor(t.Danger).Wrap()
+			}
+			if composer.Notice != "" {
+				ui.Text(c, composer.Notice).FontSize(10).TextColor(t.Success).Wrap()
+			}
+			if len(composer.Attachments) > 0 {
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+					for _, att := range composer.Attachments {
+						att := att
+						ui.Box(c).Padding(3, 6).Radius(5).Background(t.Background).Border(1, t.Border).Children(func() {
+							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, i18n.T("session.composer.attachmentSize", att.Filename, i18n.FormatBytes(att.SizeBytes))).
+									FontSize(9).TextColor(t.TextMuted).SingleLine()
+								ui.Button(c, "✕").
+									Label(i18n.T("session.composer.attachmentRemove", att.Filename)).
+									OnClick(func() {
+										if s.Actions != nil {
+											s.Actions.RemoveSessionAttachment(att.ID)
+										}
+									})
+							})
+						})
+					}
+				})
+			}
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
+				input := ui.TextArea(c, &s.sessionDraft).
+					Label(i18n.T("session.composer.field")).
+					Placeholder(i18n.T("session.composer.placeholder")).
+					Disabled(!st.SessionCanCompose()).
+					Height(64).Grow(1)
+				input.OnChange(func() {
+					if s.Actions != nil {
+						s.Actions.SetSessionDraft(s.sessionDraft)
+					}
+				})
+				input.OnTextKey(func(k ui.TextKey) bool {
+					if k.Key != ui.KeyEnter || k.Mods != 0 {
+						// Shift+Enter keeps the text area's newline.
+						return false
+					}
+					if s.Actions == nil || !st.SessionCanSend() {
+						return false
+					}
+					s.Actions.SetSessionDraft(k.Text())
+					s.Actions.SendSessionMessage()
+					k.SetText("")
+					s.sessionDraft = ""
+					return true
+				})
+				ui.Column(c).Gap(6).Children(func() {
+					ui.PrimaryButton(c, i18n.T("session.composer.send")).
+						Label(i18n.T("session.composer.send")).
+						Disabled(!st.SessionCanSend()).
+						OnClick(func() {
+							if s.Actions != nil {
+								s.Actions.SendSessionMessage()
+							}
+						})
+					ui.Button(c, i18n.T("session.composer.attach")).
+						Label(i18n.T("session.composer.attach")).
+						Disabled(!st.SessionCanAttach()).
+						OnClick(func() {
+							if s.Actions != nil {
+								s.Actions.AddSessionAttachment()
+							}
+						})
+				})
+			})
+		})
+	})
+}
+
+func (s *Shell) sessionCloseConfirm(c *ui.Context, st app.State, session app.SessionState) {
+	t := c.Theme()
+	ui.Box(c).FillWidth().Padding(8, 10).Radius(6).Background(t.Background).Border(1, t.Danger).Children(func() {
+		ui.Column(c).Gap(6).Children(func() {
+			ui.Text(c, i18n.T("session.composer.closeTitle")).FontSize(11).Bold().TextColor(t.Danger)
+			ui.Text(c, i18n.T("session.composer.closeBody", shortID(session.SessionID))).FontSize(10).Wrap()
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.PrimaryButton(c, i18n.T("session.composer.closeConfirm")).
+					Label(i18n.T("session.composer.closeConfirm")).
+					Disabled(!st.SessionCanClose()).
+					OnClick(func() {
+						if s.Actions != nil {
+							s.Actions.ConfirmCloseSession()
+						}
+					})
+				ui.Button(c, i18n.T("common.cancel")).OnClick(func() {
+					if s.Actions != nil {
+						s.Actions.CancelCloseSession()
+					}
+				})
+				if session.Composer.Closing {
+					ui.Spinner(c)
+					ui.Text(c, i18n.T("session.composer.closing")).FontSize(9).TextColor(t.TextMuted)
+				}
+			})
+		})
+	})
+}
+
+func composerStatusLabel(st app.State) string {
+	if st.Offline {
+		return i18n.T("session.composer.status.offline")
+	}
+	switch st.SessionComposerMode() {
+	case app.ComposerModeReady:
+		return i18n.T("session.composer.status.ready")
+	case app.ComposerModeWorking:
+		return i18n.T("session.composer.status.working")
+	case app.ComposerModeTerminal:
+		return i18n.T("session.composer.status.terminal")
+	case app.ComposerModeNone:
+		return i18n.T("session.composer.status.noSession")
+	default:
+		return i18n.T("session.composer.status.waiting")
+	}
 }
 
 // budgetLabel renders the session's spend against its budget. Empty when the

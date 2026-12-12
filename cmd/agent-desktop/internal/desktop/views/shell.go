@@ -110,6 +110,17 @@ type Actions interface {
 	ConfirmRestoreCheckpoint()
 	CancelRestoreCheckpoint()
 
+	// Multi-turn composer and terminal close.
+	SetSessionDraft(text string)
+	AddSessionAttachment()
+	AddSessionAttachmentFromPath(path string)
+	RemoveSessionAttachment(id string)
+	SendSessionMessage()
+	CloseSession()
+	RequestCloseSession()
+	ConfirmCloseSession()
+	CancelCloseSession()
+
 	// Approval actions.
 	RefreshApprovals()
 	SelectApproval(approvalID string)
@@ -181,6 +192,7 @@ type Shell struct {
 	settingsNotice string
 
 	sessionList     *ui.ListState
+	sessionDraft    string
 	thinkingOpen    map[string]*bool
 	diffs           map[string]*diffEntry
 	checkpointInput string

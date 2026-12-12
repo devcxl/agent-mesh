@@ -80,17 +80,26 @@ type fakeActions struct {
 	sessionPrev    int
 	sessionNext    int
 
-	filesRefreshes  int
-	filesFilter     string
-	filesUploads    int
-	filesUploadPath string
-	filesDownload   string
-	filesDeleteReq  string
-	filesDeleteOK   int
-	filesDeleteNo   int
-	filesPreview    string
-	filesClosed     int
-	olderLoaded     int
+	filesRefreshes     int
+	filesFilter        string
+	filesUploads       int
+	filesUploadPath    string
+	filesDownload      string
+	filesDeleteReq     string
+	filesDeleteOK      int
+	filesDeleteNo      int
+	filesPreview       string
+	filesClosed        int
+	olderLoaded        int
+	composerDraft      string
+	composerAttach     int
+	composerAttachPath string
+	composerRemove     string
+	composerSends      int
+	composerClose      int
+	composerCloseReq   int
+	composerCloseOK    int
+	composerCloseNo    int
 
 	adminRefreshes      int
 	adminSection        app.AdminSection
@@ -242,6 +251,18 @@ func (f *fakeActions) RequestRestoreCheckpoint(id string) {
 }
 func (f *fakeActions) ConfirmRestoreCheckpoint() { f.restoreConfirms++ }
 func (f *fakeActions) CancelRestoreCheckpoint()  {}
+
+func (f *fakeActions) SetSessionDraft(text string) { f.composerDraft = text }
+func (f *fakeActions) AddSessionAttachment()       { f.composerAttach++ }
+func (f *fakeActions) AddSessionAttachmentFromPath(path string) {
+	f.composerAttachPath = path
+}
+func (f *fakeActions) RemoveSessionAttachment(id string) { f.composerRemove = id }
+func (f *fakeActions) SendSessionMessage()               { f.composerSends++ }
+func (f *fakeActions) CloseSession()                     { f.composerClose++ }
+func (f *fakeActions) RequestCloseSession()              { f.composerCloseReq++ }
+func (f *fakeActions) ConfirmCloseSession()              { f.composerCloseOK++ }
+func (f *fakeActions) CancelCloseSession()               { f.composerCloseNo++ }
 
 func (f *fakeActions) RefreshApprovals() { f.approvalRefreshed++ }
 func (f *fakeActions) SelectApproval(id string) {
