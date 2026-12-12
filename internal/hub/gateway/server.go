@@ -1310,39 +1310,19 @@ func (s *Server) PushMessageBlocks(
 				if parent == nil {
 					parent = headMsgID
 				}
-				const qUpsertMsg = `
-					INSERT INTO messages (
-						id, session_id, workspace_id, parent_id, device_id,
-						role, status, created_by_user_id
-					) VALUES (
-						$1, $2, $3, $4, $5,
-						$6, $7, $8
-					)
-					ON CONFLICT (id) DO UPDATE
-					SET status = CASE
-						WHEN messages.status IN ('completed', 'failed', 'aborted') THEN messages.status
-						ELSE EXCLUDED.status
-					END`
-				if _, err := tx.Exec(
-					ctx, qUpsertMsg,
-					pb.messageID, sessionID, *scope.WorkspaceID, parent, scope.DeviceID,
-					pb.msgRole, pb.msgStatus, scope.UserID,
-				); err != nil {
+				if err := upsertMessageTx(ctx, tx, sessionID, *scope.WorkspaceID, scope.DeviceID, scope.UserID, messageUpsert{
+					ID:       pb.messageID,
+					ParentID: parent,
+					Role:     pb.msgRole,
+					Status:   pb.msgStatus,
+				}); err != nil {
 					return err
 				}
 				idCopy := pb.messageID
 				latestMsgID = &idCopy
 				headMsgID = &idCopy
 			} else if pb.msgStatus != "streaming" {
-				if _, err := tx.Exec(ctx, `
-					UPDATE messages
-					SET status = CASE
-						WHEN status IN ('completed', 'failed', 'aborted') THEN status
-						ELSE $2
-					END
-					WHERE id = $1 AND session_id = $3`,
-					pb.messageID, pb.msgStatus, sessionID,
-				); err != nil {
+				if err := advanceMessageStatusTx(ctx, tx, sessionID, pb.messageID, pb.msgStatus); err != nil {
 					return err
 				}
 			}
@@ -1363,34 +1343,20 @@ func (s *Server) PushMessageBlocks(
 		// performs the throttled accumulated upsert afterwards; for non-final
 		// (streaming) deltas we never overwrite already-accumulated content.
 		persistedBlocks = make([]*hubv1.PersistedMessageBlock, 0, len(parsedBlocks))
-		const qUpsertBlock = `
-			INSERT INTO message_blocks (
-				message_id, session_id, workspace_id, seq_index, block_type,
-				content, payload, tool_id, tool_call_id, attachment_id, idempotency_key
-			) VALUES (
-				$1, $2, $3, $4, $5,
-				$6, $7::jsonb, $8, $9, $10, $11
-			)
-			ON CONFLICT (message_id, seq_index) DO UPDATE
-			SET content = CASE WHEN $12 THEN EXCLUDED.content ELSE message_blocks.content END,
-			    payload = CASE WHEN $12 THEN EXCLUDED.payload ELSE message_blocks.payload END,
-			    tool_id = COALESCE(EXCLUDED.tool_id, message_blocks.tool_id),
-			    tool_call_id = COALESCE(EXCLUDED.tool_call_id, message_blocks.tool_call_id),
-			    attachment_id = COALESCE(EXCLUDED.attachment_id, message_blocks.attachment_id)
-			RETURNING id`
 		for _, pb := range parsedBlocks {
-			var toolCallID *string
-			if pb.toolCallID != "" {
-				tc := pb.toolCallID
-				toolCallID = &tc
-			}
 			idem := perBlockIdempotencyKey(idemKey, pb.messageID, pb.seqIndex)
-			var blockID uuid.UUID
-			if err := tx.QueryRow(ctx, qUpsertBlock,
-				pb.messageID, sessionID, *scope.WorkspaceID, pb.seqIndex, string(pb.blockType),
-				pb.content, pb.payloadJSON, pb.toolID, toolCallID, pb.attachmentID, idem,
-				pb.isFinal,
-			).Scan(&blockID); err != nil {
+			blockID, err := upsertMessageBlockRowTx(ctx, tx, sessionID, *scope.WorkspaceID, messageBlockUpsert{
+				MessageID:    pb.messageID,
+				SeqIndex:     pb.seqIndex,
+				BlockType:    string(pb.blockType),
+				Content:      pb.content,
+				PayloadJSON:  pb.payloadJSON,
+				ToolID:       pb.toolID,
+				ToolCallID:   pb.toolCallID,
+				AttachmentID: pb.attachmentID,
+				IsFinal:      pb.isFinal,
+			}, idem)
+			if err != nil {
 				return err
 			}
 			persistedBlocks = append(persistedBlocks, &hubv1.PersistedMessageBlock{
@@ -1466,6 +1432,7 @@ func (s *Server) PushMessageBlocks(
 				PayloadJson:  string(pb.payloadJSON),
 				ToolCallId:   pb.toolCallID,
 				IsFinal:      pb.isFinal,
+				Role:         dbMessageRoleToProto(pb.msgRole),
 			})
 		}
 
@@ -2344,6 +2311,8 @@ func dbSessionStatusToProto(s string) hubv1.SessionStatus {
 		return hubv1.SessionStatus_SESSION_STATUS_ACTIVE
 	case "waiting_approval":
 		return hubv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL
+	case "waiting_input":
+		return hubv1.SessionStatus_SESSION_STATUS_WAITING_INPUT
 	case "paused":
 		return hubv1.SessionStatus_SESSION_STATUS_PAUSED
 	case "completed":

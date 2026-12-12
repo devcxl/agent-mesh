@@ -1697,7 +1697,8 @@ func lockWorkspaceForSessionStartTx(ctx context.Context, tx pgx.Tx, workspaceID 
 // enforceWorkspaceSessionLimitTx locks the workspace row and rejects session
 // creation once the configured max_concurrent_sessions ceiling is reached.
 // Queued sessions are excluded: they are not executing yet and get their own
-// check when dispatched.
+// check when dispatched. `waiting_input` sessions are excluded too: they are
+// idle between turns and hold no lease, so they must not consume the ceiling.
 func enforceWorkspaceSessionLimitTx(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID) error {
 	var limit int32
 	if err := tx.QueryRow(ctx, `

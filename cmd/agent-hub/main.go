@@ -1154,6 +1154,8 @@ func dbSessionStatusToProtoMain(status string) hubv1.SessionStatus {
 		return hubv1.SessionStatus_SESSION_STATUS_ACTIVE
 	case "waiting_approval":
 		return hubv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL
+	case "waiting_input":
+		return hubv1.SessionStatus_SESSION_STATUS_WAITING_INPUT
 	case "paused":
 		return hubv1.SessionStatus_SESSION_STATUS_PAUSED
 	case "completed":

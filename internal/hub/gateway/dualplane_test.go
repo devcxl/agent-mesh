@@ -19,6 +19,8 @@ func TestPublicHubControlAllowlist(t *testing.T) {
 		hubv1connect.HubControlServiceSubscribeSessionStreamProcedure,
 		hubv1connect.HubControlServiceListMessagesProcedure,
 		hubv1connect.HubControlServiceListSessionsProcedure,
+		hubv1connect.HubControlServiceAppendUserMessageProcedure,
+		hubv1connect.HubControlServiceCloseSessionProcedure,
 	}
 	for _, path := range allowed {
 		if !isPublicAllowedHubControlProcedure(path) {
@@ -28,6 +30,8 @@ func TestPublicHubControlAllowlist(t *testing.T) {
 	blocked := []string{
 		hubv1connect.HubControlServicePushMessageBlocksProcedure,
 		hubv1connect.HubControlServiceSessionFinishProcedure,
+		hubv1connect.HubControlServiceSessionTurnEndProcedure,
+		hubv1connect.HubControlServiceWaitForTurnProcedure,
 	}
 	for _, path := range blocked {
 		if isPublicAllowedHubControlProcedure(path) {
@@ -56,6 +60,18 @@ func TestGuardPublicHubControlRejectsInternalRPCs(t *testing.T) {
 	guarded.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, hubv1connect.HubControlServiceListSessionsProcedure, nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("ListSessions status = %d, want 200", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	guarded.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, hubv1connect.HubControlServiceAppendUserMessageProcedure, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("AppendUserMessage status = %d, want 200", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	guarded.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, hubv1connect.HubControlServiceWaitForTurnProcedure, nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("WaitForTurn status = %d, want 403", rec.Code)
 	}
 }
 

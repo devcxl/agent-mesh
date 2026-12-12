@@ -338,6 +338,7 @@ func TestBrokerTypedPublishHelpers(t *testing.T) {
 		BlockType:    hubv1.BlockType_BLOCK_TYPE_TEXT,
 		ContentDelta: "hi",
 		IsFinal:      true,
+		Role:         hubv1.MessageRole_MESSAGE_ROLE_ASSISTANT,
 	}); err != nil {
 		t.Fatalf("publish delta: %v", err)
 	}
@@ -360,6 +361,9 @@ func TestBrokerTypedPublishHelpers(t *testing.T) {
 	}
 	if deltaEnvelope["type"] != "block_delta" || deltaEnvelope["content_delta"] != "hi" {
 		t.Fatalf("unexpected delta payload %s", delta.Event.Payload)
+	}
+	if deltaEnvelope["role"] != "MESSAGE_ROLE_ASSISTANT" {
+		t.Fatalf("delta role = %v, want MESSAGE_ROLE_ASSISTANT (%s)", deltaEnvelope["role"], delta.Event.Payload)
 	}
 
 	if _, err := b.PublishSessionStatus(sessionID, &hubv1.SessionStatusEvent{

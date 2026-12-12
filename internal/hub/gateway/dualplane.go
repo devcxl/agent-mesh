@@ -520,7 +520,12 @@ func isPublicAllowedHubControlProcedure(path string) bool {
 	switch path {
 	case hubv1connect.HubControlServiceSubscribeSessionStreamProcedure,
 		hubv1connect.HubControlServiceListMessagesProcedure,
-		hubv1connect.HubControlServiceListSessionsProcedure:
+		hubv1connect.HubControlServiceListSessionsProcedure,
+		// Interactive multi-turn sessions: a workspace writer appends follow-up
+		// turns and closes the session from Web/Desktop. Node control RPCs
+		// (SessionTurnEnd/WaitForTurn) stay internal.
+		hubv1connect.HubControlServiceAppendUserMessageProcedure,
+		hubv1connect.HubControlServiceCloseSessionProcedure:
 		return true
 	default:
 		return false

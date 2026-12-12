@@ -16,6 +16,21 @@ service HubControlService {
   rpc ReportDeviceEndpoints(ReportDeviceEndpointsRequest) returns (ReportDeviceEndpointsResponse);
   rpc StreamChat(stream StreamChatRequest) returns (stream StreamChatResponse);
   rpc PushMessageBlocks(PushMessageBlocksRequest) returns (PushMessageBlocksResponse);
+  // AppendUserMessage appends one user follow-up turn to an idle
+  // `waiting_input` session. It is a public-plane RPC: workspace writers (and
+  // `execute` devices) use it from Web/Desktop instead of the internal,
+  // fencing-oriented PushMessageBlocks.
+  rpc AppendUserMessage(AppendUserMessageRequest) returns (AppendUserMessageResponse);
+  // SessionTurnEnd is the internal node RPC that retires the current execution
+  // epoch between turns: it releases the worktree lease, clears the deadline
+  // and fencing token, and parks the session in `waiting_input`.
+  rpc SessionTurnEnd(SessionTurnEndRequest) returns (SessionTurnEndResponse);
+  // WaitForTurn is the internal node long-poll used by a follow-mode node. It
+  // returns as soon as a follow-up is appended, or when the session closes.
+  rpc WaitForTurn(WaitForTurnRequest) returns (WaitForTurnResponse);
+  // CloseSession terminally closes an idle interactive session from the public
+  // plane (completed, or aborted on user abort).
+  rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
   rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse);
   // ListSessions backs the Web/Desktop session browser and history view. It is
   // read-only and safe for `read_only` devices.
@@ -83,6 +98,10 @@ enum SessionStatus {
   SESSION_STATUS_FAILED = 6;
   SESSION_STATUS_ABORTED = 7;
   SESSION_STATUS_ARCHIVED = 8;
+  // WAITING_INPUT is an interactive session that finished a turn and is idle,
+  // waiting for a user follow-up. It is not terminal, holds no lease/epoch, and
+  // is excluded from reaper convergence and workspace concurrency limits.
+  SESSION_STATUS_WAITING_INPUT = 9;
 }
 
 enum ServiceType {
@@ -486,6 +505,80 @@ message PersistedMessageBlock {
   string tool_call_id = 5;
 }
 
+message AppendUserMessageRequest {
+  // Required; must match the authenticated X-Workspace-Id scope.
+  string workspace_id = 1;
+  string session_id = 2;
+  // Required. Replays with the same key return the original message.
+  string idempotency_key = 3;
+  // User follow-up blocks. Only text and attachment are accepted; the Hub
+  // forces role=user, status=completed, is_final=true and parent=current head.
+  repeated MessageBlockInput blocks = 4;
+}
+
+message AppendUserMessageResponse {
+  string message_id = 1;
+  string head_message_id = 2;
+  bool deduplicated = 3;
+  SessionStatus status = 4;
+  google.protobuf.Timestamp pending_turn_at = 5;
+  google.protobuf.Timestamp persisted_at = 6;
+}
+
+message SessionTurnEndRequest {
+  string session_id = 1;
+  // Epoch of the node that executed the turn. Must match the session/worktree
+  // fencing token, otherwise the report is rejected as stale.
+  int64 expected_fencing_token = 2;
+  // Optional idempotency key; a replay returns the first result.
+  string idempotency_key = 3;
+  // Optional head message produced by the finished turn. When set it must equal
+  // sessions.head_message_id, which protects against ending a newer turn.
+  string turn_message_id = 4;
+}
+
+message SessionTurnEndResponse {
+  bool transitioned = 1;
+  SessionStatus status = 2;
+  bool lease_released = 3;
+  string reason = 4;
+}
+
+message WaitForTurnRequest {
+  string session_id = 1;
+  // Long-poll budget. Defaults to 30s, values above 60s are clamped.
+  int32 timeout_seconds = 2;
+  // Optional. When set, an already-pending turn for this head is not reported
+  // as ready again.
+  string after_message_id = 3;
+}
+
+message WaitForTurnResponse {
+  bool ready = 1;
+  // True once the session reached a terminal/archived state.
+  bool closed = 2;
+  SessionStatus status = 3;
+  string head_message_id = 4;
+  google.protobuf.Timestamp pending_turn_at = 5;
+}
+
+message CloseSessionRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  // false closes as completed, true closes as aborted.
+  bool abort = 3;
+  string idempotency_key = 4;
+  string reason = 5;
+}
+
+message CloseSessionResponse {
+  bool transitioned = 1;
+  SessionStatus status = 2;
+  bool already_terminal = 3;
+  bool lease_released = 4;
+  bool task_released = 5;
+}
+
 message ListMessagesRequest {
   string session_id = 1;
   // Exclusive backward cursor: return messages older than this message id.
@@ -660,6 +753,10 @@ message BlockDeltaEvent {
   string payload_json = 5;
   string tool_call_id = 6;
   bool is_final = 7;
+  // Author of the message this delta belongs to. Clients that predate this
+  // field default unknown senders to assistant, so user follow-ups need it to
+  // render on the correct side of the transcript.
+  MessageRole role = 8;
 }
 
 message SessionStatusEvent {
