@@ -1,8 +1,10 @@
 # agent-node
 
-The node runtime executes one Hub session turn on a device: acquire a fenced
+The node runtime executes Hub session turns on a device: acquire a fenced
 worktree lease, stream LLM output, execute policy-approved tools, request human
-approval, persist message blocks, and finish the session.
+approval, persist message blocks, and finish the session. By default it runs one
+turn and exits; `--follow` keeps it alive for Hub-queued follow-up turns in the
+same session.
 
 ## Local service (`/healthz`, `/v1/status`)
 
@@ -66,11 +68,42 @@ Without `--wg-enabled` the node uses the host OS WireGuard interface managed by
 | --- | --- |
 | Lease acquire / renew / release | `AcquireWorktreeLease`, `RenewWorktreeLease`, `ReleaseWorktreeLease` |
 | Session lifecycle | `SessionClaim`, `SessionHeartbeat`, `SessionFinish` |
+| Interactive turn boundary | `SessionTurnEnd` (park in `waiting_input`), `WaitForTurn` (long-poll follow-ups/close) |
 | LLM streaming | `StreamChat` |
 | Block persistence / replay | `PushMessageBlocks` (returns `persisted_blocks`) |
 | History / recovery | `SubscribeSessionStream` snapshot + `ListMessages` pagination |
 | Approval create / wait | `CreateApprovalBatch`, `GetApproval` |
 | Checkpoints | `CreateCheckpoint` |
+
+## Multi-turn follow mode (`--follow`)
+
+Without `--follow` the node runs exactly one `RunTurn` and calls `SessionFinish`
+with `completed`, so the session is terminal and a second start is rejected.
+
+With `--follow` the process stays resident for one interactive session:
+
+1. Run the first turn, then call `SessionTurnEnd` with the current fencing token
+   and the assistant message id. The Hub releases the worktree lease, clears the
+   epoch, and parks the session in `waiting_input`.
+2. Stop the session heartbeat and release the local lease guard, then
+   `Guard.ResetForNextTurn` drops the local epoch. The process and the local
+   worktree flock stay held, so a second node for the same worktree still fails.
+3. Long-poll `WaitForTurn`. An idle timeout is not an error; transient transport
+   errors retry with bounded exponential backoff (1s → 15s), and a terminal
+   session exits 0 without calling `SessionFinish`.
+4. On a queued follow-up (`AppendUserMessage`), re-acquire the lease (new
+   epoch), restart the heartbeat, and run the next turn against the existing
+   head. `TurnInput{}` continues the transcript, so an appended user message is
+   not duplicated.
+
+`--max-turns=N` ends the loop after N successful turns while leaving the session
+in `waiting_input` (no terminal transition). `AGENT_MESH_FOLLOW` and
+`AGENT_MESH_MAX_TURNS` provide the same settings without flags.
+
+Failure handling: a turn error, a lease-acquire failure, a non-retryable
+`WaitForTurn` error, or context cancellation calls `SessionFinish` with `failed`
+(or `aborted` when the context was cancelled) and exits non-zero. In-process
+approval bookkeeping, MCP connections, and tool state survive across turns.
 
 ## Windows AppContainer sandbox (#42)
 
@@ -137,6 +170,11 @@ Remaining Windows runtime caveats:
 
 ## Remaining limitations
 
+- Follow mode covers one interactive session per process. Headless dispatch of a
+  pending turn when no node is online, Desktop supervisor auto-follow wiring, and
+  approval continuity across a process restart are not implemented; a node
+  restart starts a fresh turn loop and cannot reconstruct an in-memory approval
+  batch.
 - `ListMessages` traverses the active branch by message id server-side
   (`head_message_id -> parent_id`, stopping before
   `compacted_up_to_message_id`). Very long sessions do an O(branch) id walk per

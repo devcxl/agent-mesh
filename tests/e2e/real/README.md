@@ -19,6 +19,7 @@ Tracked by [#86](https://github.com/devcxl/agent-mesh/issues/86) and the
 | Tagging policy + manual rerun | `TaggingService` RPC (`Upsert/Get/List` policy, `UpsertTag`, `ReclassifyTask`, `ListTagSuggestions`, `AcceptTagSuggestion`), TaskBoard RPC, live Hub tagging worker + classifier stub | Policy round-trip, durable queued run, idempotent replay reuses the run, classifier suggestion/confidence/run id, accepted classifier link visible on the task |
 | Checkpoint create / restore | `CheckpointService` + `HubControl` + `SessionFinish` RPC | Checkpoint message binding, list visibility, branch mutation to 3 messages, restore head + active branch back to 1, safety snapshot, terminal restore rejected |
 | Approval flow | Real Node tool loop, `ApprovalService` RPC, real write into the worktree | Pending `write_file` approval with batch/task binding, approved decision, Node resumes and exits 0, approved file bytes on disk, `tool_use` + `tool_result` + final assistant text persisted, approval no longer pending |
+| Multi-turn follow mode (`agent-node --follow`) | One real Node process, public `AppendUserMessage` / `CloseSession`, internal `SessionTurnEnd` / `WaitForTurn`, TaskBoard + HubControl RPC | Three consecutive turns in one session (seeded prompt, appended text, appended verified PNG), `ListMessages` order with no duplicate user message, image part seen by the model stub, lease released/re-acquired between turns, node alive in `waiting_input`, unsupported-MIME and cross-workspace attachments rejected before dispatch, clean exit on close with task/board automation |
 
 Each subtest creates its own task/session (and Node processes where needed), so
 one slow or failing feature does not strand the shared Hub. The whole suite runs
@@ -35,8 +36,11 @@ in roughly 40 seconds locally, dominated by the tagging worker's 30-second poll.
    a temporary directory with `go build`.
 3. Starts a local OpenAI-compatible HTTP stub. The stub routes by request shape:
    deterministic text for the no-tool prompt, a `write_file` tool call for the
-   approval prompt, final text after a tool result, and structured
-   `{"suggestions":[...]}` JSON for the non-streaming classifier request.
+   approval prompt, final text after a tool result, follow-up/attachment replies
+   for appended turns, and structured `{"suggestions":[...]}` JSON for the
+   non-streaming classifier request. `messages[].content` accepts both a plain
+   string and an OpenAI multimodal array (`text` / `image_url` parts), so an
+   appended attachment decodes like a real provider request.
 4. Starts the real Hub on ephemeral loopback ports with throwaway JWT/KEK keys,
    local object storage, and the app role; then uses the real CLI to bootstrap
    the owner/workspace, log in, issue an enrollment token, join a device, and

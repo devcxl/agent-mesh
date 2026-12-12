@@ -226,8 +226,9 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	defer func() { _ = guard.Release(context.Background()) }()
 	defer guard.StopHeartbeat()
-	stopSessionHeartbeat := startSessionHeartbeat(ctx, hubClient, cfg.SessionID, ownerID, logger)
-	defer stopSessionHeartbeat()
+	heartbeat := newSessionHeartbeat(hubClient, cfg.SessionID, ownerID, logger)
+	heartbeat.Start(ctx)
+	defer heartbeat.Stop()
 
 	store := newStatusStore(StatusSnapshot{
 		NodeID:          cfg.NodeID,
@@ -283,26 +284,20 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 
-	result, runErr := engine.RunTurn(turnCtx, runtime.TurnInput{})
-	if runErr != nil {
-		store.SetState(string(runtime.StateFailed), runErr)
-		status := "failed"
-		if turnCtx.Err() != nil {
-			status = "aborted"
-		}
-		finishCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		_, _ = engine.Finish(finishCtx, status, runErr.Error())
-		fmt.Fprintf(stderr, "error: run turn: %v\n", runErr)
+	runner := newSessionRunner(sessionRunnerConfig{
+		Engine:    engine,
+		Control:   &hubTurnControl{client: hubClient, sessionID: cfg.SessionID},
+		Lease:     guard,
+		Heartbeat: heartbeat,
+		Store:     store,
+		Logger:    logger,
+		Follow:    cfg.Follow,
+		MaxTurns:  cfg.MaxTurns,
+	})
+	if err := runner.Run(turnCtx); err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	store.SetFencing(guard.FencingToken())
-	store.SetState(string(result.State), nil)
-	if _, err := engine.Finish(ctx, "completed", "turn complete"); err != nil {
-		fmt.Fprintf(stderr, "error: session finish: %v\n", err)
-		return 1
-	}
-	logger.Info("turn complete", "message_id", result.MessageID.String(), "rounds", result.Rounds)
 	return 0
 }
 
@@ -373,34 +368,4 @@ func reportDeviceEndpoints(ctx context.Context, client hubv1connect.HubControlSe
 		IdempotencyKey:       "report-" + uuid.New().String(),
 	}))
 	return err
-}
-
-func startSessionHeartbeat(ctx context.Context, client hubv1connect.HubControlServiceClient, sessionID, ownerID string, logger *slog.Logger) func() {
-	hbCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-hbCtx.Done():
-				return
-			case <-ticker.C:
-				callCtx, callCancel := context.WithTimeout(hbCtx, 10*time.Second)
-				_, err := client.SessionHeartbeat(callCtx, connect.NewRequest(&hubv1.SessionHeartbeatRequest{
-					SessionId:    sessionID,
-					LeaseOwnerId: ownerID,
-				}))
-				callCancel()
-				if err != nil {
-					logger.Warn("session heartbeat failed", "err", err)
-				}
-			}
-		}
-	}()
-	return func() {
-		cancel()
-		<-done
-	}
 }

@@ -385,6 +385,24 @@ func (g *Guard) Release(ctx context.Context) error {
 	return nil
 }
 
+// ResetForNextTurn drops the local epoch bookkeeping after the Hub has retired
+// the current epoch (SessionTurnEnd). The process keeps its identity and local
+// worktree flock; only the epoch is forgotten. The next Acquire must start from
+// an unset expected_fencing_token because a waiting_input session has no live
+// execution_fencing_token and the Hub rejects a stale expected token.
+func (g *Guard) ResetForNextTurn() {
+	g.StopHeartbeat()
+	g.mu.Lock()
+	g.held = false
+	g.fencingToken = 0
+	g.leaseExpiresAt = time.Time{}
+	g.executionDeadline = time.Time{}
+	g.lastRenew = time.Time{}
+	g.lastErr = nil
+	g.lostNotified = false
+	g.mu.Unlock()
+}
+
 // StartHeartbeat renews the lease every RenewInterval until ctx is cancelled or
 // the lease is released. Renew errors are surfaced through Config.OnError.
 func (g *Guard) StartHeartbeat(ctx context.Context) {

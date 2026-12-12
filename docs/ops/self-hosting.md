@@ -506,15 +506,19 @@ sudo systemctl restart agent-node
 
 > `WORKTREE_ID` 先通过 `agent-cli worktree register --name ... --path ... --branch ... --base-sha "$(git rev-parse HEAD)"` 注册取得（使用 `node join` 的设备 token）；`SESSION_ID` 来自 `StartTaskSession` 的返回值。两者都必须是 Hub 中真实存在的记录，不能随意填占位 UUID；`WORKTREE_DIR` 必须是该 worktree 在本机的实际路径，且与注册的 `--path` 一致。
 
-### 4.5 **关键限制：Node 是一会话一进程**
+### 4.5 **运行方式：默认单轮，`--follow` 多轮**
 
-当前 `agent-node` 启动时要求 `WORKSPACE_ID`、`SESSION_ID`、`WORKTREE_ID`、`WORKTREE_DIR`，执行**一次** `RunTurn` + `Finish` 后以 0 退出。它**不是**可长期驻留、自动接单的多会话守护进程；仓库里的 `deploy/node-install/agent-node.service` 只是单会话模板。
+默认启动仍要求 `WORKSPACE_ID`、`SESSION_ID`、`WORKTREE_ID`、`WORKTREE_DIR`，执行**一次** `RunTurn` + `SessionFinish(completed)` 后以 0 退出。
+
+加 `--follow`（或 `AGENT_MESH_FOLLOW=1`）后，进程会保持同一个会话的交互链路：第一轮结束后调用 `SessionTurnEnd` 把会话停在 `waiting_input` 并释放 worktree lease；空闲期间停止 session/lease 心跳、不持有 Hub lease，但保留进程与本地 worktree flock。之后通过 `WaitForTurn` 等待 `AppendUserMessage` 排队的下一轮，重新 acquire 新 epoch 并继续同一 transcript；收到 `CloseSession` 后以 0 退出。`--max-turns=N`（`AGENT_MESH_MAX_TURNS`）在 N 轮后停在 `waiting_input`，不终止会话。默认（不加 `--follow`）行为与旧版本完全一致。
+
+它**仍然不是**可长期驻留、自动接单的多会话守护进程：一个进程只服务一个 `--session-id`，仍需要外部为每个会话准备 worktree 与 token。仓库里的 `deploy/node-install/agent-node.service` 只是单会话模板。
 
 三种可行运行方式：
 
-1. **Desktop 监督**：`AGENT_MESH_NODE_AUTOSTART=1`、`AGENT_MESH_NODE_BIN=/usr/local/bin/agent-node`、`AGENT_MESH_NODE_ARGS="--workspace-id ... --session-id ... --worktree-id ... --worktree-dir ..."`，由桌面端为当前会话拉起并在干净退出后不重启。
+1. **Desktop 监督**：`AGENT_MESH_NODE_AUTOSTART=1`、`AGENT_MESH_NODE_BIN=/usr/local/bin/agent-node`、`AGENT_MESH_NODE_ARGS="--workspace-id ... --session-id ... --worktree-id ... --worktree-dir ..."`；需要多轮交互时在参数里加 `--follow`，由桌面端为当前会话拉起并在干净退出后不重启。
 2. **每会话 unit 实例**：把 `agent-node.service` 改成 `agent-node@.service`，用 `%i` 注入 session ID，由外部调度器（systemd transient unit、Nomad、自研 supervisor）在会话创建时启动。
-3. **一次性 CLI/容器**：由上层编排器为每个会话准备 worktree 与 token，执行一次 `agent-node` 并回收。
+3. **一次性 CLI/容器**：由上层编排器为每个会话准备 worktree 与 token，执行一次 `agent-node` 并回收；不需要追问时不要加 `--follow`。
 
 **多会话调度缺口**：v0.0.1-beta 没有“常驻 Node 自动领取 Hub 会话”的实现；不要把 `agent-node.service` 当成多会话 daemon，也不要依赖 `Restart=on-failure` 自动接新会话（成功退出不会重启）。这是当前版本最重要的部署限制。
 
@@ -525,7 +529,7 @@ sudo systemctl restart agent-node
 - **Windows**：`agent-node_0.0.1-beta_windows_amd64.exe` + `install-windows.ps1`（管理员 PowerShell）。
   - **原生服务（P1-38）**：`agent-node.exe --run-service` 通过 `golang.org/x/sys/windows/svc` 实现 SCM 协议；安装器用 `New-Service` 注册真正的 Win32 服务（`agent-mesh-node`，自动启动），不再是开机计划任务，也不会再出现 Error 1053。普通控制台运行不需要 SCM，只有带 `--run-service` 时才会进入服务模式。
   - **账号**：默认以低权限内置账号 `NT AUTHORITY\LocalService`（SID `S-1-5-19`）运行，**不使用 LocalSystem**。内置服务账号已具备“作为服务登录”权限；若改成自定义账号，必须自行在 `secpol.msc → 本地策略 → 用户权限分配 → 作为服务登录` 授权，否则 `sc start` 会报 1069，安装器会给出明确提示。
-  - **服务语义**：一次服务启动执行一个 agent-node turn 后正常退出（Node 是一会话一次性 worker）；崩溃由 SCM 恢复策略（`sc failure`）重试。常驻多会话 daemon 仍属未来项（见 §4.5）。
+  - **服务语义**：默认一次服务启动执行一个 agent-node turn 后正常退出；加 `--follow` 时同一服务进程会驻留等待该会话的后续轮次（`waiting_input` 空闲期不持有 lease），`CloseSession` 或 `--max-turns` 到达后正常退出。崩溃由 SCM 恢复策略（`sc failure`）重试。常驻多会话 daemon 仍属未来项（见 §4.5）。
   - **权限与 token**：安装器只授予服务账号所需目录权限（InstallDir/ConfigDir 读执行、StateDir/WorktreeDir 修改），并使用通用 SID 形式（`*S-1-5-18`、`*S-1-5-32-544`、`*S-1-5-19`）调用 `icacls`，避免非英文系统组名失败；每个原生命令后都检查 `$LASTEXITCODE`。token 文件 ACL 关闭继承，仅 SYSTEM、Administrators 与服务账号（只读），安装后立即校验。
   - **Named Pipe（P1-24）**：本地服务使用 `go-winio`，DACL 仅授予当前进程用户 SID（服务模式下即服务账号 SID），并启用 `PIPE_REJECT_REMOTE_CLIENTS` 与重叠/异步 I/O；连接时还会校验客户端进程 token 的用户 SID。其他本地用户和远程 SMB 客户端无法访问。**注意**：因此本地客户端必须与 agent-node 运行在同一账号下；服务以 LocalService 运行时，普通交互式桌面用户不能直接打开该 pipe（这是有意的隔离，不是缺陷）。
   - **Shell 行为**：`bash` 工具在 Windows 上使用 `cmd.exe /c <command>`（不是 `sh -c`），语义与 POSIX shell 不同；默认超时 120s，调用方可指定但上限 600s，不存在无界子进程。
