@@ -324,11 +324,25 @@ func (f *fakeActions) RevokeDevice(deviceID string)        { f.adminRevoke = dev
 func (f *fakeActions) CreateEnrollmentToken(in hubclient.EnrollmentTokenInput) {
 	f.adminTokenCreate = in
 }
-func (f *fakeActions) CloseEnrollmentToken()          { f.adminTokenClosed++ }
-func (f *fakeActions) ConfirmAdmin()                  { f.adminConfirmed++ }
-func (f *fakeActions) CancelAdmin()                   { f.adminCancelled++ }
-func (f *fakeActions) RefreshAgents()                 { f.adminRefreshes++ }
-func (f *fakeActions) SwitchAdminWorkspace(id string) { f.adminSwitch = id }
+func (f *fakeActions) CloseEnrollmentToken()                                  { f.adminTokenClosed++ }
+func (f *fakeActions) ConfirmAdmin()                                          { f.adminConfirmed++ }
+func (f *fakeActions) CancelAdmin()                                           { f.adminCancelled++ }
+func (f *fakeActions) RefreshAgents()                                         { f.adminRefreshes++ }
+func (f *fakeActions) SwitchAdminWorkspace(id string)                         { f.adminSwitch = id }
+func (f *fakeActions) UpsertModelProvider(hubclient.UpsertModelProviderInput) {}
+func (f *fakeActions) DeleteModelProvider(string)                             {}
+func (f *fakeActions) UpsertModel(hubclient.UpsertModelInput)                 {}
+func (f *fakeActions) DeleteModel(string)                                     {}
+func (f *fakeActions) CreateSecret(bool, hubclient.CreateSecretInput)         {}
+func (f *fakeActions) DeleteSecret(string, bool)                              {}
+func (f *fakeActions) CreateNotificationChannel(hubclient.CreateNotificationChannelInput) {
+}
+func (f *fakeActions) DeleteNotificationChannel(string)               {}
+func (f *fakeActions) TestNotificationChannel(string, string, string) {}
+func (f *fakeActions) RequestDeleteProvider(string)                   {}
+func (f *fakeActions) RequestDeleteModel(string)                      {}
+func (f *fakeActions) RequestDeleteSecret(string, bool)               {}
+func (f *fakeActions) RequestDeleteChannel(string)                    {}
 
 func (f *fakeActions) RefreshTags() { f.refreshTags++ }
 func (f *fakeActions) AcceptTagSuggestion(taskID, runID, tagID, proposedName string) {

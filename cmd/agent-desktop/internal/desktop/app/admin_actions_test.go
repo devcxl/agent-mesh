@@ -30,14 +30,24 @@ type fakeAdmin struct {
 	members    []hubclient.WorkspaceMember
 	devices    []hubclient.Device
 	agents     []hubclient.Agent
+	providers  []hubclient.ModelProvider
+	models     []hubclient.Model
+	secrets    []hubclient.SecretMetadata
+	channels   []hubclient.NotificationChannel
 
 	listWorkspaceCalls int
 	listMemberCalls    int
 	listDeviceCalls    int
 	listAgentCalls     int
+	listProviderCalls  int
+	listModelCalls     int
+	listSecretCalls    int
+	listChannelCalls   int
 
 	lastMemberQuery string
 	lastDeviceInput hubclient.ListDevicesInput
+	lastSecretScope string
+	lastChannelWS   string
 
 	createCalls  int
 	createInput  hubclient.CreateWorkspaceInput
@@ -68,18 +78,49 @@ type fakeAdmin struct {
 	revokeCalls  int
 	revokeDevice string
 
-	listErr    error
-	memberErr  error
-	deviceErr  error
-	agentErr   error
-	createErr  error
-	updateErr  error
-	archiveErr error
-	addErr     error
-	removeErr  error
-	grantErr   error
-	tokenErr   error
-	revokeErr  error
+	providerUpsertCalls int
+	providerUpsertInput hubclient.UpsertModelProviderInput
+	providerUpsertWS    string
+	providerDeleteCalls int
+	providerDeleteID    string
+	modelUpsertCalls    int
+	modelUpsertInput    hubclient.UpsertModelInput
+	modelUpsertWS       string
+	modelDeleteCalls    int
+	modelDeleteID       string
+	secretCreateCalls   int
+	secretCreateInput   hubclient.CreateSecretInput
+	secretCreateWS      string
+	secretDeleteCalls   int
+	secretDeleteID      string
+	secretDeleteWS      string
+	channelCreateCalls  int
+	channelCreateInput  hubclient.CreateNotificationChannelInput
+	channelCreateWS     string
+	channelDeleteCalls  int
+	channelDeleteID     string
+	channelTestCalls    int
+	channelTestID       string
+	channelTestTitle    string
+	channelTestBody     string
+
+	listErr     error
+	memberErr   error
+	deviceErr   error
+	agentErr    error
+	createErr   error
+	updateErr   error
+	archiveErr  error
+	addErr      error
+	removeErr   error
+	grantErr    error
+	tokenErr    error
+	revokeErr   error
+	providerErr error
+	modelErr    error
+	secretErr   error
+	channelErr  error
+	testErr     error
 }
 
 func (f *fakeAdmin) ListAdminWorkspaces(context.Context) ([]hubclient.Workspace, error) {
@@ -229,6 +270,160 @@ func (f *fakeAdmin) RevokeDevice(_ context.Context, deviceID, _, _ string) (bool
 	return true, nil
 }
 
+func (f *fakeAdmin) ListModelProviders(_ context.Context, workspaceID string, enrolledOnly bool) ([]hubclient.ModelProvider, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listProviderCalls++
+	if f.providerErr != nil {
+		return nil, f.providerErr
+	}
+	return f.providers, nil
+}
+
+func (f *fakeAdmin) UpsertModelProvider(_ context.Context, workspaceID string, in hubclient.UpsertModelProviderInput) (hubclient.ModelProvider, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.providerUpsertCalls++
+	f.providerUpsertWS = workspaceID
+	f.providerUpsertInput = in
+	if f.providerErr != nil {
+		return hubclient.ModelProvider{}, f.providerErr
+	}
+	return hubclient.ModelProvider{ID: "p-new", Name: in.Name, ProviderType: in.ProviderType}, nil
+}
+
+func (f *fakeAdmin) DeleteModelProvider(_ context.Context, workspaceID, providerID, _ string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.providerDeleteCalls++
+	f.providerDeleteID = providerID
+	if f.providerErr != nil {
+		return false, f.providerErr
+	}
+	return true, nil
+}
+
+func (f *fakeAdmin) ListModels(_ context.Context, workspaceID, providerID string, enabledOnly bool) ([]hubclient.Model, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listModelCalls++
+	if f.modelErr != nil {
+		return nil, f.modelErr
+	}
+	return f.models, nil
+}
+
+func (f *fakeAdmin) UpsertModel(_ context.Context, workspaceID string, in hubclient.UpsertModelInput) (hubclient.Model, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.modelUpsertCalls++
+	f.modelUpsertWS = workspaceID
+	f.modelUpsertInput = in
+	if f.modelErr != nil {
+		return hubclient.Model{}, f.modelErr
+	}
+	return hubclient.Model{ID: "m-new", ProviderID: in.ProviderID, ModelCode: in.ModelCode}, nil
+}
+
+func (f *fakeAdmin) DeleteModel(_ context.Context, workspaceID, modelID, _ string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.modelDeleteCalls++
+	f.modelDeleteID = modelID
+	if f.modelErr != nil {
+		return false, f.modelErr
+	}
+	return true, nil
+}
+
+func (f *fakeAdmin) ListSecretsMetadata(_ context.Context, workspaceID string) ([]hubclient.SecretMetadata, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listSecretCalls++
+	f.lastSecretScope = workspaceID
+	if f.secretErr != nil {
+		return nil, f.secretErr
+	}
+	var out []hubclient.SecretMetadata
+	for _, secret := range f.secrets {
+		if secret.WorkspaceID == workspaceID {
+			out = append(out, secret)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeAdmin) CreateSecret(_ context.Context, workspaceID string, in hubclient.CreateSecretInput) (hubclient.SecretMetadata, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.secretCreateCalls++
+	f.secretCreateWS = workspaceID
+	f.secretCreateInput = in
+	if f.secretErr != nil {
+		return hubclient.SecretMetadata{}, f.secretErr
+	}
+	return hubclient.SecretMetadata{ID: "s-new", WorkspaceID: workspaceID, Name: in.Name}, nil
+}
+
+func (f *fakeAdmin) DeleteSecret(_ context.Context, workspaceID, secretID, _ string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.secretDeleteCalls++
+	f.secretDeleteWS = workspaceID
+	f.secretDeleteID = secretID
+	if f.secretErr != nil {
+		return false, f.secretErr
+	}
+	return true, nil
+}
+
+func (f *fakeAdmin) ListNotificationChannels(_ context.Context, workspaceID string) ([]hubclient.NotificationChannel, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listChannelCalls++
+	f.lastChannelWS = workspaceID
+	if f.channelErr != nil {
+		return nil, f.channelErr
+	}
+	return f.channels, nil
+}
+
+func (f *fakeAdmin) CreateNotificationChannel(_ context.Context, workspaceID string, in hubclient.CreateNotificationChannelInput) (hubclient.NotificationChannel, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.channelCreateCalls++
+	f.channelCreateWS = workspaceID
+	f.channelCreateInput = in
+	if f.channelErr != nil {
+		return hubclient.NotificationChannel{}, f.channelErr
+	}
+	return hubclient.NotificationChannel{ID: "c-new", Name: in.Name, ChannelType: in.ChannelType}, nil
+}
+
+func (f *fakeAdmin) DeleteNotificationChannel(_ context.Context, workspaceID, channelID, _ string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.channelDeleteCalls++
+	f.channelDeleteID = channelID
+	if f.channelErr != nil {
+		return false, f.channelErr
+	}
+	return true, nil
+}
+
+func (f *fakeAdmin) TestNotificationChannel(_ context.Context, workspaceID, channelID, title, body string) (hubclient.NotificationTestResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.channelTestCalls++
+	f.channelTestID = channelID
+	f.channelTestTitle = title
+	f.channelTestBody = body
+	if f.testErr != nil {
+		return hubclient.NotificationTestResult{}, f.testErr
+	}
+	return hubclient.NotificationTestResult{Delivered: true}, nil
+}
+
 // fakeAdminView is a lock-free copy of the fake's call log for assertions. The
 // live fake mutates under its mutex from action goroutines.
 type fakeAdminView struct {
@@ -261,41 +456,90 @@ type fakeAdminView struct {
 	tokenCalls         int
 	revokeCalls        int
 	revokeDevice       string
+
+	listSecretCalls     int
+	secretCreateCalls   int
+	secretCreateWS      string
+	secretCreateInput   hubclient.CreateSecretInput
+	secretDeleteCalls   int
+	secretDeleteWS      string
+	secretDeleteID      string
+	providerUpsertCalls int
+	providerUpsertInput hubclient.UpsertModelProviderInput
+	providerDeleteCalls int
+	providerDeleteID    string
+	modelUpsertCalls    int
+	modelUpsertInput    hubclient.UpsertModelInput
+	modelDeleteCalls    int
+	modelDeleteID       string
+	channelCreateCalls  int
+	channelCreateInput  hubclient.CreateNotificationChannelInput
+	channelCreateWS     string
+	channelDeleteCalls  int
+	channelDeleteID     string
+	channelTestCalls    int
+	channelTestID       string
+	channelTestTitle    string
+	channelTestBody     string
 }
 
 func (f *fakeAdmin) inspect() fakeAdminView {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return fakeAdminView{
-		listWorkspaceCalls: f.listWorkspaceCalls,
-		listMemberCalls:    f.listMemberCalls,
-		listDeviceCalls:    f.listDeviceCalls,
-		listAgentCalls:     f.listAgentCalls,
-		lastMemberQuery:    f.lastMemberQuery,
-		lastDeviceInput:    f.lastDeviceInput,
-		createCalls:        f.createCalls,
-		createInput:        f.createInput,
-		updateCalls:        f.updateCalls,
-		updateInput:        f.updateInput,
-		archiveCalls:       f.archiveCalls,
-		archiveID:          f.archiveID,
-		archiveFlag:        f.archiveFlag,
-		addMemberCalls:     f.addMemberCalls,
-		addMemberID:        f.addMemberID,
-		addMemberEmail:     f.addMemberEmail,
-		addMemberRole:      f.addMemberRole,
-		removeCalls:        f.removeCalls,
-		removeUserID:       f.removeUserID,
-		grantCalls:         f.grantCalls,
-		grantDevice:        f.grantDevice,
-		grantWorkspace:     f.grantWorkspace,
-		grantMode:          f.grantMode,
-		ungrantCalls:       f.ungrantCalls,
-		ungrantDevice:      f.ungrantDevice,
-		tokenInput:         f.tokenInput,
-		tokenCalls:         f.tokenCalls,
-		revokeCalls:        f.revokeCalls,
-		revokeDevice:       f.revokeDevice,
+		listWorkspaceCalls:  f.listWorkspaceCalls,
+		listMemberCalls:     f.listMemberCalls,
+		listDeviceCalls:     f.listDeviceCalls,
+		listAgentCalls:      f.listAgentCalls,
+		lastMemberQuery:     f.lastMemberQuery,
+		lastDeviceInput:     f.lastDeviceInput,
+		createCalls:         f.createCalls,
+		createInput:         f.createInput,
+		updateCalls:         f.updateCalls,
+		updateInput:         f.updateInput,
+		archiveCalls:        f.archiveCalls,
+		archiveID:           f.archiveID,
+		archiveFlag:         f.archiveFlag,
+		addMemberCalls:      f.addMemberCalls,
+		addMemberID:         f.addMemberID,
+		addMemberEmail:      f.addMemberEmail,
+		addMemberRole:       f.addMemberRole,
+		removeCalls:         f.removeCalls,
+		removeUserID:        f.removeUserID,
+		grantCalls:          f.grantCalls,
+		grantDevice:         f.grantDevice,
+		grantWorkspace:      f.grantWorkspace,
+		grantMode:           f.grantMode,
+		ungrantCalls:        f.ungrantCalls,
+		ungrantDevice:       f.ungrantDevice,
+		tokenInput:          f.tokenInput,
+		tokenCalls:          f.tokenCalls,
+		revokeCalls:         f.revokeCalls,
+		revokeDevice:        f.revokeDevice,
+		listSecretCalls:     f.listSecretCalls,
+		secretCreateCalls:   f.secretCreateCalls,
+		secretCreateWS:      f.secretCreateWS,
+		secretCreateInput:   f.secretCreateInput,
+		secretDeleteCalls:   f.secretDeleteCalls,
+		secretDeleteWS:      f.secretDeleteWS,
+		secretDeleteID:      f.secretDeleteID,
+		providerUpsertCalls: f.providerUpsertCalls,
+		providerUpsertInput: f.providerUpsertInput,
+		providerDeleteCalls: f.providerDeleteCalls,
+		providerDeleteID:    f.providerDeleteID,
+		modelUpsertCalls:    f.modelUpsertCalls,
+		modelUpsertInput:    f.modelUpsertInput,
+		modelDeleteCalls:    f.modelDeleteCalls,
+		modelDeleteID:       f.modelDeleteID,
+		channelCreateCalls:  f.channelCreateCalls,
+		channelCreateInput:  f.channelCreateInput,
+		channelCreateWS:     f.channelCreateWS,
+		channelDeleteCalls:  f.channelDeleteCalls,
+		channelDeleteID:     f.channelDeleteID,
+		channelTestCalls:    f.channelTestCalls,
+		channelTestID:       f.channelTestID,
+		channelTestTitle:    f.channelTestTitle,
+		channelTestBody:     f.channelTestBody,
 	}
 }
 

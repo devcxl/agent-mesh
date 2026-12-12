@@ -557,6 +557,39 @@ func (s *shellActions) RefreshAgents()        { s.app.RefreshAgents() }
 func (s *shellActions) SwitchAdminWorkspace(id string) {
 	s.app.SwitchAdminWorkspace(id)
 }
+func (s *shellActions) UpsertModelProvider(in hubclient.UpsertModelProviderInput) {
+	s.app.UpsertModelProvider(in)
+}
+func (s *shellActions) DeleteModelProvider(providerID string) {
+	s.app.DeleteModelProvider(providerID)
+}
+func (s *shellActions) UpsertModel(in hubclient.UpsertModelInput) { s.app.UpsertModel(in) }
+func (s *shellActions) DeleteModel(modelID string)                { s.app.DeleteModel(modelID) }
+func (s *shellActions) CreateSecret(global bool, in hubclient.CreateSecretInput) {
+	s.app.CreateSecret(global, in)
+}
+func (s *shellActions) DeleteSecret(secretID string, global bool) {
+	s.app.DeleteSecret(secretID, global)
+}
+func (s *shellActions) CreateNotificationChannel(in hubclient.CreateNotificationChannelInput) {
+	s.app.CreateNotificationChannel(in)
+}
+func (s *shellActions) DeleteNotificationChannel(channelID string) {
+	s.app.DeleteNotificationChannel(channelID)
+}
+func (s *shellActions) TestNotificationChannel(channelID, title, body string) {
+	s.app.TestNotificationChannel(channelID, title, body)
+}
+func (s *shellActions) RequestDeleteProvider(providerID string) {
+	s.app.RequestDeleteProvider(providerID)
+}
+func (s *shellActions) RequestDeleteModel(modelID string) { s.app.RequestDeleteModel(modelID) }
+func (s *shellActions) RequestDeleteSecret(secretID string, global bool) {
+	s.app.RequestDeleteSecret(secretID, global)
+}
+func (s *shellActions) RequestDeleteChannel(channelID string) {
+	s.app.RequestDeleteChannel(channelID)
+}
 
 type cacheAdapter struct{ store *cache.Store }
 
