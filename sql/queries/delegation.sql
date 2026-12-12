@@ -272,3 +272,74 @@ SET status              = 'cancelled',
 WHERE id = ANY(sqlc.arg(ids)::uuid[])
   AND status NOT IN ('completed', 'failed', 'timed_out', 'cancelled')
 RETURNING id;
+
+-- ============================================================================
+-- Admin console read-only listing (issue #123, Phase B2)
+--
+-- These queries back DelegationService.ListDelegations/GetDelegation. They
+-- deliberately never select ticket_jti, ticket_expires_at, input_payload or
+-- output_payload; the ticket JWT is not stored in this table at all. Callers
+-- run under a scoped READ ONLY transaction so RLS enforces the workspace
+-- boundary on top of the explicit workspace_id predicate.
+-- ============================================================================
+
+-- name: DelegationListForWorkspace :many
+SELECT
+    d.id,
+    d.workspace_id,
+    d.parent_session_id,
+    d.child_session_id,
+    d.source_agent_id,
+    d.source_device_id,
+    d.target_agent_id,
+    d.target_device_id,
+    d.collaboration_mode,
+    d.delegation_depth,
+    d.call_chain,
+    d.status,
+    d.budget_limit_usd,
+    d.spent_usd,
+    d.reserved_budget_usd,
+    d.git_sync_ref,
+    d.git_patch_attachment_id,
+    d.return_patch_attachment_id,
+    d.dispatched_at,
+    d.completed_at,
+    d.deadline_at,
+    d.created_at,
+    d.merge_status
+FROM agent_delegations d
+WHERE d.workspace_id = sqlc.arg(workspace_id)::uuid
+  AND (sqlc.narg(statuses)::text[] IS NULL OR d.status = ANY(sqlc.narg(statuses)::text[]))
+  AND (sqlc.narg(parent_session_id)::uuid IS NULL OR d.parent_session_id = sqlc.narg(parent_session_id)::uuid)
+  AND (sqlc.narg(target_agent_id)::uuid IS NULL OR d.target_agent_id = sqlc.narg(target_agent_id)::uuid)
+  AND (sqlc.narg(target_device_id)::uuid IS NULL OR d.target_device_id = sqlc.narg(target_device_id)::uuid)
+  AND (sqlc.narg(created_from)::timestamptz IS NULL OR d.created_at >= sqlc.narg(created_from)::timestamptz)
+  AND (sqlc.narg(created_to)::timestamptz IS NULL OR d.created_at <= sqlc.narg(created_to)::timestamptz)
+ORDER BY d.created_at DESC, d.id DESC
+LIMIT sqlc.arg(page_limit)
+OFFSET sqlc.arg(page_offset);
+
+-- name: DelegationCountForWorkspace :one
+SELECT count(*)::bigint
+FROM agent_delegations d
+WHERE d.workspace_id = sqlc.arg(workspace_id)::uuid
+  AND (sqlc.narg(statuses)::text[] IS NULL OR d.status = ANY(sqlc.narg(statuses)::text[]))
+  AND (sqlc.narg(parent_session_id)::uuid IS NULL OR d.parent_session_id = sqlc.narg(parent_session_id)::uuid)
+  AND (sqlc.narg(target_agent_id)::uuid IS NULL OR d.target_agent_id = sqlc.narg(target_agent_id)::uuid)
+  AND (sqlc.narg(target_device_id)::uuid IS NULL OR d.target_device_id = sqlc.narg(target_device_id)::uuid)
+  AND (sqlc.narg(created_from)::timestamptz IS NULL OR d.created_at >= sqlc.narg(created_from)::timestamptz)
+  AND (sqlc.narg(created_to)::timestamptz IS NULL OR d.created_at <= sqlc.narg(created_to)::timestamptz);
+
+-- name: DelegationGetReturnArtifact :one
+SELECT
+    id,
+    kind,
+    filename,
+    mime_type,
+    size_bytes,
+    sha256
+FROM attachments
+WHERE id = sqlc.arg(attachment_id)::uuid
+  AND workspace_id = sqlc.arg(workspace_id)::uuid
+  AND deleted_at IS NULL;

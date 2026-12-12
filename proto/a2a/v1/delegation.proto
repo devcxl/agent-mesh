@@ -52,6 +52,18 @@ service DelegationService {
   // Converge runs lifecycle convergence for expired leases/deadlines, retrying
   // or timing out delegations and auto-releasing reserved budget. Hub/system only.
   rpc Converge(ConvergeRequest) returns (ConvergeResponse);
+
+  // ListDelegations returns one page of delegation summaries for the admin
+  // console (issue #123, Phase B2). The caller must be a member (or a granted
+  // device) of workspace_id; rows are additionally filtered by PostgreSQL RLS.
+  // This is a read-only projection: it never returns the Delegation Ticket JWT
+  // or ticket_jti.
+  rpc ListDelegations(ListDelegationsRequest) returns (ListDelegationsResponse);
+
+  // GetDelegation returns one delegation with its return-artifact metadata and
+  // lifecycle timeline. Cross-workspace and unknown ids surface as NotFound.
+  // The Delegation Ticket JWT and ticket_jti are never returned.
+  rpc GetDelegation(GetDelegationRequest) returns (GetDelegationResponse);
 }
 
 enum DelegationStatus {
@@ -268,4 +280,98 @@ message ConvergeResult {
 
 message ConvergeResponse {
   repeated ConvergeResult results = 1;
+}
+
+// DelegationSummary is the read-only list/detail projection of one
+// agent_delegations row. It intentionally excludes every ticket field
+// (ticket JWT, ticket_jti, ticket_expires_at) and payload columns.
+message DelegationSummary {
+  string id = 1;
+  string workspace_id = 2;
+  string parent_session_id = 3;
+  string child_session_id = 4;
+  string source_agent_id = 5;
+  string source_device_id = 6;
+  string target_agent_id = 7;
+  string target_device_id = 8;
+  CollaborationMode collaboration_mode = 9;
+  int32 delegation_depth = 10;
+  // Call chain stored on the delegation row, root first; the issuing parent
+  // session is the last element.
+  repeated string call_chain = 11;
+  DelegationStatus status = 12;
+  // Fixed-point USD strings with 6 decimal places, matching SessionSummary.
+  string budget_limit_usd = 13;
+  string spent_usd = 14;
+  string reserved_budget_usd = 15;
+  string git_sync_ref = 16;
+  string git_patch_attachment_id = 17;
+  // Attachment id of the B -> A return artifact (patch or bundle), empty when
+  // the target node has not registered one.
+  string return_artifact_id = 18;
+  google.protobuf.Timestamp dispatched_at = 19;
+  google.protobuf.Timestamp completed_at = 20;
+  google.protobuf.Timestamp deadline_at = 21;
+  google.protobuf.Timestamp created_at = 22;
+  MergeStatus merge_status = 23;
+}
+
+message ListDelegationsRequest {
+  // Required. Must match the authenticated X-Workspace-Id scope when present.
+  string workspace_id = 1;
+  // Optional status filters. Empty means "no status filter".
+  repeated DelegationStatus status = 2;
+  // Optional exact filters. Unset means "no filter".
+  optional string parent_session_id = 3;
+  optional string target_agent_id = 4;
+  optional string target_device_id = 5;
+  // Optional inclusive created_at bounds. Unset means "unbounded".
+  google.protobuf.Timestamp from = 6;
+  google.protobuf.Timestamp to = 7;
+  // Page size. Defaults to 50, values above 200 are clamped to 200.
+  int32 limit = 8;
+  // Zero-based row offset. Ordered by created_at DESC, id DESC.
+  int32 offset = 9;
+}
+
+message ListDelegationsResponse {
+  repeated DelegationSummary delegations = 1;
+  // Number of delegations matching the filters, independent of limit/offset.
+  int64 total_count = 2;
+}
+
+message GetDelegationRequest {
+  // Required. Must match the authenticated X-Workspace-Id scope when present.
+  string workspace_id = 1;
+  string delegation_id = 2;
+}
+
+// DelegationAttachmentRef is attachment metadata without bytes or storage
+// coordinates: id, filename, MIME type, size and SHA-256 only.
+message DelegationAttachmentRef {
+  string attachment_id = 1;
+  GitArtifactKind kind = 2;
+  string filename = 3;
+  string mime_type = 4;
+  int64 size_bytes = 5;
+  string sha256 = 6;
+}
+
+// DelegationTimelineEntry records one lifecycle timestamp. Events are
+// "created", "dispatched" and "completed"; entries with no timestamp are
+// omitted.
+message DelegationTimelineEntry {
+  string event = 1;
+  google.protobuf.Timestamp at = 2;
+}
+
+message DelegationDetail {
+  DelegationSummary delegation = 1;
+  // Return artifact metadata, present only after RegisterReturnArtifact.
+  DelegationAttachmentRef return_artifact = 2;
+  repeated DelegationTimelineEntry timeline = 3;
+}
+
+message GetDelegationResponse {
+  DelegationDetail detail = 1;
 }
