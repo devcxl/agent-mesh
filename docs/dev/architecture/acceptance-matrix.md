@@ -39,7 +39,7 @@ covered the surface. Local commands were run against a disposable
 
 | Surface | Layer(s) | Command / workflow | Last result and evidence |
 | --- | --- | --- | --- |
-| Flight-console shell, theme, settings, command palette, sessions browser, login → board against a real Hub (#116, #107) | real desktop UI + DB integration | `AGENT_MESH_DESKTOP_UI_E2E=1 AGENT_MESH_LANG=en DATABASE_URL=... GOWORK=off go test -race ./internal/desktop/views/... -run UI -v` | PASS 2026-12-13 local: 10/10 UI tests, 46.5s (`TestUIE2ELoginBoardCreateMoveTagsApprovals` + admin/composer scenarios). CI run recorded below after this docs commit. |
+| Flight-console shell, theme, settings, command palette, sessions browser, login → board against a real Hub (#116, #107) | real desktop UI + DB integration | `AGENT_MESH_DESKTOP_UI_E2E=1 AGENT_MESH_LANG=en DATABASE_URL=... GOWORK=off go test -race ./internal/desktop/views/... -run UI -v` | PASS 2026-12-13 local: 10/10 UI tests, 46.5s (`TestUIE2ELoginBoardCreateMoveTagsApprovals` + admin/composer scenarios). CI run [48999572905](https://github.com/devcxl/agent-mesh/actions/runs/48999572905). |
 | Task edit, manual tags, policy/reclassify, checkpoint create (daily loop) (#118) | real desktop UI + DB integration | same as above | PASS 2026-12-12 local (`TestUIE2EDailyLoopEditsTagsPolicyCheckpoint`, 1.97s). |
 | Files/upload/download/delete/preview and session-history paging (#120) | real desktop UI + DB integration | same as above | PASS 2026-12-13 local (`TestUIE2EFilesAndSessionHistory`). |
 | Multi-turn composer and close (`#131`): `waiting_input` composer, text follow-up, role-aware transcript, terminal close confirmation, disabled states | real desktop UI + DB integration | same as above | PASS 2026-12-13 local: `TestUIE2EMultiTurnComposerWaitingInput`, `TestUIE2EMultiTurnComposerDisabledStates` (10/10 UI tests). |
@@ -54,7 +54,7 @@ covered the surface. Local commands were run against a disposable
 
 | Surface | Layer(s) | Command / workflow | Last result and evidence |
 | --- | --- | --- | --- |
-| Flight-console shell: rail navigation across every view, context bar, live mesh rail, command palette (`⌘K`/`Ctrl+K`), 390px mobile bottom nav/sheets (#115, #117) | real browser + DB integration | `AGENT_MESH_WEB_UI_E2E=1 DATABASE_URL=... go test -count=1 ./tests/e2e/webui/... -v`; CI `.github/workflows/web-real-e2e.yml` | PASS 2026-12-13 local: Playwright 53/53, 1.9m (`shell.spec.mjs`, `i18n.spec.mjs` + all beta.8 surfaces). CI run recorded below after this docs commit. |
+| Flight-console shell: rail navigation across every view, context bar, live mesh rail, command palette (`⌘K`/`Ctrl+K`), 390px mobile bottom nav/sheets (#115, #117) | real browser + DB integration | `AGENT_MESH_WEB_UI_E2E=1 DATABASE_URL=... go test -count=1 ./tests/e2e/webui/... -v`; CI `.github/workflows/web-real-e2e.yml` | PASS 2026-12-13 local: Playwright 53/53, 1.9m (`shell.spec.mjs`, `i18n.spec.mjs` + all beta.8 surfaces). CI run [48999521971](https://github.com/devcxl/agent-mesh/actions/runs/48999521971). |
 | Password login, wrong-password rejection, workspace discovery, board auto-select, sign-out, token refresh (#108) | real browser | `web/e2e-real/tests/login.spec.mjs` via the command above | PASS 2026-12-12 local (4 login tests). |
 | Passkey registration + passkey sign-in (Chromium virtual authenticator) | real browser | `web/e2e-real/tests/passkey.spec.mjs` | PASS 2026-12-12 local. Desktop native registration remains excluded. |
 | Editable board: create, edit, archive/restore, pointer + keyboard drag/drop, WIP override retry, run task (#119) | real browser + DB integration | `web/e2e-real/tests/board-edit.spec.mjs`, `board.spec.mjs` | PASS 2026-12-12 local: 9 board tests, including persistence across reload and queued-session run. |
@@ -67,7 +67,7 @@ covered the surface. Local commands were run against a disposable
 | Checkpoints: list, restore branch, create manual checkpoint | real browser + DB integration | `web/e2e-real/tests/checkpoints.spec.mjs` | PASS 2026-12-12 local. |
 | Settings: theme/language persistence, account profile, system-language resolution | real browser + DB integration | `settings.spec.mjs` | PASS 2026-12-12 local (3 tests). |
 | Self-hosted fonts (Archivo + IBM Plex Mono) load with no external requests | real browser | `fonts.spec.mjs` | PASS 2026-12-12 local. |
-| Service worker, push delivery, notification deep links, `pushsubscriptionchange` | real browser (mocked Hub routes) | `cd web/e2e && npm ci && npx playwright test`; CI `.github/workflows/web-push-e2e.yml` | PASS 2026-12-12 local: 14/14. CI run [48886045443](https://github.com/devcxl/agent-mesh/actions/runs/48886045443) on `89be8b6`. |
+| Service worker, push delivery, notification deep links, `pushsubscriptionchange` | real browser (mocked Hub routes) | `cd web/e2e && npm ci && npx playwright test`; CI `.github/workflows/web-push-e2e.yml` | PASS 2026-12-13 local: 14/14. CI run [48999525893](https://github.com/devcxl/agent-mesh/actions/runs/48999525893). |
 | Deployed Web assets match the repo (`app.js`, `styles.css`, `i18n/*`, fonts) | manual (production asset check) | fetch `https://agent-mesh-hub.laiqiufn.com/...` and compare SHA-256/presence against the checkout | Checked during the beta.6 deploy; re-checked on the beta.7 deploy and recorded in the deploy report. |
 
 ### Hub, Node, CLI, protocol
@@ -89,7 +89,7 @@ covered the surface. Local commands were run against a disposable
 | Admin console Web catalog/secrets/notifications (`#133`): providers/models create-update-delete, write-only workspace secret + dependent warning, notification channel create/test/delete, workspace-admin catalog read-only | real browser + real Hub/PostgreSQL | `admin-catalog.spec.mjs` | PASS 2026-12-13 local: 5 tests. |
 | Admin console Web usage/memory/A2A (`#136`): budget-period summary, model/device/day/agent series, paginated records, memory list/search/verify/delete, delegation list/detail without ticket material | real browser + real Hub/PostgreSQL | `admin-usage-memory-a2a.spec.mjs` | PASS 2026-12-13 local: 4 tests; seeded totals/series, text-only memory HTML, no ticket/JWT in DOM or responses, member read-vs-write denial. |
 | Admin console Web audit feed (`#138`): seeded task + approval events, source/event/actor/date filters, pagination, redacted payloads, read-only for members/viewers | real browser + real Hub/PostgreSQL | `admin-audit.spec.mjs` | PASS 2026-12-13 local: 3 tests. |
-| Real-binary feature matrix: no-tool, attachments, tagging, manual tags, checkpoints, approvals, session listing, multi-turn API, follow node, admin Phase A/A2A/B1/audit | real binary + DB integration | `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race -count=1 ./tests/e2e/real/... -v` | PASS 2026-12-13 local: `TestRealBinariesEndToEnd` 40.4s, 13/13 subtests. CI run recorded below after this docs commit (`.github/workflows/e2e-real.yml`, dispatch/nightly/labeled). |
+| Real-binary feature matrix: no-tool, attachments, tagging, manual tags, checkpoints, approvals, session listing, multi-turn API, follow node, admin Phase A/A2A/B1/audit | real binary + DB integration | `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race -count=1 ./tests/e2e/real/... -v` | PASS 2026-12-13 local: `TestRealBinariesEndToEnd` 40.4s, 13/13 subtests. CI run [48999518274](https://github.com/devcxl/agent-mesh/actions/runs/48999518274) (`.github/workflows/e2e-real.yml`, dispatch/nightly/labeled). |
 | Attachments: presigned PUT/GET, verified state, idempotent confirm, tombstones, quota | real binary | `tests/e2e/real` `attachments` subtest | PASS 2026-12-12 local. |
 | Tagging policy + classifier rerun + suggestion accept | real binary | `tests/e2e/real` `tagging_policy` subtest | PASS 2026-12-12 local (dominated by the 30s worker poll). |
 | Manual task-tag add/remove (`TaggingService.AddTaskTag` / `RemoveTaskTag`): `source=user` link, idempotent replay, `tag_added`/`tag_removed` events, task `updated_at`, archived-tag, read-only-member and cross-workspace rejection | DB integration, real binary | `go test -race ./internal/hub/tagging/... -run 'TestAPIAddRemoveTaskTag'`; `tests/e2e/real` `manual_task_tags` subtest (public listener) | PASS 2026-12-12 local: `TestAPIAddRemoveTaskTagIntegration`, `...TenantIsolation` (incl. viewer `PermissionDenied`), `...Concurrent`; real-binary `manual_task_tags` adds over the public plane, asserts `ListTasks` (incl. tag filter), audits events, removes, and rejects foreign tag/task (`NotFound`) and non-member workspace (`PermissionDenied`). |
@@ -106,13 +106,13 @@ covered the surface. Local commands were run against a disposable
 
 | Surface | Layer(s) | Command / workflow | Last result and evidence |
 | --- | --- | --- | --- |
-| Root default suite (unit + package DB integration) | unit, DB integration | `DATABASE_URL=... go test -race -count=1 ./...` | PASS 2026-12-13 local: 37 packages `ok`, 0 failures; real E2E suites skip without opt-in env. CI run recorded below after this docs commit. |
+| Root default suite (unit + package DB integration) | unit, DB integration | `DATABASE_URL=... go test -race -count=1 ./...` | PASS 2026-12-13 local: 37 packages `ok`, 0 failures; real E2E suites skip without opt-in env. CI run [48999470465](https://github.com/devcxl/agent-mesh/actions/runs/48999470465). |
 | Schema migrations v1→v15 and down-to-0 / up round-trip | DB integration | `goose -dir sql/migrations postgres "$URL" up` / `down-to 0` / `up`; `tests/db/check_*.sql`; CI migration upgrade tests | PASS 2026-12-13 local: up → 15, down-to-0 → 0, up → 15; `check_auth_rls`, `check_execution`, `check_multiturn`, `check_queue`, `check_scope` all OK. |
-| Release artifact build + SHA256SUMS + draft release | packaged binary (build) | `.github/workflows/release.yml` on a `v*` tag | PASS 2026-12-12 for beta.6 run [48829293529](https://github.com/devcxl/agent-mesh/actions/runs/48829293529); 16 assets incl. `SHA256SUMS`, published as a prerelease. beta.5 precedent: run [48752558883](https://github.com/devcxl/agent-mesh/actions/runs/48752558883). |
-| Docs site build | unit (build) | `cd docs && npm ci && npm run docs:build`; CI `.github/workflows/docs.yml` | PASS 2026-12-12 local (vitepress 10.2s). CI run [48887688564](https://github.com/devcxl/agent-mesh/actions/runs/48887688564). |
+| Release artifact build + SHA256SUMS + draft release | packaged binary (build) | `.github/workflows/release.yml` on a `v*` tag | PASS 2026-12-13 for beta.8 run [49000595011](https://github.com/devcxl/agent-mesh/actions/runs/49000595011); 16 assets incl. `SHA256SUMS`, published as Latest. beta.7 precedent: run [48889094870](https://github.com/devcxl/agent-mesh/actions/runs/48889094870). |
+| Docs site build | unit (build) | `cd docs && npm ci && npm run docs:build`; CI `.github/workflows/docs.yml` | PASS 2026-12-13 local (vitepress 10.7s). CI run [48999470525](https://github.com/devcxl/agent-mesh/actions/runs/48999470525). |
 | Prometheus rules | unit (validation) | `promtool check rules deploy/observability/prometheus-rules.yaml` | PASS 2026-12-12 local: 14 rules. |
 | OpenTelemetry collector config | unit (validation) | `otelcol validate --config=deploy/observability/otel-collector.yaml` | PASS 2026-12-12 local (contrib 0.140.0). |
-| Hub production deploy (Aliyun ECS, Cloud Assistant) | manual (production) | backup DB + binary, verify SHA-256, atomic swap, restart, probe `/healthz`/`/readyz`, `agent-cli me`, legacy login, public `ListSessions`, passkey/VAPID config, served assets | PASS 2026-12-12 for `0.0.1-beta.7`: systemd active, health/ready 200, schema 13, legacy non-UUID `LoginLocal` + `RefreshToken` 200, `ListSessions` 200, passkey enabled, VAPID public key served (87 chars), `app.js`/`styles.css`/`index.html`/i18n/font hashes match the repo, 0 error log lines. DB backup `/root/backups/agent_mesh_pre_beta7_20261211T223348Z.dump` (853 TOC entries); rollback binary `/usr/local/bin/agent-hub.bak-beta.6`. |
+| Hub production deploy (Aliyun ECS, Cloud Assistant) | manual (production) | backup DB + binary, verify SHA-256, atomic swap, restart, probe `/healthz`/`/readyz`, `agent-cli me`, legacy login, public `ListSessions`, passkey/VAPID config, served assets | PASS 2026-12-13 for `0.0.1-beta.8`: systemd active, health/ready 200, schema 15, `waiting_input`/`pending_turn_at` present, legacy non-UUID `LoginLocal` + `RefreshToken` 200, `ListSessions` 200, admin audit/usage/delegation reads 200, passkey enabled, VAPID public key served (87 chars), `app.js`/composer/admin JS/styles/i18n/font hashes match the repo, 0 error log lines. DB backup `/root/backups/agent_mesh_pre_beta8_20261212T165644Z.dump` (853 TOC entries); rollback binary `/usr/local/bin/agent-hub.bak-beta.7`. |
 
 ## Explicit exclusions
 
@@ -181,12 +181,16 @@ layer above; do not read a green matrix as covering them.
 
 | Field | Value |
 | --- | --- |
-| Tag | `v0.0.1-beta.8` |
+| Tag | `v0.0.1-beta.8` (commit `43077d6`) |
+| Release | <https://github.com/devcxl/agent-mesh/releases/tag/v0.0.1-beta.8> — 16 assets + `SHA256SUMS`, Latest |
+| Release workflow | [49000595011](https://github.com/devcxl/agent-mesh/actions/runs/49000595011) |
+| Packaged desktop smoke | [49001158939](https://github.com/devcxl/agent-mesh/actions/runs/49001158939) |
+| Production | Aliyun ECS `i-bp1fmdemew955xmtbg3h`, Hub `0.0.1-beta.8`, schema 15, passkey + VAPID enabled |
 | Highlights | Multi-turn `waiting_input` sessions with append/turn-end/wait/close; `agent-node --follow` 3-turn + attachment loop; Web + Desktop composer/close; admin console Phase A/B in both clients (workspaces, members, devices, enrollment, catalog/secrets/notifications, usage, memory, A2A, audit) |
 | Schema | `00014_multiturn_sessions.sql` (v14) and `00015_admin_audit_indexes.sql` (v15) |
 | API additions | `AppendUserMessage`, `SessionTurnEnd`, `WaitForTurn`, `CloseSession`, `AdminService` (Phase A/B1/B3), `DelegationService.ListDelegations`/`GetDelegation` |
 | Known limitations | headless dispatch/daemon (#140); audit/usage history + delivery + embeddings (#141); agents read-only and some device/agent writes API-only; S3/R2/MinIO; real external OIDC/FCM/vendor LLM/kernel WireGuard; macOS/Windows manual (#4/#87); #84/#85/#88; desktop native passkey registration |
-| Previous | `v0.0.1-beta.7` (16 assets + `SHA256SUMS`, Latest) |
+| Previous | `v0.0.1-beta.7` (16 assets + `SHA256SUMS`) |
 
 ### v0.0.1-beta.7 — frontend flight console
 
