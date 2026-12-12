@@ -33,6 +33,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/admin"
 	"github.com/devcxl/agent-mesh/internal/hub/approval"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/catalog"
@@ -42,6 +43,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/hub/storage"
 	"github.com/devcxl/agent-mesh/internal/hub/tagging"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
+	"github.com/devcxl/agent-mesh/internal/hub/wgrelay"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 	"github.com/devcxl/agent-mesh/web"
 )
@@ -88,6 +90,19 @@ type Hub struct {
 	OwnerPassword string
 	// AgentID is a workspace-local default agent seeded for StartTaskSession.
 	AgentID uuid.UUID
+
+	// Admin Phase A fixtures (#123). They exist so admin-console tests can
+	// exercise rosters, device grants, and secret bindings without inventing
+	// rows: a second workspace member, a granted device with an endpoint, a
+	// global secret bound to a provider, and a notification channel.
+	SecondUserID          uuid.UUID
+	SecondUserEmail       string
+	SecondUserPassword    string
+	SecondUserRole        string
+	DeviceID              uuid.UUID
+	GlobalSecretID        uuid.UUID
+	SecretProviderID      uuid.UUID
+	NotificationChannelID uuid.UUID
 
 	Broker  *gateway.Broker
 	Flusher *gateway.Flusher
@@ -140,6 +155,13 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	}
 
 	providerID, modelID, agentID := uuid.New(), uuid.New(), uuid.New()
+	secondUserID, deviceID, channelID := uuid.New(), uuid.New(), uuid.New()
+	secondUserEmail := fmt.Sprintf("e2e-member-%s@example.invalid", uuid.NewString())
+	secondUserPassword := "e2e-member-password-" + uuid.NewString()
+	secondUserHash, err := bcrypt.GenerateFromPassword([]byte(secondUserPassword), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("testhub: hash second user password: %v", err)
+	}
 	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO model_providers (id, name, provider_type, base_url)
@@ -153,13 +175,52 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 			modelID, providerID, "e2e-model-"+modelID.String()); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO agents (id, workspace_id, name, model_id, is_default)
 			VALUES ($1, $2, $3, $4, true)`,
-			agentID, bootstrap.WorkspaceID, "e2e-agent", modelID)
+			agentID, bootstrap.WorkspaceID, "e2e-agent", modelID); err != nil {
+			return err
+		}
+		// Second human user with a plain member role in the owner workspace.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO users (id, email, display_name, system_role, status, auth_provider, password_hash)
+			VALUES ($1, $2, 'E2E Member', 'member', 'active', 'local', $3)`,
+			secondUserID, secondUserEmail, string(secondUserHash)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO workspace_members (workspace_id, user_id, role)
+			VALUES ($1, $2, 'member')`,
+			bootstrap.WorkspaceID, secondUserID); err != nil {
+			return err
+		}
+		// Granted device with one endpoint, owned by the bootstrap owner.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO devices (id, device_fingerprint, name, device_type, acl_role, status, owner_user_id, last_seen_at)
+			VALUES ($1, $2, 'e2e-granted-device', 'server_node', 'worker_node', 'online', $3, now())`,
+			deviceID, "e2e-device-"+deviceID.String(), bootstrap.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO device_workspaces (device_id, workspace_id, access_mode, granted_by_user_id)
+			VALUES ($1, $2, 'execute', $3)`,
+			deviceID, bootstrap.WorkspaceID, bootstrap.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO device_endpoints (device_id, service_type, protocol, port, health_status)
+			VALUES ($1, 'agent_runtime', 'grpc', 5010, 'healthy')`,
+			deviceID); err != nil {
+			return err
+		}
+		// User-global notification channel; contains no secret material.
+		_, err := tx.Exec(ctx, `
+			INSERT INTO notification_channels (id, user_id, channel_type, name, config)
+			VALUES ($1, $2, 'webhook', 'e2e-notify', '{"url":"https://example.invalid/hook"}'::jsonb)`,
+			channelID, bootstrap.UserID)
 		return err
 	}); err != nil {
-		t.Fatalf("testhub: seed agent fixtures: %v", err)
+		t.Fatalf("testhub: seed agent/admin fixtures: %v", err)
 	}
 
 	// The public listener must exist before passkeys and local storage can bind
@@ -212,6 +273,30 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	if err != nil {
 		t.Fatalf("testhub: init auth interceptor: %v", err)
 	}
+	adminSvc, err := admin.NewService(appPool)
+	if err != nil {
+		t.Fatalf("testhub: init admin service: %v", err)
+	}
+	// Enrollment uses in-memory WireGuard/nftables/conntrack so a test Hub can
+	// mint tokens and join devices without touching the host dataplane.
+	enrollmentSvc := wgrelay.NewController(
+		appPool,
+		wgrelay.NewMemoryWireGuardManager(),
+		&wgrelay.MemoryNFTablesApplier{},
+		&wgrelay.MemoryConntrackFlusher{},
+		jwtMgr,
+		wgrelay.Config{
+			DisableKernelSync: true,
+			HubJoinURL:        publicURL,
+			ActorExtractor: func(ctx context.Context) (*uuid.UUID, *uuid.UUID) {
+				p, ok := auth.PrincipalFromContext(ctx)
+				if !ok {
+					return nil, nil
+				}
+				return p.UserID, p.DeviceID
+			},
+		},
+	)
 
 	kek := make([]byte, vault.KEKSize)
 	if _, err := rand.Read(kek); err != nil {
@@ -235,6 +320,32 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		t.Fatalf("testhub: init vault service: %v", err)
 	}
 	vaultHandler := vault.NewVaultServiceHandler(vaultSvc, catalogSvc)
+
+	// Global secret plus a provider binding for admin-console secret/reference
+	// coverage. The plaintext is generated here and never logged or returned;
+	// LockSecretsGlobal keeps cross-package vault key rotation from touching it.
+	db.LockSecretsGlobal(t, sysPool)
+	ownerCtx := auth.ContextWithPrincipal(ctx, auth.Principal{UserID: &bootstrap.UserID, IsUser: true})
+	secretMeta, err := vaultSvc.EncryptAndStoreAdmin(ownerCtx, db.Scope{UserID: &bootstrap.UserID}, vault.CreateSecretInput{
+		Name:            "e2e-global-secret-" + uuid.NewString(),
+		SecretType:      "api_key",
+		Plaintext:       []byte("e2e-secret-" + uuid.NewString()),
+		CreatedByUserID: &bootstrap.UserID,
+	})
+	if err != nil {
+		t.Fatalf("testhub: seed global secret: %v", err)
+	}
+	secretProviderID := uuid.New()
+	if _, err := catalogSvc.UpsertProvider(ctx, catalog.ModelProviderInput{
+		ID:           secretProviderID,
+		Name:         "e2e-secret-provider-" + secretProviderID.String(),
+		ProviderType: "openai_compatible",
+		BaseURL:      "https://example.invalid",
+		SecretID:     &secretMeta.ID,
+		IsEnabled:    true,
+	}); err != nil {
+		t.Fatalf("testhub: seed secret-bound provider: %v", err)
+	}
 
 	boardPublisher := orchestrator.NewInMemoryBoardEventPublisher(0)
 
@@ -357,6 +468,8 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		},
 		gateway.ServerDeps{
 			AuthService:                authSvc,
+			AdminService:               adminSvc,
+			EnrollmentService:          enrollmentSvc,
 			VaultService:               vaultHandler,
 			StorageService:             storageSvc,
 			LocalStorageHandler:        localBackend,
@@ -390,20 +503,28 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	internal := httptest.NewServer(dualPlane.InternalHandler())
 
 	hub := &Hub{
-		PublicURL:     publicURL,
-		InternalURL:   internal.URL,
-		SysPool:       sysPool,
-		AppPool:       appPool,
-		Bootstrap:     bootstrap,
-		OwnerEmail:    email,
-		OwnerPassword: password,
-		AgentID:       agentID,
-		Broker:        broker,
-		Flusher:       flusher,
-		Reaper:        reap,
-		public:        public,
-		internal:      internal,
-		cancel:        cancel,
+		PublicURL:             publicURL,
+		InternalURL:           internal.URL,
+		SysPool:               sysPool,
+		AppPool:               appPool,
+		Bootstrap:             bootstrap,
+		OwnerEmail:            email,
+		OwnerPassword:         password,
+		AgentID:               agentID,
+		SecondUserID:          secondUserID,
+		SecondUserEmail:       secondUserEmail,
+		SecondUserPassword:    secondUserPassword,
+		SecondUserRole:        "member",
+		DeviceID:              deviceID,
+		GlobalSecretID:        secretMeta.ID,
+		SecretProviderID:      secretProviderID,
+		NotificationChannelID: channelID,
+		Broker:                broker,
+		Flusher:               flusher,
+		Reaper:                reap,
+		public:                public,
+		internal:              internal,
+		cancel:                cancel,
 	}
 
 	t.Cleanup(func() {
@@ -420,12 +541,15 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanCancel()
 		if err := db.WithSystemTx(cleanCtx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, _ = tx.Exec(ctx, `DELETE FROM notification_channels WHERE id = $1`, channelID)
+			_, _ = tx.Exec(ctx, `DELETE FROM model_providers WHERE id = $1`, secretProviderID)
 			_, _ = tx.Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, bootstrap.WorkspaceID)
 			_, _ = tx.Exec(ctx, `DELETE FROM agents WHERE id = $1`, agentID)
 			_, _ = tx.Exec(ctx, `DELETE FROM models WHERE id = $1`, modelID)
 			_, _ = tx.Exec(ctx, `DELETE FROM model_providers WHERE id = $1`, providerID)
+			_, _ = tx.Exec(ctx, `DELETE FROM secrets WHERE id = $1`, secretMeta.ID)
 			_, _ = tx.Exec(ctx, `DELETE FROM devices WHERE owner_user_id = $1`, bootstrap.UserID)
-			_, _ = tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, bootstrap.UserID)
+			_, _ = tx.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::uuid[])`, []uuid.UUID{bootstrap.UserID, secondUserID})
 			return nil
 		}); err != nil {
 			t.Logf("testhub: cleanup fixtures: %v", err)

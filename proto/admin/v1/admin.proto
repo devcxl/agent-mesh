@@ -1,0 +1,182 @@
+syntax = "proto3";
+
+package admin.v1;
+
+import "auth/v1/auth.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/devcxl/agent-mesh/gen/proto/admin/v1;adminv1";
+
+// AdminService exposes the read-only administration surfaces of the admin
+// console (issue #123, Phase A). Every RPC re-checks authorization in the app
+// layer on top of PostgreSQL RLS: workspace reads require membership (and
+// workspace owner/admin for the member roster), user listing requires a system
+// owner/admin, and no RPC writes devices, agents, tools, or provider data.
+service AdminService {
+  // ListWorkspaceMembers returns the roster of a workspace. Callers must be
+  // owner or admin of that workspace; workspace_members RLS is self-only, so
+  // the roster is read under a system transaction after the membership check.
+  rpc ListWorkspaceMembers(ListWorkspaceMembersRequest) returns (ListWorkspaceMembersResponse);
+
+  // ListUsers returns system users. Restricted to system owner/admin; the
+  // users table has no RLS, so this check is the only tenant-wide gate.
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);
+
+  // ListDevices returns devices holding a grant to the requested workspace,
+  // with their grants and service endpoints. Devices granted only to other
+  // workspaces are never returned. PSK and enrollment/token material is never
+  // included.
+  rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
+
+  // ListAgents returns workspace agents plus (by default) global agents.
+  // Read-only; tool grants and prompts are projected, never mutated.
+  rpc ListAgents(ListAgentsRequest) returns (ListAgentsResponse);
+}
+
+enum DeviceStatus {
+  DEVICE_STATUS_UNSPECIFIED = 0;
+  DEVICE_STATUS_ONLINE = 1;
+  DEVICE_STATUS_OFFLINE = 2;
+  DEVICE_STATUS_BUSY = 3;
+  DEVICE_STATUS_REVOKED = 4;
+}
+
+message WorkspaceMemberSummary {
+  string user_id = 1;
+  string email = 2;
+  string display_name = 3;
+  auth.v1.WorkspaceRole role = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+message ListWorkspaceMembersRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  // Optional case-insensitive match on email or display name.
+  string query = 2;
+  // Page size. Defaults to 50, values above 200 are clamped to 200.
+  int32 limit = 3;
+  // Zero-based row offset. Ordered by created_at ASC, user_id ASC.
+  int32 offset = 4;
+}
+
+message ListWorkspaceMembersResponse {
+  repeated WorkspaceMemberSummary members = 1;
+  // Number of members matching the filters, independent of limit/offset.
+  int64 total_count = 2;
+}
+
+message SystemUserSummary {
+  string id = 1;
+  string email = 2;
+  string display_name = 3;
+  auth.v1.SystemRole system_role = 4;
+  auth.v1.UserStatus status = 5;
+  auth.v1.AuthProvider auth_provider = 6;
+  google.protobuf.Timestamp created_at = 7;
+}
+
+message ListUsersRequest {
+  // Optional case-insensitive match on email or display name.
+  string query = 1;
+  // Optional exact filters. Unspecified means "no filter".
+  auth.v1.SystemRole system_role = 2;
+  auth.v1.UserStatus status = 3;
+  // Page size. Defaults to 50, values above 200 are clamped to 200.
+  int32 limit = 4;
+  // Zero-based row offset. Ordered by created_at DESC, id DESC.
+  int32 offset = 5;
+}
+
+message ListUsersResponse {
+  repeated SystemUserSummary users = 1;
+  int64 total_count = 2;
+}
+
+message DeviceSummary {
+  string id = 1;
+  string name = 2;
+  string device_type = 3;
+  string acl_role = 4;
+  string status = 5;
+  string owner_user_id = 6;
+  google.protobuf.Timestamp last_seen_at = 7;
+  string wg_ip = 8;
+  google.protobuf.Timestamp wg_last_handshake_at = 9;
+  string protocol_version = 10;
+  repeated string supported_builtin_keys = 11;
+  repeated DeviceWorkspaceGrant workspace_grants = 12;
+  repeated DeviceEndpointSummary endpoints = 13;
+  google.protobuf.Timestamp created_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+}
+
+// DeviceWorkspaceGrant is the access projection of device_workspaces. It never
+// carries secret material.
+message DeviceWorkspaceGrant {
+  string workspace_id = 1;
+  auth.v1.DeviceAccessMode access_mode = 2;
+}
+
+message DeviceEndpointSummary {
+  string service_type = 1;
+  string protocol = 2;
+  int32 port = 3;
+  string health_status = 4;
+  google.protobuf.Timestamp last_health_check_at = 5;
+}
+
+message ListDevicesRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  // Include devices whose status is 'revoked'. Grant and endpoint history is
+  // still scoped to workspace_id.
+  bool include_revoked = 2;
+  // Optional exact status filter.
+  DeviceStatus status = 3;
+  // Page size. Defaults to 50, values above 200 are clamped to 200.
+  int32 limit = 4;
+  // Zero-based row offset. Ordered by created_at ASC, id ASC.
+  int32 offset = 5;
+}
+
+message ListDevicesResponse {
+  repeated DeviceSummary devices = 1;
+  int64 total_count = 2;
+}
+
+message AgentSummary {
+  string id = 1;
+  // Empty for global (workspace-less) agents.
+  string workspace_id = 2;
+  string name = 3;
+  string role_type = 4;
+  string model_id = 5;
+  string model_display_name = 6;
+  string system_prompt = 7;
+  bool is_default = 8;
+  int32 max_steps = 9;
+  // Fixed-point USD string with 6 decimal places (e.g. "3.000000").
+  string default_budget_usd = 10;
+  // Builtin tool keys granted to the agent. Non-builtin tools are omitted.
+  repeated string tool_keys = 11;
+  google.protobuf.Timestamp created_at = 12;
+  google.protobuf.Timestamp updated_at = 13;
+}
+
+message ListAgentsRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  // Include global (workspace-less) agents. Unset defaults to true; set it to
+  // false explicitly to list workspace-local agents only.
+  optional bool include_global = 2;
+  // Page size. Defaults to 50, values above 200 are clamped to 200.
+  int32 limit = 3;
+  // Zero-based row offset. Ordered by global-first, then name ASC, id ASC.
+  int32 offset = 4;
+}
+
+message ListAgentsResponse {
+  repeated AgentSummary agents = 1;
+  int64 total_count = 2;
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/admin"
 	"github.com/devcxl/agent-mesh/internal/hub/approval"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/auth/oidcprovider"
@@ -395,6 +396,10 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("init auth service: %w", err)
 	}
+	adminSvc, err := admin.NewService(pool)
+	if err != nil {
+		return fmt.Errorf("init admin service: %w", err)
+	}
 	if cfg.AllowLoopbackDeviceAuth {
 		logger.Warn("loopback device authentication enabled; this bypasses WireGuard peer-IP binding and must not be used on a reachable Hub")
 	}
@@ -745,6 +750,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		},
 		gateway.ServerDeps{
 			AuthService:                authSvc,
+			AdminService:               adminSvc,
 			EnrollmentService:          wgController,
 			VaultService:               vaultHandler,
 			StorageService:             storageSvc,

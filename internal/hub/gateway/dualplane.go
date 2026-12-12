@@ -23,6 +23,7 @@ import (
 	"golang.org/x/time/rate"
 
 	a2av1connect "github.com/devcxl/agent-mesh/gen/proto/a2a/v1/a2av1connect"
+	adminv1connect "github.com/devcxl/agent-mesh/gen/proto/admin/v1/adminv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/enrollment/v1/enrollmentv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
@@ -54,6 +55,7 @@ type ReadinessChecker interface {
 // ServerDeps holds the ConnectRPC handlers and HTTP dependencies mounted by DualPlaneServer.
 type ServerDeps struct {
 	AuthService                authv1connect.AuthServiceHandler
+	AdminService               adminv1connect.AdminServiceHandler
 	EnrollmentService          enrollmentv1connect.EnrollmentServiceHandler
 	VaultService               hubv1connect.VaultServiceHandler
 	StorageService             hubv1connect.StorageServiceHandler
@@ -223,6 +225,9 @@ func NewDualPlaneServer(cfg DualPlaneConfig, deps ServerDeps) (*DualPlaneServer,
 
 	if deps.AuthService != nil {
 		mountBoth(authv1connect.NewAuthServiceHandler(deps.AuthService, handlerOpts...))
+	}
+	if deps.AdminService != nil {
+		mountBoth(adminv1connect.NewAdminServiceHandler(deps.AdminService, handlerOpts...))
 	}
 	if deps.EnrollmentService != nil {
 		mountBoth(enrollmentv1connect.NewEnrollmentServiceHandler(deps.EnrollmentService, handlerOpts...))
