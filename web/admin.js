@@ -26,6 +26,9 @@ import {
 } from "./admin-api.js";
 import { confirmAction, openAddMember, openCreateWorkspace, openEnrollment } from "./admin-dialogs.js";
 import { render } from "./admin-render.js";
+import { loadUsageSection } from "./admin-usage.js";
+import { loadMemorySection } from "./admin-memory.js";
+import { loadDelegationsSection, selectDelegation } from "./admin-a2a.js";
 import {
   canWriteSecret,
   ensureCatalogSelection,
@@ -86,18 +89,72 @@ export class AdminView {
       workspaces: "",
       members: "",
       devices: "",
+      usage: "",
+      memory: "",
+      a2a: "",
       providers: "",
       models: "",
       secrets: "",
       channels: "",
     };
+    this.resetPhaseBState();
     this.enrollment = null;
     this.loading = false;
     this.error = "";
     this.loadSeq = 0;
     this.memberSearchTimer = 0;
+    this.memorySearchTimer = 0;
 
     this.bind();
+  }
+
+  // resetPhaseBState clears the usage/memory/A2A view models. It runs on
+  // workspace switches so ids and totals from the previous tenant never leak
+  // into the new one.
+  resetPhaseBState() {
+    this.usage = null;
+    this.usageGroupBy = "model";
+    this.usagePeriodStart = "";
+    this.usagePeriodEnd = "";
+    this.usageRecords = [];
+    this.usageRecordKind = "all";
+    this.usageRecordFrom = "";
+    this.usageRecordTo = "";
+    this.usageRecordOffset = 0;
+    this.usageRecordTotal = 0;
+    this.usagePageSize = 10;
+
+    this.memories = [];
+    this.memoryResults = null;
+    this.memorySearched = false;
+    this.memoryTotal = 0;
+    this.memoryOffset = 0;
+    this.memoryPageSize = 25;
+    this.memoryScope = "workspace";
+    this.memoryType = "all";
+    this.memoryTrust = "all";
+    this.memorySuperseded = false;
+    this.memoryQuery = "";
+
+    this.delegations = [];
+    this.delegationTotal = 0;
+    this.delegationOffset = 0;
+    this.delegationPageSize = 25;
+    this.delegationStatus = "";
+    this.delegationParentId = "";
+    this.delegationTargetId = "";
+    this.delegationFrom = "";
+    this.delegationTo = "";
+    this.delegationDetail = null;
+    this.delegationDetailError = "";
+    this.delegationDetailLoading = false;
+    this.delegationDetailSeq = 0;
+
+    if (this.selection) {
+      this.selection.usage = "";
+      this.selection.memory = "";
+      this.selection.a2a = "";
+    }
   }
 
   bind() {
@@ -117,7 +174,7 @@ export class AdminView {
     });
     this.refs.refresh?.addEventListener("click", () => this.reload());
     this.refs.primary?.addEventListener("click", () => this.runPrimaryAction());
-    this.refs.search?.addEventListener("input", () => this.onMemberSearch());
+    this.refs.search?.addEventListener("input", () => this.onSearchInput());
   }
 
   get selectedKey() {
@@ -203,7 +260,9 @@ export class AdminView {
   }
 
   setWorkspace(workspaceId) {
-    this.workspaceId = this.resolveWorkspaceId(workspaceId);
+    const next = this.resolveWorkspaceId(workspaceId);
+    if (next !== this.workspaceId) this.resetPhaseBState();
+    this.workspaceId = next;
     this.onAccessChange(this.hasAccess(workspaceId || ""));
   }
 
@@ -241,11 +300,16 @@ export class AdminView {
       workspaces: "",
       members: "",
       devices: "",
+      usage: "",
+      memory: "",
+      a2a: "",
       providers: "",
       models: "",
       secrets: "",
       channels: "",
     };
+    this.resetPhaseBState();
+    this.memorySearchTimer = 0;
     this.enrollment = null;
     this.loading = false;
     this.error = "";
@@ -280,6 +344,9 @@ export class AdminView {
       else if (this.section === "models") await loadCatalogSection(this);
       else if (this.section === "secrets") await loadSecretsSection(this);
       else if (this.section === "notifications") await loadNotificationsSection(this);
+      else if (this.section === "usage") await loadUsageSection(this);
+      else if (this.section === "memory") await loadMemorySection(this);
+      else if (this.section === "a2a") await loadDelegationsSection(this);
       else await this.loadAgents();
       if (seq !== this.loadSeq) return;
       this.ensureSelection();
@@ -296,6 +363,8 @@ export class AdminView {
 
   ensureSelection() {
     if (this.section === "agents") return;
+    if (this.section === "usage") return;
+    if (this.section === "memory" || this.section === "a2a") return;
     if (this.section === "models" || this.section === "secrets" || this.section === "notifications") {
       ensureCatalogSelection(this);
       return;
@@ -342,6 +411,10 @@ export class AdminView {
 
   select(id) {
     this.selectedId = id;
+    if (this.section === "a2a") {
+      selectDelegation(this, id);
+      return;
+    }
     render(this);
   }
 
@@ -379,6 +452,24 @@ export class AdminView {
 
   canCreateActiveSecret() {
     return canWriteSecret(this, this.secretScope === "global" ? "global" : "workspace");
+  }
+
+  onSearchInput() {
+    if (this.section === "members") {
+      this.onMemberSearch();
+      return;
+    }
+    if (this.section === "memory") this.onMemorySearch();
+  }
+
+  onMemorySearch() {
+    this.memoryQuery = String(this.refs.search?.value || "");
+    if (this.memorySearchTimer) window.clearTimeout(this.memorySearchTimer);
+    this.memorySearchTimer = window.setTimeout(() => {
+      this.memorySearchTimer = 0;
+      if (this.section !== "memory") return;
+      this.load();
+    }, 250);
   }
 
   onMemberSearch() {

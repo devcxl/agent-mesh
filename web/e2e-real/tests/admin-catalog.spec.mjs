@@ -275,9 +275,9 @@ test("a notification channel is created, tested, and deleted", async ({ page }) 
     await page.getByTestId("channel-scope").selectOption("workspace");
     await page.getByTestId("channel-type").selectOption("webhook");
     await page.getByTestId("channel-name").fill(channelName);
-    // A private IP literal is rejected immediately by the Hub's egress guard,
-    // so the test proves the error path without real external delivery.
-    await page.getByTestId("channel-config").fill('{"url":"https://10.0.0.1/hook"}');
+    // testhub's e2eNotifier simulates delivery and fails deterministically for
+    // fail.invalid hosts, so the test proves the error path without network I/O.
+    await page.getByTestId("channel-config").fill('{"url":"https://fail.invalid/hook"}');
     await page.getByTestId("channel-save").click();
     await expect(page.getByTestId("channel-dialog")).toBeHidden();
 
@@ -286,7 +286,7 @@ test("a notification channel is created, tested, and deleted", async ({ page }) 
     await row.click();
     channelId = (await page.getByTestId("channel-id").innerText()).trim();
     expect(channelId).toMatch(/^[0-9a-f-]{36}$/i);
-    await expect(page.getByTestId("channel-config-value")).toContainText("10.0.0.1");
+    await expect(page.getByTestId("channel-config-value")).toContainText("fail.invalid");
 
     await page.getByTestId("channel-test-title").fill("Web UI E2E test");
     await page.getByTestId("channel-test-body").fill("Delivery should be rejected");

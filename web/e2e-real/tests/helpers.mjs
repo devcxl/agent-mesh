@@ -59,6 +59,15 @@ export const MULTITURN_CLOSE_SESSION_ID = requiredEnv("MULTITURN_CLOSE_SESSION_I
 export const MULTITURN_CLOSE_SESSION_TITLE = requiredEnv("MULTITURN_CLOSE_SESSION_TITLE");
 export const MULTITURN_SSE_SESSION_ID = requiredEnv("MULTITURN_SSE_SESSION_ID");
 export const MULTITURN_SSE_SESSION_TITLE = requiredEnv("MULTITURN_SSE_SESSION_TITLE");
+export const AGENT_ID = requiredEnv("AGENT_ID");
+export const DEVICE_ID = requiredEnv("DEVICE_ID");
+export const USAGE_SESSION_ID = requiredEnv("USAGE_SESSION_ID");
+export const USAGE_MESSAGE_ID = requiredEnv("USAGE_MESSAGE_ID");
+export const USAGE_DELEGATION_ID = requiredEnv("USAGE_DELEGATION_ID");
+export const MEMORY_VERIFIED_ID = requiredEnv("MEMORY_VERIFIED_ID");
+export const MEMORY_UNVERIFIED_ID = requiredEnv("MEMORY_UNVERIFIED_ID");
+export const MEMORY_GLOBAL_ID = requiredEnv("MEMORY_GLOBAL_ID");
+export const XSS_MEMORY_ID = requiredEnv("XSS_MEMORY_ID");
 export const HUB_URL = requiredEnv("HUB_URL");
 
 function requiredEnv(name) {

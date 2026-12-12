@@ -26,6 +26,24 @@ import {
   renderCatalogDetail,
   renderCatalogFilters,
 } from "./admin-catalog-render.js";
+import {
+  renderUsageDetail,
+  renderUsageFilters,
+  renderUsageList,
+  usageHasRows,
+} from "./admin-usage.js";
+import {
+  memoryHasRows,
+  renderMemoryDetail,
+  renderMemoryFilters,
+  renderMemoryList,
+} from "./admin-memory.js";
+import {
+  delegationHasRows,
+  renderA2ADetail,
+  renderA2AFilters,
+  renderA2AList,
+} from "./admin-a2a.js";
 
 const DEVICE_DOT = {
   online: "is-online is-live",
@@ -145,8 +163,19 @@ function renderToolbar(view) {
     primary.disabled = Boolean(view.loading);
   }
   if (view.refs.search) {
-    view.refs.search.hidden = section !== "members";
-    view.refs.search.value = view.membersQuery;
+    const memorySearch = section === "memory" && view.memoryScope !== "global";
+    view.refs.search.hidden = section !== "members" && !memorySearch;
+    if (memorySearch) {
+      // Re-rendering must not clobber in-flight typing beyond the debounced
+      // value the view model already holds.
+      if (view.refs.search.value !== view.memoryQuery) view.refs.search.value = view.memoryQuery;
+      view.refs.search.placeholder = t("admin.memory.search");
+      view.refs.search.setAttribute("aria-label", t("admin.memory.search"));
+    } else {
+      view.refs.search.value = view.membersQuery;
+      view.refs.search.placeholder = t("admin.members.search");
+      view.refs.search.setAttribute("aria-label", t("admin.members.search"));
+    }
   }
   renderFilters(view);
 }
@@ -186,6 +215,18 @@ function renderFilters(view) {
     renderCatalogFilters(view, container);
     return;
   }
+  if (view.section === "usage") {
+    renderUsageFilters(view, container);
+    return;
+  }
+  if (view.section === "memory") {
+    renderMemoryFilters(view, container);
+    return;
+  }
+  if (view.section === "a2a") {
+    renderA2AFilters(view, container);
+    return;
+  }
   container.appendChild(countLine(tn("admin.agents.count", view.agents.length)));
 }
 
@@ -218,7 +259,10 @@ function renderList(view) {
   else if (view.section === "devices") renderDeviceRows(view, rows);
   else if (view.section === "models" || view.section === "secrets" || view.section === "notifications") {
     renderCatalogList(view, rows);
-  } else renderAgentRows(view, rows);
+  } else if (view.section === "usage") renderUsageList(view, rows);
+  else if (view.section === "memory") renderMemoryList(view, rows);
+  else if (view.section === "a2a") renderA2AList(view, rows);
+  else renderAgentRows(view, rows);
 }
 
 function hasRows(view) {
@@ -230,6 +274,9 @@ function hasRows(view) {
   }
   if (view.section === "secrets") return view.secrets.length > 0;
   if (view.section === "notifications") return view.channels.length > 0;
+  if (view.section === "usage") return usageHasRows(view);
+  if (view.section === "memory") return memoryHasRows(view);
+  if (view.section === "a2a") return delegationHasRows(view);
   return view.agents.length > 0;
 }
 
@@ -357,6 +404,18 @@ function renderDetail(view) {
   }
   if (view.section === "models" || view.section === "secrets" || view.section === "notifications") {
     renderCatalogDetail(view, detail);
+    return;
+  }
+  if (view.section === "usage") {
+    renderUsageDetail(view, detail);
+    return;
+  }
+  if (view.section === "memory") {
+    renderMemoryDetail(view, detail);
+    return;
+  }
+  if (view.section === "a2a") {
+    renderA2ADetail(view, detail);
     return;
   }
   if (view.section === "workspaces") renderWorkspaceDetail(view, detail);
