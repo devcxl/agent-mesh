@@ -136,6 +136,43 @@ func (q *Queries) DelegationCountActiveForDevice(ctx context.Context, deviceID p
 	return column_1, err
 }
 
+const delegationCountForWorkspace = `-- name: DelegationCountForWorkspace :one
+SELECT count(*)::bigint
+FROM agent_delegations d
+WHERE d.workspace_id = $1::uuid
+  AND ($2::text[] IS NULL OR d.status = ANY($2::text[]))
+  AND ($3::uuid IS NULL OR d.parent_session_id = $3::uuid)
+  AND ($4::uuid IS NULL OR d.target_agent_id = $4::uuid)
+  AND ($5::uuid IS NULL OR d.target_device_id = $5::uuid)
+  AND ($6::timestamptz IS NULL OR d.created_at >= $6::timestamptz)
+  AND ($7::timestamptz IS NULL OR d.created_at <= $7::timestamptz)
+`
+
+type DelegationCountForWorkspaceParams struct {
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	Statuses        []string           `json:"statuses"`
+	ParentSessionID pgtype.UUID        `json:"parent_session_id"`
+	TargetAgentID   pgtype.UUID        `json:"target_agent_id"`
+	TargetDeviceID  pgtype.UUID        `json:"target_device_id"`
+	CreatedFrom     pgtype.Timestamptz `json:"created_from"`
+	CreatedTo       pgtype.Timestamptz `json:"created_to"`
+}
+
+func (q *Queries) DelegationCountForWorkspace(ctx context.Context, arg DelegationCountForWorkspaceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, delegationCountForWorkspace,
+		arg.WorkspaceID,
+		arg.Statuses,
+		arg.ParentSessionID,
+		arg.TargetAgentID,
+		arg.TargetDeviceID,
+		arg.CreatedFrom,
+		arg.CreatedTo,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const delegationCreate = `-- name: DelegationCreate :one
 
 INSERT INTO agent_delegations (
@@ -625,6 +662,48 @@ func (q *Queries) DelegationGetParentSession(ctx context.Context, sessionID pgty
 	return i, err
 }
 
+const delegationGetReturnArtifact = `-- name: DelegationGetReturnArtifact :one
+SELECT
+    id,
+    kind,
+    filename,
+    mime_type,
+    size_bytes,
+    sha256
+FROM attachments
+WHERE id = $1::uuid
+  AND workspace_id = $2::uuid
+  AND deleted_at IS NULL
+`
+
+type DelegationGetReturnArtifactParams struct {
+	AttachmentID pgtype.UUID `json:"attachment_id"`
+	WorkspaceID  pgtype.UUID `json:"workspace_id"`
+}
+
+type DelegationGetReturnArtifactRow struct {
+	ID        pgtype.UUID `json:"id"`
+	Kind      string      `json:"kind"`
+	Filename  string      `json:"filename"`
+	MimeType  string      `json:"mime_type"`
+	SizeBytes int64       `json:"size_bytes"`
+	Sha256    string      `json:"sha256"`
+}
+
+func (q *Queries) DelegationGetReturnArtifact(ctx context.Context, arg DelegationGetReturnArtifactParams) (DelegationGetReturnArtifactRow, error) {
+	row := q.db.QueryRow(ctx, delegationGetReturnArtifact, arg.AttachmentID, arg.WorkspaceID)
+	var i DelegationGetReturnArtifactRow
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.Filename,
+		&i.MimeType,
+		&i.SizeBytes,
+		&i.Sha256,
+	)
+	return i, err
+}
+
 const delegationLeaseHeartbeat = `-- name: DelegationLeaseHeartbeat :one
 SELECT delegation_lease_heartbeat
 FROM delegation_lease_heartbeat(
@@ -866,6 +945,146 @@ func (q *Queries) DelegationListCancelChain(ctx context.Context, arg DelegationL
 			&i.ParentSessionID,
 			&i.ReservedBudgetUsd,
 			&i.Status,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const delegationListForWorkspace = `-- name: DelegationListForWorkspace :many
+
+SELECT
+    d.id,
+    d.workspace_id,
+    d.parent_session_id,
+    d.child_session_id,
+    d.source_agent_id,
+    d.source_device_id,
+    d.target_agent_id,
+    d.target_device_id,
+    d.collaboration_mode,
+    d.delegation_depth,
+    d.call_chain,
+    d.status,
+    d.budget_limit_usd,
+    d.spent_usd,
+    d.reserved_budget_usd,
+    d.git_sync_ref,
+    d.git_patch_attachment_id,
+    d.return_patch_attachment_id,
+    d.dispatched_at,
+    d.completed_at,
+    d.deadline_at,
+    d.created_at,
+    d.merge_status
+FROM agent_delegations d
+WHERE d.workspace_id = $1::uuid
+  AND ($2::text[] IS NULL OR d.status = ANY($2::text[]))
+  AND ($3::uuid IS NULL OR d.parent_session_id = $3::uuid)
+  AND ($4::uuid IS NULL OR d.target_agent_id = $4::uuid)
+  AND ($5::uuid IS NULL OR d.target_device_id = $5::uuid)
+  AND ($6::timestamptz IS NULL OR d.created_at >= $6::timestamptz)
+  AND ($7::timestamptz IS NULL OR d.created_at <= $7::timestamptz)
+ORDER BY d.created_at DESC, d.id DESC
+LIMIT $9
+OFFSET $8
+`
+
+type DelegationListForWorkspaceParams struct {
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	Statuses        []string           `json:"statuses"`
+	ParentSessionID pgtype.UUID        `json:"parent_session_id"`
+	TargetAgentID   pgtype.UUID        `json:"target_agent_id"`
+	TargetDeviceID  pgtype.UUID        `json:"target_device_id"`
+	CreatedFrom     pgtype.Timestamptz `json:"created_from"`
+	CreatedTo       pgtype.Timestamptz `json:"created_to"`
+	PageOffset      int32              `json:"page_offset"`
+	PageLimit       int32              `json:"page_limit"`
+}
+
+type DelegationListForWorkspaceRow struct {
+	ID                      pgtype.UUID        `json:"id"`
+	WorkspaceID             pgtype.UUID        `json:"workspace_id"`
+	ParentSessionID         pgtype.UUID        `json:"parent_session_id"`
+	ChildSessionID          pgtype.UUID        `json:"child_session_id"`
+	SourceAgentID           pgtype.UUID        `json:"source_agent_id"`
+	SourceDeviceID          pgtype.UUID        `json:"source_device_id"`
+	TargetAgentID           pgtype.UUID        `json:"target_agent_id"`
+	TargetDeviceID          pgtype.UUID        `json:"target_device_id"`
+	CollaborationMode       string             `json:"collaboration_mode"`
+	DelegationDepth         int16              `json:"delegation_depth"`
+	CallChain               []pgtype.UUID      `json:"call_chain"`
+	Status                  string             `json:"status"`
+	BudgetLimitUsd          pgtype.Numeric     `json:"budget_limit_usd"`
+	SpentUsd                pgtype.Numeric     `json:"spent_usd"`
+	ReservedBudgetUsd       pgtype.Numeric     `json:"reserved_budget_usd"`
+	GitSyncRef              *string            `json:"git_sync_ref"`
+	GitPatchAttachmentID    pgtype.UUID        `json:"git_patch_attachment_id"`
+	ReturnPatchAttachmentID pgtype.UUID        `json:"return_patch_attachment_id"`
+	DispatchedAt            pgtype.Timestamptz `json:"dispatched_at"`
+	CompletedAt             pgtype.Timestamptz `json:"completed_at"`
+	DeadlineAt              pgtype.Timestamptz `json:"deadline_at"`
+	CreatedAt               pgtype.Timestamptz `json:"created_at"`
+	MergeStatus             string             `json:"merge_status"`
+}
+
+// ============================================================================
+// Admin console read-only listing (issue #123, Phase B2)
+//
+// These queries back DelegationService.ListDelegations/GetDelegation. They
+// deliberately never select ticket_jti, ticket_expires_at, input_payload or
+// output_payload; the ticket JWT is not stored in this table at all. Callers
+// run under a scoped READ ONLY transaction so RLS enforces the workspace
+// boundary on top of the explicit workspace_id predicate.
+// ============================================================================
+func (q *Queries) DelegationListForWorkspace(ctx context.Context, arg DelegationListForWorkspaceParams) ([]DelegationListForWorkspaceRow, error) {
+	rows, err := q.db.Query(ctx, delegationListForWorkspace,
+		arg.WorkspaceID,
+		arg.Statuses,
+		arg.ParentSessionID,
+		arg.TargetAgentID,
+		arg.TargetDeviceID,
+		arg.CreatedFrom,
+		arg.CreatedTo,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DelegationListForWorkspaceRow
+	for rows.Next() {
+		var i DelegationListForWorkspaceRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.ParentSessionID,
+			&i.ChildSessionID,
+			&i.SourceAgentID,
+			&i.SourceDeviceID,
+			&i.TargetAgentID,
+			&i.TargetDeviceID,
+			&i.CollaborationMode,
+			&i.DelegationDepth,
+			&i.CallChain,
+			&i.Status,
+			&i.BudgetLimitUsd,
+			&i.SpentUsd,
+			&i.ReservedBudgetUsd,
+			&i.GitSyncRef,
+			&i.GitPatchAttachmentID,
+			&i.ReturnPatchAttachmentID,
+			&i.DispatchedAt,
+			&i.CompletedAt,
+			&i.DeadlineAt,
+			&i.CreatedAt,
+			&i.MergeStatus,
 		); err != nil {
 			return nil, err
 		}

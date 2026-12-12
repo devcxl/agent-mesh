@@ -1697,6 +1697,700 @@ func (x *ConvergeResponse) GetResults() []*ConvergeResult {
 	return nil
 }
 
+// DelegationSummary is the read-only list/detail projection of one
+// agent_delegations row. It intentionally excludes every ticket field
+// (ticket JWT, ticket_jti, ticket_expires_at) and payload columns.
+type DelegationSummary struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Id                string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	WorkspaceId       string                 `protobuf:"bytes,2,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ParentSessionId   string                 `protobuf:"bytes,3,opt,name=parent_session_id,json=parentSessionId,proto3" json:"parent_session_id,omitempty"`
+	ChildSessionId    string                 `protobuf:"bytes,4,opt,name=child_session_id,json=childSessionId,proto3" json:"child_session_id,omitempty"`
+	SourceAgentId     string                 `protobuf:"bytes,5,opt,name=source_agent_id,json=sourceAgentId,proto3" json:"source_agent_id,omitempty"`
+	SourceDeviceId    string                 `protobuf:"bytes,6,opt,name=source_device_id,json=sourceDeviceId,proto3" json:"source_device_id,omitempty"`
+	TargetAgentId     string                 `protobuf:"bytes,7,opt,name=target_agent_id,json=targetAgentId,proto3" json:"target_agent_id,omitempty"`
+	TargetDeviceId    string                 `protobuf:"bytes,8,opt,name=target_device_id,json=targetDeviceId,proto3" json:"target_device_id,omitempty"`
+	CollaborationMode CollaborationMode      `protobuf:"varint,9,opt,name=collaboration_mode,json=collaborationMode,proto3,enum=a2a.v1.CollaborationMode" json:"collaboration_mode,omitempty"`
+	DelegationDepth   int32                  `protobuf:"varint,10,opt,name=delegation_depth,json=delegationDepth,proto3" json:"delegation_depth,omitempty"`
+	// Call chain stored on the delegation row, root first; the issuing parent
+	// session is the last element.
+	CallChain []string         `protobuf:"bytes,11,rep,name=call_chain,json=callChain,proto3" json:"call_chain,omitempty"`
+	Status    DelegationStatus `protobuf:"varint,12,opt,name=status,proto3,enum=a2a.v1.DelegationStatus" json:"status,omitempty"`
+	// Fixed-point USD strings with 6 decimal places, matching SessionSummary.
+	BudgetLimitUsd       string `protobuf:"bytes,13,opt,name=budget_limit_usd,json=budgetLimitUsd,proto3" json:"budget_limit_usd,omitempty"`
+	SpentUsd             string `protobuf:"bytes,14,opt,name=spent_usd,json=spentUsd,proto3" json:"spent_usd,omitempty"`
+	ReservedBudgetUsd    string `protobuf:"bytes,15,opt,name=reserved_budget_usd,json=reservedBudgetUsd,proto3" json:"reserved_budget_usd,omitempty"`
+	GitSyncRef           string `protobuf:"bytes,16,opt,name=git_sync_ref,json=gitSyncRef,proto3" json:"git_sync_ref,omitempty"`
+	GitPatchAttachmentId string `protobuf:"bytes,17,opt,name=git_patch_attachment_id,json=gitPatchAttachmentId,proto3" json:"git_patch_attachment_id,omitempty"`
+	// Attachment id of the B -> A return artifact (patch or bundle), empty when
+	// the target node has not registered one.
+	ReturnArtifactId string                 `protobuf:"bytes,18,opt,name=return_artifact_id,json=returnArtifactId,proto3" json:"return_artifact_id,omitempty"`
+	DispatchedAt     *timestamppb.Timestamp `protobuf:"bytes,19,opt,name=dispatched_at,json=dispatchedAt,proto3" json:"dispatched_at,omitempty"`
+	CompletedAt      *timestamppb.Timestamp `protobuf:"bytes,20,opt,name=completed_at,json=completedAt,proto3" json:"completed_at,omitempty"`
+	DeadlineAt       *timestamppb.Timestamp `protobuf:"bytes,21,opt,name=deadline_at,json=deadlineAt,proto3" json:"deadline_at,omitempty"`
+	CreatedAt        *timestamppb.Timestamp `protobuf:"bytes,22,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	MergeStatus      MergeStatus            `protobuf:"varint,23,opt,name=merge_status,json=mergeStatus,proto3,enum=a2a.v1.MergeStatus" json:"merge_status,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *DelegationSummary) Reset() {
+	*x = DelegationSummary{}
+	mi := &file_a2a_v1_delegation_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DelegationSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DelegationSummary) ProtoMessage() {}
+
+func (x *DelegationSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_a2a_v1_delegation_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DelegationSummary.ProtoReflect.Descriptor instead.
+func (*DelegationSummary) Descriptor() ([]byte, []int) {
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *DelegationSummary) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetParentSessionId() string {
+	if x != nil {
+		return x.ParentSessionId
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetChildSessionId() string {
+	if x != nil {
+		return x.ChildSessionId
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetSourceAgentId() string {
+	if x != nil {
+		return x.SourceAgentId
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetSourceDeviceId() string {
+	if x != nil {
+		return x.SourceDeviceId
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetTargetAgentId() string {
+	if x != nil {
+		return x.TargetAgentId
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetTargetDeviceId() string {
+	if x != nil {
+		return x.TargetDeviceId
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetCollaborationMode() CollaborationMode {
+	if x != nil {
+		return x.CollaborationMode
+	}
+	return CollaborationMode_COLLABORATION_MODE_UNSPECIFIED
+}
+
+func (x *DelegationSummary) GetDelegationDepth() int32 {
+	if x != nil {
+		return x.DelegationDepth
+	}
+	return 0
+}
+
+func (x *DelegationSummary) GetCallChain() []string {
+	if x != nil {
+		return x.CallChain
+	}
+	return nil
+}
+
+func (x *DelegationSummary) GetStatus() DelegationStatus {
+	if x != nil {
+		return x.Status
+	}
+	return DelegationStatus_DELEGATION_STATUS_UNSPECIFIED
+}
+
+func (x *DelegationSummary) GetBudgetLimitUsd() string {
+	if x != nil {
+		return x.BudgetLimitUsd
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetSpentUsd() string {
+	if x != nil {
+		return x.SpentUsd
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetReservedBudgetUsd() string {
+	if x != nil {
+		return x.ReservedBudgetUsd
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetGitSyncRef() string {
+	if x != nil {
+		return x.GitSyncRef
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetGitPatchAttachmentId() string {
+	if x != nil {
+		return x.GitPatchAttachmentId
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetReturnArtifactId() string {
+	if x != nil {
+		return x.ReturnArtifactId
+	}
+	return ""
+}
+
+func (x *DelegationSummary) GetDispatchedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.DispatchedAt
+	}
+	return nil
+}
+
+func (x *DelegationSummary) GetCompletedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CompletedAt
+	}
+	return nil
+}
+
+func (x *DelegationSummary) GetDeadlineAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.DeadlineAt
+	}
+	return nil
+}
+
+func (x *DelegationSummary) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *DelegationSummary) GetMergeStatus() MergeStatus {
+	if x != nil {
+		return x.MergeStatus
+	}
+	return MergeStatus_MERGE_STATUS_UNSPECIFIED
+}
+
+type ListDelegationsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required. Must match the authenticated X-Workspace-Id scope when present.
+	WorkspaceId string `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	// Optional status filters. Empty means "no status filter".
+	Status []DelegationStatus `protobuf:"varint,2,rep,packed,name=status,proto3,enum=a2a.v1.DelegationStatus" json:"status,omitempty"`
+	// Optional exact filters. Unset means "no filter".
+	ParentSessionId *string `protobuf:"bytes,3,opt,name=parent_session_id,json=parentSessionId,proto3,oneof" json:"parent_session_id,omitempty"`
+	TargetAgentId   *string `protobuf:"bytes,4,opt,name=target_agent_id,json=targetAgentId,proto3,oneof" json:"target_agent_id,omitempty"`
+	TargetDeviceId  *string `protobuf:"bytes,5,opt,name=target_device_id,json=targetDeviceId,proto3,oneof" json:"target_device_id,omitempty"`
+	// Optional inclusive created_at bounds. Unset means "unbounded".
+	From *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=from,proto3" json:"from,omitempty"`
+	To   *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=to,proto3" json:"to,omitempty"`
+	// Page size. Defaults to 50, values above 200 are clamped to 200.
+	Limit int32 `protobuf:"varint,8,opt,name=limit,proto3" json:"limit,omitempty"`
+	// Zero-based row offset. Ordered by created_at DESC, id DESC.
+	Offset        int32 `protobuf:"varint,9,opt,name=offset,proto3" json:"offset,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListDelegationsRequest) Reset() {
+	*x = ListDelegationsRequest{}
+	mi := &file_a2a_v1_delegation_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListDelegationsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListDelegationsRequest) ProtoMessage() {}
+
+func (x *ListDelegationsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_a2a_v1_delegation_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListDelegationsRequest.ProtoReflect.Descriptor instead.
+func (*ListDelegationsRequest) Descriptor() ([]byte, []int) {
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ListDelegationsRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *ListDelegationsRequest) GetStatus() []DelegationStatus {
+	if x != nil {
+		return x.Status
+	}
+	return nil
+}
+
+func (x *ListDelegationsRequest) GetParentSessionId() string {
+	if x != nil && x.ParentSessionId != nil {
+		return *x.ParentSessionId
+	}
+	return ""
+}
+
+func (x *ListDelegationsRequest) GetTargetAgentId() string {
+	if x != nil && x.TargetAgentId != nil {
+		return *x.TargetAgentId
+	}
+	return ""
+}
+
+func (x *ListDelegationsRequest) GetTargetDeviceId() string {
+	if x != nil && x.TargetDeviceId != nil {
+		return *x.TargetDeviceId
+	}
+	return ""
+}
+
+func (x *ListDelegationsRequest) GetFrom() *timestamppb.Timestamp {
+	if x != nil {
+		return x.From
+	}
+	return nil
+}
+
+func (x *ListDelegationsRequest) GetTo() *timestamppb.Timestamp {
+	if x != nil {
+		return x.To
+	}
+	return nil
+}
+
+func (x *ListDelegationsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListDelegationsRequest) GetOffset() int32 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+type ListDelegationsResponse struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Delegations []*DelegationSummary   `protobuf:"bytes,1,rep,name=delegations,proto3" json:"delegations,omitempty"`
+	// Number of delegations matching the filters, independent of limit/offset.
+	TotalCount    int64 `protobuf:"varint,2,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListDelegationsResponse) Reset() {
+	*x = ListDelegationsResponse{}
+	mi := &file_a2a_v1_delegation_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListDelegationsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListDelegationsResponse) ProtoMessage() {}
+
+func (x *ListDelegationsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_a2a_v1_delegation_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListDelegationsResponse.ProtoReflect.Descriptor instead.
+func (*ListDelegationsResponse) Descriptor() ([]byte, []int) {
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *ListDelegationsResponse) GetDelegations() []*DelegationSummary {
+	if x != nil {
+		return x.Delegations
+	}
+	return nil
+}
+
+func (x *ListDelegationsResponse) GetTotalCount() int64 {
+	if x != nil {
+		return x.TotalCount
+	}
+	return 0
+}
+
+type GetDelegationRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required. Must match the authenticated X-Workspace-Id scope when present.
+	WorkspaceId   string `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	DelegationId  string `protobuf:"bytes,2,opt,name=delegation_id,json=delegationId,proto3" json:"delegation_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetDelegationRequest) Reset() {
+	*x = GetDelegationRequest{}
+	mi := &file_a2a_v1_delegation_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetDelegationRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetDelegationRequest) ProtoMessage() {}
+
+func (x *GetDelegationRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_a2a_v1_delegation_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetDelegationRequest.ProtoReflect.Descriptor instead.
+func (*GetDelegationRequest) Descriptor() ([]byte, []int) {
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *GetDelegationRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *GetDelegationRequest) GetDelegationId() string {
+	if x != nil {
+		return x.DelegationId
+	}
+	return ""
+}
+
+// DelegationAttachmentRef is attachment metadata without bytes or storage
+// coordinates: id, filename, MIME type, size and SHA-256 only.
+type DelegationAttachmentRef struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AttachmentId  string                 `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	Kind          GitArtifactKind        `protobuf:"varint,2,opt,name=kind,proto3,enum=a2a.v1.GitArtifactKind" json:"kind,omitempty"`
+	Filename      string                 `protobuf:"bytes,3,opt,name=filename,proto3" json:"filename,omitempty"`
+	MimeType      string                 `protobuf:"bytes,4,opt,name=mime_type,json=mimeType,proto3" json:"mime_type,omitempty"`
+	SizeBytes     int64                  `protobuf:"varint,5,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
+	Sha256        string                 `protobuf:"bytes,6,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DelegationAttachmentRef) Reset() {
+	*x = DelegationAttachmentRef{}
+	mi := &file_a2a_v1_delegation_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DelegationAttachmentRef) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DelegationAttachmentRef) ProtoMessage() {}
+
+func (x *DelegationAttachmentRef) ProtoReflect() protoreflect.Message {
+	mi := &file_a2a_v1_delegation_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DelegationAttachmentRef.ProtoReflect.Descriptor instead.
+func (*DelegationAttachmentRef) Descriptor() ([]byte, []int) {
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *DelegationAttachmentRef) GetAttachmentId() string {
+	if x != nil {
+		return x.AttachmentId
+	}
+	return ""
+}
+
+func (x *DelegationAttachmentRef) GetKind() GitArtifactKind {
+	if x != nil {
+		return x.Kind
+	}
+	return GitArtifactKind_GIT_ARTIFACT_KIND_UNSPECIFIED
+}
+
+func (x *DelegationAttachmentRef) GetFilename() string {
+	if x != nil {
+		return x.Filename
+	}
+	return ""
+}
+
+func (x *DelegationAttachmentRef) GetMimeType() string {
+	if x != nil {
+		return x.MimeType
+	}
+	return ""
+}
+
+func (x *DelegationAttachmentRef) GetSizeBytes() int64 {
+	if x != nil {
+		return x.SizeBytes
+	}
+	return 0
+}
+
+func (x *DelegationAttachmentRef) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+// DelegationTimelineEntry records one lifecycle timestamp. Events are
+// "created", "dispatched" and "completed"; entries with no timestamp are
+// omitted.
+type DelegationTimelineEntry struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Event         string                 `protobuf:"bytes,1,opt,name=event,proto3" json:"event,omitempty"`
+	At            *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=at,proto3" json:"at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DelegationTimelineEntry) Reset() {
+	*x = DelegationTimelineEntry{}
+	mi := &file_a2a_v1_delegation_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DelegationTimelineEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DelegationTimelineEntry) ProtoMessage() {}
+
+func (x *DelegationTimelineEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_a2a_v1_delegation_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DelegationTimelineEntry.ProtoReflect.Descriptor instead.
+func (*DelegationTimelineEntry) Descriptor() ([]byte, []int) {
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *DelegationTimelineEntry) GetEvent() string {
+	if x != nil {
+		return x.Event
+	}
+	return ""
+}
+
+func (x *DelegationTimelineEntry) GetAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.At
+	}
+	return nil
+}
+
+type DelegationDetail struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Delegation *DelegationSummary     `protobuf:"bytes,1,opt,name=delegation,proto3" json:"delegation,omitempty"`
+	// Return artifact metadata, present only after RegisterReturnArtifact.
+	ReturnArtifact *DelegationAttachmentRef   `protobuf:"bytes,2,opt,name=return_artifact,json=returnArtifact,proto3" json:"return_artifact,omitempty"`
+	Timeline       []*DelegationTimelineEntry `protobuf:"bytes,3,rep,name=timeline,proto3" json:"timeline,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *DelegationDetail) Reset() {
+	*x = DelegationDetail{}
+	mi := &file_a2a_v1_delegation_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DelegationDetail) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DelegationDetail) ProtoMessage() {}
+
+func (x *DelegationDetail) ProtoReflect() protoreflect.Message {
+	mi := &file_a2a_v1_delegation_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DelegationDetail.ProtoReflect.Descriptor instead.
+func (*DelegationDetail) Descriptor() ([]byte, []int) {
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *DelegationDetail) GetDelegation() *DelegationSummary {
+	if x != nil {
+		return x.Delegation
+	}
+	return nil
+}
+
+func (x *DelegationDetail) GetReturnArtifact() *DelegationAttachmentRef {
+	if x != nil {
+		return x.ReturnArtifact
+	}
+	return nil
+}
+
+func (x *DelegationDetail) GetTimeline() []*DelegationTimelineEntry {
+	if x != nil {
+		return x.Timeline
+	}
+	return nil
+}
+
+type GetDelegationResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Detail        *DelegationDetail      `protobuf:"bytes,1,opt,name=detail,proto3" json:"detail,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetDelegationResponse) Reset() {
+	*x = GetDelegationResponse{}
+	mi := &file_a2a_v1_delegation_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetDelegationResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetDelegationResponse) ProtoMessage() {}
+
+func (x *GetDelegationResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_a2a_v1_delegation_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetDelegationResponse.ProtoReflect.Descriptor instead.
+func (*GetDelegationResponse) Descriptor() ([]byte, []int) {
+	return file_a2a_v1_delegation_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *GetDelegationResponse) GetDetail() *DelegationDetail {
+	if x != nil {
+		return x.Detail
+	}
+	return nil
+}
+
 var File_a2a_v1_delegation_proto protoreflect.FileDescriptor
 
 const file_a2a_v1_delegation_proto_rawDesc = "" +
@@ -1840,7 +2534,75 @@ const file_a2a_v1_delegation_proto_rawDesc = "" +
 	"new_status\x18\x02 \x01(\x0e2\x18.a2a.v1.DelegationStatusR\tnewStatus\x12.\n" +
 	"\x13released_budget_usd\x18\x03 \x01(\tR\x11releasedBudgetUsd\"D\n" +
 	"\x10ConvergeResponse\x120\n" +
-	"\aresults\x18\x01 \x03(\v2\x16.a2a.v1.ConvergeResultR\aresults*\xbe\x02\n" +
+	"\aresults\x18\x01 \x03(\v2\x16.a2a.v1.ConvergeResultR\aresults\"\xb4\b\n" +
+	"\x11DelegationSummary\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
+	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12*\n" +
+	"\x11parent_session_id\x18\x03 \x01(\tR\x0fparentSessionId\x12(\n" +
+	"\x10child_session_id\x18\x04 \x01(\tR\x0echildSessionId\x12&\n" +
+	"\x0fsource_agent_id\x18\x05 \x01(\tR\rsourceAgentId\x12(\n" +
+	"\x10source_device_id\x18\x06 \x01(\tR\x0esourceDeviceId\x12&\n" +
+	"\x0ftarget_agent_id\x18\a \x01(\tR\rtargetAgentId\x12(\n" +
+	"\x10target_device_id\x18\b \x01(\tR\x0etargetDeviceId\x12H\n" +
+	"\x12collaboration_mode\x18\t \x01(\x0e2\x19.a2a.v1.CollaborationModeR\x11collaborationMode\x12)\n" +
+	"\x10delegation_depth\x18\n" +
+	" \x01(\x05R\x0fdelegationDepth\x12\x1d\n" +
+	"\n" +
+	"call_chain\x18\v \x03(\tR\tcallChain\x120\n" +
+	"\x06status\x18\f \x01(\x0e2\x18.a2a.v1.DelegationStatusR\x06status\x12(\n" +
+	"\x10budget_limit_usd\x18\r \x01(\tR\x0ebudgetLimitUsd\x12\x1b\n" +
+	"\tspent_usd\x18\x0e \x01(\tR\bspentUsd\x12.\n" +
+	"\x13reserved_budget_usd\x18\x0f \x01(\tR\x11reservedBudgetUsd\x12 \n" +
+	"\fgit_sync_ref\x18\x10 \x01(\tR\n" +
+	"gitSyncRef\x125\n" +
+	"\x17git_patch_attachment_id\x18\x11 \x01(\tR\x14gitPatchAttachmentId\x12,\n" +
+	"\x12return_artifact_id\x18\x12 \x01(\tR\x10returnArtifactId\x12?\n" +
+	"\rdispatched_at\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\fdispatchedAt\x12=\n" +
+	"\fcompleted_at\x18\x14 \x01(\v2\x1a.google.protobuf.TimestampR\vcompletedAt\x12;\n" +
+	"\vdeadline_at\x18\x15 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"deadlineAt\x129\n" +
+	"\n" +
+	"created_at\x18\x16 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x126\n" +
+	"\fmerge_status\x18\x17 \x01(\x0e2\x13.a2a.v1.MergeStatusR\vmergeStatus\"\xc3\x03\n" +
+	"\x16ListDelegationsRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x120\n" +
+	"\x06status\x18\x02 \x03(\x0e2\x18.a2a.v1.DelegationStatusR\x06status\x12/\n" +
+	"\x11parent_session_id\x18\x03 \x01(\tH\x00R\x0fparentSessionId\x88\x01\x01\x12+\n" +
+	"\x0ftarget_agent_id\x18\x04 \x01(\tH\x01R\rtargetAgentId\x88\x01\x01\x12-\n" +
+	"\x10target_device_id\x18\x05 \x01(\tH\x02R\x0etargetDeviceId\x88\x01\x01\x12.\n" +
+	"\x04from\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\x04from\x12*\n" +
+	"\x02to\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\x02to\x12\x14\n" +
+	"\x05limit\x18\b \x01(\x05R\x05limit\x12\x16\n" +
+	"\x06offset\x18\t \x01(\x05R\x06offsetB\x14\n" +
+	"\x12_parent_session_idB\x12\n" +
+	"\x10_target_agent_idB\x13\n" +
+	"\x11_target_device_id\"w\n" +
+	"\x17ListDelegationsResponse\x12;\n" +
+	"\vdelegations\x18\x01 \x03(\v2\x19.a2a.v1.DelegationSummaryR\vdelegations\x12\x1f\n" +
+	"\vtotal_count\x18\x02 \x01(\x03R\n" +
+	"totalCount\"^\n" +
+	"\x14GetDelegationRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12#\n" +
+	"\rdelegation_id\x18\x02 \x01(\tR\fdelegationId\"\xdb\x01\n" +
+	"\x17DelegationAttachmentRef\x12#\n" +
+	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12+\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x17.a2a.v1.GitArtifactKindR\x04kind\x12\x1a\n" +
+	"\bfilename\x18\x03 \x01(\tR\bfilename\x12\x1b\n" +
+	"\tmime_type\x18\x04 \x01(\tR\bmimeType\x12\x1d\n" +
+	"\n" +
+	"size_bytes\x18\x05 \x01(\x03R\tsizeBytes\x12\x16\n" +
+	"\x06sha256\x18\x06 \x01(\tR\x06sha256\"[\n" +
+	"\x17DelegationTimelineEntry\x12\x14\n" +
+	"\x05event\x18\x01 \x01(\tR\x05event\x12*\n" +
+	"\x02at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x02at\"\xd4\x01\n" +
+	"\x10DelegationDetail\x129\n" +
+	"\n" +
+	"delegation\x18\x01 \x01(\v2\x19.a2a.v1.DelegationSummaryR\n" +
+	"delegation\x12H\n" +
+	"\x0freturn_artifact\x18\x02 \x01(\v2\x1f.a2a.v1.DelegationAttachmentRefR\x0ereturnArtifact\x12;\n" +
+	"\btimeline\x18\x03 \x03(\v2\x1f.a2a.v1.DelegationTimelineEntryR\btimeline\"I\n" +
+	"\x15GetDelegationResponse\x120\n" +
+	"\x06detail\x18\x01 \x01(\v2\x18.a2a.v1.DelegationDetailR\x06detail*\xbe\x02\n" +
 	"\x10DelegationStatus\x12!\n" +
 	"\x1dDELEGATION_STATUS_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19DELEGATION_STATUS_PENDING\x10\x01\x12 \n" +
@@ -1868,7 +2630,7 @@ const file_a2a_v1_delegation_proto_rawDesc = "" +
 	"\x0fGitArtifactKind\x12!\n" +
 	"\x1dGIT_ARTIFACT_KIND_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18GIT_ARTIFACT_KIND_BUNDLE\x10\x01\x12\x1b\n" +
-	"\x17GIT_ARTIFACT_KIND_PATCH\x10\x022\xa3\x04\n" +
+	"\x17GIT_ARTIFACT_KIND_PATCH\x10\x022\xc5\x05\n" +
 	"\x11DelegationService\x12F\n" +
 	"\vIssueTicket\x12\x1a.a2a.v1.IssueTicketRequest\x1a\x1b.a2a.v1.IssueTicketResponse\x12C\n" +
 	"\n" +
@@ -1877,7 +2639,9 @@ const file_a2a_v1_delegation_proto_rawDesc = "" +
 	"\x13FetchReturnArtifact\x12\".a2a.v1.FetchReturnArtifactRequest\x1a#.a2a.v1.FetchReturnArtifactResponse\x12g\n" +
 	"\x16RegisterReturnArtifact\x12%.a2a.v1.RegisterReturnArtifactRequest\x1a&.a2a.v1.RegisterReturnArtifactResponse\x127\n" +
 	"\x06Cancel\x12\x15.a2a.v1.CancelRequest\x1a\x16.a2a.v1.CancelResponse\x12=\n" +
-	"\bConverge\x12\x17.a2a.v1.ConvergeRequest\x1a\x18.a2a.v1.ConvergeResponseB\x8b\x01\n" +
+	"\bConverge\x12\x17.a2a.v1.ConvergeRequest\x1a\x18.a2a.v1.ConvergeResponse\x12R\n" +
+	"\x0fListDelegations\x12\x1e.a2a.v1.ListDelegationsRequest\x1a\x1f.a2a.v1.ListDelegationsResponse\x12L\n" +
+	"\rGetDelegation\x12\x1c.a2a.v1.GetDelegationRequest\x1a\x1d.a2a.v1.GetDelegationResponseB\x8b\x01\n" +
 	"\n" +
 	"com.a2a.v1B\x0fDelegationProtoP\x01Z3github.com/devcxl/agent-mesh/gen/proto/a2a/v1;a2av1\xa2\x02\x03AXX\xaa\x02\x06A2a.V1\xca\x02\x06A2a\\V1\xe2\x02\x12A2a\\V1\\GPBMetadata\xea\x02\aA2a::V1b\x06proto3"
 
@@ -1894,7 +2658,7 @@ func file_a2a_v1_delegation_proto_rawDescGZIP() []byte {
 }
 
 var file_a2a_v1_delegation_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_a2a_v1_delegation_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_a2a_v1_delegation_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_a2a_v1_delegation_proto_goTypes = []any{
 	(DelegationStatus)(0),                  // 0: a2a.v1.DelegationStatus
 	(MergeStatus)(0),                       // 1: a2a.v1.MergeStatus
@@ -1916,19 +2680,27 @@ var file_a2a_v1_delegation_proto_goTypes = []any{
 	(*ConvergeRequest)(nil),                // 17: a2a.v1.ConvergeRequest
 	(*ConvergeResult)(nil),                 // 18: a2a.v1.ConvergeResult
 	(*ConvergeResponse)(nil),               // 19: a2a.v1.ConvergeResponse
-	(*timestamppb.Timestamp)(nil),          // 20: google.protobuf.Timestamp
+	(*DelegationSummary)(nil),              // 20: a2a.v1.DelegationSummary
+	(*ListDelegationsRequest)(nil),         // 21: a2a.v1.ListDelegationsRequest
+	(*ListDelegationsResponse)(nil),        // 22: a2a.v1.ListDelegationsResponse
+	(*GetDelegationRequest)(nil),           // 23: a2a.v1.GetDelegationRequest
+	(*DelegationAttachmentRef)(nil),        // 24: a2a.v1.DelegationAttachmentRef
+	(*DelegationTimelineEntry)(nil),        // 25: a2a.v1.DelegationTimelineEntry
+	(*DelegationDetail)(nil),               // 26: a2a.v1.DelegationDetail
+	(*GetDelegationResponse)(nil),          // 27: a2a.v1.GetDelegationResponse
+	(*timestamppb.Timestamp)(nil),          // 28: google.protobuf.Timestamp
 }
 var file_a2a_v1_delegation_proto_depIdxs = []int32{
 	3,  // 0: a2a.v1.GitArtifactRef.kind:type_name -> a2a.v1.GitArtifactKind
 	2,  // 1: a2a.v1.IssueTicketRequest.collaboration_mode:type_name -> a2a.v1.CollaborationMode
-	20, // 2: a2a.v1.IssueTicketResponse.ticket_expires_at:type_name -> google.protobuf.Timestamp
-	20, // 3: a2a.v1.IssueTicketResponse.deadline_at:type_name -> google.protobuf.Timestamp
+	28, // 2: a2a.v1.IssueTicketResponse.ticket_expires_at:type_name -> google.protobuf.Timestamp
+	28, // 3: a2a.v1.IssueTicketResponse.deadline_at:type_name -> google.protobuf.Timestamp
 	0,  // 4: a2a.v1.IssueTicketResponse.status:type_name -> a2a.v1.DelegationStatus
 	4,  // 5: a2a.v1.SubmitTaskRequest.input_artifact:type_name -> a2a.v1.GitArtifactRef
-	20, // 6: a2a.v1.SubmitTaskRequest.deadline_at:type_name -> google.protobuf.Timestamp
+	28, // 6: a2a.v1.SubmitTaskRequest.deadline_at:type_name -> google.protobuf.Timestamp
 	0,  // 7: a2a.v1.SubmitTaskResponse.status:type_name -> a2a.v1.DelegationStatus
-	20, // 8: a2a.v1.SubmitTaskResponse.accepted_at:type_name -> google.protobuf.Timestamp
-	20, // 9: a2a.v1.HeartbeatResponse.lease_expires_at:type_name -> google.protobuf.Timestamp
+	28, // 8: a2a.v1.SubmitTaskResponse.accepted_at:type_name -> google.protobuf.Timestamp
+	28, // 9: a2a.v1.HeartbeatResponse.lease_expires_at:type_name -> google.protobuf.Timestamp
 	0,  // 10: a2a.v1.HeartbeatResponse.status:type_name -> a2a.v1.DelegationStatus
 	0,  // 11: a2a.v1.FetchReturnArtifactResponse.status:type_name -> a2a.v1.DelegationStatus
 	4,  // 12: a2a.v1.FetchReturnArtifactResponse.return_artifact:type_name -> a2a.v1.GitArtifactRef
@@ -1938,25 +2710,46 @@ var file_a2a_v1_delegation_proto_depIdxs = []int32{
 	1,  // 16: a2a.v1.RegisterReturnArtifactResponse.merge_status:type_name -> a2a.v1.MergeStatus
 	0,  // 17: a2a.v1.ConvergeResult.new_status:type_name -> a2a.v1.DelegationStatus
 	18, // 18: a2a.v1.ConvergeResponse.results:type_name -> a2a.v1.ConvergeResult
-	5,  // 19: a2a.v1.DelegationService.IssueTicket:input_type -> a2a.v1.IssueTicketRequest
-	7,  // 20: a2a.v1.DelegationService.SubmitTask:input_type -> a2a.v1.SubmitTaskRequest
-	9,  // 21: a2a.v1.DelegationService.Heartbeat:input_type -> a2a.v1.HeartbeatRequest
-	11, // 22: a2a.v1.DelegationService.FetchReturnArtifact:input_type -> a2a.v1.FetchReturnArtifactRequest
-	13, // 23: a2a.v1.DelegationService.RegisterReturnArtifact:input_type -> a2a.v1.RegisterReturnArtifactRequest
-	15, // 24: a2a.v1.DelegationService.Cancel:input_type -> a2a.v1.CancelRequest
-	17, // 25: a2a.v1.DelegationService.Converge:input_type -> a2a.v1.ConvergeRequest
-	6,  // 26: a2a.v1.DelegationService.IssueTicket:output_type -> a2a.v1.IssueTicketResponse
-	8,  // 27: a2a.v1.DelegationService.SubmitTask:output_type -> a2a.v1.SubmitTaskResponse
-	10, // 28: a2a.v1.DelegationService.Heartbeat:output_type -> a2a.v1.HeartbeatResponse
-	12, // 29: a2a.v1.DelegationService.FetchReturnArtifact:output_type -> a2a.v1.FetchReturnArtifactResponse
-	14, // 30: a2a.v1.DelegationService.RegisterReturnArtifact:output_type -> a2a.v1.RegisterReturnArtifactResponse
-	16, // 31: a2a.v1.DelegationService.Cancel:output_type -> a2a.v1.CancelResponse
-	19, // 32: a2a.v1.DelegationService.Converge:output_type -> a2a.v1.ConvergeResponse
-	26, // [26:33] is the sub-list for method output_type
-	19, // [19:26] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	2,  // 19: a2a.v1.DelegationSummary.collaboration_mode:type_name -> a2a.v1.CollaborationMode
+	0,  // 20: a2a.v1.DelegationSummary.status:type_name -> a2a.v1.DelegationStatus
+	28, // 21: a2a.v1.DelegationSummary.dispatched_at:type_name -> google.protobuf.Timestamp
+	28, // 22: a2a.v1.DelegationSummary.completed_at:type_name -> google.protobuf.Timestamp
+	28, // 23: a2a.v1.DelegationSummary.deadline_at:type_name -> google.protobuf.Timestamp
+	28, // 24: a2a.v1.DelegationSummary.created_at:type_name -> google.protobuf.Timestamp
+	1,  // 25: a2a.v1.DelegationSummary.merge_status:type_name -> a2a.v1.MergeStatus
+	0,  // 26: a2a.v1.ListDelegationsRequest.status:type_name -> a2a.v1.DelegationStatus
+	28, // 27: a2a.v1.ListDelegationsRequest.from:type_name -> google.protobuf.Timestamp
+	28, // 28: a2a.v1.ListDelegationsRequest.to:type_name -> google.protobuf.Timestamp
+	20, // 29: a2a.v1.ListDelegationsResponse.delegations:type_name -> a2a.v1.DelegationSummary
+	3,  // 30: a2a.v1.DelegationAttachmentRef.kind:type_name -> a2a.v1.GitArtifactKind
+	28, // 31: a2a.v1.DelegationTimelineEntry.at:type_name -> google.protobuf.Timestamp
+	20, // 32: a2a.v1.DelegationDetail.delegation:type_name -> a2a.v1.DelegationSummary
+	24, // 33: a2a.v1.DelegationDetail.return_artifact:type_name -> a2a.v1.DelegationAttachmentRef
+	25, // 34: a2a.v1.DelegationDetail.timeline:type_name -> a2a.v1.DelegationTimelineEntry
+	26, // 35: a2a.v1.GetDelegationResponse.detail:type_name -> a2a.v1.DelegationDetail
+	5,  // 36: a2a.v1.DelegationService.IssueTicket:input_type -> a2a.v1.IssueTicketRequest
+	7,  // 37: a2a.v1.DelegationService.SubmitTask:input_type -> a2a.v1.SubmitTaskRequest
+	9,  // 38: a2a.v1.DelegationService.Heartbeat:input_type -> a2a.v1.HeartbeatRequest
+	11, // 39: a2a.v1.DelegationService.FetchReturnArtifact:input_type -> a2a.v1.FetchReturnArtifactRequest
+	13, // 40: a2a.v1.DelegationService.RegisterReturnArtifact:input_type -> a2a.v1.RegisterReturnArtifactRequest
+	15, // 41: a2a.v1.DelegationService.Cancel:input_type -> a2a.v1.CancelRequest
+	17, // 42: a2a.v1.DelegationService.Converge:input_type -> a2a.v1.ConvergeRequest
+	21, // 43: a2a.v1.DelegationService.ListDelegations:input_type -> a2a.v1.ListDelegationsRequest
+	23, // 44: a2a.v1.DelegationService.GetDelegation:input_type -> a2a.v1.GetDelegationRequest
+	6,  // 45: a2a.v1.DelegationService.IssueTicket:output_type -> a2a.v1.IssueTicketResponse
+	8,  // 46: a2a.v1.DelegationService.SubmitTask:output_type -> a2a.v1.SubmitTaskResponse
+	10, // 47: a2a.v1.DelegationService.Heartbeat:output_type -> a2a.v1.HeartbeatResponse
+	12, // 48: a2a.v1.DelegationService.FetchReturnArtifact:output_type -> a2a.v1.FetchReturnArtifactResponse
+	14, // 49: a2a.v1.DelegationService.RegisterReturnArtifact:output_type -> a2a.v1.RegisterReturnArtifactResponse
+	16, // 50: a2a.v1.DelegationService.Cancel:output_type -> a2a.v1.CancelResponse
+	19, // 51: a2a.v1.DelegationService.Converge:output_type -> a2a.v1.ConvergeResponse
+	22, // 52: a2a.v1.DelegationService.ListDelegations:output_type -> a2a.v1.ListDelegationsResponse
+	27, // 53: a2a.v1.DelegationService.GetDelegation:output_type -> a2a.v1.GetDelegationResponse
+	45, // [45:54] is the sub-list for method output_type
+	36, // [36:45] is the sub-list for method input_type
+	36, // [36:36] is the sub-list for extension type_name
+	36, // [36:36] is the sub-list for extension extendee
+	0,  // [0:36] is the sub-list for field type_name
 }
 
 func init() { file_a2a_v1_delegation_proto_init() }
@@ -1967,13 +2760,14 @@ func file_a2a_v1_delegation_proto_init() {
 	file_a2a_v1_delegation_proto_msgTypes[1].OneofWrappers = []any{}
 	file_a2a_v1_delegation_proto_msgTypes[3].OneofWrappers = []any{}
 	file_a2a_v1_delegation_proto_msgTypes[9].OneofWrappers = []any{}
+	file_a2a_v1_delegation_proto_msgTypes[17].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_a2a_v1_delegation_proto_rawDesc), len(file_a2a_v1_delegation_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   16,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

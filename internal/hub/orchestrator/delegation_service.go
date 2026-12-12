@@ -1218,6 +1218,21 @@ func collaborationModeString(mode a2av1.CollaborationMode) string {
 	}
 }
 
+func collaborationModeToProto(mode string) a2av1.CollaborationMode {
+	switch mode {
+	case "delegate":
+		return a2av1.CollaborationMode_COLLABORATION_MODE_DELEGATE
+	case "handoff":
+		return a2av1.CollaborationMode_COLLABORATION_MODE_HANDOFF
+	case "consult":
+		return a2av1.CollaborationMode_COLLABORATION_MODE_CONSULT
+	case "broadcast":
+		return a2av1.CollaborationMode_COLLABORATION_MODE_BROADCAST
+	default:
+		return a2av1.CollaborationMode_COLLABORATION_MODE_UNSPECIFIED
+	}
+}
+
 func delegationStatusToProto(status string) a2av1.DelegationStatus {
 	switch status {
 	case "pending":

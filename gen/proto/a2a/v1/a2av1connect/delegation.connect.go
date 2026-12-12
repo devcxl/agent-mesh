@@ -54,6 +54,12 @@ const (
 	// DelegationServiceConvergeProcedure is the fully-qualified name of the DelegationService's
 	// Converge RPC.
 	DelegationServiceConvergeProcedure = "/a2a.v1.DelegationService/Converge"
+	// DelegationServiceListDelegationsProcedure is the fully-qualified name of the DelegationService's
+	// ListDelegations RPC.
+	DelegationServiceListDelegationsProcedure = "/a2a.v1.DelegationService/ListDelegations"
+	// DelegationServiceGetDelegationProcedure is the fully-qualified name of the DelegationService's
+	// GetDelegation RPC.
+	DelegationServiceGetDelegationProcedure = "/a2a.v1.DelegationService/GetDelegation"
 )
 
 // DelegationServiceClient is a client for the a2a.v1.DelegationService service.
@@ -82,6 +88,16 @@ type DelegationServiceClient interface {
 	// Converge runs lifecycle convergence for expired leases/deadlines, retrying
 	// or timing out delegations and auto-releasing reserved budget. Hub/system only.
 	Converge(context.Context, *connect.Request[v1.ConvergeRequest]) (*connect.Response[v1.ConvergeResponse], error)
+	// ListDelegations returns one page of delegation summaries for the admin
+	// console (issue #123, Phase B2). The caller must be a member (or a granted
+	// device) of workspace_id; rows are additionally filtered by PostgreSQL RLS.
+	// This is a read-only projection: it never returns the Delegation Ticket JWT
+	// or ticket_jti.
+	ListDelegations(context.Context, *connect.Request[v1.ListDelegationsRequest]) (*connect.Response[v1.ListDelegationsResponse], error)
+	// GetDelegation returns one delegation with its return-artifact metadata and
+	// lifecycle timeline. Cross-workspace and unknown ids surface as NotFound.
+	// The Delegation Ticket JWT and ticket_jti are never returned.
+	GetDelegation(context.Context, *connect.Request[v1.GetDelegationRequest]) (*connect.Response[v1.GetDelegationResponse], error)
 }
 
 // NewDelegationServiceClient constructs a client for the a2a.v1.DelegationService service. By
@@ -137,6 +153,18 @@ func NewDelegationServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(delegationServiceMethods.ByName("Converge")),
 			connect.WithClientOptions(opts...),
 		),
+		listDelegations: connect.NewClient[v1.ListDelegationsRequest, v1.ListDelegationsResponse](
+			httpClient,
+			baseURL+DelegationServiceListDelegationsProcedure,
+			connect.WithSchema(delegationServiceMethods.ByName("ListDelegations")),
+			connect.WithClientOptions(opts...),
+		),
+		getDelegation: connect.NewClient[v1.GetDelegationRequest, v1.GetDelegationResponse](
+			httpClient,
+			baseURL+DelegationServiceGetDelegationProcedure,
+			connect.WithSchema(delegationServiceMethods.ByName("GetDelegation")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -149,6 +177,8 @@ type delegationServiceClient struct {
 	registerReturnArtifact *connect.Client[v1.RegisterReturnArtifactRequest, v1.RegisterReturnArtifactResponse]
 	cancel                 *connect.Client[v1.CancelRequest, v1.CancelResponse]
 	converge               *connect.Client[v1.ConvergeRequest, v1.ConvergeResponse]
+	listDelegations        *connect.Client[v1.ListDelegationsRequest, v1.ListDelegationsResponse]
+	getDelegation          *connect.Client[v1.GetDelegationRequest, v1.GetDelegationResponse]
 }
 
 // IssueTicket calls a2a.v1.DelegationService.IssueTicket.
@@ -186,6 +216,16 @@ func (c *delegationServiceClient) Converge(ctx context.Context, req *connect.Req
 	return c.converge.CallUnary(ctx, req)
 }
 
+// ListDelegations calls a2a.v1.DelegationService.ListDelegations.
+func (c *delegationServiceClient) ListDelegations(ctx context.Context, req *connect.Request[v1.ListDelegationsRequest]) (*connect.Response[v1.ListDelegationsResponse], error) {
+	return c.listDelegations.CallUnary(ctx, req)
+}
+
+// GetDelegation calls a2a.v1.DelegationService.GetDelegation.
+func (c *delegationServiceClient) GetDelegation(ctx context.Context, req *connect.Request[v1.GetDelegationRequest]) (*connect.Response[v1.GetDelegationResponse], error) {
+	return c.getDelegation.CallUnary(ctx, req)
+}
+
 // DelegationServiceHandler is an implementation of the a2a.v1.DelegationService service.
 type DelegationServiceHandler interface {
 	// IssueTicket creates an agent_delegations row, atomically reserves budget on
@@ -212,6 +252,16 @@ type DelegationServiceHandler interface {
 	// Converge runs lifecycle convergence for expired leases/deadlines, retrying
 	// or timing out delegations and auto-releasing reserved budget. Hub/system only.
 	Converge(context.Context, *connect.Request[v1.ConvergeRequest]) (*connect.Response[v1.ConvergeResponse], error)
+	// ListDelegations returns one page of delegation summaries for the admin
+	// console (issue #123, Phase B2). The caller must be a member (or a granted
+	// device) of workspace_id; rows are additionally filtered by PostgreSQL RLS.
+	// This is a read-only projection: it never returns the Delegation Ticket JWT
+	// or ticket_jti.
+	ListDelegations(context.Context, *connect.Request[v1.ListDelegationsRequest]) (*connect.Response[v1.ListDelegationsResponse], error)
+	// GetDelegation returns one delegation with its return-artifact metadata and
+	// lifecycle timeline. Cross-workspace and unknown ids surface as NotFound.
+	// The Delegation Ticket JWT and ticket_jti are never returned.
+	GetDelegation(context.Context, *connect.Request[v1.GetDelegationRequest]) (*connect.Response[v1.GetDelegationResponse], error)
 }
 
 // NewDelegationServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -263,6 +313,18 @@ func NewDelegationServiceHandler(svc DelegationServiceHandler, opts ...connect.H
 		connect.WithSchema(delegationServiceMethods.ByName("Converge")),
 		connect.WithHandlerOptions(opts...),
 	)
+	delegationServiceListDelegationsHandler := connect.NewUnaryHandler(
+		DelegationServiceListDelegationsProcedure,
+		svc.ListDelegations,
+		connect.WithSchema(delegationServiceMethods.ByName("ListDelegations")),
+		connect.WithHandlerOptions(opts...),
+	)
+	delegationServiceGetDelegationHandler := connect.NewUnaryHandler(
+		DelegationServiceGetDelegationProcedure,
+		svc.GetDelegation,
+		connect.WithSchema(delegationServiceMethods.ByName("GetDelegation")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/a2a.v1.DelegationService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case DelegationServiceIssueTicketProcedure:
@@ -279,6 +341,10 @@ func NewDelegationServiceHandler(svc DelegationServiceHandler, opts ...connect.H
 			delegationServiceCancelHandler.ServeHTTP(w, r)
 		case DelegationServiceConvergeProcedure:
 			delegationServiceConvergeHandler.ServeHTTP(w, r)
+		case DelegationServiceListDelegationsProcedure:
+			delegationServiceListDelegationsHandler.ServeHTTP(w, r)
+		case DelegationServiceGetDelegationProcedure:
+			delegationServiceGetDelegationHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -314,4 +380,12 @@ func (UnimplementedDelegationServiceHandler) Cancel(context.Context, *connect.Re
 
 func (UnimplementedDelegationServiceHandler) Converge(context.Context, *connect.Request[v1.ConvergeRequest]) (*connect.Response[v1.ConvergeResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("a2a.v1.DelegationService.Converge is not implemented"))
+}
+
+func (UnimplementedDelegationServiceHandler) ListDelegations(context.Context, *connect.Request[v1.ListDelegationsRequest]) (*connect.Response[v1.ListDelegationsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("a2a.v1.DelegationService.ListDelegations is not implemented"))
+}
+
+func (UnimplementedDelegationServiceHandler) GetDelegation(context.Context, *connect.Request[v1.GetDelegationRequest]) (*connect.Response[v1.GetDelegationResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("a2a.v1.DelegationService.GetDelegation is not implemented"))
 }

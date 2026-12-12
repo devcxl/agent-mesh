@@ -602,6 +602,15 @@ func (s *Server) Converge(context.Context, *connect.Request[a2av1.ConvergeReques
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("a2a: converge is handled by the hub"))
 }
 
+// ListDelegations / GetDelegation are Hub-side admin-console reads.
+func (s *Server) ListDelegations(context.Context, *connect.Request[a2av1.ListDelegationsRequest]) (*connect.Response[a2av1.ListDelegationsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("a2a: list_delegations is handled by the hub"))
+}
+
+func (s *Server) GetDelegation(context.Context, *connect.Request[a2av1.GetDelegationRequest]) (*connect.Response[a2av1.GetDelegationResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("a2a: get_delegation is handled by the hub"))
+}
+
 func (s *Server) verifyTicket(token string) (*TicketClaims, error) {
 	if s.verifier == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("a2a: no ticket verifier configured"))

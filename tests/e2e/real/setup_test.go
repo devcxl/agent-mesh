@@ -93,7 +93,11 @@ func (h *harness) startHub() hubProcess {
 
 	jwtKey := randomHex(h.t, 32)
 	kek := randomHex(h.t, 32)
-	h.secretTaint = append(h.secretTaint, jwtKey, kek)
+	// A2A tickets are enabled for the admin console subtest: it issues a real
+	// delegation over the public listener, then proves ticket material never
+	// reaches ListDelegations/GetDelegation.
+	a2aTicketKey := randomHex(h.t, 32)
+	h.secretTaint = append(h.secretTaint, jwtKey, kek, a2aTicketKey)
 
 	internalAddr := freeAddr(h.t)
 	publicAddr := freeAddr(h.t)
@@ -103,6 +107,7 @@ func (h *harness) startHub() hubProcess {
 		"DATABASE_URL":                          h.dbAppDSN,
 		"AGENT_MESH_JWT_SIGNING_KEY":            jwtKey,
 		"AGENT_MESH_JWT_ISSUER":                 "real-e2e-hub",
+		"AGENT_MESH_A2A_TICKET_KEY":             a2aTicketKey,
 		"AGENT_MESH_VAULT_KEK":                  kek,
 		"AGENT_MESH_VAULT_KEK_VERSION":          "v1",
 		"AGENT_MESH_ALLOW_INSECURE_HTTP":        "1",
