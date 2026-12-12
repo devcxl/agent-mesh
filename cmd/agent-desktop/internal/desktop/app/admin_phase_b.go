@@ -114,6 +114,7 @@ func (a *App) refreshAdminPhaseB(ctx context.Context, api AdminAPI, workspaceID 
 	a.refreshAdminUsage(ctx, api, workspaceID, epoch, usage, usageRecords)
 	a.refreshAdminMemory(ctx, api, workspaceID, epoch, listMemories)
 	a.refreshAdminDelegations(ctx, delegations, epoch, delegation)
+	a.refreshAdminAudit(ctx, api, workspaceID, epoch)
 }
 
 func (a *App) refreshAdminUsage(ctx context.Context, api AdminAPI, workspaceID string, epoch uint64, summaryIn hubclient.UsageSummaryInput, recordsIn hubclient.ListUsageRecordsInput) {

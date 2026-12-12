@@ -77,6 +77,7 @@ func (a *App) RefreshAdmin() {
 	if api == nil {
 		a.update(func(s *State) {
 			s.Admin.Enabled = false
+			s.Admin.AuditLoading = false
 			s.Admin.Err = i18n.T("admin.error.service")
 		})
 		return
@@ -84,6 +85,7 @@ func (a *App) RefreshAdmin() {
 	if workspaceID == "" {
 		a.update(func(s *State) {
 			s.Admin.Enabled = false
+			s.Admin.AuditLoading = false
 			s.Admin.Err = i18n.T("admin.error.workspace")
 		})
 		return
@@ -101,6 +103,9 @@ func (a *App) RefreshAdmin() {
 			s.Admin.Secrets = nil
 			s.Admin.Channels = nil
 			s.Admin.NotificationTest = nil
+			s.Admin.AuditEvents = nil
+			s.Admin.AuditTotal = 0
+			s.Admin.AuditLoading = false
 			clearAdminSecret(&s.Admin)
 		})
 		return
@@ -120,6 +125,7 @@ func (a *App) RefreshAdmin() {
 		s.Admin.UsageRecordsLoading = true
 		s.Admin.MemoryLoading = true
 		s.Admin.DelegationsLoading = true
+		s.Admin.AuditLoading = true
 		s.Admin.WorkspacesErr = ""
 		s.Admin.MembersErr = ""
 		s.Admin.DevicesErr = ""
@@ -132,6 +138,7 @@ func (a *App) RefreshAdmin() {
 		s.Admin.UsageRecordsErr = ""
 		s.Admin.MemoryErr = ""
 		s.Admin.DelegationsErr = ""
+		s.Admin.AuditErr = ""
 	})
 
 	go func() {
@@ -306,7 +313,7 @@ func (a *App) SelectAdminSection(section AdminSection) {
 	switch section {
 	case AdminSectionWorkspaces, AdminSectionMembers, AdminSectionDevices, AdminSectionAgents,
 		AdminSectionModels, AdminSectionSecrets, AdminSectionNotifications,
-		AdminSectionUsage, AdminSectionMemory, AdminSectionA2A:
+		AdminSectionUsage, AdminSectionMemory, AdminSectionA2A, AdminSectionAudit:
 	default:
 		return
 	}

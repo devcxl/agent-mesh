@@ -248,6 +248,7 @@ const (
 	AdminSectionUsage         AdminSection = "usage"
 	AdminSectionMemory        AdminSection = "memory"
 	AdminSectionA2A           AdminSection = "a2a"
+	AdminSectionAudit         AdminSection = "audit"
 )
 
 // AdminWorkspace is one row of the admin workspace list. Role is the
@@ -404,6 +405,20 @@ type AdminState struct {
 	DelegationsErr          string
 	DelegationDetailErr     string
 
+	// Audit is the read-only task/approval feed (issue #123 Phase B3). Source
+	// is "all", "task" or "approval"; EventType is an exact event-type filter.
+	AuditSource        string
+	AuditEventType     string
+	AuditActorUserID   string
+	AuditActorDeviceID string
+	AuditFrom          string
+	AuditTo            string
+	AuditOffset        int32
+	AuditEvents        []hubclient.AuditEvent
+	AuditTotal         int64
+	AuditLoading       bool
+	AuditErr           string
+
 	// Err is an action error (mutation or permission) that is not tied to a
 	// single section load.
 	Err string
@@ -432,6 +447,7 @@ func NewAdminState() AdminState {
 		MemoryType:       hubclient.MemoryFilterAll,
 		MemoryTrust:      hubclient.MemoryFilterAll,
 		DelegationStatus: hubclient.DelegationStatusAll,
+		AuditSource:      hubclient.AuditSourceAll,
 	}
 }
 

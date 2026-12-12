@@ -129,6 +129,11 @@ type AdminAPI interface {
 	SearchMemories(ctx context.Context, in hubclient.SearchMemoriesInput) ([]hubclient.ScoredMemory, error)
 	DeleteMemory(ctx context.Context, workspaceID, memoryID, idempotencyKey string) (bool, error)
 	VerifyMemory(ctx context.Context, workspaceID, memoryID, trustLevel, idempotencyKey string) (hubclient.Memory, error)
+
+	// ListAuditEvents reads the read-only task/approval audit feed (issue #123
+	// Phase B3). Membership is required by the Hub; approval arguments and
+	// decision notes are never part of the projection.
+	ListAuditEvents(ctx context.Context, in hubclient.ListAuditEventsInput) (hubclient.AuditEventPage, error)
 }
 
 // DelegationAPI is the read-only A2A monitor surface (issue #123 Phase B2).

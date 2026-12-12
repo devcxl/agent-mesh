@@ -145,6 +145,12 @@ type fakeAdmin struct {
 	memoryDeleteCalls     int
 	memoryDeleteWS        string
 	memoryDeleteID        string
+
+	auditEvents    []hubclient.AuditEvent
+	auditTotal     int64
+	auditErr       error
+	auditCalls     int
+	lastAuditInput hubclient.ListAuditEventsInput
 }
 
 func (f *fakeAdmin) ListAdminWorkspaces(context.Context) ([]hubclient.Workspace, error) {
@@ -518,6 +524,17 @@ func (f *fakeAdmin) DeleteMemory(_ context.Context, workspaceID, memoryID, _ str
 	return true, nil
 }
 
+func (f *fakeAdmin) ListAuditEvents(_ context.Context, in hubclient.ListAuditEventsInput) (hubclient.AuditEventPage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.auditCalls++
+	f.lastAuditInput = in
+	if f.auditErr != nil {
+		return hubclient.AuditEventPage{}, f.auditErr
+	}
+	return hubclient.AuditEventPage{Events: f.auditEvents, Total: f.auditTotal}, nil
+}
+
 // fakeAdminView is a lock-free copy of the fake's call log for assertions. The
 // live fake mutates under its mutex from action goroutines.
 type fakeAdminView struct {
@@ -566,6 +583,9 @@ type fakeAdminView struct {
 	memoryVerifyTrust     string
 	memoryDeleteWS        string
 	memoryDeleteID        string
+
+	auditCalls     int
+	lastAuditInput hubclient.ListAuditEventsInput
 
 	listSecretCalls     int
 	secretCreateCalls   int
@@ -641,6 +661,8 @@ func (f *fakeAdmin) inspect() fakeAdminView {
 		memoryVerifyTrust:     f.memoryVerifyTrust,
 		memoryDeleteWS:        f.memoryDeleteWS,
 		memoryDeleteID:        f.memoryDeleteID,
+		auditCalls:            f.auditCalls,
+		lastAuditInput:        f.lastAuditInput,
 		listSecretCalls:       f.listSecretCalls,
 		secretCreateCalls:     f.secretCreateCalls,
 		secretCreateWS:        f.secretCreateWS,
