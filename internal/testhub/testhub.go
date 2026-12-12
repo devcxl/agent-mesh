@@ -580,6 +580,14 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		t.Fatalf("testhub: init storage service: %v", err)
 	}
 
+	// Read-only A2A monitoring (#123 Phase B2) needs the DelegationService
+	// mounted on the public plane. A nil ticket issuer keeps issuance disabled,
+	// which is exactly what a read-only fixture needs.
+	delegationSvc, err := orchestrator.NewDelegationService(appPool, nil)
+	if err != nil {
+		t.Fatalf("testhub: init delegation service: %v", err)
+	}
+
 	dualPlane, err := gateway.NewDualPlaneServer(
 		gateway.DualPlaneConfig{
 			AllowInsecurePublicHTTP: true,
@@ -600,6 +608,7 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 			TaskBoardService:           boardSvc,
 			TaggingService:             tagAPI,
 			TaskGraphService:           orchestrator.NewTaskGraphHandler(depsSvc),
+			DelegationService:          delegationSvc,
 			GatewayServer:              gwServer,
 			WebFS:                      web.Assets,
 			Interceptors:               []connect.Interceptor{authInterceptor},
