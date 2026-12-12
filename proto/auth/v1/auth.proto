@@ -14,6 +14,8 @@ service AuthService {
   rpc GetMe(GetMeRequest) returns (GetMeResponse);
   rpc CreateWorkspace(CreateWorkspaceRequest) returns (CreateWorkspaceResponse);
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
+  rpc UpdateWorkspace(UpdateWorkspaceRequest) returns (UpdateWorkspaceResponse);
+  rpc ArchiveWorkspace(ArchiveWorkspaceRequest) returns (ArchiveWorkspaceResponse);
   rpc ManageWorkspaceMember(ManageWorkspaceMemberRequest) returns (ManageWorkspaceMemberResponse);
   rpc ManageDeviceWorkspace(ManageDeviceWorkspaceRequest) returns (ManageDeviceWorkspaceResponse);
 
@@ -328,6 +330,43 @@ message CreateWorkspaceRequest {
 }
 
 message CreateWorkspaceResponse {
+  Workspace workspace = 1;
+}
+
+// UpdateWorkspace applies a partial update. Only fields whose `optional`
+// presence is set are changed; an explicitly empty git_secret_id clears the
+// binding. Callers must be owner or admin of the workspace.
+message UpdateWorkspaceRequest {
+  // Optional. Defaults to the X-Workspace-Id header scope.
+  optional string workspace_id = 1;
+  optional string name = 2;
+  optional string description = 3;
+  optional string repo_url = 4;
+  optional string default_branch = 5;
+  optional string git_secret_id = 6;
+  optional string system_prompt = 7;
+  optional string settings_json = 8;
+  optional WorkspaceMode workspace_mode = 9;
+  // Fixed-point USD string with 6 decimal places. Explicit empty clears the cap.
+  optional string monthly_budget_usd = 10;
+  optional int32 max_concurrent_sessions = 11;
+  // Idempotency key scoped to the target workspace. Replays with a different
+  // payload are rejected with AlreadyExists.
+  string idempotency_key = 12;
+}
+
+message UpdateWorkspaceResponse {
+  Workspace workspace = 1;
+}
+
+message ArchiveWorkspaceRequest {
+  string workspace_id = 1;
+  // true moves active -> archived; false moves archived -> active.
+  bool archive = 2;
+  string idempotency_key = 3;
+}
+
+message ArchiveWorkspaceResponse {
   Workspace workspace = 1;
 }
 

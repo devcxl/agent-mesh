@@ -53,6 +53,12 @@ const (
 	// AuthServiceListWorkspacesProcedure is the fully-qualified name of the AuthService's
 	// ListWorkspaces RPC.
 	AuthServiceListWorkspacesProcedure = "/auth.v1.AuthService/ListWorkspaces"
+	// AuthServiceUpdateWorkspaceProcedure is the fully-qualified name of the AuthService's
+	// UpdateWorkspace RPC.
+	AuthServiceUpdateWorkspaceProcedure = "/auth.v1.AuthService/UpdateWorkspace"
+	// AuthServiceArchiveWorkspaceProcedure is the fully-qualified name of the AuthService's
+	// ArchiveWorkspace RPC.
+	AuthServiceArchiveWorkspaceProcedure = "/auth.v1.AuthService/ArchiveWorkspace"
 	// AuthServiceManageWorkspaceMemberProcedure is the fully-qualified name of the AuthService's
 	// ManageWorkspaceMember RPC.
 	AuthServiceManageWorkspaceMemberProcedure = "/auth.v1.AuthService/ManageWorkspaceMember"
@@ -100,6 +106,8 @@ type AuthServiceClient interface {
 	GetMe(context.Context, *connect.Request[v1.GetMeRequest]) (*connect.Response[v1.GetMeResponse], error)
 	CreateWorkspace(context.Context, *connect.Request[v1.CreateWorkspaceRequest]) (*connect.Response[v1.CreateWorkspaceResponse], error)
 	ListWorkspaces(context.Context, *connect.Request[v1.ListWorkspacesRequest]) (*connect.Response[v1.ListWorkspacesResponse], error)
+	UpdateWorkspace(context.Context, *connect.Request[v1.UpdateWorkspaceRequest]) (*connect.Response[v1.UpdateWorkspaceResponse], error)
+	ArchiveWorkspace(context.Context, *connect.Request[v1.ArchiveWorkspaceRequest]) (*connect.Response[v1.ArchiveWorkspaceResponse], error)
 	ManageWorkspaceMember(context.Context, *connect.Request[v1.ManageWorkspaceMemberRequest]) (*connect.Response[v1.ManageWorkspaceMemberResponse], error)
 	ManageDeviceWorkspace(context.Context, *connect.Request[v1.ManageDeviceWorkspaceRequest]) (*connect.Response[v1.ManageDeviceWorkspaceResponse], error)
 	// Passkey (WebAuthn) registration and passwordless login. Registration
@@ -169,6 +177,18 @@ func NewAuthServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(authServiceMethods.ByName("ListWorkspaces")),
 			connect.WithClientOptions(opts...),
 		),
+		updateWorkspace: connect.NewClient[v1.UpdateWorkspaceRequest, v1.UpdateWorkspaceResponse](
+			httpClient,
+			baseURL+AuthServiceUpdateWorkspaceProcedure,
+			connect.WithSchema(authServiceMethods.ByName("UpdateWorkspace")),
+			connect.WithClientOptions(opts...),
+		),
+		archiveWorkspace: connect.NewClient[v1.ArchiveWorkspaceRequest, v1.ArchiveWorkspaceResponse](
+			httpClient,
+			baseURL+AuthServiceArchiveWorkspaceProcedure,
+			connect.WithSchema(authServiceMethods.ByName("ArchiveWorkspace")),
+			connect.WithClientOptions(opts...),
+		),
 		manageWorkspaceMember: connect.NewClient[v1.ManageWorkspaceMemberRequest, v1.ManageWorkspaceMemberResponse](
 			httpClient,
 			baseURL+AuthServiceManageWorkspaceMemberProcedure,
@@ -229,6 +249,8 @@ type authServiceClient struct {
 	getMe                     *connect.Client[v1.GetMeRequest, v1.GetMeResponse]
 	createWorkspace           *connect.Client[v1.CreateWorkspaceRequest, v1.CreateWorkspaceResponse]
 	listWorkspaces            *connect.Client[v1.ListWorkspacesRequest, v1.ListWorkspacesResponse]
+	updateWorkspace           *connect.Client[v1.UpdateWorkspaceRequest, v1.UpdateWorkspaceResponse]
+	archiveWorkspace          *connect.Client[v1.ArchiveWorkspaceRequest, v1.ArchiveWorkspaceResponse]
 	manageWorkspaceMember     *connect.Client[v1.ManageWorkspaceMemberRequest, v1.ManageWorkspaceMemberResponse]
 	manageDeviceWorkspace     *connect.Client[v1.ManageDeviceWorkspaceRequest, v1.ManageDeviceWorkspaceResponse]
 	beginPasskeyRegistration  *connect.Client[v1.BeginPasskeyRegistrationRequest, v1.BeginPasskeyRegistrationResponse]
@@ -272,6 +294,16 @@ func (c *authServiceClient) CreateWorkspace(ctx context.Context, req *connect.Re
 // ListWorkspaces calls auth.v1.AuthService.ListWorkspaces.
 func (c *authServiceClient) ListWorkspaces(ctx context.Context, req *connect.Request[v1.ListWorkspacesRequest]) (*connect.Response[v1.ListWorkspacesResponse], error) {
 	return c.listWorkspaces.CallUnary(ctx, req)
+}
+
+// UpdateWorkspace calls auth.v1.AuthService.UpdateWorkspace.
+func (c *authServiceClient) UpdateWorkspace(ctx context.Context, req *connect.Request[v1.UpdateWorkspaceRequest]) (*connect.Response[v1.UpdateWorkspaceResponse], error) {
+	return c.updateWorkspace.CallUnary(ctx, req)
+}
+
+// ArchiveWorkspace calls auth.v1.AuthService.ArchiveWorkspace.
+func (c *authServiceClient) ArchiveWorkspace(ctx context.Context, req *connect.Request[v1.ArchiveWorkspaceRequest]) (*connect.Response[v1.ArchiveWorkspaceResponse], error) {
+	return c.archiveWorkspace.CallUnary(ctx, req)
 }
 
 // ManageWorkspaceMember calls auth.v1.AuthService.ManageWorkspaceMember.
@@ -323,6 +355,8 @@ type AuthServiceHandler interface {
 	GetMe(context.Context, *connect.Request[v1.GetMeRequest]) (*connect.Response[v1.GetMeResponse], error)
 	CreateWorkspace(context.Context, *connect.Request[v1.CreateWorkspaceRequest]) (*connect.Response[v1.CreateWorkspaceResponse], error)
 	ListWorkspaces(context.Context, *connect.Request[v1.ListWorkspacesRequest]) (*connect.Response[v1.ListWorkspacesResponse], error)
+	UpdateWorkspace(context.Context, *connect.Request[v1.UpdateWorkspaceRequest]) (*connect.Response[v1.UpdateWorkspaceResponse], error)
+	ArchiveWorkspace(context.Context, *connect.Request[v1.ArchiveWorkspaceRequest]) (*connect.Response[v1.ArchiveWorkspaceResponse], error)
 	ManageWorkspaceMember(context.Context, *connect.Request[v1.ManageWorkspaceMemberRequest]) (*connect.Response[v1.ManageWorkspaceMemberResponse], error)
 	ManageDeviceWorkspace(context.Context, *connect.Request[v1.ManageDeviceWorkspaceRequest]) (*connect.Response[v1.ManageDeviceWorkspaceResponse], error)
 	// Passkey (WebAuthn) registration and passwordless login. Registration
@@ -386,6 +420,18 @@ func NewAuthServiceHandler(svc AuthServiceHandler, opts ...connect.HandlerOption
 		AuthServiceListWorkspacesProcedure,
 		svc.ListWorkspaces,
 		connect.WithSchema(authServiceMethods.ByName("ListWorkspaces")),
+		connect.WithHandlerOptions(opts...),
+	)
+	authServiceUpdateWorkspaceHandler := connect.NewUnaryHandler(
+		AuthServiceUpdateWorkspaceProcedure,
+		svc.UpdateWorkspace,
+		connect.WithSchema(authServiceMethods.ByName("UpdateWorkspace")),
+		connect.WithHandlerOptions(opts...),
+	)
+	authServiceArchiveWorkspaceHandler := connect.NewUnaryHandler(
+		AuthServiceArchiveWorkspaceProcedure,
+		svc.ArchiveWorkspace,
+		connect.WithSchema(authServiceMethods.ByName("ArchiveWorkspace")),
 		connect.WithHandlerOptions(opts...),
 	)
 	authServiceManageWorkspaceMemberHandler := connect.NewUnaryHandler(
@@ -452,6 +498,10 @@ func NewAuthServiceHandler(svc AuthServiceHandler, opts ...connect.HandlerOption
 			authServiceCreateWorkspaceHandler.ServeHTTP(w, r)
 		case AuthServiceListWorkspacesProcedure:
 			authServiceListWorkspacesHandler.ServeHTTP(w, r)
+		case AuthServiceUpdateWorkspaceProcedure:
+			authServiceUpdateWorkspaceHandler.ServeHTTP(w, r)
+		case AuthServiceArchiveWorkspaceProcedure:
+			authServiceArchiveWorkspaceHandler.ServeHTTP(w, r)
 		case AuthServiceManageWorkspaceMemberProcedure:
 			authServiceManageWorkspaceMemberHandler.ServeHTTP(w, r)
 		case AuthServiceManageDeviceWorkspaceProcedure:
@@ -503,6 +553,14 @@ func (UnimplementedAuthServiceHandler) CreateWorkspace(context.Context, *connect
 
 func (UnimplementedAuthServiceHandler) ListWorkspaces(context.Context, *connect.Request[v1.ListWorkspacesRequest]) (*connect.Response[v1.ListWorkspacesResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("auth.v1.AuthService.ListWorkspaces is not implemented"))
+}
+
+func (UnimplementedAuthServiceHandler) UpdateWorkspace(context.Context, *connect.Request[v1.UpdateWorkspaceRequest]) (*connect.Response[v1.UpdateWorkspaceResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("auth.v1.AuthService.UpdateWorkspace is not implemented"))
+}
+
+func (UnimplementedAuthServiceHandler) ArchiveWorkspace(context.Context, *connect.Request[v1.ArchiveWorkspaceRequest]) (*connect.Response[v1.ArchiveWorkspaceResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("auth.v1.AuthService.ArchiveWorkspace is not implemented"))
 }
 
 func (UnimplementedAuthServiceHandler) ManageWorkspaceMember(context.Context, *connect.Request[v1.ManageWorkspaceMemberRequest]) (*connect.Response[v1.ManageWorkspaceMemberResponse], error) {

@@ -24,20 +24,21 @@ import (
 // every subtest. Subtests create their own tasks/sessions and Node processes so
 // one failure cannot strand the Hub.
 type e2eFixture struct {
-	h         *harness
-	stub      *modelStub
-	boot      bootstrapOutput
-	ownerCfg  cliConfigFile
-	device    deviceCredentials
-	repoDir   string
-	baseSHA   string
-	worktree  string
-	hub       hubProcess
-	hubURL    string
-	publicURL string
-	clients   rpcClients
-	agentID   string
-	modelID   string
+	h          *harness
+	stub       *modelStub
+	boot       bootstrapOutput
+	ownerEmail string
+	ownerCfg   cliConfigFile
+	device     deviceCredentials
+	repoDir    string
+	baseSHA    string
+	worktree   string
+	hub        hubProcess
+	hubURL     string
+	publicURL  string
+	clients    rpcClients
+	agentID    string
+	modelID    string
 }
 
 func newE2EFixture(t *testing.T) *e2eFixture {
@@ -90,20 +91,21 @@ func newE2EFixture(t *testing.T) *e2eFixture {
 	worktreeID := h.registerWorktree(cfgPath, hubURL, boot, device, repoDir, baseSHA)
 
 	return &e2eFixture{
-		h:         h,
-		stub:      stub,
-		boot:      boot,
-		ownerCfg:  ownerCfg,
-		device:    device,
-		repoDir:   repoDir,
-		baseSHA:   baseSHA,
-		worktree:  worktreeID,
-		hub:       hub,
-		hubURL:    hubURL,
-		publicURL: publicURL,
-		clients:   newClients(hubURL, ownerCfg.AccessToken, boot.WorkspaceID),
-		agentID:   agentID,
-		modelID:   modelID,
+		h:          h,
+		stub:       stub,
+		boot:       boot,
+		ownerEmail: ownerEmail,
+		ownerCfg:   ownerCfg,
+		device:     device,
+		repoDir:    repoDir,
+		baseSHA:    baseSHA,
+		worktree:   worktreeID,
+		hub:        hub,
+		hubURL:     hubURL,
+		publicURL:  publicURL,
+		clients:    newClients(hubURL, ownerCfg.AccessToken, boot.WorkspaceID),
+		agentID:    agentID,
+		modelID:    modelID,
 	}
 }
 
