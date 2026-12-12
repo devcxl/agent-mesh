@@ -54,6 +54,52 @@ func (q *Queries) AdminCountDevicesByWorkspace(ctx context.Context, arg AdminCou
 	return column_1, err
 }
 
+const adminCountGlobalMemories = `-- name: AdminCountGlobalMemories :one
+SELECT count(*)::bigint
+FROM memories m
+WHERE m.workspace_id IS NULL
+  AND m.superseded_by_id IS NULL
+  AND (m.expires_at IS NULL OR m.expires_at > clock_timestamp())
+  AND ($1::text IS NULL OR m.memory_type = $1::text)
+  AND ($2::text IS NULL OR m.trust_level = $2::text)
+  AND ($3::text IS NULL OR m.content ILIKE '%' || $3::text || '%')
+`
+
+type AdminCountGlobalMemoriesParams struct {
+	MemoryType *string `json:"memory_type"`
+	TrustLevel *string `json:"trust_level"`
+	Query      *string `json:"query"`
+}
+
+func (q *Queries) AdminCountGlobalMemories(ctx context.Context, arg AdminCountGlobalMemoriesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountGlobalMemories, arg.MemoryType, arg.TrustLevel, arg.Query)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const adminCountGlobalMemoriesAll = `-- name: AdminCountGlobalMemoriesAll :one
+SELECT count(*)::bigint
+FROM memories m
+WHERE m.workspace_id IS NULL
+  AND ($1::text IS NULL OR m.memory_type = $1::text)
+  AND ($2::text IS NULL OR m.trust_level = $2::text)
+  AND ($3::text IS NULL OR m.content ILIKE '%' || $3::text || '%')
+`
+
+type AdminCountGlobalMemoriesAllParams struct {
+	MemoryType *string `json:"memory_type"`
+	TrustLevel *string `json:"trust_level"`
+	Query      *string `json:"query"`
+}
+
+func (q *Queries) AdminCountGlobalMemoriesAll(ctx context.Context, arg AdminCountGlobalMemoriesAllParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountGlobalMemoriesAll, arg.MemoryType, arg.TrustLevel, arg.Query)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const adminCountNonTerminalSessions = `-- name: AdminCountNonTerminalSessions :one
 SELECT count(*)::bigint
 FROM sessions
@@ -63,6 +109,108 @@ WHERE workspace_id = $1
 
 func (q *Queries) AdminCountNonTerminalSessions(ctx context.Context, workspaceID pgtype.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, adminCountNonTerminalSessions, workspaceID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const adminCountUsageDelegationRecords = `-- name: AdminCountUsageDelegationRecords :one
+SELECT count(*)::bigint
+FROM agent_delegations d
+WHERE d.workspace_id = $1::uuid
+  AND d.created_at >= COALESCE($2::timestamptz, '-infinity'::timestamptz)
+  AND d.created_at < COALESCE($3::timestamptz, 'infinity'::timestamptz)
+  AND (
+      $4::uuid IS NULL
+      OR d.parent_session_id = $4::uuid
+      OR d.child_session_id = $4::uuid
+  )
+  AND (
+      $5::uuid IS NULL
+      OR d.source_agent_id = $5::uuid
+      OR d.target_agent_id = $5::uuid
+  )
+`
+
+type AdminCountUsageDelegationRecordsParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	FromTs      pgtype.Timestamptz `json:"from_ts"`
+	ToTs        pgtype.Timestamptz `json:"to_ts"`
+	SessionID   pgtype.UUID        `json:"session_id"`
+	AgentID     pgtype.UUID        `json:"agent_id"`
+}
+
+func (q *Queries) AdminCountUsageDelegationRecords(ctx context.Context, arg AdminCountUsageDelegationRecordsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountUsageDelegationRecords,
+		arg.WorkspaceID,
+		arg.FromTs,
+		arg.ToTs,
+		arg.SessionID,
+		arg.AgentID,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const adminCountUsageMessageRecords = `-- name: AdminCountUsageMessageRecords :one
+SELECT count(*)::bigint
+FROM messages m
+INNER JOIN sessions s ON s.id = m.session_id
+WHERE s.workspace_id = $1::uuid
+  AND m.created_at >= COALESCE($2::timestamptz, '-infinity'::timestamptz)
+  AND m.created_at < COALESCE($3::timestamptz, 'infinity'::timestamptz)
+  AND ($4::uuid IS NULL OR m.session_id = $4::uuid)
+  AND ($5::uuid IS NULL OR s.agent_id = $5::uuid)
+`
+
+type AdminCountUsageMessageRecordsParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	FromTs      pgtype.Timestamptz `json:"from_ts"`
+	ToTs        pgtype.Timestamptz `json:"to_ts"`
+	SessionID   pgtype.UUID        `json:"session_id"`
+	AgentID     pgtype.UUID        `json:"agent_id"`
+}
+
+func (q *Queries) AdminCountUsageMessageRecords(ctx context.Context, arg AdminCountUsageMessageRecordsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountUsageMessageRecords,
+		arg.WorkspaceID,
+		arg.FromTs,
+		arg.ToTs,
+		arg.SessionID,
+		arg.AgentID,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const adminCountUsageSessionRecords = `-- name: AdminCountUsageSessionRecords :one
+SELECT count(*)::bigint
+FROM sessions s
+WHERE s.workspace_id = $1::uuid
+  AND s.created_at >= COALESCE($2::timestamptz, '-infinity'::timestamptz)
+  AND s.created_at < COALESCE($3::timestamptz, 'infinity'::timestamptz)
+  AND ($4::uuid IS NULL OR s.id = $4::uuid)
+  AND ($5::uuid IS NULL OR s.agent_id = $5::uuid)
+`
+
+type AdminCountUsageSessionRecordsParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	FromTs      pgtype.Timestamptz `json:"from_ts"`
+	ToTs        pgtype.Timestamptz `json:"to_ts"`
+	SessionID   pgtype.UUID        `json:"session_id"`
+	AgentID     pgtype.UUID        `json:"agent_id"`
+}
+
+func (q *Queries) AdminCountUsageSessionRecords(ctx context.Context, arg AdminCountUsageSessionRecordsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountUsageSessionRecords,
+		arg.WorkspaceID,
+		arg.FromTs,
+		arg.ToTs,
+		arg.SessionID,
+		arg.AgentID,
+	)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -115,6 +263,199 @@ func (q *Queries) AdminCountWorkspaceMembers(ctx context.Context, arg AdminCount
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const adminCountWorkspaceMemories = `-- name: AdminCountWorkspaceMemories :one
+SELECT count(*)::bigint
+FROM memories m
+WHERE (m.workspace_id = $1::uuid OR ($2::boolean AND m.workspace_id IS NULL))
+  AND m.superseded_by_id IS NULL
+  AND (m.expires_at IS NULL OR m.expires_at > clock_timestamp())
+  AND ($3::text IS NULL OR m.memory_type = $3::text)
+  AND ($4::text IS NULL OR m.trust_level = $4::text)
+  AND ($5::text IS NULL OR m.content ILIKE '%' || $5::text || '%')
+`
+
+type AdminCountWorkspaceMemoriesParams struct {
+	WorkspaceID   pgtype.UUID `json:"workspace_id"`
+	IncludeGlobal bool        `json:"include_global"`
+	MemoryType    *string     `json:"memory_type"`
+	TrustLevel    *string     `json:"trust_level"`
+	Query         *string     `json:"query"`
+}
+
+func (q *Queries) AdminCountWorkspaceMemories(ctx context.Context, arg AdminCountWorkspaceMemoriesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountWorkspaceMemories,
+		arg.WorkspaceID,
+		arg.IncludeGlobal,
+		arg.MemoryType,
+		arg.TrustLevel,
+		arg.Query,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const adminCountWorkspaceMemoriesAll = `-- name: AdminCountWorkspaceMemoriesAll :one
+SELECT count(*)::bigint
+FROM memories m
+WHERE (m.workspace_id = $1::uuid OR ($2::boolean AND m.workspace_id IS NULL))
+  AND ($3::text IS NULL OR m.memory_type = $3::text)
+  AND ($4::text IS NULL OR m.trust_level = $4::text)
+  AND ($5::text IS NULL OR m.content ILIKE '%' || $5::text || '%')
+`
+
+type AdminCountWorkspaceMemoriesAllParams struct {
+	WorkspaceID   pgtype.UUID `json:"workspace_id"`
+	IncludeGlobal bool        `json:"include_global"`
+	MemoryType    *string     `json:"memory_type"`
+	TrustLevel    *string     `json:"trust_level"`
+	Query         *string     `json:"query"`
+}
+
+func (q *Queries) AdminCountWorkspaceMemoriesAll(ctx context.Context, arg AdminCountWorkspaceMemoriesAllParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountWorkspaceMemoriesAll,
+		arg.WorkspaceID,
+		arg.IncludeGlobal,
+		arg.MemoryType,
+		arg.TrustLevel,
+		arg.Query,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const adminExpireMemory = `-- name: AdminExpireMemory :one
+UPDATE memories
+SET expires_at = clock_timestamp(),
+    updated_at = now()
+WHERE id = $1::uuid
+  AND workspace_id IS NOT DISTINCT FROM $2::uuid
+  AND superseded_by_id IS NULL
+  AND (expires_at IS NULL OR expires_at > clock_timestamp())
+RETURNING id
+`
+
+type AdminExpireMemoryParams struct {
+	MemoryID    pgtype.UUID `json:"memory_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) AdminExpireMemory(ctx context.Context, arg AdminExpireMemoryParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, adminExpireMemory, arg.MemoryID, arg.WorkspaceID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const adminGetMemoriesByIDs = `-- name: AdminGetMemoriesByIDs :many
+SELECT
+    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level,
+    (m.embedding IS NOT NULL)::boolean AS has_embedding
+FROM memories m
+WHERE m.id = ANY($1::uuid[])
+  AND (m.workspace_id = $2::uuid OR m.workspace_id IS NULL)
+`
+
+type AdminGetMemoriesByIDsParams struct {
+	MemoryIds   []pgtype.UUID `json:"memory_ids"`
+	WorkspaceID pgtype.UUID   `json:"workspace_id"`
+}
+
+type AdminGetMemoriesByIDsRow struct {
+	Memory       Memory `json:"memory"`
+	HasEmbedding bool   `json:"has_embedding"`
+}
+
+func (q *Queries) AdminGetMemoriesByIDs(ctx context.Context, arg AdminGetMemoriesByIDsParams) ([]AdminGetMemoriesByIDsRow, error) {
+	rows, err := q.db.Query(ctx, adminGetMemoriesByIDs, arg.MemoryIds, arg.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminGetMemoriesByIDsRow
+	for rows.Next() {
+		var i AdminGetMemoriesByIDsRow
+		if err := rows.Scan(
+			&i.Memory.ID,
+			&i.Memory.WorkspaceID,
+			&i.Memory.AgentID,
+			&i.Memory.SourceSessionID,
+			&i.Memory.SourceMessageID,
+			&i.Memory.SupersededByID,
+			&i.Memory.MemoryType,
+			&i.Memory.Content,
+			&i.Memory.Embedding,
+			&i.Memory.Importance,
+			&i.Memory.Confidence,
+			&i.Memory.Metadata,
+			&i.Memory.LastAccessedAt,
+			&i.Memory.ExpiresAt,
+			&i.Memory.CreatedAt,
+			&i.Memory.UpdatedAt,
+			&i.Memory.EmbeddingModelID,
+			&i.Memory.EmbeddingModelCode,
+			&i.Memory.TrustLevel,
+			&i.HasEmbedding,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const adminGetMemoryForUpdate = `-- name: AdminGetMemoryForUpdate :one
+SELECT
+    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level,
+    (m.embedding IS NOT NULL)::boolean AS has_embedding
+FROM memories m
+WHERE m.id = $1::uuid
+  AND m.workspace_id IS NOT DISTINCT FROM $2::uuid
+FOR UPDATE
+`
+
+type AdminGetMemoryForUpdateParams struct {
+	MemoryID    pgtype.UUID `json:"memory_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+type AdminGetMemoryForUpdateRow struct {
+	Memory       Memory `json:"memory"`
+	HasEmbedding bool   `json:"has_embedding"`
+}
+
+func (q *Queries) AdminGetMemoryForUpdate(ctx context.Context, arg AdminGetMemoryForUpdateParams) (AdminGetMemoryForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, adminGetMemoryForUpdate, arg.MemoryID, arg.WorkspaceID)
+	var i AdminGetMemoryForUpdateRow
+	err := row.Scan(
+		&i.Memory.ID,
+		&i.Memory.WorkspaceID,
+		&i.Memory.AgentID,
+		&i.Memory.SourceSessionID,
+		&i.Memory.SourceMessageID,
+		&i.Memory.SupersededByID,
+		&i.Memory.MemoryType,
+		&i.Memory.Content,
+		&i.Memory.Embedding,
+		&i.Memory.Importance,
+		&i.Memory.Confidence,
+		&i.Memory.Metadata,
+		&i.Memory.LastAccessedAt,
+		&i.Memory.ExpiresAt,
+		&i.Memory.CreatedAt,
+		&i.Memory.UpdatedAt,
+		&i.Memory.EmbeddingModelID,
+		&i.Memory.EmbeddingModelCode,
+		&i.Memory.TrustLevel,
+		&i.HasEmbedding,
+	)
+	return i, err
 }
 
 const adminGetWorkspaceForUpdate = `-- name: AdminGetWorkspaceForUpdate :one
@@ -505,6 +846,362 @@ func (q *Queries) AdminListDevicesByWorkspace(ctx context.Context, arg AdminList
 	return items, nil
 }
 
+const adminListGlobalMemories = `-- name: AdminListGlobalMemories :many
+SELECT
+    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level,
+    (m.embedding IS NOT NULL)::boolean AS has_embedding
+FROM memories m
+WHERE m.workspace_id IS NULL
+  AND m.superseded_by_id IS NULL
+  AND (m.expires_at IS NULL OR m.expires_at > clock_timestamp())
+  AND ($1::text IS NULL OR m.memory_type = $1::text)
+  AND ($2::text IS NULL OR m.trust_level = $2::text)
+  AND ($3::text IS NULL OR m.content ILIKE '%' || $3::text || '%')
+ORDER BY m.importance DESC, m.created_at DESC, m.id DESC
+LIMIT $5
+OFFSET $4
+`
+
+type AdminListGlobalMemoriesParams struct {
+	MemoryType *string `json:"memory_type"`
+	TrustLevel *string `json:"trust_level"`
+	Query      *string `json:"query"`
+	PageOffset int32   `json:"page_offset"`
+	PageLimit  int32   `json:"page_limit"`
+}
+
+type AdminListGlobalMemoriesRow struct {
+	Memory       Memory `json:"memory"`
+	HasEmbedding bool   `json:"has_embedding"`
+}
+
+func (q *Queries) AdminListGlobalMemories(ctx context.Context, arg AdminListGlobalMemoriesParams) ([]AdminListGlobalMemoriesRow, error) {
+	rows, err := q.db.Query(ctx, adminListGlobalMemories,
+		arg.MemoryType,
+		arg.TrustLevel,
+		arg.Query,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminListGlobalMemoriesRow
+	for rows.Next() {
+		var i AdminListGlobalMemoriesRow
+		if err := rows.Scan(
+			&i.Memory.ID,
+			&i.Memory.WorkspaceID,
+			&i.Memory.AgentID,
+			&i.Memory.SourceSessionID,
+			&i.Memory.SourceMessageID,
+			&i.Memory.SupersededByID,
+			&i.Memory.MemoryType,
+			&i.Memory.Content,
+			&i.Memory.Embedding,
+			&i.Memory.Importance,
+			&i.Memory.Confidence,
+			&i.Memory.Metadata,
+			&i.Memory.LastAccessedAt,
+			&i.Memory.ExpiresAt,
+			&i.Memory.CreatedAt,
+			&i.Memory.UpdatedAt,
+			&i.Memory.EmbeddingModelID,
+			&i.Memory.EmbeddingModelCode,
+			&i.Memory.TrustLevel,
+			&i.HasEmbedding,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const adminListGlobalMemoriesAll = `-- name: AdminListGlobalMemoriesAll :many
+SELECT
+    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level,
+    (m.embedding IS NOT NULL)::boolean AS has_embedding
+FROM memories m
+WHERE m.workspace_id IS NULL
+  AND ($1::text IS NULL OR m.memory_type = $1::text)
+  AND ($2::text IS NULL OR m.trust_level = $2::text)
+  AND ($3::text IS NULL OR m.content ILIKE '%' || $3::text || '%')
+ORDER BY m.importance DESC, m.created_at DESC, m.id DESC
+LIMIT $5
+OFFSET $4
+`
+
+type AdminListGlobalMemoriesAllParams struct {
+	MemoryType *string `json:"memory_type"`
+	TrustLevel *string `json:"trust_level"`
+	Query      *string `json:"query"`
+	PageOffset int32   `json:"page_offset"`
+	PageLimit  int32   `json:"page_limit"`
+}
+
+type AdminListGlobalMemoriesAllRow struct {
+	Memory       Memory `json:"memory"`
+	HasEmbedding bool   `json:"has_embedding"`
+}
+
+func (q *Queries) AdminListGlobalMemoriesAll(ctx context.Context, arg AdminListGlobalMemoriesAllParams) ([]AdminListGlobalMemoriesAllRow, error) {
+	rows, err := q.db.Query(ctx, adminListGlobalMemoriesAll,
+		arg.MemoryType,
+		arg.TrustLevel,
+		arg.Query,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminListGlobalMemoriesAllRow
+	for rows.Next() {
+		var i AdminListGlobalMemoriesAllRow
+		if err := rows.Scan(
+			&i.Memory.ID,
+			&i.Memory.WorkspaceID,
+			&i.Memory.AgentID,
+			&i.Memory.SourceSessionID,
+			&i.Memory.SourceMessageID,
+			&i.Memory.SupersededByID,
+			&i.Memory.MemoryType,
+			&i.Memory.Content,
+			&i.Memory.Embedding,
+			&i.Memory.Importance,
+			&i.Memory.Confidence,
+			&i.Memory.Metadata,
+			&i.Memory.LastAccessedAt,
+			&i.Memory.ExpiresAt,
+			&i.Memory.CreatedAt,
+			&i.Memory.UpdatedAt,
+			&i.Memory.EmbeddingModelID,
+			&i.Memory.EmbeddingModelCode,
+			&i.Memory.TrustLevel,
+			&i.HasEmbedding,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const adminListUsageRecords = `-- name: AdminListUsageRecords :many
+WITH usage_records AS (
+    SELECT
+        'session'::text        AS kind,
+        s.id                   AS id,
+        s.created_at           AS created_at,
+        s.updated_at           AS updated_at,
+        s.id                   AS session_id,
+        s.agent_id             AS agent_id,
+        NULL::uuid             AS model_id,
+        s.device_id            AS device_id,
+        NULL::text             AS role,
+        s.status               AS status,
+        s.spent_usd            AS spent_usd,
+        s.reserved_budget_usd  AS reserved_usd,
+        NULL::numeric          AS budget_limit_usd,
+        NULL::numeric          AS cost_usd,
+        s.max_budget_usd       AS max_budget_usd,
+        NULL::timestamptz      AS settled_at,
+        NULL::timestamptz      AS completed_at,
+        0::bigint              AS input_tokens,
+        0::bigint              AS output_tokens,
+        NULL::uuid             AS source_agent_id,
+        NULL::uuid             AS target_agent_id,
+        NULL::uuid             AS child_session_id
+    FROM sessions s
+    WHERE s.workspace_id = $4::uuid
+      AND s.created_at >= COALESCE($5::timestamptz, '-infinity'::timestamptz)
+      AND s.created_at < COALESCE($6::timestamptz, 'infinity'::timestamptz)
+      AND ($7::uuid IS NULL OR s.id = $7::uuid)
+      AND ($8::uuid IS NULL OR s.agent_id = $8::uuid)
+
+    UNION ALL
+
+    SELECT
+        'message'::text,
+        m.id,
+        m.created_at,
+        NULL::timestamptz,
+        m.session_id,
+        NULL::uuid,
+        m.model_id,
+        m.device_id,
+        m.role,
+        m.status,
+        NULL::numeric,
+        NULL::numeric,
+        NULL::numeric,
+        m.cost_usd,
+        NULL::numeric,
+        m.settled_at,
+        NULL::timestamptz,
+        CASE WHEN jsonb_typeof(m.token_usage->'input') = 'number'
+             THEN (m.token_usage->>'input')::bigint ELSE 0 END,
+        CASE WHEN jsonb_typeof(m.token_usage->'output') = 'number'
+             THEN (m.token_usage->>'output')::bigint ELSE 0 END,
+        NULL::uuid,
+        NULL::uuid,
+        NULL::uuid
+    FROM messages m
+    INNER JOIN sessions s ON s.id = m.session_id
+    WHERE s.workspace_id = $4::uuid
+      AND m.created_at >= COALESCE($5::timestamptz, '-infinity'::timestamptz)
+      AND m.created_at < COALESCE($6::timestamptz, 'infinity'::timestamptz)
+      AND ($7::uuid IS NULL OR m.session_id = $7::uuid)
+      AND ($8::uuid IS NULL OR s.agent_id = $8::uuid)
+
+    UNION ALL
+
+    SELECT
+        'delegation'::text,
+        d.id,
+        d.created_at,
+        NULL::timestamptz,
+        d.parent_session_id,
+        NULL::uuid,
+        NULL::uuid,
+        NULL::uuid,
+        NULL::text,
+        d.status,
+        d.spent_usd,
+        d.reserved_budget_usd,
+        d.budget_limit_usd,
+        NULL::numeric,
+        NULL::numeric,
+        NULL::timestamptz,
+        d.completed_at,
+        0::bigint,
+        0::bigint,
+        d.source_agent_id,
+        d.target_agent_id,
+        d.child_session_id
+    FROM agent_delegations d
+    WHERE d.workspace_id = $4::uuid
+      AND d.created_at >= COALESCE($5::timestamptz, '-infinity'::timestamptz)
+      AND d.created_at < COALESCE($6::timestamptz, 'infinity'::timestamptz)
+      AND (
+          $7::uuid IS NULL
+          OR d.parent_session_id = $7::uuid
+          OR d.child_session_id = $7::uuid
+      )
+      AND (
+          $8::uuid IS NULL
+          OR d.source_agent_id = $8::uuid
+          OR d.target_agent_id = $8::uuid
+      )
+)
+SELECT kind, id, created_at, updated_at, session_id, agent_id, model_id, device_id, role, status, spent_usd, reserved_usd, budget_limit_usd, cost_usd, max_budget_usd, settled_at, completed_at, input_tokens, output_tokens, source_agent_id, target_agent_id, child_session_id
+FROM usage_records
+WHERE ($1::text IS NULL OR kind = $1::text)
+ORDER BY created_at DESC, id DESC
+LIMIT $3
+OFFSET $2
+`
+
+type AdminListUsageRecordsParams struct {
+	Kind        *string            `json:"kind"`
+	PageOffset  int32              `json:"page_offset"`
+	PageLimit   int32              `json:"page_limit"`
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	FromTs      pgtype.Timestamptz `json:"from_ts"`
+	ToTs        pgtype.Timestamptz `json:"to_ts"`
+	SessionID   pgtype.UUID        `json:"session_id"`
+	AgentID     pgtype.UUID        `json:"agent_id"`
+}
+
+type AdminListUsageRecordsRow struct {
+	Kind           string             `json:"kind"`
+	ID             pgtype.UUID        `json:"id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	SessionID      pgtype.UUID        `json:"session_id"`
+	AgentID        pgtype.UUID        `json:"agent_id"`
+	ModelID        pgtype.UUID        `json:"model_id"`
+	DeviceID       pgtype.UUID        `json:"device_id"`
+	Role           *string            `json:"role"`
+	Status         string             `json:"status"`
+	SpentUsd       pgtype.Numeric     `json:"spent_usd"`
+	ReservedUsd    pgtype.Numeric     `json:"reserved_usd"`
+	BudgetLimitUsd pgtype.Numeric     `json:"budget_limit_usd"`
+	CostUsd        pgtype.Numeric     `json:"cost_usd"`
+	MaxBudgetUsd   pgtype.Numeric     `json:"max_budget_usd"`
+	SettledAt      pgtype.Timestamptz `json:"settled_at"`
+	CompletedAt    pgtype.Timestamptz `json:"completed_at"`
+	InputTokens    int64              `json:"input_tokens"`
+	OutputTokens   int64              `json:"output_tokens"`
+	SourceAgentID  pgtype.UUID        `json:"source_agent_id"`
+	TargetAgentID  pgtype.UUID        `json:"target_agent_id"`
+	ChildSessionID pgtype.UUID        `json:"child_session_id"`
+}
+
+// Unified record feed. Session rows project session budget/spend, message rows
+// project settled cost and token counters, delegation rows project the
+// delegation budget. Columns are NULL/0 where a kind has no equivalent.
+func (q *Queries) AdminListUsageRecords(ctx context.Context, arg AdminListUsageRecordsParams) ([]AdminListUsageRecordsRow, error) {
+	rows, err := q.db.Query(ctx, adminListUsageRecords,
+		arg.Kind,
+		arg.PageOffset,
+		arg.PageLimit,
+		arg.WorkspaceID,
+		arg.FromTs,
+		arg.ToTs,
+		arg.SessionID,
+		arg.AgentID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminListUsageRecordsRow
+	for rows.Next() {
+		var i AdminListUsageRecordsRow
+		if err := rows.Scan(
+			&i.Kind,
+			&i.ID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.SessionID,
+			&i.AgentID,
+			&i.ModelID,
+			&i.DeviceID,
+			&i.Role,
+			&i.Status,
+			&i.SpentUsd,
+			&i.ReservedUsd,
+			&i.BudgetLimitUsd,
+			&i.CostUsd,
+			&i.MaxBudgetUsd,
+			&i.SettledAt,
+			&i.CompletedAt,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.SourceAgentID,
+			&i.TargetAgentID,
+			&i.ChildSessionID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const adminListUsers = `-- name: AdminListUsers :many
 
 SELECT
@@ -649,6 +1346,173 @@ func (q *Queries) AdminListWorkspaceMembers(ctx context.Context, arg AdminListWo
 	return items, nil
 }
 
+const adminListWorkspaceMemories = `-- name: AdminListWorkspaceMemories :many
+
+SELECT
+    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level,
+    (m.embedding IS NOT NULL)::boolean AS has_embedding
+FROM memories m
+WHERE (m.workspace_id = $1::uuid OR ($2::boolean AND m.workspace_id IS NULL))
+  AND m.superseded_by_id IS NULL
+  AND (m.expires_at IS NULL OR m.expires_at > clock_timestamp())
+  AND ($3::text IS NULL OR m.memory_type = $3::text)
+  AND ($4::text IS NULL OR m.trust_level = $4::text)
+  AND ($5::text IS NULL OR m.content ILIKE '%' || $5::text || '%')
+ORDER BY m.importance DESC, m.created_at DESC, m.id DESC
+LIMIT $7
+OFFSET $6
+`
+
+type AdminListWorkspaceMemoriesParams struct {
+	WorkspaceID   pgtype.UUID `json:"workspace_id"`
+	IncludeGlobal bool        `json:"include_global"`
+	MemoryType    *string     `json:"memory_type"`
+	TrustLevel    *string     `json:"trust_level"`
+	Query         *string     `json:"query"`
+	PageOffset    int32       `json:"page_offset"`
+	PageLimit     int32       `json:"page_limit"`
+}
+
+type AdminListWorkspaceMemoriesRow struct {
+	Memory       Memory `json:"memory"`
+	HasEmbedding bool   `json:"has_embedding"`
+}
+
+// ============================================================================
+// Memory management (Phase B1)
+//
+// Workspace reads require membership (enforced in the admin package); global
+// reads require a system owner/admin and run under a system transaction. The
+// `*Active*` variants keep the partial idx_memories_active_scope predicate
+// usable; `*All*` variants expose superseded/expired rows for audit only.
+// ============================================================================
+func (q *Queries) AdminListWorkspaceMemories(ctx context.Context, arg AdminListWorkspaceMemoriesParams) ([]AdminListWorkspaceMemoriesRow, error) {
+	rows, err := q.db.Query(ctx, adminListWorkspaceMemories,
+		arg.WorkspaceID,
+		arg.IncludeGlobal,
+		arg.MemoryType,
+		arg.TrustLevel,
+		arg.Query,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminListWorkspaceMemoriesRow
+	for rows.Next() {
+		var i AdminListWorkspaceMemoriesRow
+		if err := rows.Scan(
+			&i.Memory.ID,
+			&i.Memory.WorkspaceID,
+			&i.Memory.AgentID,
+			&i.Memory.SourceSessionID,
+			&i.Memory.SourceMessageID,
+			&i.Memory.SupersededByID,
+			&i.Memory.MemoryType,
+			&i.Memory.Content,
+			&i.Memory.Embedding,
+			&i.Memory.Importance,
+			&i.Memory.Confidence,
+			&i.Memory.Metadata,
+			&i.Memory.LastAccessedAt,
+			&i.Memory.ExpiresAt,
+			&i.Memory.CreatedAt,
+			&i.Memory.UpdatedAt,
+			&i.Memory.EmbeddingModelID,
+			&i.Memory.EmbeddingModelCode,
+			&i.Memory.TrustLevel,
+			&i.HasEmbedding,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const adminListWorkspaceMemoriesAll = `-- name: AdminListWorkspaceMemoriesAll :many
+SELECT
+    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level,
+    (m.embedding IS NOT NULL)::boolean AS has_embedding
+FROM memories m
+WHERE (m.workspace_id = $1::uuid OR ($2::boolean AND m.workspace_id IS NULL))
+  AND ($3::text IS NULL OR m.memory_type = $3::text)
+  AND ($4::text IS NULL OR m.trust_level = $4::text)
+  AND ($5::text IS NULL OR m.content ILIKE '%' || $5::text || '%')
+ORDER BY m.importance DESC, m.created_at DESC, m.id DESC
+LIMIT $7
+OFFSET $6
+`
+
+type AdminListWorkspaceMemoriesAllParams struct {
+	WorkspaceID   pgtype.UUID `json:"workspace_id"`
+	IncludeGlobal bool        `json:"include_global"`
+	MemoryType    *string     `json:"memory_type"`
+	TrustLevel    *string     `json:"trust_level"`
+	Query         *string     `json:"query"`
+	PageOffset    int32       `json:"page_offset"`
+	PageLimit     int32       `json:"page_limit"`
+}
+
+type AdminListWorkspaceMemoriesAllRow struct {
+	Memory       Memory `json:"memory"`
+	HasEmbedding bool   `json:"has_embedding"`
+}
+
+func (q *Queries) AdminListWorkspaceMemoriesAll(ctx context.Context, arg AdminListWorkspaceMemoriesAllParams) ([]AdminListWorkspaceMemoriesAllRow, error) {
+	rows, err := q.db.Query(ctx, adminListWorkspaceMemoriesAll,
+		arg.WorkspaceID,
+		arg.IncludeGlobal,
+		arg.MemoryType,
+		arg.TrustLevel,
+		arg.Query,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminListWorkspaceMemoriesAllRow
+	for rows.Next() {
+		var i AdminListWorkspaceMemoriesAllRow
+		if err := rows.Scan(
+			&i.Memory.ID,
+			&i.Memory.WorkspaceID,
+			&i.Memory.AgentID,
+			&i.Memory.SourceSessionID,
+			&i.Memory.SourceMessageID,
+			&i.Memory.SupersededByID,
+			&i.Memory.MemoryType,
+			&i.Memory.Content,
+			&i.Memory.Embedding,
+			&i.Memory.Importance,
+			&i.Memory.Confidence,
+			&i.Memory.Metadata,
+			&i.Memory.LastAccessedAt,
+			&i.Memory.ExpiresAt,
+			&i.Memory.CreatedAt,
+			&i.Memory.UpdatedAt,
+			&i.Memory.EmbeddingModelID,
+			&i.Memory.EmbeddingModelCode,
+			&i.Memory.TrustLevel,
+			&i.HasEmbedding,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const adminSetWorkspaceStatus = `-- name: AdminSetWorkspaceStatus :one
 UPDATE workspaces
 SET status     = $2,
@@ -763,4 +1627,443 @@ func (q *Queries) AdminUpdateWorkspace(ctx context.Context, arg AdminUpdateWorks
 		&i.MaxConcurrentSessions,
 	)
 	return i, err
+}
+
+const adminUsageDelegationTotals = `-- name: AdminUsageDelegationTotals :one
+SELECT
+    COALESCE(SUM(d.spent_usd), 0)::numeric           AS spent_usd,
+    COALESCE(SUM(d.reserved_budget_usd), 0)::numeric AS reserved_usd
+FROM agent_delegations d
+WHERE d.workspace_id = $1::uuid
+  AND d.created_at >= $2::timestamptz
+  AND d.created_at < $3::timestamptz
+`
+
+type AdminUsageDelegationTotalsParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	PeriodStart pgtype.Timestamptz `json:"period_start"`
+	PeriodEnd   pgtype.Timestamptz `json:"period_end"`
+}
+
+type AdminUsageDelegationTotalsRow struct {
+	SpentUsd    pgtype.Numeric `json:"spent_usd"`
+	ReservedUsd pgtype.Numeric `json:"reserved_usd"`
+}
+
+func (q *Queries) AdminUsageDelegationTotals(ctx context.Context, arg AdminUsageDelegationTotalsParams) (AdminUsageDelegationTotalsRow, error) {
+	row := q.db.QueryRow(ctx, adminUsageDelegationTotals, arg.WorkspaceID, arg.PeriodStart, arg.PeriodEnd)
+	var i AdminUsageDelegationTotalsRow
+	err := row.Scan(&i.SpentUsd, &i.ReservedUsd)
+	return i, err
+}
+
+const adminUsageMessageTotals = `-- name: AdminUsageMessageTotals :one
+SELECT
+    COALESCE(SUM(m.cost_usd), 0)::numeric AS cost_usd,
+    count(*)::bigint                      AS message_count
+FROM messages m
+INNER JOIN sessions s ON s.id = m.session_id
+WHERE s.workspace_id = $1::uuid
+  AND m.settled_at IS NOT NULL
+  AND m.created_at >= $2::timestamptz
+  AND m.created_at < $3::timestamptz
+`
+
+type AdminUsageMessageTotalsParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	PeriodStart pgtype.Timestamptz `json:"period_start"`
+	PeriodEnd   pgtype.Timestamptz `json:"period_end"`
+}
+
+type AdminUsageMessageTotalsRow struct {
+	CostUsd      pgtype.Numeric `json:"cost_usd"`
+	MessageCount int64          `json:"message_count"`
+}
+
+func (q *Queries) AdminUsageMessageTotals(ctx context.Context, arg AdminUsageMessageTotalsParams) (AdminUsageMessageTotalsRow, error) {
+	row := q.db.QueryRow(ctx, adminUsageMessageTotals, arg.WorkspaceID, arg.PeriodStart, arg.PeriodEnd)
+	var i AdminUsageMessageTotalsRow
+	err := row.Scan(&i.CostUsd, &i.MessageCount)
+	return i, err
+}
+
+const adminUsageSeriesByAgent = `-- name: AdminUsageSeriesByAgent :many
+SELECT
+    s.agent_id AS key_id,
+    COALESCE(SUM(m.cost_usd), 0)::numeric AS spent_usd,
+    COALESCE(SUM(
+        CASE WHEN jsonb_typeof(m.token_usage->'input') = 'number'
+             THEN (m.token_usage->>'input')::bigint ELSE 0 END
+    ), 0)::bigint AS input_tokens,
+    COALESCE(SUM(
+        CASE WHEN jsonb_typeof(m.token_usage->'output') = 'number'
+             THEN (m.token_usage->>'output')::bigint ELSE 0 END
+    ), 0)::bigint AS output_tokens,
+    count(DISTINCT m.session_id)::bigint AS session_count
+FROM messages m
+INNER JOIN sessions s ON s.id = m.session_id
+WHERE s.workspace_id = $1::uuid
+  AND m.settled_at IS NOT NULL
+  AND m.created_at >= $2::timestamptz
+  AND m.created_at < $3::timestamptz
+GROUP BY s.agent_id
+ORDER BY spent_usd DESC, s.agent_id ASC
+LIMIT $4::integer
+`
+
+type AdminUsageSeriesByAgentParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	PeriodStart pgtype.Timestamptz `json:"period_start"`
+	PeriodEnd   pgtype.Timestamptz `json:"period_end"`
+	LimitCount  int32              `json:"limit_count"`
+}
+
+type AdminUsageSeriesByAgentRow struct {
+	KeyID        pgtype.UUID    `json:"key_id"`
+	SpentUsd     pgtype.Numeric `json:"spent_usd"`
+	InputTokens  int64          `json:"input_tokens"`
+	OutputTokens int64          `json:"output_tokens"`
+	SessionCount int64          `json:"session_count"`
+}
+
+func (q *Queries) AdminUsageSeriesByAgent(ctx context.Context, arg AdminUsageSeriesByAgentParams) ([]AdminUsageSeriesByAgentRow, error) {
+	rows, err := q.db.Query(ctx, adminUsageSeriesByAgent,
+		arg.WorkspaceID,
+		arg.PeriodStart,
+		arg.PeriodEnd,
+		arg.LimitCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminUsageSeriesByAgentRow
+	for rows.Next() {
+		var i AdminUsageSeriesByAgentRow
+		if err := rows.Scan(
+			&i.KeyID,
+			&i.SpentUsd,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.SessionCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const adminUsageSeriesByDay = `-- name: AdminUsageSeriesByDay :many
+SELECT
+    to_char(date_trunc('day', m.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS key_text,
+    COALESCE(SUM(m.cost_usd), 0)::numeric AS spent_usd,
+    COALESCE(SUM(
+        CASE WHEN jsonb_typeof(m.token_usage->'input') = 'number'
+             THEN (m.token_usage->>'input')::bigint ELSE 0 END
+    ), 0)::bigint AS input_tokens,
+    COALESCE(SUM(
+        CASE WHEN jsonb_typeof(m.token_usage->'output') = 'number'
+             THEN (m.token_usage->>'output')::bigint ELSE 0 END
+    ), 0)::bigint AS output_tokens,
+    count(DISTINCT m.session_id)::bigint AS session_count
+FROM messages m
+INNER JOIN sessions s ON s.id = m.session_id
+WHERE s.workspace_id = $1::uuid
+  AND m.settled_at IS NOT NULL
+  AND m.created_at >= $2::timestamptz
+  AND m.created_at < $3::timestamptz
+GROUP BY 1
+ORDER BY 1 ASC
+LIMIT $4::integer
+`
+
+type AdminUsageSeriesByDayParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	PeriodStart pgtype.Timestamptz `json:"period_start"`
+	PeriodEnd   pgtype.Timestamptz `json:"period_end"`
+	LimitCount  int32              `json:"limit_count"`
+}
+
+type AdminUsageSeriesByDayRow struct {
+	KeyText      string         `json:"key_text"`
+	SpentUsd     pgtype.Numeric `json:"spent_usd"`
+	InputTokens  int64          `json:"input_tokens"`
+	OutputTokens int64          `json:"output_tokens"`
+	SessionCount int64          `json:"session_count"`
+}
+
+func (q *Queries) AdminUsageSeriesByDay(ctx context.Context, arg AdminUsageSeriesByDayParams) ([]AdminUsageSeriesByDayRow, error) {
+	rows, err := q.db.Query(ctx, adminUsageSeriesByDay,
+		arg.WorkspaceID,
+		arg.PeriodStart,
+		arg.PeriodEnd,
+		arg.LimitCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminUsageSeriesByDayRow
+	for rows.Next() {
+		var i AdminUsageSeriesByDayRow
+		if err := rows.Scan(
+			&i.KeyText,
+			&i.SpentUsd,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.SessionCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const adminUsageSeriesByDevice = `-- name: AdminUsageSeriesByDevice :many
+SELECT
+    m.device_id AS key_id,
+    COALESCE(SUM(m.cost_usd), 0)::numeric AS spent_usd,
+    COALESCE(SUM(
+        CASE WHEN jsonb_typeof(m.token_usage->'input') = 'number'
+             THEN (m.token_usage->>'input')::bigint ELSE 0 END
+    ), 0)::bigint AS input_tokens,
+    COALESCE(SUM(
+        CASE WHEN jsonb_typeof(m.token_usage->'output') = 'number'
+             THEN (m.token_usage->>'output')::bigint ELSE 0 END
+    ), 0)::bigint AS output_tokens,
+    count(DISTINCT m.session_id)::bigint AS session_count
+FROM messages m
+INNER JOIN sessions s ON s.id = m.session_id
+WHERE s.workspace_id = $1::uuid
+  AND m.settled_at IS NOT NULL
+  AND m.created_at >= $2::timestamptz
+  AND m.created_at < $3::timestamptz
+GROUP BY m.device_id
+ORDER BY spent_usd DESC, m.device_id ASC
+LIMIT $4::integer
+`
+
+type AdminUsageSeriesByDeviceParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	PeriodStart pgtype.Timestamptz `json:"period_start"`
+	PeriodEnd   pgtype.Timestamptz `json:"period_end"`
+	LimitCount  int32              `json:"limit_count"`
+}
+
+type AdminUsageSeriesByDeviceRow struct {
+	KeyID        pgtype.UUID    `json:"key_id"`
+	SpentUsd     pgtype.Numeric `json:"spent_usd"`
+	InputTokens  int64          `json:"input_tokens"`
+	OutputTokens int64          `json:"output_tokens"`
+	SessionCount int64          `json:"session_count"`
+}
+
+func (q *Queries) AdminUsageSeriesByDevice(ctx context.Context, arg AdminUsageSeriesByDeviceParams) ([]AdminUsageSeriesByDeviceRow, error) {
+	rows, err := q.db.Query(ctx, adminUsageSeriesByDevice,
+		arg.WorkspaceID,
+		arg.PeriodStart,
+		arg.PeriodEnd,
+		arg.LimitCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminUsageSeriesByDeviceRow
+	for rows.Next() {
+		var i AdminUsageSeriesByDeviceRow
+		if err := rows.Scan(
+			&i.KeyID,
+			&i.SpentUsd,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.SessionCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const adminUsageSeriesByModel = `-- name: AdminUsageSeriesByModel :many
+SELECT
+    m.model_id AS key_id,
+    COALESCE(SUM(m.cost_usd), 0)::numeric AS spent_usd,
+    COALESCE(SUM(
+        CASE WHEN jsonb_typeof(m.token_usage->'input') = 'number'
+             THEN (m.token_usage->>'input')::bigint ELSE 0 END
+    ), 0)::bigint AS input_tokens,
+    COALESCE(SUM(
+        CASE WHEN jsonb_typeof(m.token_usage->'output') = 'number'
+             THEN (m.token_usage->>'output')::bigint ELSE 0 END
+    ), 0)::bigint AS output_tokens,
+    count(DISTINCT m.session_id)::bigint AS session_count
+FROM messages m
+INNER JOIN sessions s ON s.id = m.session_id
+WHERE s.workspace_id = $1::uuid
+  AND m.settled_at IS NOT NULL
+  AND m.created_at >= $2::timestamptz
+  AND m.created_at < $3::timestamptz
+GROUP BY m.model_id
+ORDER BY spent_usd DESC, m.model_id ASC
+LIMIT $4::integer
+`
+
+type AdminUsageSeriesByModelParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	PeriodStart pgtype.Timestamptz `json:"period_start"`
+	PeriodEnd   pgtype.Timestamptz `json:"period_end"`
+	LimitCount  int32              `json:"limit_count"`
+}
+
+type AdminUsageSeriesByModelRow struct {
+	KeyID        pgtype.UUID    `json:"key_id"`
+	SpentUsd     pgtype.Numeric `json:"spent_usd"`
+	InputTokens  int64          `json:"input_tokens"`
+	OutputTokens int64          `json:"output_tokens"`
+	SessionCount int64          `json:"session_count"`
+}
+
+// Shared series projection for model/device/agent/day. The grouping column and
+// ordering are supplied by each query; token counters tolerate non-numeric
+// token_usage payloads by ignoring them.
+func (q *Queries) AdminUsageSeriesByModel(ctx context.Context, arg AdminUsageSeriesByModelParams) ([]AdminUsageSeriesByModelRow, error) {
+	rows, err := q.db.Query(ctx, adminUsageSeriesByModel,
+		arg.WorkspaceID,
+		arg.PeriodStart,
+		arg.PeriodEnd,
+		arg.LimitCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminUsageSeriesByModelRow
+	for rows.Next() {
+		var i AdminUsageSeriesByModelRow
+		if err := rows.Scan(
+			&i.KeyID,
+			&i.SpentUsd,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.SessionCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const adminUsageSessionTotals = `-- name: AdminUsageSessionTotals :one
+SELECT
+    COALESCE(SUM(s.spent_usd), 0)::numeric             AS spent_usd,
+    COALESCE(SUM(s.reserved_budget_usd), 0)::numeric   AS reserved_usd,
+    count(*)::bigint                                   AS session_count
+FROM sessions s
+WHERE s.workspace_id = $1::uuid
+  AND s.created_at >= $2::timestamptz
+  AND s.created_at < $3::timestamptz
+`
+
+type AdminUsageSessionTotalsParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	PeriodStart pgtype.Timestamptz `json:"period_start"`
+	PeriodEnd   pgtype.Timestamptz `json:"period_end"`
+}
+
+type AdminUsageSessionTotalsRow struct {
+	SpentUsd     pgtype.Numeric `json:"spent_usd"`
+	ReservedUsd  pgtype.Numeric `json:"reserved_usd"`
+	SessionCount int64          `json:"session_count"`
+}
+
+func (q *Queries) AdminUsageSessionTotals(ctx context.Context, arg AdminUsageSessionTotalsParams) (AdminUsageSessionTotalsRow, error) {
+	row := q.db.QueryRow(ctx, adminUsageSessionTotals, arg.WorkspaceID, arg.PeriodStart, arg.PeriodEnd)
+	var i AdminUsageSessionTotalsRow
+	err := row.Scan(&i.SpentUsd, &i.ReservedUsd, &i.SessionCount)
+	return i, err
+}
+
+const adminUsageWorkspaceBudget = `-- name: AdminUsageWorkspaceBudget :one
+
+SELECT
+    id,
+    monthly_budget_usd,
+    budget_period_start,
+    budget_period_spent_usd
+FROM workspaces
+WHERE id = $1::uuid
+`
+
+type AdminUsageWorkspaceBudgetRow struct {
+	ID                   pgtype.UUID        `json:"id"`
+	MonthlyBudgetUsd     pgtype.Numeric     `json:"monthly_budget_usd"`
+	BudgetPeriodStart    pgtype.Timestamptz `json:"budget_period_start"`
+	BudgetPeriodSpentUsd pgtype.Numeric     `json:"budget_period_spent_usd"`
+}
+
+// ============================================================================
+// Usage / cost reporting (Phase B1)
+//
+// Accounting rules:
+//   - total_spent_usd is SUM(sessions.spent_usd) for sessions created in the
+//     window. Child sessions of a delegation carry their own spend, so
+//     delegation spend is reported separately and never added on top.
+//   - Message-level cost (settled_at IS NOT NULL) drives model/device/day/agent
+//     series and the settled message count; session rows drive session_count.
+//   - Reserved budget comes from sessions.reserved_budget_usd and
+//     agent_delegations.reserved_budget_usd.
+//   - Every query filters workspace_id explicitly; RLS is the second gate.
+//
+// ============================================================================
+func (q *Queries) AdminUsageWorkspaceBudget(ctx context.Context, workspaceID pgtype.UUID) (AdminUsageWorkspaceBudgetRow, error) {
+	row := q.db.QueryRow(ctx, adminUsageWorkspaceBudget, workspaceID)
+	var i AdminUsageWorkspaceBudgetRow
+	err := row.Scan(
+		&i.ID,
+		&i.MonthlyBudgetUsd,
+		&i.BudgetPeriodStart,
+		&i.BudgetPeriodSpentUsd,
+	)
+	return i, err
+}
+
+const adminVerifyMemory = `-- name: AdminVerifyMemory :one
+UPDATE memories
+SET trust_level = $1::varchar,
+    updated_at = now()
+WHERE id = $2::uuid
+  AND workspace_id IS NOT DISTINCT FROM $3::uuid
+  AND superseded_by_id IS NULL
+  AND (expires_at IS NULL OR expires_at > clock_timestamp())
+RETURNING id
+`
+
+type AdminVerifyMemoryParams struct {
+	TrustLevel  string      `json:"trust_level"`
+	MemoryID    pgtype.UUID `json:"memory_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) AdminVerifyMemory(ctx context.Context, arg AdminVerifyMemoryParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, adminVerifyMemory, arg.TrustLevel, arg.MemoryID, arg.WorkspaceID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
 }

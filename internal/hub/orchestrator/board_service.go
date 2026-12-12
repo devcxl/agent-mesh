@@ -1524,7 +1524,7 @@ func (s *BoardService) StartTaskSessionTx(
 			SELECT id, default_budget_usd
 			FROM agents
 			WHERE workspace_id = $1 OR workspace_id IS NULL
-			ORDER BY (workspace_id = $1) DESC, is_default DESC, created_at ASC, id ASC
+			ORDER BY (workspace_id = $1) DESC NULLS LAST, is_default DESC, created_at ASC, id ASC
 			LIMIT 1`,
 			workspaceID,
 		).Scan(&resolvedAgentID, &defaultBudget)

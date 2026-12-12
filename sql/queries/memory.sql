@@ -289,6 +289,7 @@ WHERE superseded_by_id IS NULL
   AND (workspace_id = sqlc.arg(workspace_id)::uuid OR workspace_id IS NULL)
   AND (expires_at IS NULL OR expires_at > clock_timestamp())
   AND (sqlc.narg(memory_types)::text[] IS NULL OR memory_type = ANY(sqlc.narg(memory_types)::text[]))
+  AND (sqlc.narg(trust_levels)::text[] IS NULL OR trust_level = ANY(sqlc.narg(trust_levels)::text[]))
   AND (sqlc.arg(min_importance)::smallint <= 0 OR importance >= sqlc.arg(min_importance)::smallint)
   AND (NOT sqlc.arg(exclude_global)::boolean OR workspace_id IS NOT NULL)
 ORDER BY embedding <=> sqlc.arg(query_embedding)::vector
@@ -311,6 +312,7 @@ WHERE superseded_by_id IS NULL
   AND (workspace_id = sqlc.arg(workspace_id)::uuid OR workspace_id IS NULL)
   AND (expires_at IS NULL OR expires_at > clock_timestamp())
   AND (sqlc.narg(memory_types)::text[] IS NULL OR memory_type = ANY(sqlc.narg(memory_types)::text[]))
+  AND (sqlc.narg(trust_levels)::text[] IS NULL OR trust_level = ANY(sqlc.narg(trust_levels)::text[]))
   AND (sqlc.arg(min_importance)::smallint <= 0 OR importance >= sqlc.arg(min_importance)::smallint)
   AND (NOT sqlc.arg(exclude_global)::boolean OR workspace_id IS NOT NULL)
   AND (
