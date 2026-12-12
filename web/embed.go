@@ -23,7 +23,7 @@ import (
 // this package are never embedded: the gateway mounts Assets directly on the
 // public plane and any embedded file is reachable by URL.
 //
-//go:embed index.html app.js api.js admin.js admin-api.js admin-dialogs.js admin-render.js board.js board-drag.js board-render.js chrome.js commands.js deeplink.js dialog-kit.js dom.js inbox.js mesh.js palette.js pwa.js session.js session-format.js session-history.js sessions.js settings.js sse.js tag-manager.js task-actions.js task-api.js task-deps.js task-dialogs.js task-inspector.js task-tags.js theme-init.js theme.js views.js styles.css sw.js manifest.webmanifest icon.svg config.json i18n/index.js i18n/en.js i18n/zh-CN.js checkpoints.js file-dialogs.js file-transfer.js file-upload.js files.js passkey.js fonts/archivo-latin-var.woff2 fonts/ibm-plex-mono-latin-400.woff2 fonts/ibm-plex-mono-latin-500.woff2 fonts/OFL-Archivo.txt fonts/OFL-IBMPlexMono.txt
+//go:embed index.html app.js api.js admin.js admin-api.js admin-dialogs.js admin-render.js board.js board-drag.js board-render.js chrome.js commands.js deeplink.js dialog-kit.js dom.js inbox.js mesh.js palette.js pwa.js session.js session-api.js session-composer.js session-format.js session-history.js sessions.js settings.js sse.js tag-manager.js task-actions.js task-api.js task-deps.js task-dialogs.js task-inspector.js task-tags.js theme-init.js theme.js views.js styles.css sw.js manifest.webmanifest icon.svg config.json i18n/index.js i18n/en.js i18n/zh-CN.js checkpoints.js file-dialogs.js file-transfer.js file-upload.js files.js passkey.js fonts/archivo-latin-var.woff2 fonts/ibm-plex-mono-latin-400.woff2 fonts/ibm-plex-mono-latin-500.woff2 fonts/OFL-Archivo.txt fonts/OFL-IBMPlexMono.txt
 var Assets embed.FS
 
 func init() {

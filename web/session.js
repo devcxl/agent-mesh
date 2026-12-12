@@ -7,14 +7,20 @@
 import { describeError, getAccessToken, refreshAccessToken } from "./api.js";
 import { clear, el, formatTime, humanizeEnum, isUUID, shortID } from "./dom.js";
 import { enumLabel, t } from "./i18n/index.js";
+import { SessionComposer } from "./session-composer.js";
 import {
   attachmentLink,
+  attachmentMeta,
+  attachmentMetaLabel,
   blockKey,
   blockLabel,
   blockTypeName,
   compareCursor,
   extractSessionId,
   isNearBottom,
+  isTerminalSessionStatus,
+  normalizeMessageRole,
+  normalizeSessionStatus,
   prettyPayload,
   scrollToBottom,
   statusLabelsAsState,
@@ -35,6 +41,7 @@ export class SessionTranscript {
     this.showToast = options.showToast || (() => {});
     this.onApprovalRequired = options.onApprovalRequired || (() => {});
     this.onSessionOpened = options.onSessionOpened || (() => {});
+    this.onSessionClosed = options.onSessionClosed || (() => {});
     this.refs = {
       log: document.getElementById("session-log"),
       scroll: document.getElementById("session-scroll"),
@@ -50,6 +57,7 @@ export class SessionTranscript {
     this.workspaceId = "";
     this.title = "";
     this.snapshotStatus = "";
+    this.sessionStatus = "";
     this.transportStatus = "disconnected";
     this.messageEls = new Map();
     this.blockEls = new Map();
@@ -61,6 +69,7 @@ export class SessionTranscript {
     this.historyButton = null;
     this.snapshotRendered = false;
     this.errorNotified = false;
+    this.composer = new SessionComposer(this, { showToast: this.showToast });
   }
 
   // open connects a session and starts both the live stream and a first
@@ -76,6 +85,8 @@ export class SessionTranscript {
     this.workspaceId = workspaceId || "";
     this.title = String(meta.title || "");
     this.snapshotStatus = "";
+    this.sessionStatus = normalizeSessionStatus(meta.status);
+    this.composer.open();
     this.lastCursor = "";
     this.headMessageId = "";
     this.earliestId = "";
@@ -84,6 +95,7 @@ export class SessionTranscript {
     this.snapshotRendered = false;
     this.errorNotified = false;
     this.resetLog();
+    this.renderComposer();
     this.renderConnecting();
     this.onSessionOpened(id);
     this.connectStream();
@@ -121,6 +133,8 @@ export class SessionTranscript {
     this.sessionId = "";
     this.workspaceId = "";
     this.title = "";
+    this.sessionStatus = "";
+    this.composer.reset();
     this.showIdle();
   }
 
@@ -134,6 +148,7 @@ export class SessionTranscript {
     this.sessionId = "";
     this.title = "";
     this.snapshotStatus = "";
+    this.sessionStatus = "";
     this.transportStatus = "disconnected";
     this.messageEls.clear();
     this.blockEls.clear();
@@ -141,6 +156,7 @@ export class SessionTranscript {
     this.earliestId = "";
     this.historyButton = null;
     this.snapshotRendered = false;
+    this.composer.reset();
     this.renderChrome();
     if (!this.refs.log) return;
     clear(this.refs.log);
@@ -212,6 +228,20 @@ export class SessionTranscript {
     return this.headMessageId;
   }
 
+  // Delegators keep the composer implementation in session-composer.js while the
+  // transcript (and SessionsView) keep a stable surface.
+  renderComposer() {
+    this.composer.render();
+  }
+
+  setSessionStatus(value) {
+    this.composer.setStatus(value);
+  }
+
+  closeSession(options = {}) {
+    return this.composer.close(options);
+  }
+
   resetLog() {
     this.messageEls.clear();
     this.blockEls.clear();
@@ -265,6 +295,7 @@ export class SessionTranscript {
   }
 
   setStatus(status) {
+    const previous = this.transportStatus;
     this.transportStatus = status || "disconnected";
     if (this.transportStatus === "live") this.errorNotified = false;
     // A snapshot status is more meaningful than the transport badge; keep the
@@ -275,6 +306,12 @@ export class SessionTranscript {
       if (label) this.refs.badge.textContent = label;
       this.refs.badge.dataset.state = statusLabelsAsState(this.snapshotStatus, this.transportStatus);
     }
+    // After an interrupted stream, resubscribe from scratch so the snapshot
+    // fills any turn that finished while this tab was disconnected.
+    if (this.transportStatus === "live" && previous === "reconnecting" && this.sessionId) {
+      this.reloadTranscript();
+    }
+    this.renderComposer();
   }
 
   handleStreamError(err) {
@@ -333,6 +370,7 @@ export class SessionTranscript {
 
     const status = snapshot.status || "";
     this.snapshotStatus = status;
+    this.composer.setStatus(status);
     this.headMessageId = snapshot.headMessageId || snapshot.head_message_id || "";
     if (this.refs.badge) {
       this.refs.badge.dataset.state = statusLabelsAsState(status, this.transportStatus);
@@ -385,14 +423,15 @@ export class SessionTranscript {
     const existing = this.messageEls.get(id);
     if (existing) return existing;
 
-    const role = humanizeEnum(message.role, "MESSAGE_ROLE_") || t("session.roleFallback");
+    const roleEnum = normalizeMessageRole(message.role) || String(message.role || "");
+    const role = humanizeEnum(roleEnum, "MESSAGE_ROLE_") || t("session.roleFallback");
     const status = humanizeEnum(message.status, "MESSAGE_STATUS_");
     const article = el("article", {
       class: "msg",
       dataset: {
         messageId: id,
         role: role.toLowerCase(),
-        roleEnum: String(message.role || ""),
+        roleEnum,
         statusEnum: String(message.status || ""),
       },
       attrs: { "data-testid": "session-message" },
@@ -444,13 +483,17 @@ export class SessionTranscript {
     });
 
     if (type === "attachment") {
-      const link = attachmentLink(payload);
+      const meta = attachmentMeta(payload);
+      const link = meta.downloadUrl || attachmentLink(payload);
       const node = el("div", { class: "block-attachment" }, [
         el("svg", { width: 15, height: 15, class: "muted", attrs: { "aria-hidden": "true" } }, [
           el("use", { attrs: { href: "#i-paperclip" } }),
         ]),
       ]);
-      const name = attachmentId || content || t("sessions.attachment");
+      const name = meta.filename || attachmentId || content || t("sessions.attachment");
+      wrapper.dataset.filename = name;
+      if (meta.sizeBytes) wrapper.dataset.sizeBytes = String(meta.sizeBytes);
+      if (meta.mimeType) wrapper.dataset.mimeType = meta.mimeType;
       if (link) {
         node.appendChild(
           el("a", {
@@ -460,13 +503,23 @@ export class SessionTranscript {
               target: "_blank",
               rel: "noopener noreferrer",
               "data-role": "content",
-              "aria-label": t("sessions.attachmentLink", { id: name }),
+              "aria-label": t("session.attachment.download", { name }),
             },
           }),
         );
       } else {
         node.appendChild(
           el("span", { class: "attach-name", text: name, attrs: { "data-role": "content" } }),
+        );
+      }
+      const metaLabel = attachmentMetaLabel(meta);
+      if (metaLabel) {
+        node.appendChild(
+          el("span", {
+            class: "attach-meta",
+            text: metaLabel,
+            attrs: { "data-role": "attachment-meta", "data-testid": "session-attachment-meta" },
+          }),
         );
       }
       wrapper.appendChild(node);
@@ -506,20 +559,28 @@ export class SessionTranscript {
     const nearBottom = isNearBottom(this.refs.scroll);
     const messageId = delta.messageId || delta.message_id || "";
     if (messageId) this.headMessageId = messageId;
+    const role = normalizeMessageRole(delta.role) || "MESSAGE_ROLE_ASSISTANT";
     const seq = Number(delta.seqIndex ?? delta.seq_index ?? 0);
     const type = blockTypeName(delta.blockType ?? delta.block_type);
     const key = blockKey(messageId, seq);
     let block = this.blockEls.get(key);
 
+    // A user delta that arrives before the AppendUserMessage response adopts the
+    // optimistic article, so the transcript never renders the message twice.
+    const pending = this.composer.pending();
+    if (role === "MESSAGE_ROLE_USER" && messageId && pending && !pending.messageId) {
+      this.composer.adoptPendingMessage(messageId);
+    }
+
     if (!block) {
-      const article = this.ensureMessage({ id: messageId, role: "MESSAGE_ROLE_ASSISTANT" });
+      const article = this.ensureMessage({ id: messageId, role });
       block = this.createBlockElement(
         type,
         seq,
         "",
         delta.payloadJson ?? delta.payload_json ?? "",
         delta.toolCallId ?? delta.tool_call_id ?? "",
-        "",
+        delta.attachmentId ?? delta.attachment_id ?? "",
       );
       this.blockEls.set(key, block);
       article.querySelector(".message-blocks")?.appendChild(block);
@@ -540,8 +601,7 @@ export class SessionTranscript {
     }
     const payload = delta.payloadJson ?? delta.payload_json ?? "";
     if (payload) {
-      const payloadNode = block.querySelector('[data-role="payload"]');
-      if (payloadNode) payloadNode.textContent = prettyPayload(payload);
+      updateBlockContent(block, "", payload);
     }
     if (delta.isFinal || delta.is_final) block.classList.add("is-final");
     if (nearBottom) scrollToBottom(this.refs.scroll);
@@ -550,16 +610,29 @@ export class SessionTranscript {
   applyStatusChange(change) {
     if (!change) return;
     const next = change.newStatus ?? change.new_status;
+    const previous = normalizeSessionStatus(this.sessionStatus);
     if (change.headMessageId || change.head_message_id) {
       this.headMessageId = change.headMessageId || change.head_message_id;
     }
     this.snapshotStatus = next;
+    this.composer.setStatus(next);
     const label = humanizeEnum(next, "SESSION_STATUS_");
     if (this.refs.badge && label) {
       this.refs.badge.dataset.state = statusLabelsAsState(next, this.transportStatus);
       this.refs.badge.textContent = label;
     }
     if (label) this.showToast(t("session.toast.status", { status: label }));
+    // A turn boundary or terminal transition changes the transcript; resubscribe
+    // for an authoritative snapshot instead of relying on deltas alone.
+    const normalized = normalizeSessionStatus(next);
+    const changed = normalized && normalized !== previous;
+    if (
+      changed &&
+      !this.composer.isSending() &&
+      (normalized === "WAITING_INPUT" || isTerminalSessionStatus(normalized))
+    ) {
+      this.reloadTranscript();
+    }
   }
 
   // refresh re-localizes chrome and static block labels without dropping the
@@ -585,6 +658,7 @@ export class SessionTranscript {
       if (status) status.textContent = enumLabel(message.dataset.statusEnum) || "";
     }
     if (this.historyButton) this.renderHistoryButton();
+    this.renderComposer();
     if (!this.sessionId) this.showIdle();
   }
 }

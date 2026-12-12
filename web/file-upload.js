@@ -14,6 +14,10 @@ const KIND_USER_UPLOAD = "ATTACHMENT_KIND_USER_UPLOAD";
 export class AttachmentUploader {
   constructor(options = {}) {
     this.getWorkspaceId = options.getWorkspaceId || (() => "");
+    // getSessionId scopes an upload to an interactive session (composer).
+    // Workspace files leave it empty so the attachment is only workspace-owned.
+    this.getSessionId = options.getSessionId || (() => "");
+    this.onUploaded = options.onUploaded || null;
     this.showToast = options.showToast || (() => {});
     this.progress = options.progress || null;
     this.input = options.input || null;
@@ -59,19 +63,18 @@ export class AttachmentUploader {
     try {
       const sha256 = await sha256Hex(file);
       setProgress(0.05, t("files.upload.preparing"));
-      const created = await rpc(
-        CREATE_UPLOAD,
-        {
-          workspaceId,
-          filename: file.name,
-          mimeType: file.type || "application/octet-stream",
-          sizeBytes: file.size,
-          sha256,
-          kind: KIND_USER_UPLOAD,
-          idempotencyKey: newIdempotencyKey(),
-        },
-        { workspaceId },
-      );
+      const sessionId = String(this.getSessionId() || "");
+      const body = {
+        workspaceId,
+        filename: file.name,
+        mimeType: file.type || "application/octet-stream",
+        sizeBytes: file.size,
+        sha256,
+        kind: KIND_USER_UPLOAD,
+        idempotencyKey: newIdempotencyKey(),
+      };
+      if (sessionId) body.sessionId = sessionId;
+      const created = await rpc(CREATE_UPLOAD, body, { workspaceId });
       if (!created.attachmentId) throw new Error("missing attachment id");
       if (!created.alreadyVerified) {
         if (!created.uploadUrl) throw new Error("missing upload url");
@@ -91,11 +94,14 @@ export class AttachmentUploader {
       }
       setProgress(1, t("files.upload.done"));
       row.dataset.state = "done";
-      return true;
+      if (typeof this.onUploaded === "function") {
+        this.onUploaded(file, created.attachmentId);
+      }
+      return created.attachmentId;
     } catch (err) {
       row.dataset.state = "error";
       if (state) state.textContent = t("files.upload.failed", { message: describeError(err) });
-      return false;
+      return "";
     }
   }
 

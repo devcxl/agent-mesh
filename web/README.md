@@ -45,11 +45,17 @@ enabled) serves `index.html` for the app shell and every SPA deep link.
   and the dependency DAG (`GetTaskGraph`/`AddTaskDependencies`/
   `RemoveTaskDependency`); a workspace tag manager drives
   `ListTags`/`UpsertTag`/`ArchiveTag`.
-- **Sessions**: real `HubControlService/ListSessions` (status filter, 50-row
-  pagination, "load more"), and a transcript backed by the SSE stream plus
-  `HubControlService/ListMessages` for older history. Text, thinking, tool calls,
-  tool results, and attachment links render without HTML injection. The inspector
-  lists real `CheckpointService/ListCheckpoints` rows, restores a branch with
+- **Sessions**: real `HubControlService/ListSessions` (status filter including
+  `waiting_input`/Ready, 50-row pagination, "load more"), and a transcript backed
+  by the SSE stream plus `HubControlService/ListMessages` for older history.
+  Text, thinking, tool calls, tool results, and attachment links render without
+  HTML injection; `BlockDeltaEvent.role` puts user follow-ups on the user side.
+  An idle `waiting_input` session enables the footer composer
+  (`session-composer.js`): text plus image/PDF attachments uploaded through
+  `CreateUploadURL`/signed PUT/`ConfirmUpload`, sent with `AppendUserMessage`
+  (optimistic insert reconciled with the SSE delta and response), and
+  `CloseSession` ends the session with confirmation. The inspector lists real
+  `CheckpointService/ListCheckpoints` rows, restores a branch with
   `RestoreCheckpoint` (reloading the transcript from the new head), and creates
   manual checkpoints with `CreateCheckpoint`.
 - **Files**: `files.js` owns the view; `file-upload.js` runs SHA-256 and the
@@ -162,7 +168,10 @@ task run that lands in the queued dispatch state (all through the real
 `TaskBoardService`/`TaggingService`/`TaskGraphService`); tag rows and
 server-side tag filtering; a pending approval from PostgreSQL resolved through
 `ApprovalService`; the sessions browser listing real `ListSessions` rows and
-opening a live transcript; status filters; settings theme/language persistence;
+opening a live transcript; the multi-turn composer on a real `waiting_input`
+session (text follow-up, image attachment upload/send/persistence, role-aware
+SSE rendering, busy-state rejection exposed to the user, and `CloseSession`);
+status filters; settings theme/language persistence;
 the command palette; the mobile 390px shell; the session view against the real
 SSE endpoint (including its 404 handling); sign-out and access-token refresh on
 reload.

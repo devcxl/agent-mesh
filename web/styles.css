@@ -5724,3 +5724,156 @@ body.is-dragging {
     z-index: 5;
   }
 }
+
+/* --------------------------------------------------------------------------
+   Multi-turn composer (issue #125 follow-up)
+   -------------------------------------------------------------------------- */
+
+.transcript-foot--composer {
+  display: block;
+  padding: var(--s2) var(--s5) var(--s3);
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.composer-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 22px;
+}
+
+.composer-hint {
+  font-size: var(--fs-11);
+  color: var(--text-muted);
+}
+
+.composer-status {
+  margin: 0;
+  min-height: 14px;
+  font-size: var(--fs-11);
+  color: var(--text-muted);
+}
+
+.composer-status[data-tone="error"] {
+  color: var(--danger);
+}
+
+.composer-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.composer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  padding: 3px 4px 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+
+.composer-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-11);
+}
+
+.composer-chip-meta {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.composer-chip-remove {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+}
+
+.composer-uploads:empty,
+.composer-chips:empty {
+  display: none;
+}
+
+.composer-input {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s2);
+}
+
+.composer-textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  max-height: 160px;
+  padding: 8px 10px;
+  resize: none;
+  border: 1px solid var(--border);
+  border-radius: var(--r2);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-13);
+  line-height: 1.5;
+}
+
+.composer-textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.composer-textarea:disabled {
+  opacity: 0.6;
+}
+
+.composer-attach {
+  flex: none;
+}
+
+.composer-attach svg {
+  display: block;
+}
+
+/* User follow-ups render on the user side of the transcript. */
+.msg[data-role="user"] .msg-body {
+  justify-self: end;
+  max-width: 86%;
+  padding: var(--s3);
+  border: 1px solid var(--border);
+  border-radius: var(--r3);
+  background: var(--surface-2);
+}
+
+.msg[data-role="user"] .msg-gutter {
+  text-align: right;
+}
+
+@media (max-width: 720px) {
+  .transcript-foot--composer {
+    padding: var(--s2) var(--s3) var(--s3);
+  }
+
+  .msg[data-role="user"] .msg-body {
+    max-width: 94%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-textarea {
+    transition: none;
+  }
+}

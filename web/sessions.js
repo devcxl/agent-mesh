@@ -6,45 +6,18 @@ import { CheckpointPanel } from "./checkpoints.js";
 import { clear, el, formatTime, humanizeEnum, shortID } from "./dom.js";
 import { formatRelativeTime, t, tn } from "./i18n/index.js";
 import { SessionTranscript } from "./session.js";
-import { budgetLabel } from "./session-format.js";
+import { closeSession } from "./session-api.js";
+import {
+  budgetLabel,
+  isLiveSessionStatus,
+  normalizeSessionStatus,
+  statusDotClass,
+} from "./session-format.js";
+
+export { isLiveSessionStatus, normalizeSessionStatus, statusDotClass } from "./session-format.js";
 
 const LIST_SESSIONS_PATH = "/hub.v1.HubControlService/ListSessions";
 const PAGE_SIZE = 50;
-
-const STATUS_NAMES = [
-  "UNSPECIFIED",
-  "QUEUED",
-  "ACTIVE",
-  "WAITING_APPROVAL",
-  "PAUSED",
-  "COMPLETED",
-  "FAILED",
-  "ABORTED",
-  "ARCHIVED",
-];
-
-const LIVE_STATUSES = new Set(["ACTIVE", "WAITING_APPROVAL", "QUEUED"]);
-
-export function normalizeSessionStatus(value) {
-  if (value === undefined || value === null || value === "") return "UNSPECIFIED";
-  if (typeof value === "number") return STATUS_NAMES[value] || "UNSPECIFIED";
-  const raw = String(value).toUpperCase().replace(/^SESSION_STATUS_/, "");
-  return STATUS_NAMES.includes(raw) ? raw : "UNSPECIFIED";
-}
-
-export function isLiveSessionStatus(value) {
-  return LIVE_STATUSES.has(normalizeSessionStatus(value));
-}
-
-export function statusDotClass(value) {
-  const status = normalizeSessionStatus(value);
-  if (status === "ACTIVE") return "is-running is-live";
-  if (status === "WAITING_APPROVAL" || status === "PAUSED") return "is-waiting is-live";
-  if (status === "QUEUED") return "is-accent";
-  if (status === "COMPLETED") return "is-success";
-  if (status === "FAILED" || status === "ABORTED") return "is-danger";
-  return "is-idle";
-}
 
 export async function listSessions(workspaceId, options = {}) {
   const limit = Number(options.limit || PAGE_SIZE);
@@ -83,6 +56,9 @@ export class SessionsView {
       showToast: this.showToast,
       onApprovalRequired: this.onApprovalRequired,
       onSessionOpened: (id) => this.onSessionOpened(id),
+      onSessionClosed: () => {
+        this.load(this.workspaceId, { silent: true, keepSelection: true });
+      },
     });
     this.checkpoints = new CheckpointPanel({
       showToast: this.showToast,
@@ -167,6 +143,10 @@ export class SessionsView {
       this.sessions = Array.isArray(response.sessions) ? response.sessions : [];
       this.totalCount = Number(response.totalCount || this.sessions.length);
       this.loading = false;
+      const selected = this.sessions.find(
+        (session) => session.id === this.selectedId || session.id === this.transcript.sessionId,
+      );
+      if (selected) this.transcript.setSessionStatus(selected.status);
       this.renderList();
       this.emit();
 
@@ -355,6 +335,7 @@ export class SessionsView {
     if (!options.silent) {
       this.transcript.open(sessionId, this.workspaceId, {
         title: session?.title || "",
+        status: session?.status || "",
       });
     }
   }
@@ -367,7 +348,10 @@ export class SessionsView {
     this.closeInspector();
     this.setInspectorEnabled(true);
     this.renderList();
-    this.transcript.open(sessionId, this.workspaceId, { title: known?.title || "" });
+    this.transcript.open(sessionId, this.workspaceId, {
+      title: known?.title || "",
+      status: known?.status || "",
+    });
   }
 
   showIdle() {
@@ -456,11 +440,57 @@ export class SessionsView {
       );
     }
 
+    if (status === "WAITING_INPUT") {
+      body.appendChild(
+        el("section", { class: "insp-section" }, [
+          el("div", { class: "section-head" }, [el("h3", { text: t("session.close.section") })]),
+          el("p", { class: "insp-desc muted", text: t("session.close.hint") }),
+          el("div", { class: "insp-actions" }, [
+            el("button", {
+              class: "btn btn--sm btn--primary",
+              type: "button",
+              text: t("session.close.action"),
+              attrs: { "data-testid": "session-close-inspector" },
+              onClick: () => this.closeSessionFromInspector(id, false),
+            }),
+            el("button", {
+              class: "btn btn--sm",
+              type: "button",
+              text: t("session.abort.action"),
+              attrs: { "data-testid": "session-abort-inspector" },
+              onClick: () => this.closeSessionFromInspector(id, true),
+            }),
+          ]),
+        ]),
+      );
+    }
+
     body.appendChild(this.checkpoints.section(session));
     container.appendChild(body);
     container.classList.add("is-open");
     container.setAttribute("aria-hidden", "false");
     container.setAttribute("aria-label", t("sessions.inspector"));
+  }
+
+  closeSessionFromInspector(sessionId, abort) {
+    if (this.transcript.sessionId === sessionId) {
+      this.transcript.closeSession({ abort });
+      return;
+    }
+    if (window.confirm(t(abort ? "session.abort.confirm" : "session.close.confirm"))) {
+      closeSession({
+        workspaceId: this.workspaceId,
+        sessionId,
+        abort,
+        reason: abort ? "aborted_by_user" : "closed_by_user",
+      })
+        .then(() => {
+          this.showToast(t(abort ? "session.abort.done" : "session.close.closed"));
+          this.closeInspector();
+          return this.load(this.workspaceId, { silent: true, keepSelection: true });
+        })
+        .catch((err) => this.showToast(describeError(err), "error"));
+    }
   }
 
   closeInspector() {
