@@ -7,11 +7,14 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/devcxl/agent-mesh/gen/proto/admin/v1;adminv1";
 
-// AdminService exposes the read-only administration surfaces of the admin
-// console (issue #123, Phase A). Every RPC re-checks authorization in the app
-// layer on top of PostgreSQL RLS: workspace reads require membership (and
-// workspace owner/admin for the member roster), user listing requires a system
-// owner/admin, and no RPC writes devices, agents, tools, or provider data.
+// AdminService exposes the administration surfaces of the admin console
+// (issue #123). Phase A added read-only roster/device/agent projections; Phase
+// B1 adds usage/cost reporting and workspace/global memory management. Every RPC
+// re-checks authorization in the app layer on top of PostgreSQL RLS:
+// workspace reads require membership (and workspace owner/admin for the member
+// roster and memory mutations), system owner/admin is required for user
+// listing, global memory, and cross-workspace usage, and no RPC returns secret
+// material, prompts, or message content.
 service AdminService {
   // ListWorkspaceMembers returns the roster of a workspace. Callers must be
   // owner or admin of that workspace; workspace_members RLS is self-only, so
@@ -31,6 +34,41 @@ service AdminService {
   // ListAgents returns workspace agents plus (by default) global agents.
   // Read-only; tool grants and prompts are projected, never mutated.
   rpc ListAgents(ListAgentsRequest) returns (ListAgentsResponse);
+
+  // GetUsageSummary aggregates one workspace's spend for a period from the
+  // authoritative rows (sessions.spent_usd/reserved_budget_usd,
+  // messages.cost_usd for settled messages, agent_delegations) and optionally
+  // groups a series by model, device, day, or agent. Delegation spend is
+  // reported separately and is never added to total_spent_usd, so a delegated
+  // child session is counted exactly once (through its own session row).
+  rpc GetUsageSummary(GetUsageSummaryRequest) returns (GetUsageSummaryResponse);
+
+  // ListUsageRecords returns typed session/message/delegation projections for
+  // one workspace. Records carry cost/status/timestamps only; prompts and
+  // message content are never returned.
+  rpc ListUsageRecords(ListUsageRecordsRequest) returns (ListUsageRecordsResponse);
+
+  // ListMemories returns workspace memories (plus global memories by default)
+  // or, when workspace_id is empty, only global memories. The latter requires a
+  // system owner/admin; workspace reads require membership.
+  rpc ListMemories(ListMemoriesRequest) returns (ListMemoriesResponse);
+
+  // SearchMemories runs the existing hybrid (HNSW vector + pg_trgm) retriever
+  // for one workspace and returns scored memories. It is always scoped to the
+  // requested workspace (with optional global rows); cross-tenant rows never
+  // appear.
+  rpc SearchMemories(SearchMemoriesRequest) returns (SearchMemoriesResponse);
+
+  // DeleteMemory soft-deletes a memory by expiring it (memories.expires_at), so
+  // retrieval and default listings stop returning it while the row and its
+  // audit trail remain. Workspace memories require workspace owner/admin or a
+  // system owner/admin; global memories require a system owner/admin.
+  rpc DeleteMemory(DeleteMemoryRequest) returns (DeleteMemoryResponse);
+
+  // VerifyMemory sets a workspace or global memory's trust level to verified
+  // or unverified. Same authorization as DeleteMemory. The updated projection
+  // is returned.
+  rpc VerifyMemory(VerifyMemoryRequest) returns (VerifyMemoryResponse);
 }
 
 enum DeviceStatus {
@@ -179,4 +217,274 @@ message ListAgentsRequest {
 message ListAgentsResponse {
   repeated AgentSummary agents = 1;
   int64 total_count = 2;
+}
+
+// ============================================================================
+// Usage reporting (Phase B1)
+// ============================================================================
+
+enum UsageGroupBy {
+  USAGE_GROUP_BY_UNSPECIFIED = 0;
+  USAGE_GROUP_BY_MODEL = 1;
+  USAGE_GROUP_BY_DEVICE = 2;
+  USAGE_GROUP_BY_DAY = 3;
+  USAGE_GROUP_BY_AGENT = 4;
+}
+
+enum UsageRecordKind {
+  USAGE_RECORD_KIND_UNSPECIFIED = 0;
+  USAGE_RECORD_KIND_SESSION = 1;
+  USAGE_RECORD_KIND_MESSAGE = 2;
+  USAGE_RECORD_KIND_DELEGATION = 3;
+}
+
+message UsageSeriesPoint {
+  // Model id, device id, agent id, or YYYY-MM-DD (UTC), depending on group_by.
+  // Empty keys collect rows whose grouping column is NULL.
+  string key = 1;
+  // Fixed-point USD string with 6 decimal places.
+  string spent_usd = 2;
+  // Token counters summed from messages.token_usage. Only populated for the
+  // MODEL/DEVICE/DAY/AGENT series that read message rows.
+  int64 input_tokens = 3;
+  int64 output_tokens = 4;
+  // Distinct sessions that contributed at least one settled message.
+  int64 session_count = 5;
+}
+
+message GetUsageSummaryRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  // Optional window. Both default to the workspace's current budget period
+  // [budget_period_start, budget_period_start + 1 month). When only one bound is
+  // supplied the other is derived: period_end defaults to period_start + 1
+  // month, and period_start defaults to period_end - 1 month.
+  google.protobuf.Timestamp period_start = 2;
+  google.protobuf.Timestamp period_end = 3;
+  // Optional series grouping; UNSPECIFIED returns no series.
+  UsageGroupBy group_by = 4;
+  // Optional cap on series points. Defaults to 50, values above 200 are
+  // clamped to 200. Points are ordered by spent_usd DESC, except DAY which is
+  // ordered by date ASC.
+  int32 limit = 5;
+}
+
+message GetUsageSummaryResponse {
+  // Sum of sessions.spent_usd for sessions created in the period. This is the
+  // single accounting source for total spend: delegation and child-session
+  // spend are not added on top.
+  string total_spent_usd = 1;
+  // Sum of sessions.reserved_budget_usd for sessions created in the period.
+  string reserved_usd = 2;
+  // workspaces.monthly_budget_usd, or "0.000000" when unlimited.
+  string budget_usd = 3;
+  // Start of the workspace's current budget period.
+  google.protobuf.Timestamp budget_period_start = 4;
+  // total_spent_usd / budget_usd, clamped to [0, 1] when a budget is set;
+  // 0 when the workspace is unlimited.
+  double utilization = 5;
+  int64 session_count = 6;
+  // Number of messages with settled_at set, created in the period.
+  int64 message_count = 7;
+  // Sum of agent_delegations.spent_usd for delegations created in the period.
+  // Informational only; already reflected in the child session's spent_usd.
+  string delegation_spent_usd = 8;
+  // Sum of agent_delegations.reserved_budget_usd in the period.
+  string delegation_reserved_usd = 9;
+  repeated UsageSeriesPoint series = 10;
+  google.protobuf.Timestamp generated_at = 11;
+  // Effective window used for the aggregation.
+  google.protobuf.Timestamp period_start = 12;
+  google.protobuf.Timestamp period_end = 13;
+}
+
+message SessionUsageRecord {
+  string id = 1;
+  string agent_id = 2;
+  string device_id = 3;
+  string status = 4;
+  string spent_usd = 5;
+  string reserved_usd = 6;
+  string max_budget_usd = 7;
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message MessageUsageRecord {
+  string id = 1;
+  string session_id = 2;
+  string model_id = 3;
+  string device_id = 4;
+  string role = 5;
+  string status = 6;
+  string cost_usd = 7;
+  int64 input_tokens = 8;
+  int64 output_tokens = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp settled_at = 11;
+}
+
+message DelegationUsageRecord {
+  string id = 1;
+  string parent_session_id = 2;
+  string child_session_id = 3;
+  string source_agent_id = 4;
+  string target_agent_id = 5;
+  string status = 6;
+  string budget_limit_usd = 7;
+  string spent_usd = 8;
+  string reserved_usd = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp completed_at = 11;
+}
+
+message UsageRecord {
+  oneof record {
+    SessionUsageRecord session = 1;
+    MessageUsageRecord message = 2;
+    DelegationUsageRecord delegation = 3;
+  }
+}
+
+message ListUsageRecordsRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  // Optional record-kind filter.
+  UsageRecordKind kind = 2;
+  // Optional timestamp window on the record's created_at.
+  google.protobuf.Timestamp from = 3;
+  google.protobuf.Timestamp to = 4;
+  // Page size. Defaults to 50, values above 200 are clamped to 200.
+  int32 limit = 5;
+  // Zero-based row offset over the created_at DESC, id DESC ordering.
+  int32 offset = 6;
+  // Optional exact filter. Sessions match their own id; messages match their
+  // session; delegations match parent or child session.
+  string session_id = 7;
+  // Optional exact filter. Sessions match agent_id; messages match the owning
+  // session's agent; delegations match source or target agent.
+  string agent_id = 8;
+}
+
+message ListUsageRecordsResponse {
+  repeated UsageRecord records = 1;
+  int64 total_count = 2;
+}
+
+// ============================================================================
+// Memory management (Phase B1)
+// ============================================================================
+
+enum MemoryType {
+  MEMORY_TYPE_UNSPECIFIED = 0;
+  MEMORY_TYPE_FACT = 1;
+  MEMORY_TYPE_PREFERENCE = 2;
+  MEMORY_TYPE_EPISODIC = 3;
+  MEMORY_TYPE_PROCEDURAL = 4;
+}
+
+enum MemoryTrustLevel {
+  MEMORY_TRUST_LEVEL_UNSPECIFIED = 0;
+  MEMORY_TRUST_LEVEL_VERIFIED = 1;
+  MEMORY_TRUST_LEVEL_AGENT_INFERRED = 2;
+  MEMORY_TRUST_LEVEL_UNVERIFIED = 3;
+}
+
+message MemoryProjection {
+  string id = 1;
+  // Empty for global (workspace-less) memories.
+  string workspace_id = 2;
+  MemoryType memory_type = 3;
+  string content = 4;
+  int32 importance = 5;
+  double confidence = 6;
+  MemoryTrustLevel trust_level = 7;
+  string embedding_model_code = 8;
+  // True when an embedding vector is stored.
+  bool has_embedding = 9;
+  // Successor memory id when this row was superseded, empty otherwise.
+  string superseded_by = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
+  google.protobuf.Timestamp expires_at = 13;
+}
+
+message ListMemoriesRequest {
+  // Optional. Empty means "global memories only" and requires a system
+  // owner/admin. A non-empty value must match the authenticated X-Workspace-Id
+  // header when present and requires workspace membership.
+  string workspace_id = 1;
+  // Include global (workspace-less) memories in a workspace listing. Defaults
+  // to true; ignored for global-only listings.
+  optional bool include_global = 2;
+  // Optional exact filters.
+  MemoryType memory_type = 3;
+  MemoryTrustLevel trust_level = 4;
+  // Include superseded and expired (soft-deleted) rows for audit. Defaults to
+  // false, in which case only active rows are returned.
+  bool include_superseded = 5;
+  // Optional case-insensitive substring match on content.
+  string query = 6;
+  // Page size. Defaults to 50, values above 200 are clamped to 200.
+  int32 limit = 7;
+  // Zero-based row offset. Ordered by importance DESC, created_at DESC, id DESC.
+  int32 offset = 8;
+}
+
+message ListMemoriesResponse {
+  repeated MemoryProjection memories = 1;
+  int64 total_count = 2;
+}
+
+message SearchMemoriesRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  // Required text query, max 2048 characters.
+  string query = 2;
+  // Maximum hits. Defaults to 20, values above 100 are clamped to 100.
+  int32 limit = 3;
+  // Include global memories. Defaults to true.
+  optional bool include_global = 4;
+  // Optional trust-level filter. UNSPECIFIED means no filter.
+  MemoryTrustLevel trust_level = 5;
+}
+
+message ScoredMemory {
+  MemoryProjection memory = 1;
+  // Reciprocal Rank Fusion score from the hybrid retriever.
+  double score = 2;
+}
+
+message SearchMemoriesResponse {
+  repeated ScoredMemory memories = 1;
+}
+
+message DeleteMemoryRequest {
+  // Optional. Empty operates on a global memory (system owner/admin only).
+  string workspace_id = 1;
+  // Required.
+  string memory_id = 2;
+  // Optional <=160 char idempotency key for workspace-scoped deletes.
+  string idempotency_key = 3;
+}
+
+message DeleteMemoryResponse {
+  // True when this call expired a still-active memory; false when it was
+  // already superseded, expired, or absent (idempotent outcome).
+  bool deleted = 1;
+}
+
+message VerifyMemoryRequest {
+  // Optional. Empty operates on a global memory (system owner/admin only).
+  string workspace_id = 1;
+  // Required.
+  string memory_id = 2;
+  // Required. MEMORY_TRUST_LEVEL_VERIFIED or MEMORY_TRUST_LEVEL_UNVERIFIED.
+  MemoryTrustLevel trust_level = 3;
+  // Optional <=160 char idempotency key for workspace-scoped verifies.
+  string idempotency_key = 4;
+}
+
+message VerifyMemoryResponse {
+  MemoryProjection memory = 1;
 }

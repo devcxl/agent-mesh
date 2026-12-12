@@ -33,6 +33,7 @@ type VectorQuery struct {
 	// Filters are pushed into SQL before LIMIT so over-fetching cannot hide
 	// matching rows behind filtered-out candidates.
 	MemoryTypes   []string
+	TrustLevels   []string
 	MinImportance int16
 	ExcludeGlobal bool
 }
@@ -43,6 +44,7 @@ type TextQuery struct {
 	Text          string
 	Limit         int
 	MemoryTypes   []string
+	TrustLevels   []string
 	MinImportance int16
 	ExcludeGlobal bool
 }
@@ -108,6 +110,7 @@ func (s *TxCandidateSource) VectorCandidates(ctx context.Context, query VectorQu
 		EmbeddingModelCode: query.ModelCode,
 		WorkspaceID:        uuidToPG(query.WorkspaceID),
 		MemoryTypes:        query.MemoryTypes,
+		TrustLevels:        query.TrustLevels,
 		MinImportance:      query.MinImportance,
 		ExcludeGlobal:      query.ExcludeGlobal,
 		LimitCount:         int32(query.Limit),
@@ -141,6 +144,7 @@ func (s *TxCandidateSource) TextCandidates(ctx context.Context, query TextQuery)
 		QueryText:     text,
 		WorkspaceID:   uuidToPG(query.WorkspaceID),
 		MemoryTypes:   query.MemoryTypes,
+		TrustLevels:   query.TrustLevels,
 		MinImportance: query.MinImportance,
 		ExcludeGlobal: query.ExcludeGlobal,
 		LimitCount:    int32(query.Limit),
@@ -173,6 +177,7 @@ type SearchRequest struct {
 	EmbeddingModelCode string
 	Limit              int
 	MemoryTypes        []string
+	TrustLevels        []string
 	MinImportance      int16
 	ExcludeGlobal      bool
 	// CandidateLimit overrides the per-modality fetch width (0 = auto).
@@ -288,6 +293,7 @@ func (r *Retriever) Search(ctx context.Context, source CandidateSource, req Sear
 			ModelCode:     req.EmbeddingModelCode,
 			Limit:         pool,
 			MemoryTypes:   req.MemoryTypes,
+			TrustLevels:   req.TrustLevels,
 			MinImportance: req.MinImportance,
 			ExcludeGlobal: req.ExcludeGlobal,
 		})
@@ -303,6 +309,7 @@ func (r *Retriever) Search(ctx context.Context, source CandidateSource, req Sear
 			Text:          text,
 			Limit:         pool,
 			MemoryTypes:   req.MemoryTypes,
+			TrustLevels:   req.TrustLevels,
 			MinImportance: req.MinImportance,
 			ExcludeGlobal: req.ExcludeGlobal,
 		})
@@ -341,6 +348,18 @@ func (r *Retriever) rrfK() int {
 func matchesFilters(hit Hit, req SearchRequest) bool {
 	if req.MinImportance > 0 && hit.Importance < req.MinImportance {
 		return false
+	}
+	if len(req.TrustLevels) > 0 {
+		matched := false
+		for _, level := range req.TrustLevels {
+			if hit.TrustLevel == level {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
 	}
 	if len(req.MemoryTypes) == 0 {
 		return true

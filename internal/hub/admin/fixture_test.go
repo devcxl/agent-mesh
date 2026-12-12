@@ -2,6 +2,7 @@ package admin_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -35,6 +36,23 @@ type fixture struct {
 
 	agentID       uuid.UUID
 	globalAgentID uuid.UUID
+	modelID       uuid.UUID
+
+	usageSessionA     uuid.UUID
+	usageSessionB     uuid.UUID
+	usageSessionOther uuid.UUID
+	usageMessageA1    uuid.UUID
+	usageMessageA2    uuid.UUID
+	usageMessageB1    uuid.UUID
+	usageMessageB2    uuid.UUID
+	usageMessageOther uuid.UUID
+	usageDelegation   uuid.UUID
+
+	memoryVerified   uuid.UUID
+	memoryUnverified uuid.UUID
+	memorySuperseded uuid.UUID
+	memoryGlobal     uuid.UUID
+	memoryOther      uuid.UUID
 
 	deviceGranted uuid.UUID
 	deviceRevoked uuid.UUID
@@ -78,6 +96,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 
 	providerID, modelID := uuid.New(), uuid.New()
+	f.modelID = modelID
 	f.agentID, f.globalAgentID = uuid.New(), uuid.New()
 	f.deviceGranted, f.deviceRevoked, f.deviceForeign = uuid.New(), uuid.New(), uuid.New()
 	f.deviceFingerprint = "admin-phase-a-fingerprint-" + uuid.NewString()
@@ -86,10 +105,19 @@ func newFixture(t *testing.T) *fixture {
 
 	f.wsAdmin, f.member, f.viewer, f.outsider = uuid.New(), uuid.New(), uuid.New(), uuid.New()
 
+	f.usageSessionA, f.usageSessionB, f.usageSessionOther = uuid.New(), uuid.New(), uuid.New()
+	f.usageMessageA1, f.usageMessageA2 = uuid.New(), uuid.New()
+	f.usageMessageB1, f.usageMessageB2 = uuid.New(), uuid.New()
+	f.usageMessageOther = uuid.New()
+	f.usageDelegation = uuid.New()
+	f.memoryVerified, f.memoryUnverified = uuid.New(), uuid.New()
+	f.memorySuperseded, f.memoryGlobal, f.memoryOther = uuid.New(), uuid.New(), uuid.New()
+
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, _ = tx.Exec(ctx, `DELETE FROM memories WHERE id = $1`, f.memoryGlobal)
 			_, _ = tx.Exec(ctx, `DELETE FROM workspaces WHERE id = ANY($1::uuid[])`, []uuid.UUID{f.ws, f.otherWS})
 			_, _ = tx.Exec(ctx, `DELETE FROM agents WHERE id = ANY($1::uuid[])`, []uuid.UUID{f.agentID, f.globalAgentID})
 			_, _ = tx.Exec(ctx, `DELETE FROM devices WHERE id = ANY($1::uuid[])`, []uuid.UUID{f.deviceGranted, f.deviceRevoked, f.deviceForeign})
@@ -211,11 +239,137 @@ func newFixture(t *testing.T) *fixture {
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO device_endpoints (device_id, service_type, protocol, port, health_status, last_health_check_at)
 			VALUES ($1, 'agent_runtime', 'grpc', 5010, 'healthy', now())`,
-			f.deviceGranted)
-		return err
+			f.deviceGranted); err != nil {
+			return err
+		}
+
+		// Budget period is widened so the seeded sessions (2h/26h old) are
+		// deterministically inside the default usage window.
+		if _, err := tx.Exec(ctx, `
+			UPDATE workspaces
+			SET monthly_budget_usd = 10.000000,
+			    budget_period_start = now() - interval '10 days',
+			    budget_period_spent_usd = 2.000000
+			WHERE id = $1`, f.ws); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE workspaces SET monthly_budget_usd = 5.000000 WHERE id = $1`, f.otherWS); err != nil {
+			return err
+		}
+
+		sessions := []struct {
+			id       uuid.UUID
+			ws       uuid.UUID
+			agent    uuid.UUID
+			spent    string
+			reserved string
+			created  string
+		}{
+			{f.usageSessionA, f.ws, f.agentID, "1.500000", "0.200000", "now() - interval '2 hours'"},
+			{f.usageSessionB, f.ws, f.globalAgentID, "0.500000", "0.000000", "now() - interval '26 hours'"},
+			{f.usageSessionOther, f.otherWS, f.globalAgentID, "9.000000", "0.000000", "now() - interval '2 hours'"},
+		}
+		for _, s := range sessions {
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`
+				INSERT INTO sessions (
+					id, workspace_id, agent_id, title, max_budget_usd, spent_usd,
+					reserved_budget_usd, status, created_at, updated_at
+				) VALUES ($1, $2, $3, 'Admin Phase B1 usage', 5.000000, $4, $5, 'completed', %s, %s)`,
+				s.created, s.created),
+				s.id, s.ws, s.agent, s.spent, s.reserved); err != nil {
+				return err
+			}
+		}
+
+		messages := []struct {
+			id      uuid.UUID
+			session uuid.UUID
+			cost    string
+			status  string
+			settled bool
+			created string
+			input   int
+			output  int
+		}{
+			{f.usageMessageA1, f.usageSessionA, "1.000000", "completed", true, "now() - interval '2 hours'", 100, 50},
+			{f.usageMessageA2, f.usageSessionA, "0.500000", "completed", true, "now() - interval '1 hour'", 20, 10},
+			{f.usageMessageB1, f.usageSessionB, "0.400000", "completed", true, "now() - interval '26 hours'", 30, 20},
+			{f.usageMessageB2, f.usageSessionB, "0.100000", "streaming", false, "now() - interval '25 hours'", 7, 3},
+			{f.usageMessageOther, f.usageSessionOther, "9.000000", "completed", true, "now() - interval '2 hours'", 900, 400},
+		}
+		for _, m := range messages {
+			settled := "NULL"
+			if m.settled {
+				settled = m.created
+			}
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`
+				INSERT INTO messages (
+					id, session_id, device_id, model_id, role, status, token_usage,
+					cost_usd, created_at, settled_at
+				) VALUES ($1, $2, $3, $4, 'assistant', $5,
+					jsonb_build_object('input', $6::bigint, 'output', $7::bigint), $8, %s, %s)`,
+				m.created, settled),
+				m.id, m.session, f.deviceGranted, modelID, m.status, m.input, m.output, m.cost); err != nil {
+				return err
+			}
+		}
+
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO agent_delegations (
+				id, workspace_id, parent_session_id, child_session_id,
+				source_agent_id, source_device_id, target_agent_id, target_device_id,
+				budget_limit_usd, spent_usd, reserved_budget_usd, status,
+				created_at, completed_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $6, 2.000000, 0.300000, 0.050000,
+				'completed', now() - interval '90 minutes', now() - interval '80 minutes')`,
+			f.usageDelegation, f.ws, f.usageSessionA, f.usageSessionB,
+			f.agentID, f.deviceGranted, f.globalAgentID); err != nil {
+			return err
+		}
+
+		memories := []struct {
+			id         uuid.UUID
+			ws         *uuid.UUID
+			memoryType string
+			content    string
+			importance int
+			confidence float64
+			trust      string
+			superseded *uuid.UUID
+			embedded   bool
+			created    string
+		}{
+			{f.memoryVerified, &f.ws, "procedural", "postgres backup runbook", 8, 0.9, "verified", nil, true, "now() - interval '3 hours'"},
+			{f.memoryUnverified, &f.ws, "fact", "deploy window is friday", 5, 0.6, "unverified", nil, false, "now() - interval '2 hours'"},
+			{f.memorySuperseded, &f.ws, "fact", "old deployment note", 3, 0.5, "unverified", &f.memoryVerified, false, "now() - interval '4 hours'"},
+			{f.memoryGlobal, nil, "fact", "global policy: always run tests", 9, 0.95, "verified", nil, false, "now() - interval '5 hours'"},
+			{f.memoryOther, &f.otherWS, "procedural", "other workspace postgres backup", 7, 0.8, "verified", nil, false, "now() - interval '3 hours'"},
+		}
+		for _, m := range memories {
+			embedding := "NULL"
+			modelCode := "NULL"
+			modelIDParam := "NULL"
+			if m.embedded {
+				embedding = "array_fill(0.01::real, ARRAY[1536])::vector"
+				modelCode = "'" + "phase-a-model-" + modelID.String() + "'"
+				modelIDParam = "'" + modelID.String() + "'"
+			}
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`
+				INSERT INTO memories (
+					id, workspace_id, memory_type, content, embedding, importance,
+					confidence, superseded_by_id, embedding_model_id, embedding_model_code,
+					trust_level, created_at, updated_at
+				) VALUES ($1, $2, $3, $4, %s, $5, $6, $7, %s, %s, $8, %s, %s)`,
+				embedding, modelIDParam, modelCode, m.created, m.created),
+				m.id, m.ws, m.memoryType, m.content, m.importance, m.confidence, m.superseded, m.trust); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("seed fixture: %v", err)

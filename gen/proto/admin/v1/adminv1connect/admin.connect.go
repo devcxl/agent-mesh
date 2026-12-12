@@ -43,6 +43,24 @@ const (
 	AdminServiceListDevicesProcedure = "/admin.v1.AdminService/ListDevices"
 	// AdminServiceListAgentsProcedure is the fully-qualified name of the AdminService's ListAgents RPC.
 	AdminServiceListAgentsProcedure = "/admin.v1.AdminService/ListAgents"
+	// AdminServiceGetUsageSummaryProcedure is the fully-qualified name of the AdminService's
+	// GetUsageSummary RPC.
+	AdminServiceGetUsageSummaryProcedure = "/admin.v1.AdminService/GetUsageSummary"
+	// AdminServiceListUsageRecordsProcedure is the fully-qualified name of the AdminService's
+	// ListUsageRecords RPC.
+	AdminServiceListUsageRecordsProcedure = "/admin.v1.AdminService/ListUsageRecords"
+	// AdminServiceListMemoriesProcedure is the fully-qualified name of the AdminService's ListMemories
+	// RPC.
+	AdminServiceListMemoriesProcedure = "/admin.v1.AdminService/ListMemories"
+	// AdminServiceSearchMemoriesProcedure is the fully-qualified name of the AdminService's
+	// SearchMemories RPC.
+	AdminServiceSearchMemoriesProcedure = "/admin.v1.AdminService/SearchMemories"
+	// AdminServiceDeleteMemoryProcedure is the fully-qualified name of the AdminService's DeleteMemory
+	// RPC.
+	AdminServiceDeleteMemoryProcedure = "/admin.v1.AdminService/DeleteMemory"
+	// AdminServiceVerifyMemoryProcedure is the fully-qualified name of the AdminService's VerifyMemory
+	// RPC.
+	AdminServiceVerifyMemoryProcedure = "/admin.v1.AdminService/VerifyMemory"
 )
 
 // AdminServiceClient is a client for the admin.v1.AdminService service.
@@ -62,6 +80,35 @@ type AdminServiceClient interface {
 	// ListAgents returns workspace agents plus (by default) global agents.
 	// Read-only; tool grants and prompts are projected, never mutated.
 	ListAgents(context.Context, *connect.Request[v1.ListAgentsRequest]) (*connect.Response[v1.ListAgentsResponse], error)
+	// GetUsageSummary aggregates one workspace's spend for a period from the
+	// authoritative rows (sessions.spent_usd/reserved_budget_usd,
+	// messages.cost_usd for settled messages, agent_delegations) and optionally
+	// groups a series by model, device, day, or agent. Delegation spend is
+	// reported separately and is never added to total_spent_usd, so a delegated
+	// child session is counted exactly once (through its own session row).
+	GetUsageSummary(context.Context, *connect.Request[v1.GetUsageSummaryRequest]) (*connect.Response[v1.GetUsageSummaryResponse], error)
+	// ListUsageRecords returns typed session/message/delegation projections for
+	// one workspace. Records carry cost/status/timestamps only; prompts and
+	// message content are never returned.
+	ListUsageRecords(context.Context, *connect.Request[v1.ListUsageRecordsRequest]) (*connect.Response[v1.ListUsageRecordsResponse], error)
+	// ListMemories returns workspace memories (plus global memories by default)
+	// or, when workspace_id is empty, only global memories. The latter requires a
+	// system owner/admin; workspace reads require membership.
+	ListMemories(context.Context, *connect.Request[v1.ListMemoriesRequest]) (*connect.Response[v1.ListMemoriesResponse], error)
+	// SearchMemories runs the existing hybrid (HNSW vector + pg_trgm) retriever
+	// for one workspace and returns scored memories. It is always scoped to the
+	// requested workspace (with optional global rows); cross-tenant rows never
+	// appear.
+	SearchMemories(context.Context, *connect.Request[v1.SearchMemoriesRequest]) (*connect.Response[v1.SearchMemoriesResponse], error)
+	// DeleteMemory soft-deletes a memory by expiring it (memories.expires_at), so
+	// retrieval and default listings stop returning it while the row and its
+	// audit trail remain. Workspace memories require workspace owner/admin or a
+	// system owner/admin; global memories require a system owner/admin.
+	DeleteMemory(context.Context, *connect.Request[v1.DeleteMemoryRequest]) (*connect.Response[v1.DeleteMemoryResponse], error)
+	// VerifyMemory sets a workspace or global memory's trust level to verified
+	// or unverified. Same authorization as DeleteMemory. The updated projection
+	// is returned.
+	VerifyMemory(context.Context, *connect.Request[v1.VerifyMemoryRequest]) (*connect.Response[v1.VerifyMemoryResponse], error)
 }
 
 // NewAdminServiceClient constructs a client for the admin.v1.AdminService service. By default, it
@@ -99,6 +146,42 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("ListAgents")),
 			connect.WithClientOptions(opts...),
 		),
+		getUsageSummary: connect.NewClient[v1.GetUsageSummaryRequest, v1.GetUsageSummaryResponse](
+			httpClient,
+			baseURL+AdminServiceGetUsageSummaryProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GetUsageSummary")),
+			connect.WithClientOptions(opts...),
+		),
+		listUsageRecords: connect.NewClient[v1.ListUsageRecordsRequest, v1.ListUsageRecordsResponse](
+			httpClient,
+			baseURL+AdminServiceListUsageRecordsProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListUsageRecords")),
+			connect.WithClientOptions(opts...),
+		),
+		listMemories: connect.NewClient[v1.ListMemoriesRequest, v1.ListMemoriesResponse](
+			httpClient,
+			baseURL+AdminServiceListMemoriesProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListMemories")),
+			connect.WithClientOptions(opts...),
+		),
+		searchMemories: connect.NewClient[v1.SearchMemoriesRequest, v1.SearchMemoriesResponse](
+			httpClient,
+			baseURL+AdminServiceSearchMemoriesProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("SearchMemories")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteMemory: connect.NewClient[v1.DeleteMemoryRequest, v1.DeleteMemoryResponse](
+			httpClient,
+			baseURL+AdminServiceDeleteMemoryProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("DeleteMemory")),
+			connect.WithClientOptions(opts...),
+		),
+		verifyMemory: connect.NewClient[v1.VerifyMemoryRequest, v1.VerifyMemoryResponse](
+			httpClient,
+			baseURL+AdminServiceVerifyMemoryProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("VerifyMemory")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -108,6 +191,12 @@ type adminServiceClient struct {
 	listUsers            *connect.Client[v1.ListUsersRequest, v1.ListUsersResponse]
 	listDevices          *connect.Client[v1.ListDevicesRequest, v1.ListDevicesResponse]
 	listAgents           *connect.Client[v1.ListAgentsRequest, v1.ListAgentsResponse]
+	getUsageSummary      *connect.Client[v1.GetUsageSummaryRequest, v1.GetUsageSummaryResponse]
+	listUsageRecords     *connect.Client[v1.ListUsageRecordsRequest, v1.ListUsageRecordsResponse]
+	listMemories         *connect.Client[v1.ListMemoriesRequest, v1.ListMemoriesResponse]
+	searchMemories       *connect.Client[v1.SearchMemoriesRequest, v1.SearchMemoriesResponse]
+	deleteMemory         *connect.Client[v1.DeleteMemoryRequest, v1.DeleteMemoryResponse]
+	verifyMemory         *connect.Client[v1.VerifyMemoryRequest, v1.VerifyMemoryResponse]
 }
 
 // ListWorkspaceMembers calls admin.v1.AdminService.ListWorkspaceMembers.
@@ -130,6 +219,36 @@ func (c *adminServiceClient) ListAgents(ctx context.Context, req *connect.Reques
 	return c.listAgents.CallUnary(ctx, req)
 }
 
+// GetUsageSummary calls admin.v1.AdminService.GetUsageSummary.
+func (c *adminServiceClient) GetUsageSummary(ctx context.Context, req *connect.Request[v1.GetUsageSummaryRequest]) (*connect.Response[v1.GetUsageSummaryResponse], error) {
+	return c.getUsageSummary.CallUnary(ctx, req)
+}
+
+// ListUsageRecords calls admin.v1.AdminService.ListUsageRecords.
+func (c *adminServiceClient) ListUsageRecords(ctx context.Context, req *connect.Request[v1.ListUsageRecordsRequest]) (*connect.Response[v1.ListUsageRecordsResponse], error) {
+	return c.listUsageRecords.CallUnary(ctx, req)
+}
+
+// ListMemories calls admin.v1.AdminService.ListMemories.
+func (c *adminServiceClient) ListMemories(ctx context.Context, req *connect.Request[v1.ListMemoriesRequest]) (*connect.Response[v1.ListMemoriesResponse], error) {
+	return c.listMemories.CallUnary(ctx, req)
+}
+
+// SearchMemories calls admin.v1.AdminService.SearchMemories.
+func (c *adminServiceClient) SearchMemories(ctx context.Context, req *connect.Request[v1.SearchMemoriesRequest]) (*connect.Response[v1.SearchMemoriesResponse], error) {
+	return c.searchMemories.CallUnary(ctx, req)
+}
+
+// DeleteMemory calls admin.v1.AdminService.DeleteMemory.
+func (c *adminServiceClient) DeleteMemory(ctx context.Context, req *connect.Request[v1.DeleteMemoryRequest]) (*connect.Response[v1.DeleteMemoryResponse], error) {
+	return c.deleteMemory.CallUnary(ctx, req)
+}
+
+// VerifyMemory calls admin.v1.AdminService.VerifyMemory.
+func (c *adminServiceClient) VerifyMemory(ctx context.Context, req *connect.Request[v1.VerifyMemoryRequest]) (*connect.Response[v1.VerifyMemoryResponse], error) {
+	return c.verifyMemory.CallUnary(ctx, req)
+}
+
 // AdminServiceHandler is an implementation of the admin.v1.AdminService service.
 type AdminServiceHandler interface {
 	// ListWorkspaceMembers returns the roster of a workspace. Callers must be
@@ -147,6 +266,35 @@ type AdminServiceHandler interface {
 	// ListAgents returns workspace agents plus (by default) global agents.
 	// Read-only; tool grants and prompts are projected, never mutated.
 	ListAgents(context.Context, *connect.Request[v1.ListAgentsRequest]) (*connect.Response[v1.ListAgentsResponse], error)
+	// GetUsageSummary aggregates one workspace's spend for a period from the
+	// authoritative rows (sessions.spent_usd/reserved_budget_usd,
+	// messages.cost_usd for settled messages, agent_delegations) and optionally
+	// groups a series by model, device, day, or agent. Delegation spend is
+	// reported separately and is never added to total_spent_usd, so a delegated
+	// child session is counted exactly once (through its own session row).
+	GetUsageSummary(context.Context, *connect.Request[v1.GetUsageSummaryRequest]) (*connect.Response[v1.GetUsageSummaryResponse], error)
+	// ListUsageRecords returns typed session/message/delegation projections for
+	// one workspace. Records carry cost/status/timestamps only; prompts and
+	// message content are never returned.
+	ListUsageRecords(context.Context, *connect.Request[v1.ListUsageRecordsRequest]) (*connect.Response[v1.ListUsageRecordsResponse], error)
+	// ListMemories returns workspace memories (plus global memories by default)
+	// or, when workspace_id is empty, only global memories. The latter requires a
+	// system owner/admin; workspace reads require membership.
+	ListMemories(context.Context, *connect.Request[v1.ListMemoriesRequest]) (*connect.Response[v1.ListMemoriesResponse], error)
+	// SearchMemories runs the existing hybrid (HNSW vector + pg_trgm) retriever
+	// for one workspace and returns scored memories. It is always scoped to the
+	// requested workspace (with optional global rows); cross-tenant rows never
+	// appear.
+	SearchMemories(context.Context, *connect.Request[v1.SearchMemoriesRequest]) (*connect.Response[v1.SearchMemoriesResponse], error)
+	// DeleteMemory soft-deletes a memory by expiring it (memories.expires_at), so
+	// retrieval and default listings stop returning it while the row and its
+	// audit trail remain. Workspace memories require workspace owner/admin or a
+	// system owner/admin; global memories require a system owner/admin.
+	DeleteMemory(context.Context, *connect.Request[v1.DeleteMemoryRequest]) (*connect.Response[v1.DeleteMemoryResponse], error)
+	// VerifyMemory sets a workspace or global memory's trust level to verified
+	// or unverified. Same authorization as DeleteMemory. The updated projection
+	// is returned.
+	VerifyMemory(context.Context, *connect.Request[v1.VerifyMemoryRequest]) (*connect.Response[v1.VerifyMemoryResponse], error)
 }
 
 // NewAdminServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -180,6 +328,42 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("ListAgents")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceGetUsageSummaryHandler := connect.NewUnaryHandler(
+		AdminServiceGetUsageSummaryProcedure,
+		svc.GetUsageSummary,
+		connect.WithSchema(adminServiceMethods.ByName("GetUsageSummary")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceListUsageRecordsHandler := connect.NewUnaryHandler(
+		AdminServiceListUsageRecordsProcedure,
+		svc.ListUsageRecords,
+		connect.WithSchema(adminServiceMethods.ByName("ListUsageRecords")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceListMemoriesHandler := connect.NewUnaryHandler(
+		AdminServiceListMemoriesProcedure,
+		svc.ListMemories,
+		connect.WithSchema(adminServiceMethods.ByName("ListMemories")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceSearchMemoriesHandler := connect.NewUnaryHandler(
+		AdminServiceSearchMemoriesProcedure,
+		svc.SearchMemories,
+		connect.WithSchema(adminServiceMethods.ByName("SearchMemories")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceDeleteMemoryHandler := connect.NewUnaryHandler(
+		AdminServiceDeleteMemoryProcedure,
+		svc.DeleteMemory,
+		connect.WithSchema(adminServiceMethods.ByName("DeleteMemory")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceVerifyMemoryHandler := connect.NewUnaryHandler(
+		AdminServiceVerifyMemoryProcedure,
+		svc.VerifyMemory,
+		connect.WithSchema(adminServiceMethods.ByName("VerifyMemory")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/admin.v1.AdminService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AdminServiceListWorkspaceMembersProcedure:
@@ -190,6 +374,18 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceListDevicesHandler.ServeHTTP(w, r)
 		case AdminServiceListAgentsProcedure:
 			adminServiceListAgentsHandler.ServeHTTP(w, r)
+		case AdminServiceGetUsageSummaryProcedure:
+			adminServiceGetUsageSummaryHandler.ServeHTTP(w, r)
+		case AdminServiceListUsageRecordsProcedure:
+			adminServiceListUsageRecordsHandler.ServeHTTP(w, r)
+		case AdminServiceListMemoriesProcedure:
+			adminServiceListMemoriesHandler.ServeHTTP(w, r)
+		case AdminServiceSearchMemoriesProcedure:
+			adminServiceSearchMemoriesHandler.ServeHTTP(w, r)
+		case AdminServiceDeleteMemoryProcedure:
+			adminServiceDeleteMemoryHandler.ServeHTTP(w, r)
+		case AdminServiceVerifyMemoryProcedure:
+			adminServiceVerifyMemoryHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -213,4 +409,28 @@ func (UnimplementedAdminServiceHandler) ListDevices(context.Context, *connect.Re
 
 func (UnimplementedAdminServiceHandler) ListAgents(context.Context, *connect.Request[v1.ListAgentsRequest]) (*connect.Response[v1.ListAgentsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.ListAgents is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) GetUsageSummary(context.Context, *connect.Request[v1.GetUsageSummaryRequest]) (*connect.Response[v1.GetUsageSummaryResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.GetUsageSummary is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListUsageRecords(context.Context, *connect.Request[v1.ListUsageRecordsRequest]) (*connect.Response[v1.ListUsageRecordsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.ListUsageRecords is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListMemories(context.Context, *connect.Request[v1.ListMemoriesRequest]) (*connect.Response[v1.ListMemoriesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.ListMemories is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) SearchMemories(context.Context, *connect.Request[v1.SearchMemoriesRequest]) (*connect.Response[v1.SearchMemoriesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.SearchMemories is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) DeleteMemory(context.Context, *connect.Request[v1.DeleteMemoryRequest]) (*connect.Response[v1.DeleteMemoryResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.DeleteMemory is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) VerifyMemory(context.Context, *connect.Request[v1.VerifyMemoryRequest]) (*connect.Response[v1.VerifyMemoryResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.VerifyMemory is not implemented"))
 }

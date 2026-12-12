@@ -104,6 +104,17 @@ type Hub struct {
 	SecretProviderID      uuid.UUID
 	NotificationChannelID uuid.UUID
 
+	// Admin Phase B1 fixtures (#123). Usage rows feed GetUsageSummary /
+	// ListUsageRecords; memory rows exercise list/search/verify/delete over the
+	// real Hub. The embedded memory is bound to the same test model as the
+	// embedding pipeline so has_embedding and trust filters are real.
+	UsageSessionID     uuid.UUID
+	UsageMessageID     uuid.UUID
+	UsageDelegationID  uuid.UUID
+	MemoryVerifiedID   uuid.UUID
+	MemoryUnverifiedID uuid.UUID
+	MemoryGlobalID     uuid.UUID
+
 	Broker  *gateway.Broker
 	Flusher *gateway.Flusher
 	Reaper  *reaper.Reaper
@@ -156,6 +167,8 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 
 	providerID, modelID, agentID := uuid.New(), uuid.New(), uuid.New()
 	secondUserID, deviceID, channelID := uuid.New(), uuid.New(), uuid.New()
+	usageSessionID, usageMessageID, usageDelegationID := uuid.New(), uuid.New(), uuid.New()
+	memoryVerifiedID, memoryUnverifiedID, memoryGlobalID := uuid.New(), uuid.New(), uuid.New()
 	secondUserEmail := fmt.Sprintf("e2e-member-%s@example.invalid", uuid.NewString())
 	secondUserPassword := "e2e-member-password-" + uuid.NewString()
 	secondUserHash, err := bcrypt.GenerateFromPassword([]byte(secondUserPassword), bcrypt.MinCost)
@@ -214,10 +227,76 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 			return err
 		}
 		// User-global notification channel; contains no secret material.
-		_, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO notification_channels (id, user_id, channel_type, name, config)
 			VALUES ($1, $2, 'webhook', 'e2e-notify', '{"url":"https://example.invalid/hook"}'::jsonb)`,
-			channelID, bootstrap.UserID)
+			channelID, bootstrap.UserID); err != nil {
+			return err
+		}
+		// Admin Phase B1 usage fixture: one completed session with two settled
+		// messages and one delegation. Spend is deliberately inconsistent with
+		// message cost so tests can distinguish session accounting from
+		// message-level series.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO sessions (
+				id, workspace_id, agent_id, title, max_budget_usd, spent_usd,
+				reserved_budget_usd, status, created_at, updated_at
+			) VALUES ($1, $2, $3, 'Admin Phase B1 usage', 5.000000, 2.500000, 0.250000, 'completed', now() - interval '2 hours', now() - interval '1 hour')`,
+			usageSessionID, bootstrap.WorkspaceID, agentID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO messages (id, session_id, device_id, model_id, role, status, token_usage, cost_usd, created_at, settled_at)
+			VALUES ($1, $2, $3, $4, 'assistant', 'completed', '{"input":100,"output":50}'::jsonb, 1.250000, now() - interval '110 minutes', now() - interval '100 minutes')`,
+			usageMessageID, usageSessionID, deviceID, modelID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO messages (session_id, device_id, model_id, role, status, token_usage, cost_usd, created_at, settled_at)
+			VALUES ($1, $2, $3, 'assistant', 'completed', '{"input":10,"output":5}'::jsonb, 0.750000, now() - interval '80 minutes', now() - interval '70 minutes')`,
+			usageSessionID, deviceID, modelID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO agent_delegations (
+				id, workspace_id, parent_session_id, source_agent_id, source_device_id,
+				target_agent_id, target_device_id, budget_limit_usd, spent_usd,
+				reserved_budget_usd, status, created_at, completed_at
+			) VALUES ($1, $2, $3, $4, $5, $4, $5, 2.000000, 0.300000, 0.050000, 'completed', now() - interval '90 minutes', now() - interval '75 minutes')`,
+			usageDelegationID, bootstrap.WorkspaceID, usageSessionID, agentID, deviceID); err != nil {
+			return err
+		}
+		// Memory fixtures: verified+embedded workspace row, unverified workspace
+		// row without a vector, and a system-owned global row.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO memories (
+				id, workspace_id, memory_type, content, embedding, importance, confidence,
+				embedding_model_id, embedding_model_code, trust_level, created_at, updated_at
+			) VALUES (
+				$1, $2, 'procedural', 'E2E workspace runbook: postgres backups run nightly',
+				array_fill(0.01::real, ARRAY[1536])::vector, 8, 0.950000,
+				$3, $4, 'verified', now() - interval '3 hours', now() - interval '3 hours'
+			)`, memoryVerifiedID, bootstrap.WorkspaceID, modelID, "e2e-model-"+modelID.String()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO memories (
+				id, workspace_id, memory_type, content, importance, confidence, trust_level,
+				created_at, updated_at
+			) VALUES (
+				$1, $2, 'fact', 'E2E workspace note: deploy window is friday',
+				5, 0.600000, 'unverified', now() - interval '2 hours', now() - interval '2 hours'
+			)`, memoryUnverifiedID, bootstrap.WorkspaceID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO memories (
+				id, workspace_id, memory_type, content, importance, confidence, trust_level,
+				created_at, updated_at
+			) VALUES (
+				$1, NULL, 'fact', 'E2E global policy: run tests before merge',
+				9, 0.900000, 'verified', now() - interval '4 hours', now() - interval '4 hours'
+			)`, memoryGlobalID)
 		return err
 	}); err != nil {
 		t.Fatalf("testhub: seed agent/admin fixtures: %v", err)
@@ -519,6 +598,12 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		GlobalSecretID:        secretMeta.ID,
 		SecretProviderID:      secretProviderID,
 		NotificationChannelID: channelID,
+		UsageSessionID:        usageSessionID,
+		UsageMessageID:        usageMessageID,
+		UsageDelegationID:     usageDelegationID,
+		MemoryVerifiedID:      memoryVerifiedID,
+		MemoryUnverifiedID:    memoryUnverifiedID,
+		MemoryGlobalID:        memoryGlobalID,
 		Broker:                broker,
 		Flusher:               flusher,
 		Reaper:                reap,
@@ -541,6 +626,7 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanCancel()
 		if err := db.WithSystemTx(cleanCtx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, _ = tx.Exec(ctx, `DELETE FROM memories WHERE id = $1`, memoryGlobalID)
 			_, _ = tx.Exec(ctx, `DELETE FROM notification_channels WHERE id = $1`, channelID)
 			_, _ = tx.Exec(ctx, `DELETE FROM model_providers WHERE id = $1`, secretProviderID)
 			_, _ = tx.Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, bootstrap.WorkspaceID)

@@ -396,7 +396,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("init auth service: %w", err)
 	}
-	adminSvc, err := admin.NewService(pool)
+	adminSvc, err := admin.NewService(pool, admin.WithMemoryRetriever(memory.NewRetriever(0)))
 	if err != nil {
 		return fmt.Errorf("init admin service: %w", err)
 	}
