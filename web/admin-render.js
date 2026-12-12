@@ -44,6 +44,12 @@ import {
   renderA2AFilters,
   renderA2AList,
 } from "./admin-a2a.js";
+import {
+  auditHasRows,
+  renderAuditDetail,
+  renderAuditFilters,
+  renderAuditList,
+} from "./admin-audit.js";
 
 const DEVICE_DOT = {
   online: "is-online is-live",
@@ -227,6 +233,10 @@ function renderFilters(view) {
     renderA2AFilters(view, container);
     return;
   }
+  if (view.section === "audit") {
+    renderAuditFilters(view, container);
+    return;
+  }
   container.appendChild(countLine(tn("admin.agents.count", view.agents.length)));
 }
 
@@ -262,6 +272,7 @@ function renderList(view) {
   } else if (view.section === "usage") renderUsageList(view, rows);
   else if (view.section === "memory") renderMemoryList(view, rows);
   else if (view.section === "a2a") renderA2AList(view, rows);
+  else if (view.section === "audit") renderAuditList(view, rows);
   else renderAgentRows(view, rows);
 }
 
@@ -277,6 +288,7 @@ function hasRows(view) {
   if (view.section === "usage") return usageHasRows(view);
   if (view.section === "memory") return memoryHasRows(view);
   if (view.section === "a2a") return delegationHasRows(view);
+  if (view.section === "audit") return auditHasRows(view);
   return view.agents.length > 0;
 }
 
@@ -416,6 +428,10 @@ function renderDetail(view) {
   }
   if (view.section === "a2a") {
     renderA2ADetail(view, detail);
+    return;
+  }
+  if (view.section === "audit") {
+    renderAuditDetail(view, detail);
     return;
   }
   if (view.section === "workspaces") renderWorkspaceDetail(view, detail);
