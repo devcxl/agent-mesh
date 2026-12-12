@@ -40,6 +40,7 @@ var allowedUploadMIMETypes = map[string]bool{
 	"image/png":        true,
 	"image/jpeg":       true,
 	"image/gif":        true,
+	"image/webp":       true,
 	"application/pdf":  true,
 	"text/plain":       true,
 	"text/markdown":    true,

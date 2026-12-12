@@ -135,9 +135,18 @@ type FilesAPI interface {
 	CreateUploadURL(ctx context.Context, in hubclient.CreateUploadInput) (hubclient.UploadTicket, error)
 	PutObject(ctx context.Context, rawURL string, headers map[string]string, data []byte) error
 	ConfirmUpload(ctx context.Context, workspaceID, attachmentID, idempotencyKey string) (hubclient.Attachment, error)
+	UploadAttachment(ctx context.Context, in hubclient.AttachmentUploadInput) (hubclient.Attachment, error)
 	CreateDownloadURL(ctx context.Context, workspaceID, attachmentID string) (hubclient.DownloadTicket, error)
 	GetObject(ctx context.Context, rawURL string, limit int64) ([]byte, error)
 	DeleteAttachment(ctx context.Context, workspaceID, attachmentID, idempotencyKey string) (hubclient.DeleteAttachmentResult, error)
+}
+
+// SessionComposerAPI appends user follow-ups to idle sessions and closes them
+// terminally. It is separate from SessionsAPI so a test or offline app can
+// leave follow-ups disabled (the composer then renders read-only).
+type SessionComposerAPI interface {
+	AppendUserMessage(ctx context.Context, in hubclient.AppendUserMessageInput) (hubclient.AppendUserMessageResult, error)
+	CloseSession(ctx context.Context, in hubclient.CloseSessionInput) (hubclient.CloseSessionResult, error)
 }
 
 // SessionHistoryAPI pages a session's persisted messages for the transcript.
@@ -191,6 +200,7 @@ type Options struct {
 	Streams         StreamAPI
 	Files           FilesAPI
 	SessionHistory  SessionHistoryAPI
+	Composer        SessionComposerAPI
 	Dialogs         FileDialogs
 	Node            NodeAPI
 	// NodeRunner/NodeLaunch enable optional agent-node autostart. Both are
@@ -239,6 +249,7 @@ type App struct {
 	admin              AdminAPI
 	files              FilesAPI
 	sessionHistory     SessionHistoryAPI
+	composer           SessionComposerAPI
 	dialogs            FileDialogs
 	notify             func()
 	notifier           func(title, body string)
@@ -275,6 +286,9 @@ type App struct {
 	// adminEpoch orders admin refreshes so a slow workspace's roster cannot
 	// overwrite a newer selection.
 	adminEpoch uint64
+	// composerEpoch orders follow-up sends/closes so a stale reply from a
+	// previous session (or a superseded attempt) cannot mutate the composer.
+	composerEpoch uint64
 	// tagSeq/tagOps order concurrent manual tag mutations per task+tag so a
 	// slow add reply cannot resurrect a tag the user already removed.
 	tagSeq uint64
@@ -329,6 +343,7 @@ func New(opts Options) *App {
 		admin:              opts.Admin,
 		files:              opts.Files,
 		sessionHistory:     opts.SessionHistory,
+		composer:           opts.Composer,
 		dialogs:            opts.Dialogs,
 		node:               opts.Node,
 		nodeRunner:         opts.NodeRunner,
@@ -392,6 +407,7 @@ func (a *App) Configure(hubURL string, opts Options) error {
 	a.admin = opts.Admin
 	a.files = opts.Files
 	a.sessionHistory = opts.SessionHistory
+	a.composer = opts.Composer
 	a.dialogs = opts.Dialogs
 	a.streams = opts.Streams
 	a.state.HubURL = hubURL

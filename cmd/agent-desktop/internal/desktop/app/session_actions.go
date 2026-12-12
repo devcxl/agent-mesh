@@ -404,6 +404,7 @@ func (a *App) reloadSessionFromSnapshot(sessionID string) {
 	a.state.Session.HistoryPageToken = ""
 	a.state.Session.HistoryExhausted = false
 	a.state.Session.HistoryErr = ""
+	a.state.Session.Composer = SessionComposer{}
 	a.state.UpdatedAt = a.now()
 	a.mu.Unlock()
 	a.publish()
@@ -456,6 +457,7 @@ func (a *App) applySessionEvent(sessionID string, ev hubclient.SessionEvent) {
 	focused := a.state.Tab == TabSessions && !a.state.Offline
 	a.session.SetFocused(focused)
 	changed := a.session.ApplyEvent(ev)
+	refreshAttachments, refreshSessions := a.reconcileComposerLocked(ev, changed)
 	if changed {
 		a.session.LinkApprovals(pendingApprovalItems(a.inbox.Items))
 		prev := a.state.Session
@@ -472,6 +474,81 @@ func (a *App) applySessionEvent(sessionID string, ev hubclient.SessionEvent) {
 	a.publish()
 	if ev.Kind == hubclient.SessionEventApproval {
 		a.RefreshApprovalsAsync()
+	}
+	if refreshAttachments {
+		a.RefreshSessionAttachmentsAsync(sessionID)
+	}
+	if refreshSessions {
+		a.RefreshSessionsAsync()
+	}
+}
+
+// reconcileComposerLocked folds a stream event into the follow-up composer.
+// It repairs the optimistic user message after a snapshot, clears a queued
+// follow-up when its turn finished, and drops composer state on a terminal
+// session. It reports whether attachment metadata or the session list should
+// be refreshed.
+func (a *App) reconcileComposerLocked(ev hubclient.SessionEvent, changed bool) (refreshAttachments, refreshSessions bool) {
+	if !changed {
+		return false, false
+	}
+	if a.session == nil {
+		return false, false
+	}
+	composer := a.state.Session.Composer
+	switch ev.Kind {
+	case hubclient.SessionEventSnapshot:
+		if ev.Snapshot == nil {
+			return false, false
+		}
+		status := sessions.NormalizeSessionStatus(ev.Snapshot.Status)
+		switch {
+		case terminalStatusName(status):
+			composer = SessionComposer{}
+		case status == "waiting_input" && composer.Pending != nil &&
+			composer.Pending.MessageID != "" && ev.Snapshot.HeadMessage != composer.Pending.MessageID:
+			// The agent ran the queued turn and parked the session again.
+			composer.Pending = nil
+			composer.Sending = false
+		case composer.Pending != nil:
+			// A reconnect/replay snapshot can replace the optimistic entry.
+			// Put it back under the id the Hub will (or did) persist.
+			id := firstNonEmpty(composer.Pending.MessageID, composer.Pending.LocalID)
+			if id != "" && !a.session.HasMessage(id) {
+				a.session.InsertUserMessage(id, pendingFollowUpBlocks(composer.Pending))
+			}
+		}
+	case hubclient.SessionEventStatus:
+		if ev.Status == nil {
+			return false, false
+		}
+		status := sessions.NormalizeSessionStatus(ev.Status.NewStatus)
+		if status == "" {
+			status = sessions.NormalizeSessionStatus(ev.Status.PreviousStatus)
+		}
+		switch {
+		case terminalStatusName(status):
+			composer = SessionComposer{}
+			refreshSessions = true
+		case status == "waiting_input":
+			composer.Pending = nil
+			composer.Sending = false
+			refreshAttachments = true
+			refreshSessions = true
+		case status == "active" || status == "queued" || status == "paused":
+			refreshSessions = true
+		}
+	}
+	a.state.Session.Composer = composer
+	return refreshAttachments, refreshSessions
+}
+
+func terminalStatusName(status string) bool {
+	switch status {
+	case "completed", "failed", "aborted", "archived":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -564,7 +641,19 @@ func sessionStateFrom(model sessions.State, prev SessionState) SessionState {
 		HistoryErr:           prev.HistoryErr,
 		HistoryExhausted:     prev.HistoryExhausted,
 		HistoryPageToken:     prev.HistoryPageToken,
+		Composer:             cloneComposer(prev.Composer),
 	}
+}
+
+func cloneComposer(in SessionComposer) SessionComposer {
+	out := in
+	out.Attachments = append([]ComposerAttachment(nil), in.Attachments...)
+	if in.Pending != nil {
+		pending := *in.Pending
+		pending.Attachments = append([]ComposerAttachment(nil), in.Pending.Attachments...)
+		out.Pending = &pending
+	}
+	return out
 }
 
 const checkpointListPageSize int32 = 50

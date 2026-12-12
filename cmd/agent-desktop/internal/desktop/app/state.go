@@ -133,7 +133,7 @@ func (s SessionsState) Live() []hubclient.SessionSummary {
 	out := make([]hubclient.SessionSummary, 0, len(s.Items))
 	for _, session := range s.Items {
 		switch normalizeSessionStatus(session.Status) {
-		case "ACTIVE", "WAITING_APPROVAL":
+		case "ACTIVE", "WAITING_APPROVAL", "WAITING_INPUT":
 			out = append(out, session)
 		}
 	}
@@ -421,6 +421,162 @@ func (s State) PolicyReady() bool {
 // the app is offline.
 func (s State) TaskGraphReadOnly() bool { return s.Offline }
 
+// ComposerAttachment is one attachment staged for a follow-up message. It
+// carries only metadata; the bytes already live in the Hub's storage.
+type ComposerAttachment struct {
+	ID        string
+	Filename  string
+	MimeType  string
+	SizeBytes int64
+}
+
+// PendingFollowUp is a follow-up the Hub accepted but has not started yet
+// (waiting_input with pending_turn_at set). It keeps the local id so the
+// optimistic transcript entry can be reconciled or repaired after a snapshot.
+type PendingFollowUp struct {
+	LocalID     string
+	MessageID   string
+	Text        string
+	Attachments []ComposerAttachment
+	SentAt      time.Time
+}
+
+// SessionComposer is the follow-up composer state: draft text, staged
+// attachments, in-flight send/upload flags, the queued follow-up and the close
+// confirmation.
+type SessionComposer struct {
+	Draft        string
+	Attachments  []ComposerAttachment
+	Uploading    bool
+	UploadName   string
+	Sending      bool
+	Closing      bool
+	Pending      *PendingFollowUp
+	CloseConfirm bool
+	Notice       string
+	Err          string
+}
+
+// Attachment limits enforced by the Hub for a follow-up turn. The desktop
+// checks them before reserving quota so the user gets a local error.
+const (
+	SessionAttachmentMaxBytes int64 = 20 << 20
+	SessionTurnMaxBytes       int64 = 40 << 20
+)
+
+// Composer modes shown in the session status line.
+const (
+	ComposerModeNone     = "none"
+	ComposerModeReady    = "ready"
+	ComposerModeWorking  = "working"
+	ComposerModeWaiting  = "waiting"
+	ComposerModeTerminal = "terminal"
+)
+
+// SessionStatusName is the normalized (lowercase) session status.
+func (s State) SessionStatusName() string {
+	return strings.ToLower(normalizeSessionStatus(s.Session.Status))
+}
+
+// SessionComposerMode classifies the composer state for the status line and
+// the enabled/disabled controls.
+func (s State) SessionComposerMode() string {
+	switch s.SessionStatusName() {
+	case "":
+		if s.Session.SessionID == "" {
+			return ComposerModeNone
+		}
+		return ComposerModeWaiting
+	case "waiting_input":
+		if s.Session.Composer.Pending != nil {
+			return ComposerModeWaiting
+		}
+		return ComposerModeReady
+	case "waiting_approval":
+		return ComposerModeWaiting
+	case "queued", "active", "paused":
+		return ComposerModeWorking
+	case "completed", "failed", "aborted", "archived":
+		return ComposerModeTerminal
+	default:
+		return ComposerModeWaiting
+	}
+}
+
+// SessionCanCompose reports whether the composer may send or attach: an
+// online idle waiting_input session without a queued follow-up and without an
+// in-flight upload/send.
+func (s State) SessionCanCompose() bool {
+	if s.Offline || s.Session.SessionID == "" || s.SessionReadOnly() {
+		return false
+	}
+	if s.SessionStatusName() != "waiting_input" {
+		return false
+	}
+	c := s.Session.Composer
+	return c.Pending == nil && !c.Sending && !c.Uploading && !c.Closing
+}
+
+// SessionCanSend reports whether Send is enabled: the composer is ready and
+// carries text or an attachment.
+func (s State) SessionCanSend() bool {
+	c := s.Session.Composer
+	if !s.SessionCanCompose() {
+		return false
+	}
+	return strings.TrimSpace(c.Draft) != "" || len(c.Attachments) > 0
+}
+
+// SessionCanAttach reports whether another attachment may be staged.
+func (s State) SessionCanAttach() bool {
+	if !s.SessionCanCompose() {
+		return false
+	}
+	attachments := s.Session.Composer.Attachments
+	if len(attachments) >= 32 {
+		return false
+	}
+	var total int64
+	for _, att := range attachments {
+		total += att.SizeBytes
+	}
+	return total < SessionTurnMaxBytes
+}
+
+// SessionCanClose reports whether Complete session is enabled. The Hub only
+// closes an idle waiting_input session; active/approval/queued/paused and
+// terminal sessions are rejected there too.
+func (s State) SessionCanClose() bool {
+	return !s.Offline && !s.SessionReadOnly() && s.Session.SessionID != "" &&
+		s.SessionStatusName() == "waiting_input" && !s.Session.Composer.Closing &&
+		!s.Session.Composer.Sending
+}
+
+// SessionComposerUnavailableReason names why the composer is disabled. It
+// returns an i18n key, or "" when the composer is usable. Nothing here is a
+// user-facing string: the view localizes it.
+func (s State) SessionComposerUnavailableReason() string {
+	status := s.SessionStatusName()
+	switch {
+	case s.Session.SessionID == "":
+		return "session.composer.status.noSession"
+	case s.Offline:
+		return "session.composer.status.offline"
+	case status == "waiting_input" && s.Session.Composer.Pending != nil:
+		return "session.composer.status.waiting"
+	case status == "waiting_input":
+		return ""
+	case status == "":
+		return "session.composer.status.waiting"
+	case status == "active", status == "queued", status == "paused", status == "waiting_approval":
+		return "session.composer.status.working"
+	case status == "completed", status == "failed", status == "aborted", status == "archived":
+		return "session.composer.status.terminal"
+	default:
+		return "session.composer.status.waiting"
+	}
+}
+
 // SessionState is the session panel's view state. The transcript, streaming
 // flags and checkpoint restore dialog are phase 2 additions; the cursor and
 // source fields remain compatible with the cached phase-1 view.
@@ -471,6 +627,9 @@ type SessionState struct {
 	HistoryErr       string
 	HistoryExhausted bool
 	HistoryPageToken string
+	// Composer is the follow-up message composer (draft, attachments, send and
+	// close state) for interactive waiting_input sessions.
+	Composer SessionComposer
 }
 
 // CheckpointRef is a checkpoint the panel can offer for restore. References
@@ -702,6 +861,12 @@ func cloneState(s State) State {
 	if s.Session.Restore != nil {
 		restore := *s.Session.Restore
 		out.Session.Restore = &restore
+	}
+	out.Session.Composer.Attachments = append([]ComposerAttachment(nil), s.Session.Composer.Attachments...)
+	if s.Session.Composer.Pending != nil {
+		pending := *s.Session.Composer.Pending
+		pending.Attachments = append([]ComposerAttachment(nil), s.Session.Composer.Pending.Attachments...)
+		out.Session.Composer.Pending = &pending
 	}
 	return out
 }
