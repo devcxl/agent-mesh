@@ -23,6 +23,7 @@ var adminSections = []app.AdminSection{
 	app.AdminSectionUsage,
 	app.AdminSectionMemory,
 	app.AdminSectionA2A,
+	app.AdminSectionAudit,
 }
 
 func adminSectionLabel(section app.AdminSection) string {
@@ -45,6 +46,8 @@ func adminSectionLabel(section app.AdminSection) string {
 		return i18n.T("admin.tab.memory")
 	case app.AdminSectionA2A:
 		return i18n.T("admin.tab.a2a")
+	case app.AdminSectionAudit:
+		return i18n.T("admin.tab.audit")
 	default:
 		return i18n.T("admin.tab.workspaces")
 	}
@@ -127,6 +130,8 @@ func (s *Shell) adminView(c *ui.Context, st app.State) {
 				s.adminMemory(c, st)
 			case app.AdminSectionA2A:
 				s.adminA2A(c, st)
+			case app.AdminSectionAudit:
+				s.adminAudit(c, st)
 			default:
 				s.adminWorkspaces(c, st)
 			}
