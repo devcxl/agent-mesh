@@ -75,6 +75,8 @@ covered the surface. Local commands were run against a disposable
 | Task board, sessions, orchestrator, leases, approvals, storage, memory, tagging services | unit, DB integration, real binary | `go test -race -count=1 ./...`; `tests/e2e/real` | PASS 2026-12-12 local: all packages ok; real-binary matrix 7/7 subtests. |
 | Admin console Phase A backend (#123): `AdminService.ListWorkspaceMembers`/`ListUsers`/`ListDevices`/`ListAgents` plus `AuthService.UpdateWorkspace`/`ArchiveWorkspace` over both planes. Owner/admin roster, system owner/admin user list, workspace-granted device and workspace+global agent reads (no PSK/token material), partial workspace update with scoped idempotency, archive blocked while non-terminal sessions exist | DB integration, real binary | `go test -race ./internal/hub/admin/...`; `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race ./tests/e2e/real/... -run 'TestRealBinariesEndToEnd/admin_phase_a' -v` | PASS 2026-12-12 local: admin integration suite covers member/viewer/cross-workspace denial, filtered rosters, member-vs-system user RBAC, revoked-device filtering, foreign-device absence, endpoint/PSK absence, agent global toggle, update validation/idempotency conflict, archive/unarchive and active-session rejection. Real-binary `admin_phase_a` exercises the public listener: owner roster/devices/agents, workspace rename, throwaway archive/unarchive, body/header mismatch and foreign-member `PermissionDenied`. |
 | Session history listing for clients (`HubControlService.ListSessions` over the public HTTPS/WSS plane): workspace/task/status filters, limit/offset pagination, `created_at DESC, id DESC` ordering, tenant isolation | DB integration, real binary | `go test -race ./internal/hub/gateway/... -run ListSessions`; `tests/e2e/real` `session_listing` subtest | PASS 2026-12-12 local: owner token over the public listener sees the session's task/title/status/budget; a foreign workspace's session is absent and cross-workspace requests are denied. Web (`shell.spec.mjs`) and Desktop (`TestUIE2EFilesAndSessionHistory`) consume the RPC. |
+| Admin console Phase B1 backend (#123): `AdminService.GetUsageSummary`/`ListUsageRecords` (session spend totals, settled-message series by model/device/day/agent, delegation budget reported separately, fixed-point USD, date windows) and `ListMemories`/`SearchMemories`/`DeleteMemory`/`VerifyMemory` (workspace + global scope, supersession/expiry soft delete, trust verification, idempotent writes). Member/viewer read, workspace owner/admin memory writes, system owner/admin cross-workspace usage and global memory | DB integration, real binary | `go test -race ./internal/hub/admin/... ./internal/hub/memory/...`; `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race ./tests/e2e/real/... -run 'TestRealBinariesEndToEnd/admin_phase_b1' -v` | PASS 2026-12-12 local: admin suite covers exact totals (`sessions` vs settled `messages` vs separate delegation), date windows/empty period, all four series, record kinds/filters/pagination, member/viewer reads, cross-workspace and foreign denial, system cross-workspace usage, memory list/search/superseded/embedding filters, tenant isolation, and delete/verify RBAC + idempotency. Real-binary `admin_phase_b1` provisions a dedicated workspace and exercises the public listener: owner summary/records, hybrid memory search, verify, soft delete, global listing, member read/write denial, and foreign `PermissionDenied`. |
+
 | Real-binary feature matrix: no-tool turn, attachments, tagging, manual task tags, checkpoints, approvals, session listing (#109) | real binary + DB integration | `AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race -count=1 ./tests/e2e/real/... -v` | PASS 2026-12-12 local: `TestRealBinariesEndToEnd` 36.5s, 7/7 subtests including `manual_task_tags` and `session_listing`. CI run [48886034735](https://github.com/devcxl/agent-mesh/actions/runs/48886034735) on `89be8b6` (`.github/workflows/e2e-real.yml`, dispatch/nightly/labeled). |
 | Attachments: presigned PUT/GET, verified state, idempotent confirm, tombstones, quota | real binary | `tests/e2e/real` `attachments` subtest | PASS 2026-12-12 local. |
 | Tagging policy + classifier rerun + suggestion accept | real binary | `tests/e2e/real` `tagging_policy` subtest | PASS 2026-12-12 local (dominated by the 30s worker poll). |
@@ -135,13 +137,18 @@ layer above; do not read a green matrix as covering them.
   Both clients can read history and live transcripts, but cannot append a user
   message or attach a file to an existing session.
 - **Admin console ([#123](https://github.com/devcxl/agent-mesh/issues/123)).**
-  Phase A backend is shipped and covered above (workspace update/archive,
-  member roster, user list, granted-device list, workspace+global agent list).
-  Phase B gaps remain: usage/billing, memory, audit log, and A2A delegation
-  listing have no admin RPCs; device/agent/provider/channel **writes** are not
-  exposed; there is still no Web/Desktop management surface. Global secrets can
-  only be minted through the Vault admin path, so their binding to workspaces is
-  deliberately not idempotent.
+  Phase A backend and Phase B1 usage/memory RPCs are shipped and covered above
+  (workspace update/archive, member roster, user list, granted-device list,
+  workspace+global agent list, usage/cost summaries and records, workspace and
+  global memory list/search/verify/delete). Remaining Phase B gaps: the audit
+  log and A2A delegation listing have no admin RPCs; device/agent/provider/
+  channel **writes** are not exposed; there is still no Web/Desktop management
+  surface. Usage history is not snapshotted: budget rollover still overwrites
+  `budget_period_spent_usd`, so historical windows come from explicit date
+  ranges, not stored monthly snapshots. Memory search uses the existing
+  retriever but no real vendor embedding call is made by the admin RPC. Global
+  secrets can only be minted through the Vault admin path, so their binding to
+  workspaces is deliberately not idempotent.
 
 ## Human-only release items
 

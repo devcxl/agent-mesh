@@ -807,20 +807,22 @@ WHERE superseded_by_id IS NULL
   AND (workspace_id = $2::uuid OR workspace_id IS NULL)
   AND (expires_at IS NULL OR expires_at > clock_timestamp())
   AND ($3::text[] IS NULL OR memory_type = ANY($3::text[]))
-  AND ($4::smallint <= 0 OR importance >= $4::smallint)
-  AND (NOT $5::boolean OR workspace_id IS NOT NULL)
+  AND ($4::text[] IS NULL OR trust_level = ANY($4::text[]))
+  AND ($5::smallint <= 0 OR importance >= $5::smallint)
+  AND (NOT $6::boolean OR workspace_id IS NOT NULL)
   AND (
       content % $1::text
       OR content ILIKE '%' || $1::text || '%'
   )
 ORDER BY text_score DESC, importance DESC, created_at DESC
-LIMIT $6::integer
+LIMIT $7::integer
 `
 
 type MemorySearchTextCandidatesParams struct {
 	QueryText     string      `json:"query_text"`
 	WorkspaceID   pgtype.UUID `json:"workspace_id"`
 	MemoryTypes   []string    `json:"memory_types"`
+	TrustLevels   []string    `json:"trust_levels"`
 	MinImportance int16       `json:"min_importance"`
 	ExcludeGlobal bool        `json:"exclude_global"`
 	LimitCount    int32       `json:"limit_count"`
@@ -844,6 +846,7 @@ func (q *Queries) MemorySearchTextCandidates(ctx context.Context, arg MemorySear
 		arg.QueryText,
 		arg.WorkspaceID,
 		arg.MemoryTypes,
+		arg.TrustLevels,
 		arg.MinImportance,
 		arg.ExcludeGlobal,
 		arg.LimitCount,
@@ -898,10 +901,11 @@ WHERE superseded_by_id IS NULL
   AND (workspace_id = $4::uuid OR workspace_id IS NULL)
   AND (expires_at IS NULL OR expires_at > clock_timestamp())
   AND ($5::text[] IS NULL OR memory_type = ANY($5::text[]))
-  AND ($6::smallint <= 0 OR importance >= $6::smallint)
-  AND (NOT $7::boolean OR workspace_id IS NOT NULL)
+  AND ($6::text[] IS NULL OR trust_level = ANY($6::text[]))
+  AND ($7::smallint <= 0 OR importance >= $7::smallint)
+  AND (NOT $8::boolean OR workspace_id IS NOT NULL)
 ORDER BY embedding <=> $1::vector
-LIMIT $8::integer
+LIMIT $9::integer
 `
 
 type MemorySearchVectorCandidatesParams struct {
@@ -910,6 +914,7 @@ type MemorySearchVectorCandidatesParams struct {
 	EmbeddingModelCode string             `json:"embedding_model_code"`
 	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
 	MemoryTypes        []string           `json:"memory_types"`
+	TrustLevels        []string           `json:"trust_levels"`
 	MinImportance      int16              `json:"min_importance"`
 	ExcludeGlobal      bool               `json:"exclude_global"`
 	LimitCount         int32              `json:"limit_count"`
@@ -938,6 +943,7 @@ func (q *Queries) MemorySearchVectorCandidates(ctx context.Context, arg MemorySe
 		arg.EmbeddingModelCode,
 		arg.WorkspaceID,
 		arg.MemoryTypes,
+		arg.TrustLevels,
 		arg.MinImportance,
 		arg.ExcludeGlobal,
 		arg.LimitCount,
