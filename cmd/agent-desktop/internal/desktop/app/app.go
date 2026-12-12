@@ -104,6 +104,21 @@ type AdminAPI interface {
 	RemoveDeviceWorkspace(ctx context.Context, workspaceID, deviceID, idempotencyKey string) (bool, error)
 	CreateEnrollmentToken(ctx context.Context, in hubclient.EnrollmentTokenInput) (hubclient.EnrollmentToken, error)
 	RevokeDevice(ctx context.Context, deviceID, reason, idempotencyKey string) (bool, error)
+
+	// Catalog, vault and notification administration (issue #123 Phase A).
+	ListModelProviders(ctx context.Context, workspaceID string, enabledOnly bool) ([]hubclient.ModelProvider, error)
+	UpsertModelProvider(ctx context.Context, workspaceID string, in hubclient.UpsertModelProviderInput) (hubclient.ModelProvider, error)
+	DeleteModelProvider(ctx context.Context, workspaceID, providerID, idempotencyKey string) (bool, error)
+	ListModels(ctx context.Context, workspaceID, providerID string, enabledOnly bool) ([]hubclient.Model, error)
+	UpsertModel(ctx context.Context, workspaceID string, in hubclient.UpsertModelInput) (hubclient.Model, error)
+	DeleteModel(ctx context.Context, workspaceID, modelID, idempotencyKey string) (bool, error)
+	ListSecretsMetadata(ctx context.Context, workspaceID string) ([]hubclient.SecretMetadata, error)
+	CreateSecret(ctx context.Context, workspaceID string, in hubclient.CreateSecretInput) (hubclient.SecretMetadata, error)
+	DeleteSecret(ctx context.Context, workspaceID, secretID, idempotencyKey string) (bool, error)
+	ListNotificationChannels(ctx context.Context, workspaceID string) ([]hubclient.NotificationChannel, error)
+	CreateNotificationChannel(ctx context.Context, workspaceID string, in hubclient.CreateNotificationChannelInput) (hubclient.NotificationChannel, error)
+	DeleteNotificationChannel(ctx context.Context, workspaceID, channelID, idempotencyKey string) (bool, error)
+	TestNotificationChannel(ctx context.Context, workspaceID, channelID, title, body string) (hubclient.NotificationTestResult, error)
 }
 
 // PasskeyAPI lists and removes registered WebAuthn credentials. Registration

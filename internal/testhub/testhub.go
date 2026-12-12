@@ -95,14 +95,21 @@ type Hub struct {
 	// exercise rosters, device grants, and secret bindings without inventing
 	// rows: a second workspace member, a granted device with an endpoint, a
 	// global secret bound to a provider, and a notification channel.
-	SecondUserID          uuid.UUID
-	SecondUserEmail       string
-	SecondUserPassword    string
-	SecondUserRole        string
-	DeviceID              uuid.UUID
-	GlobalSecretID        uuid.UUID
-	SecretProviderID      uuid.UUID
-	NotificationChannelID uuid.UUID
+	SecondUserID       uuid.UUID
+	SecondUserEmail    string
+	SecondUserPassword string
+	SecondUserRole     string
+	// WorkspaceAdmin* is a system member who is workspace owner/admin. The
+	// catalog/secret tests use it to prove workspace-RBAC management without
+	// system-admin catalog writes.
+	WorkspaceAdminUserID   uuid.UUID
+	WorkspaceAdminEmail    string
+	WorkspaceAdminPassword string
+	DeviceID               uuid.UUID
+	GlobalSecretID         uuid.UUID
+	WorkspaceSecretID      uuid.UUID
+	SecretProviderID       uuid.UUID
+	NotificationChannelID  uuid.UUID
 
 	// Admin Phase B1 fixtures (#123). Usage rows feed GetUsageSummary /
 	// ListUsageRecords; memory rows exercise list/search/verify/delete over the
@@ -175,6 +182,13 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	if err != nil {
 		t.Fatalf("testhub: hash second user password: %v", err)
 	}
+	workspaceAdminID := uuid.New()
+	workspaceAdminEmail := fmt.Sprintf("e2e-ws-admin-%s@example.invalid", uuid.NewString())
+	workspaceAdminPassword := "e2e-ws-admin-password-" + uuid.NewString()
+	workspaceAdminHash, err := bcrypt.GenerateFromPassword([]byte(workspaceAdminPassword), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("testhub: hash workspace admin password: %v", err)
+	}
 	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO model_providers (id, name, provider_type, base_url)
@@ -207,6 +221,20 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 			bootstrap.WorkspaceID, secondUserID); err != nil {
 			return err
 		}
+		// Workspace owner/admin without a system role: can manage workspace
+		// secrets and notification channels, but not the global catalog.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO users (id, email, display_name, system_role, status, auth_provider, password_hash)
+			VALUES ($1, $2, 'E2E Workspace Admin', 'member', 'active', 'local', $3)`,
+			workspaceAdminID, workspaceAdminEmail, string(workspaceAdminHash)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO workspace_members (workspace_id, user_id, role)
+			VALUES ($1, $2, 'admin')`,
+			bootstrap.WorkspaceID, workspaceAdminID); err != nil {
+			return err
+		}
 		// Granted device with one endpoint, owned by the bootstrap owner.
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO devices (id, device_fingerprint, name, device_type, acl_role, status, owner_user_id, last_seen_at)
@@ -226,11 +254,11 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 			deviceID); err != nil {
 			return err
 		}
-		// User-global notification channel; contains no secret material.
+		// Workspace-scoped notification channel; contains no secret material.
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO notification_channels (id, user_id, channel_type, name, config)
-			VALUES ($1, $2, 'webhook', 'e2e-notify', '{"url":"https://example.invalid/hook"}'::jsonb)`,
-			channelID, bootstrap.UserID); err != nil {
+			INSERT INTO notification_channels (id, user_id, workspace_id, channel_type, name, config)
+			VALUES ($1, $2, $3, 'webhook', 'e2e-notify', '{"url":"https://example.invalid/hook"}'::jsonb)`,
+			channelID, bootstrap.UserID, bootstrap.WorkspaceID); err != nil {
 			return err
 		}
 		// Admin Phase B1 usage fixture: one completed session with two settled
@@ -414,6 +442,16 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	if err != nil {
 		t.Fatalf("testhub: seed global secret: %v", err)
 	}
+	workspaceSecret, err := vaultSvc.EncryptAndStore(ownerCtx, db.Scope{UserID: &bootstrap.UserID, WorkspaceID: &bootstrap.WorkspaceID}, vault.CreateSecretInput{
+		WorkspaceID:     &bootstrap.WorkspaceID,
+		Name:            "e2e-workspace-secret-" + uuid.NewString(),
+		SecretType:      "git_token",
+		Plaintext:       []byte("e2e-workspace-secret-" + uuid.NewString()),
+		CreatedByUserID: &bootstrap.UserID,
+	})
+	if err != nil {
+		t.Fatalf("testhub: seed workspace secret: %v", err)
+	}
 	secretProviderID := uuid.New()
 	if _, err := catalogSvc.UpsertProvider(ctx, catalog.ModelProviderInput{
 		ID:           secretProviderID,
@@ -474,9 +512,11 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	approvalSvc, err := approval.NewService(approval.ServiceConfig{
 		Pool:            appPool,
 		Vault:           vaultSvc,
-		Notifier:        approval.NewNotifier(approval.NotifierConfig{Pool: appPool, Vault: vaultSvc}),
 		ScopeExtractor:  auth.ScopeFromContext,
 		WakeupPublisher: batchWakeupPublisher{broker: broker},
+		// Deliveries are simulated: the UI gate must be able to exercise
+		// TestNotificationChannel without reaching the public internet.
+		Notifier: e2eNotifier{},
 	})
 	if err != nil {
 		t.Fatalf("testhub: init approval service: %v", err)
@@ -583,34 +623,38 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	internal := httptest.NewServer(dualPlane.InternalHandler())
 
 	hub := &Hub{
-		PublicURL:             publicURL,
-		InternalURL:           internal.URL,
-		SysPool:               sysPool,
-		AppPool:               appPool,
-		Bootstrap:             bootstrap,
-		OwnerEmail:            email,
-		OwnerPassword:         password,
-		AgentID:               agentID,
-		SecondUserID:          secondUserID,
-		SecondUserEmail:       secondUserEmail,
-		SecondUserPassword:    secondUserPassword,
-		SecondUserRole:        "member",
-		DeviceID:              deviceID,
-		GlobalSecretID:        secretMeta.ID,
-		SecretProviderID:      secretProviderID,
-		NotificationChannelID: channelID,
-		UsageSessionID:        usageSessionID,
-		UsageMessageID:        usageMessageID,
-		UsageDelegationID:     usageDelegationID,
-		MemoryVerifiedID:      memoryVerifiedID,
-		MemoryUnverifiedID:    memoryUnverifiedID,
-		MemoryGlobalID:        memoryGlobalID,
-		Broker:                broker,
-		Flusher:               flusher,
-		Reaper:                reap,
-		public:                public,
-		internal:              internal,
-		cancel:                cancel,
+		PublicURL:              publicURL,
+		InternalURL:            internal.URL,
+		SysPool:                sysPool,
+		AppPool:                appPool,
+		Bootstrap:              bootstrap,
+		OwnerEmail:             email,
+		OwnerPassword:          password,
+		AgentID:                agentID,
+		SecondUserID:           secondUserID,
+		SecondUserEmail:        secondUserEmail,
+		SecondUserPassword:     secondUserPassword,
+		SecondUserRole:         "member",
+		WorkspaceAdminUserID:   workspaceAdminID,
+		WorkspaceAdminEmail:    workspaceAdminEmail,
+		WorkspaceAdminPassword: workspaceAdminPassword,
+		DeviceID:               deviceID,
+		GlobalSecretID:         secretMeta.ID,
+		WorkspaceSecretID:      workspaceSecret.ID,
+		SecretProviderID:       secretProviderID,
+		NotificationChannelID:  channelID,
+		UsageSessionID:         usageSessionID,
+		UsageMessageID:         usageMessageID,
+		UsageDelegationID:      usageDelegationID,
+		MemoryVerifiedID:       memoryVerifiedID,
+		MemoryUnverifiedID:     memoryUnverifiedID,
+		MemoryGlobalID:         memoryGlobalID,
+		Broker:                 broker,
+		Flusher:                flusher,
+		Reaper:                 reap,
+		public:                 public,
+		internal:               internal,
+		cancel:                 cancel,
 	}
 
 	t.Cleanup(func() {
@@ -630,13 +674,14 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 			_, _ = tx.Exec(ctx, `DELETE FROM memories WHERE id = $1`, memoryGlobalID)
 			_, _ = tx.Exec(ctx, `DELETE FROM notification_channels WHERE id = $1`, channelID)
 			_, _ = tx.Exec(ctx, `DELETE FROM model_providers WHERE id = $1`, secretProviderID)
+			_, _ = tx.Exec(ctx, `DELETE FROM secrets WHERE id = $1`, workspaceSecret.ID)
 			_, _ = tx.Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, bootstrap.WorkspaceID)
 			_, _ = tx.Exec(ctx, `DELETE FROM agents WHERE id = $1`, agentID)
 			_, _ = tx.Exec(ctx, `DELETE FROM models WHERE id = $1`, modelID)
 			_, _ = tx.Exec(ctx, `DELETE FROM model_providers WHERE id = $1`, providerID)
 			_, _ = tx.Exec(ctx, `DELETE FROM secrets WHERE id = $1`, secretMeta.ID)
 			_, _ = tx.Exec(ctx, `DELETE FROM devices WHERE owner_user_id = $1`, bootstrap.UserID)
-			_, _ = tx.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::uuid[])`, []uuid.UUID{bootstrap.UserID, secondUserID})
+			_, _ = tx.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::uuid[])`, []uuid.UUID{bootstrap.UserID, secondUserID, workspaceAdminID})
 			return nil
 		}); err != nil {
 			t.Logf("testhub: cleanup fixtures: %v", err)
@@ -644,6 +689,27 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	})
 
 	return hub
+}
+
+// e2eNotifier simulates notification delivery. It performs no network I/O and
+// reports failure deterministically for URLs whose host is fail.invalid, so the
+// UI can exercise both the delivered and error surfaces.
+type e2eNotifier struct{}
+
+func (e2eNotifier) DispatchApprovalBatchAsync(context.Context, approval.ApprovalNotification) {}
+
+func (e2eNotifier) SendToChannel(_ context.Context, ch approval.ChannelRecord, _ []byte, _ approval.NotificationPayload) error {
+	var cfg map[string]any
+	if len(ch.ConfigJSON) > 0 {
+		_ = json.Unmarshal(ch.ConfigJSON, &cfg)
+	}
+	for _, key := range []string{"url", "endpoint", "webhook_url", "server_url", "api_base_url"} {
+		raw, ok := cfg[key].(string)
+		if ok && strings.Contains(raw, "fail.invalid") {
+			return errors.New("e2e notifier: configured destination is unreachable")
+		}
+	}
+	return nil
 }
 
 type batchWakeupPublisher struct {

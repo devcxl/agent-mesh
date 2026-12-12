@@ -238,10 +238,13 @@ type TaggingPolicyState struct {
 type AdminSection string
 
 const (
-	AdminSectionWorkspaces AdminSection = "workspaces"
-	AdminSectionMembers    AdminSection = "members"
-	AdminSectionDevices    AdminSection = "devices"
-	AdminSectionAgents     AdminSection = "agents"
+	AdminSectionWorkspaces    AdminSection = "workspaces"
+	AdminSectionMembers       AdminSection = "members"
+	AdminSectionDevices       AdminSection = "devices"
+	AdminSectionAgents        AdminSection = "agents"
+	AdminSectionModels        AdminSection = "models"
+	AdminSectionSecrets       AdminSection = "secrets"
+	AdminSectionNotifications AdminSection = "notifications"
 )
 
 // AdminWorkspace is one row of the admin workspace list. Role is the
@@ -263,10 +266,14 @@ type AdminWorkspace struct {
 type AdminConfirmKind string
 
 const (
-	AdminConfirmArchive   AdminConfirmKind = "archive"
-	AdminConfirmUnarchive AdminConfirmKind = "unarchive"
-	AdminConfirmRemove    AdminConfirmKind = "remove-member"
-	AdminConfirmRevoke    AdminConfirmKind = "revoke-device"
+	AdminConfirmArchive        AdminConfirmKind = "archive"
+	AdminConfirmUnarchive      AdminConfirmKind = "unarchive"
+	AdminConfirmRemove         AdminConfirmKind = "remove-member"
+	AdminConfirmRevoke         AdminConfirmKind = "revoke-device"
+	AdminConfirmDeleteProvider AdminConfirmKind = "delete-provider"
+	AdminConfirmDeleteModel    AdminConfirmKind = "delete-model"
+	AdminConfirmDeleteSecret   AdminConfirmKind = "delete-secret"
+	AdminConfirmDeleteChannel  AdminConfirmKind = "delete-channel"
 )
 
 // AdminConfirm is the data behind the admin confirmation dialog.
@@ -275,6 +282,22 @@ type AdminConfirm struct {
 	WorkspaceID string
 	UserID      string
 	DeviceID    string
+	ProviderID  string
+	ModelID     string
+	SecretID    string
+	// SecretGlobal marks a system-wide secret deletion; workspace secrets use
+	// the current workspace scope.
+	SecretGlobal bool
+	ChannelID    string
+}
+
+// AdminNotificationTest is the last notification channel test result. It can
+// hold a redacted error message but never secret material.
+type AdminNotificationTest struct {
+	ChannelID    string
+	Delivered    bool
+	ErrorMessage string
+	TestedAt     time.Time
 }
 
 // AdminEnrollmentToken is the one-time enrollment result. The plaintext token
@@ -304,16 +327,28 @@ type AdminState struct {
 	Members    []hubclient.WorkspaceMember
 	Devices    []hubclient.Device
 	Agents     []hubclient.Agent
+	Providers  []hubclient.ModelProvider
+	Models     []hubclient.Model
+	Secrets    []hubclient.SecretMetadata
+	Channels   []hubclient.NotificationChannel
 
 	WorkspacesLoading bool
 	MembersLoading    bool
 	DevicesLoading    bool
 	AgentsLoading     bool
+	ProvidersLoading  bool
+	ModelsLoading     bool
+	SecretsLoading    bool
+	ChannelsLoading   bool
 
 	WorkspacesErr string
 	MembersErr    string
 	DevicesErr    string
 	AgentsErr     string
+	ProvidersErr  string
+	ModelsErr     string
+	SecretsErr    string
+	ChannelsErr   string
 	// Err is an action error (mutation or permission) that is not tied to a
 	// single section load.
 	Err string
@@ -325,7 +360,9 @@ type AdminState struct {
 	// dialog close. It carries secret material and must not be re-rendered
 	// after CloseEnrollmentToken.
 	EnrollmentToken *AdminEnrollmentToken
-	LoadedAt        time.Time
+	// NotificationTest is the last channel test outcome; it is UI state only.
+	NotificationTest *AdminNotificationTest
+	LoadedAt         time.Time
 }
 
 // TaskGraphState is the dependency/review snapshot for the task open in the
@@ -765,6 +802,47 @@ func (s State) AdminAllowed() bool {
 	return false
 }
 
+// SystemAdmin reports whether the signed-in user is an active system
+// owner/admin. Model providers/models and global secrets are system-only
+// writes; the Hub enforces the same rule.
+func (s State) SystemAdmin() bool {
+	switch strings.ToLower(strings.TrimSpace(s.Account.SystemRole)) {
+	case "owner", "admin":
+		return true
+	}
+	return false
+}
+
+// AdminWorkspaceAdmin reports whether the user is owner/admin of the current
+// workspace (without necessarily being a system admin).
+func (s State) AdminWorkspaceAdmin() bool {
+	switch strings.ToLower(strings.TrimSpace(s.Account.RoleFor(s.CurrentWorkspace))) {
+	case "owner", "admin":
+		return true
+	}
+	return false
+}
+
+// AdminSecretDependents counts catalog providers and notification channels that
+// reference secretID. The view turns these into a deletion warning; no RPC is
+// needed because both lists are already loaded.
+func (s State) AdminSecretDependents(secretID string) (providers, channels int) {
+	if strings.TrimSpace(secretID) == "" {
+		return 0, 0
+	}
+	for _, provider := range s.Admin.Providers {
+		if provider.SecretID == secretID {
+			providers++
+		}
+	}
+	for _, channel := range s.Admin.Channels {
+		if channel.SecretID == secretID {
+			channels++
+		}
+	}
+	return providers, channels
+}
+
 // AdminVisible reports whether the Admin tab belongs in navigation. It is
 // always visible; non-admins see the permission state instead of controls.
 func (s State) AdminVisible() bool { return s.Phase == PhaseReady }
@@ -832,6 +910,10 @@ func cloneState(s State) State {
 	for i := range out.Admin.Agents {
 		out.Admin.Agents[i].ToolKeys = append([]string(nil), s.Admin.Agents[i].ToolKeys...)
 	}
+	out.Admin.Providers = append([]hubclient.ModelProvider(nil), s.Admin.Providers...)
+	out.Admin.Models = append([]hubclient.Model(nil), s.Admin.Models...)
+	out.Admin.Secrets = append([]hubclient.SecretMetadata(nil), s.Admin.Secrets...)
+	out.Admin.Channels = append([]hubclient.NotificationChannel(nil), s.Admin.Channels...)
 	if s.Admin.Confirm != nil {
 		confirm := *s.Admin.Confirm
 		out.Admin.Confirm = &confirm
@@ -840,6 +922,10 @@ func cloneState(s State) State {
 		token := *s.Admin.EnrollmentToken
 		token.WorkspaceIDs = append([]string(nil), s.Admin.EnrollmentToken.WorkspaceIDs...)
 		out.Admin.EnrollmentToken = &token
+	}
+	if s.Admin.NotificationTest != nil {
+		test := *s.Admin.NotificationTest
+		out.Admin.NotificationTest = &test
 	}
 	out.Tags.Suggestions = append([]hubclient.TagSuggestion(nil), s.Tags.Suggestions...)
 	out.Tags.Vocabulary = append([]hubclient.Tag(nil), s.Tags.Vocabulary...)

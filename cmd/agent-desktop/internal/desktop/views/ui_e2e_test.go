@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -238,6 +239,39 @@ func (a *liveActions) ConfirmAdmin()                  { a.app.ConfirmAdmin() }
 func (a *liveActions) CancelAdmin()                   { a.app.CancelAdmin() }
 func (a *liveActions) RefreshAgents()                 { a.app.RefreshAgents() }
 func (a *liveActions) SwitchAdminWorkspace(id string) { a.app.SwitchAdminWorkspace(id) }
+func (a *liveActions) UpsertModelProvider(in hubclient.UpsertModelProviderInput) {
+	a.app.UpsertModelProvider(in)
+}
+func (a *liveActions) DeleteModelProvider(providerID string) {
+	a.app.DeleteModelProvider(providerID)
+}
+func (a *liveActions) UpsertModel(in hubclient.UpsertModelInput) { a.app.UpsertModel(in) }
+func (a *liveActions) DeleteModel(modelID string)                { a.app.DeleteModel(modelID) }
+func (a *liveActions) CreateSecret(global bool, in hubclient.CreateSecretInput) {
+	a.app.CreateSecret(global, in)
+}
+func (a *liveActions) DeleteSecret(secretID string, global bool) {
+	a.app.DeleteSecret(secretID, global)
+}
+func (a *liveActions) CreateNotificationChannel(in hubclient.CreateNotificationChannelInput) {
+	a.app.CreateNotificationChannel(in)
+}
+func (a *liveActions) DeleteNotificationChannel(channelID string) {
+	a.app.DeleteNotificationChannel(channelID)
+}
+func (a *liveActions) TestNotificationChannel(channelID, title, body string) {
+	a.app.TestNotificationChannel(channelID, title, body)
+}
+func (a *liveActions) RequestDeleteProvider(providerID string) {
+	a.app.RequestDeleteProvider(providerID)
+}
+func (a *liveActions) RequestDeleteModel(modelID string) { a.app.RequestDeleteModel(modelID) }
+func (a *liveActions) RequestDeleteSecret(secretID string, global bool) {
+	a.app.RequestDeleteSecret(secretID, global)
+}
+func (a *liveActions) RequestDeleteChannel(channelID string) {
+	a.app.RequestDeleteChannel(channelID)
+}
 
 // uiFileDialogs is a headless app.FileDialogs for the UI gate. It never opens a
 // native dialog: the test decides the upload path and the download directory.
@@ -2231,6 +2265,353 @@ func TestUIE2EAdminConsole(t *testing.T) {
 	}
 	if _, err := denied.ListWorkspaceMembers(ctx, workspaceID, "", 10, 0); !hubclient.IsPermissionDenied(err) {
 		t.Fatalf("member ListWorkspaceMembers = %v, want PermissionDenied", err)
+	}
+}
+
+// TestUIE2EAdminCatalog drives the Phase A remainder: model providers/models,
+// vault secret metadata plus write-only creation, and notification channels,
+// all against the real Hub and PostgreSQL. It also proves a workspace admin can
+// manage workspace-scoped secrets/channels but cannot write the global catalog.
+func TestUIE2EAdminCatalog(t *testing.T) {
+	f := newUIFixture(t)
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+	workspaceID := f.hub.Bootstrap.WorkspaceID.String()
+	ctx := context.Background()
+
+	providerName := "ui-provider-" + uuid.NewString()
+	modelCode := "ui-model-" + uuid.NewString()
+	secretName := "ui-secret-" + uuid.NewString()
+	channelName := "ui-channel-" + uuid.NewString()
+	workspaceAdminSecret := "ui-ws-admin-secret-" + uuid.NewString()
+	// Deliberately distinctive so any retained copy is easy to detect.
+	const secretPlaintext = "ui-plaintext-do-not-render-7c1f"
+	const channelSecret = "ui-channel-secret-do-not-render"
+
+	globals, err := f.client.ListSecretsMetadata(ctx, "")
+	if err != nil {
+		t.Fatalf("list global secrets: %v", err)
+	}
+	var globalSecretName string
+	for _, secret := range globals {
+		if secret.ID == f.hub.GlobalSecretID.String() {
+			globalSecretName = secret.Name
+			break
+		}
+	}
+	if globalSecretName == "" {
+		t.Fatalf("seeded global secret %s not listed", f.hub.GlobalSecretID)
+	}
+
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_ = db.WithSystemTx(cleanCtx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, _ = tx.Exec(ctx, `DELETE FROM model_providers WHERE name = $1`, providerName)
+			_, _ = tx.Exec(ctx, `DELETE FROM notification_channels WHERE name = $1`, channelName)
+			_, _ = tx.Exec(ctx, `DELETE FROM secrets WHERE name = ANY($1::text[])`,
+				[]string{secretName, workspaceAdminSecret})
+			_, _ = tx.Exec(ctx, `DELETE FROM devices WHERE owner_user_id = $1`, f.hub.WorkspaceAdminUserID)
+			return nil
+		})
+	})
+
+	if err := f.tt.Click("Admin"); err != nil {
+		t.Fatalf("open admin: %v", err)
+	}
+	frameUntil(t, f.tt, 40*time.Second, "catalog sections loaded", func() bool {
+		st := f.app.State()
+		return st.Tab == app.TabAdmin && st.Admin.Enabled && st.Admin.Err == "" &&
+			!st.Admin.ProvidersLoading && !st.Admin.ModelsLoading &&
+			!st.Admin.SecretsLoading && !st.Admin.ChannelsLoading
+	})
+
+	// Models: seeded provider/model are visible; create both through the form.
+	clickRole(t, f.tt, ui.RoleTab, "Models")
+	frameUntil(t, f.tt, 20*time.Second, "models section", func() bool {
+		return f.app.State().Admin.Section == app.AdminSectionModels
+	})
+	if !f.tt.HasText("E2E Model") {
+		t.Fatalf("models section missing seeded model; texts=%v", f.tt.Texts())
+	}
+
+	clickRole(t, f.tt, ui.RoleButton, "New provider")
+	typeInto(t, f.tt, "Provider name", providerName)
+	typeInto(t, f.tt, "Base URL", "https://provider.example.invalid")
+	typeInto(t, f.tt, "Extra headers JSON", `{"x-ui-test":"1"}`)
+	clickRole(t, f.tt, ui.RoleButton, "Save")
+	frameUntil(t, f.tt, 30*time.Second, "provider saved on the Hub", func() bool {
+		if f.app.State().Admin.Err != "" {
+			return false
+		}
+		providers, err := f.client.ListModelProviders(ctx, workspaceID, false)
+		if err != nil {
+			return false
+		}
+		for _, provider := range providers {
+			if provider.Name == providerName {
+				return provider.ProviderType == "openai_compatible" && provider.IsEnabled &&
+					strings.Contains(provider.ExtraHeadersJSON, "x-ui-test")
+			}
+		}
+		return false
+	})
+
+	clickRole(t, f.tt, ui.RoleButton, "New model")
+	typeInto(t, f.tt, "Model code", modelCode)
+	typeInto(t, f.tt, "Display name", "UI Model")
+	typeInto(t, f.tt, "Context window", "4096")
+	typeInto(t, f.tt, "Max output tokens", "1024")
+	typeInto(t, f.tt, "Capabilities JSON", `{"tools":true}`)
+	typeInto(t, f.tt, "Input USD / 1M", "0.1")
+	typeInto(t, f.tt, "Output USD / 1M", "0.2")
+	clickRole(t, f.tt, ui.RoleButton, "Save")
+	frameUntil(t, f.tt, 30*time.Second, "model saved on the Hub", func() bool {
+		models, err := f.client.ListModels(ctx, workspaceID, "", false)
+		if err != nil {
+			return false
+		}
+		for _, model := range models {
+			if model.ModelCode == modelCode {
+				return model.ContextWindow == 4096 && model.MaxOutputTokens == 1024 &&
+					model.Pricing.InputUSD == "0.100000" && model.Pricing.OutputUSD != ""
+			}
+		}
+		return false
+	})
+	frameUntil(t, f.tt, 20*time.Second, "model rendered", func() bool { return f.tt.HasText("UI Model") })
+
+	// Secrets: metadata lists both scopes, and a workspace secret is write-only.
+	clickRole(t, f.tt, ui.RoleTab, "Secrets")
+	frameUntil(t, f.tt, 20*time.Second, "secrets section", func() bool {
+		return f.app.State().Admin.Section == app.AdminSectionSecrets
+	})
+	if !f.tt.HasText(globalSecretName) {
+		t.Fatalf("secrets section missing seeded global secret; texts=%v", f.tt.Texts())
+	}
+
+	clickRole(t, f.tt, ui.RoleButton, "New secret")
+	typeInto(t, f.tt, "Secret name", secretName)
+	typeInto(t, f.tt, "Secret value", secretPlaintext)
+	clickRole(t, f.tt, ui.RoleButton, "Create")
+	frameUntil(t, f.tt, 30*time.Second, "workspace secret created on the Hub", func() bool {
+		secrets, err := f.client.ListSecretsMetadata(ctx, workspaceID)
+		if err != nil {
+			return false
+		}
+		for _, secret := range secrets {
+			if secret.Name == secretName {
+				return true
+			}
+		}
+		return false
+	})
+	frameUntil(t, f.tt, 20*time.Second, "workspace secret rendered", func() bool { return f.tt.HasText(secretName) })
+	if f.tt.HasText(secretPlaintext) || strings.Contains(fmt.Sprintf("%+v", f.app.State()), secretPlaintext) {
+		t.Fatalf("plaintext secret was rendered or retained")
+	}
+
+	clickRole(t, f.tt, ui.RoleButton, "Delete secret "+secretName)
+	frameUntil(t, f.tt, 10*time.Second, "secret delete confirmation", func() bool {
+		confirm := f.app.State().Admin.Confirm
+		return confirm != nil && confirm.Kind == app.AdminConfirmDeleteSecret && confirm.SecretID != ""
+	})
+	clickRole(t, f.tt, ui.RoleButton, "Delete")
+	frameUntil(t, f.tt, 30*time.Second, "workspace secret deleted on the Hub", func() bool {
+		secrets, err := f.client.ListSecretsMetadata(ctx, workspaceID)
+		if err != nil {
+			return false
+		}
+		for _, secret := range secrets {
+			if secret.Name == secretName {
+				return false
+			}
+		}
+		return true
+	})
+
+	// Deleting the referenced global secret must warn about dependents, then
+	// actually detach it from the seeded provider.
+	clickRole(t, f.tt, ui.RoleButton, "Delete secret "+globalSecretName)
+	frameUntil(t, f.tt, 10*time.Second, "global secret confirmation", func() bool {
+		confirm := f.app.State().Admin.Confirm
+		return confirm != nil && confirm.Kind == app.AdminConfirmDeleteSecret && confirm.SecretGlobal
+	})
+	if !f.tt.HasText("reference this secret") {
+		t.Fatalf("secret delete warning missing dependents; texts=%v", f.tt.Texts())
+	}
+	clickRole(t, f.tt, ui.RoleButton, "Delete")
+	frameUntil(t, f.tt, 30*time.Second, "global secret deleted on the Hub", func() bool {
+		secrets, err := f.client.ListSecretsMetadata(ctx, "")
+		if err != nil {
+			return false
+		}
+		for _, secret := range secrets {
+			if secret.ID == f.hub.GlobalSecretID.String() {
+				return false
+			}
+		}
+		return true
+	})
+	frameUntil(t, f.tt, 20*time.Second, "provider secret detached", func() bool {
+		providers, err := f.client.ListModelProviders(ctx, workspaceID, false)
+		if err != nil {
+			return false
+		}
+		for _, provider := range providers {
+			if provider.ID == f.hub.SecretProviderID.String() {
+				return provider.SecretID == ""
+			}
+		}
+		return false
+	})
+
+	// Notifications: seed channel listed; create, test and delete a channel.
+	clickRole(t, f.tt, ui.RoleTab, "Notifications")
+	frameUntil(t, f.tt, 20*time.Second, "notifications section", func() bool {
+		st := f.app.State()
+		return st.Admin.Section == app.AdminSectionNotifications && !st.Admin.ChannelsLoading
+	})
+	if !f.tt.HasText("e2e-notify") {
+		t.Fatalf("notifications section missing seeded channel; texts=%v", f.tt.Texts())
+	}
+
+	clickRole(t, f.tt, ui.RoleButton, "New channel")
+	typeInto(t, f.tt, "Channel name", channelName)
+	typeInto(t, f.tt, "Config JSON", `{"url":"https://example.invalid/ui-hook"}`)
+	typeInto(t, f.tt, "Secret (write-only)", channelSecret)
+	clickRole(t, f.tt, ui.RoleButton, "Create")
+	frameUntil(t, f.tt, 30*time.Second, "channel created on the Hub", func() bool {
+		channels, err := f.client.ListNotificationChannels(ctx, workspaceID)
+		if err != nil {
+			return false
+		}
+		for _, channel := range channels {
+			if channel.Name == channelName {
+				return channel.ChannelType == "webhook"
+			}
+		}
+		return false
+	})
+	frameUntil(t, f.tt, 20*time.Second, "channel rendered", func() bool { return f.tt.HasText(channelName) })
+	if f.tt.HasText(channelSecret) {
+		t.Fatalf("write-only channel secret was rendered")
+	}
+
+	typeInto(t, f.tt, "Test title", "UI test")
+	typeInto(t, f.tt, "Test body", "hello from the catalog test")
+	clickRole(t, f.tt, ui.RoleButton, "Send test to "+channelName)
+	frameUntil(t, f.tt, 20*time.Second, "notification test delivered", func() bool {
+		test := f.app.State().Admin.NotificationTest
+		return test != nil && test.Delivered
+	})
+	if !f.tt.HasText("Test delivered.") {
+		t.Fatalf("delivery result not surfaced; texts=%v", f.tt.Texts())
+	}
+
+	clickRole(t, f.tt, ui.RoleButton, "Delete channel "+channelName)
+	frameUntil(t, f.tt, 10*time.Second, "channel delete confirmation", func() bool {
+		confirm := f.app.State().Admin.Confirm
+		return confirm != nil && confirm.Kind == app.AdminConfirmDeleteChannel
+	})
+	clickRole(t, f.tt, ui.RoleButton, "Delete")
+	frameUntil(t, f.tt, 30*time.Second, "channel deleted on the Hub", func() bool {
+		channels, err := f.client.ListNotificationChannels(ctx, workspaceID)
+		if err != nil {
+			return false
+		}
+		for _, channel := range channels {
+			if channel.Name == channelName {
+				return false
+			}
+		}
+		return true
+	})
+
+	// Workspace admin (no system role): catalog is read-only, but workspace
+	// secrets and channels are within RBAC.
+	secondary := newUIFixtureWithHub(t, f.hub)
+	secondary.login(t, f.hub.WorkspaceAdminEmail, f.hub.WorkspaceAdminPassword)
+	frameUntil(t, secondary.tt, 45*time.Second, "workspace admin ready", func() bool {
+		st := secondary.app.State()
+		return st.Phase == app.PhaseReady || st.LastError != ""
+	})
+	if st := secondary.app.State(); st.Phase != app.PhaseReady {
+		t.Fatalf("workspace admin login failed: phase=%q err=%q", st.Phase, st.LastError)
+	}
+	frameUntil(t, secondary.tt, 20*time.Second, "workspace admin workspace ready", func() bool {
+		return secondary.app.State().CurrentWorkspace == workspaceID
+	})
+	if err := secondary.tt.Click("Admin"); err != nil {
+		t.Fatalf("open admin as workspace admin: %v", err)
+	}
+	frameUntil(t, secondary.tt, 30*time.Second, "workspace admin console", func() bool {
+		st := secondary.app.State()
+		return st.Tab == app.TabAdmin && st.Admin.Enabled && !st.Admin.ProvidersLoading
+	})
+	clickRole(t, secondary.tt, ui.RoleTab, "Models")
+	frameUntil(t, secondary.tt, 20*time.Second, "workspace admin models", func() bool {
+		st := secondary.app.State()
+		return st.Admin.Section == app.AdminSectionModels && !st.Admin.ProvidersLoading
+	})
+	if !secondary.tt.HasText("Read-only: a system owner/admin") {
+		t.Fatalf("workspace admin missing read-only notice; texts=%v", secondary.tt.Texts())
+	}
+	if _, ok := secondary.tt.AccessByRole(ui.RoleButton, "New provider"); ok {
+		t.Fatalf("workspace admin sees catalog write controls")
+	}
+
+	clickRole(t, secondary.tt, ui.RoleTab, "Secrets")
+	frameUntil(t, secondary.tt, 20*time.Second, "workspace admin secrets", func() bool {
+		st := secondary.app.State()
+		return st.Admin.Section == app.AdminSectionSecrets && !st.Admin.SecretsLoading
+	})
+	clickRole(t, secondary.tt, ui.RoleButton, "New secret")
+	typeInto(t, secondary.tt, "Secret name", workspaceAdminSecret)
+	typeInto(t, secondary.tt, "Secret value", "ws-admin-plaintext")
+	clickRole(t, secondary.tt, ui.RoleButton, "Create")
+	frameUntil(t, secondary.tt, 30*time.Second, "workspace admin secret created", func() bool {
+		secrets, err := f.client.ListSecretsMetadata(ctx, workspaceID)
+		if err != nil {
+			return false
+		}
+		for _, secret := range secrets {
+			if secret.Name == workspaceAdminSecret {
+				return true
+			}
+		}
+		return false
+	})
+
+	clickRole(t, secondary.tt, ui.RoleTab, "Notifications")
+	frameUntil(t, secondary.tt, 20*time.Second, "workspace admin notifications", func() bool {
+		st := secondary.app.State()
+		return st.Admin.Section == app.AdminSectionNotifications && !st.Admin.ChannelsLoading
+	})
+	if _, ok := secondary.tt.AccessByRole(ui.RoleButton, "New channel"); !ok {
+		t.Fatalf("workspace admin cannot create workspace channels")
+	}
+
+	// The Hub itself rejects catalog writes for a workspace admin.
+	denied, err := hubclient.New(hubclient.Config{
+		BaseURL:  f.hub.PublicURL,
+		Store:    &hubclient.MemoryTokenStore{},
+		DeviceID: "desktop-ui-catalog-denied-" + uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("denied client: %v", err)
+	}
+	if err := denied.Load(ctx); err != nil {
+		t.Fatalf("denied load: %v", err)
+	}
+	if _, err := denied.LoginLocal(ctx, f.hub.WorkspaceAdminEmail, f.hub.WorkspaceAdminPassword); err != nil {
+		t.Fatalf("workspace admin login: %v", err)
+	}
+	if _, err := denied.UpsertModelProvider(ctx, workspaceID, hubclient.UpsertModelProviderInput{
+		Name: providerName + "-denied", ProviderType: "openai_compatible", BaseURL: "https://denied.example.invalid",
+	}); !hubclient.IsPermissionDenied(err) {
+		t.Fatalf("workspace admin UpsertModelProvider = %v, want PermissionDenied", err)
 	}
 }
 

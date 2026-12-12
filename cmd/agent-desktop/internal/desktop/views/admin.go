@@ -17,6 +17,9 @@ var adminSections = []app.AdminSection{
 	app.AdminSectionMembers,
 	app.AdminSectionDevices,
 	app.AdminSectionAgents,
+	app.AdminSectionModels,
+	app.AdminSectionSecrets,
+	app.AdminSectionNotifications,
 }
 
 func adminSectionLabel(section app.AdminSection) string {
@@ -27,6 +30,12 @@ func adminSectionLabel(section app.AdminSection) string {
 		return i18n.T("admin.tab.devices")
 	case app.AdminSectionAgents:
 		return i18n.T("admin.tab.agents")
+	case app.AdminSectionModels:
+		return i18n.T("admin.tab.models")
+	case app.AdminSectionSecrets:
+		return i18n.T("admin.tab.secrets")
+	case app.AdminSectionNotifications:
+		return i18n.T("admin.tab.notifications")
 	default:
 		return i18n.T("admin.tab.workspaces")
 	}
@@ -97,6 +106,12 @@ func (s *Shell) adminView(c *ui.Context, st app.State) {
 				s.adminDevices(c, st)
 			case app.AdminSectionAgents:
 				s.adminAgents(c, st)
+			case app.AdminSectionModels:
+				s.adminModels(c, st)
+			case app.AdminSectionSecrets:
+				s.adminSecrets(c, st)
+			case app.AdminSectionNotifications:
+				s.adminNotifications(c, st)
 			default:
 				s.adminWorkspaces(c, st)
 			}
@@ -686,6 +701,7 @@ func (s *Shell) adminConfirmDialog(c *ui.Context, st app.State) {
 	action := i18n.T("admin.confirm.action")
 	destructive := true
 	var wsName, memberName, deviceName string
+	var providerName, modelName, secretName, channelName string
 	switch confirm.Kind {
 	case app.AdminConfirmArchive:
 		wsName = st.WorkspaceName(confirm.WorkspaceID)
@@ -718,6 +734,53 @@ func (s *Shell) adminConfirmDialog(c *ui.Context, st app.State) {
 		title = i18n.T("admin.confirm.revoke.title", deviceName)
 		message = i18n.T("admin.confirm.revoke.message")
 		action = i18n.T("admin.devices.revoke")
+	case app.AdminConfirmDeleteProvider:
+		providerName = shortID(confirm.ProviderID)
+		for _, provider := range st.Admin.Providers {
+			if provider.ID == confirm.ProviderID && provider.Name != "" {
+				providerName = provider.Name
+			}
+		}
+		title = i18n.T("admin.confirm.deleteProvider.title", providerName)
+		message = i18n.T("admin.confirm.deleteProvider.message")
+		action = i18n.T("admin.confirm.delete.action")
+	case app.AdminConfirmDeleteModel:
+		modelName = shortID(confirm.ModelID)
+		for _, model := range st.Admin.Models {
+			if model.ID == confirm.ModelID {
+				if model.DisplayName != "" {
+					modelName = model.DisplayName
+				} else if model.ModelCode != "" {
+					modelName = model.ModelCode
+				}
+			}
+		}
+		title = i18n.T("admin.confirm.deleteModel.title", modelName)
+		message = i18n.T("admin.confirm.deleteModel.message")
+		action = i18n.T("admin.confirm.delete.action")
+	case app.AdminConfirmDeleteSecret:
+		secretName = shortID(confirm.SecretID)
+		for _, secret := range st.Admin.Secrets {
+			if secret.ID == confirm.SecretID && secret.Name != "" {
+				secretName = secret.Name
+			}
+		}
+		title = i18n.T("admin.confirm.deleteSecret.title", secretName)
+		message = i18n.T("admin.confirm.deleteSecret.message")
+		if dependents, channels := st.AdminSecretDependents(confirm.SecretID); dependents+channels > 0 {
+			message += " " + i18n.T("admin.confirm.deleteSecret.dependents", dependents, channels)
+		}
+		action = i18n.T("admin.confirm.delete.action")
+	case app.AdminConfirmDeleteChannel:
+		channelName = shortID(confirm.ChannelID)
+		for _, channel := range st.Admin.Channels {
+			if channel.ID == confirm.ChannelID && channel.Name != "" {
+				channelName = channel.Name
+			}
+		}
+		title = i18n.T("admin.confirm.deleteChannel.title", channelName)
+		message = i18n.T("admin.confirm.deleteChannel.message")
+		action = i18n.T("admin.confirm.delete.action")
 	}
 	open := true
 	choice := ui.AlertDialogWith(c, &open, title, message,

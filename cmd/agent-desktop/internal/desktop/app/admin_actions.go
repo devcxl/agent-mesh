@@ -66,6 +66,7 @@ func (a *App) RefreshAdmin() {
 	api := a.admin
 	workspaceID := a.state.CurrentWorkspace
 	allowed := a.state.AdminAllowed()
+	systemAdmin := a.state.SystemAdmin()
 	search := a.state.Admin.MemberSearch
 	deviceStatus := a.state.Admin.DeviceStatus
 	includeRevoked := a.state.Admin.IncludeRevoked
@@ -95,6 +96,11 @@ func (a *App) RefreshAdmin() {
 			s.Admin.Members = nil
 			s.Admin.Devices = nil
 			s.Admin.Agents = nil
+			s.Admin.Providers = nil
+			s.Admin.Models = nil
+			s.Admin.Secrets = nil
+			s.Admin.Channels = nil
+			s.Admin.NotificationTest = nil
 			clearAdminSecret(&s.Admin)
 		})
 		return
@@ -106,10 +112,18 @@ func (a *App) RefreshAdmin() {
 		s.Admin.MembersLoading = true
 		s.Admin.DevicesLoading = true
 		s.Admin.AgentsLoading = true
+		s.Admin.ProvidersLoading = true
+		s.Admin.ModelsLoading = true
+		s.Admin.SecretsLoading = true
+		s.Admin.ChannelsLoading = true
 		s.Admin.WorkspacesErr = ""
 		s.Admin.MembersErr = ""
 		s.Admin.DevicesErr = ""
 		s.Admin.AgentsErr = ""
+		s.Admin.ProvidersErr = ""
+		s.Admin.ModelsErr = ""
+		s.Admin.SecretsErr = ""
+		s.Admin.ChannelsErr = ""
 	})
 
 	go func() {
@@ -208,13 +222,80 @@ func (a *App) RefreshAdmin() {
 				s.Admin.AgentsErr = ""
 			})
 		}
+
+		providers, providersErr := api.ListModelProviders(ctx, workspaceID, false)
+		if providersErr != nil {
+			a.updateAdmin(workspaceID, epoch, func(s *State) {
+				s.Admin.ProvidersLoading = false
+				s.Admin.ProvidersErr = i18n.T("admin.error.load", hubclient.DescribeError(providersErr))
+			})
+		} else {
+			a.updateAdmin(workspaceID, epoch, func(s *State) {
+				s.Admin.Providers = providers
+				s.Admin.ProvidersLoading = false
+				s.Admin.ProvidersErr = ""
+			})
+		}
+
+		models, modelsErr := api.ListModels(ctx, workspaceID, "", false)
+		if modelsErr != nil {
+			a.updateAdmin(workspaceID, epoch, func(s *State) {
+				s.Admin.ModelsLoading = false
+				s.Admin.ModelsErr = i18n.T("admin.error.load", hubclient.DescribeError(modelsErr))
+			})
+		} else {
+			a.updateAdmin(workspaceID, epoch, func(s *State) {
+				s.Admin.Models = models
+				s.Admin.ModelsLoading = false
+				s.Admin.ModelsErr = ""
+			})
+		}
+
+		secrets, secretsErr := api.ListSecretsMetadata(ctx, workspaceID)
+		if secretsErr == nil && systemAdmin {
+			// Global secrets are listed under a system-only RPC. A workspace
+			// admin can still see the workspace scope.
+			global, globalErr := api.ListSecretsMetadata(ctx, "")
+			if globalErr == nil {
+				secrets = append(global, secrets...)
+			} else {
+				secretsErr = globalErr
+			}
+		}
+		if secretsErr != nil {
+			a.updateAdmin(workspaceID, epoch, func(s *State) {
+				s.Admin.SecretsLoading = false
+				s.Admin.SecretsErr = i18n.T("admin.error.load", hubclient.DescribeError(secretsErr))
+			})
+		} else {
+			a.updateAdmin(workspaceID, epoch, func(s *State) {
+				s.Admin.Secrets = secrets
+				s.Admin.SecretsLoading = false
+				s.Admin.SecretsErr = ""
+			})
+		}
+
+		channels, channelsErr := api.ListNotificationChannels(ctx, workspaceID)
+		if channelsErr != nil {
+			a.updateAdmin(workspaceID, epoch, func(s *State) {
+				s.Admin.ChannelsLoading = false
+				s.Admin.ChannelsErr = i18n.T("admin.error.load", hubclient.DescribeError(channelsErr))
+			})
+		} else {
+			a.updateAdmin(workspaceID, epoch, func(s *State) {
+				s.Admin.Channels = channels
+				s.Admin.ChannelsLoading = false
+				s.Admin.ChannelsErr = ""
+			})
+		}
 	}()
 }
 
 // SelectAdminSection switches the admin section and refreshes its data.
 func (a *App) SelectAdminSection(section AdminSection) {
 	switch section {
-	case AdminSectionWorkspaces, AdminSectionMembers, AdminSectionDevices, AdminSectionAgents:
+	case AdminSectionWorkspaces, AdminSectionMembers, AdminSectionDevices, AdminSectionAgents,
+		AdminSectionModels, AdminSectionSecrets, AdminSectionNotifications:
 	default:
 		return
 	}
@@ -598,6 +679,14 @@ func (a *App) ConfirmAdmin() {
 		a.RemoveMember(confirm.UserID)
 	case AdminConfirmRevoke:
 		a.RevokeDevice(confirm.DeviceID)
+	case AdminConfirmDeleteProvider:
+		a.DeleteModelProvider(confirm.ProviderID)
+	case AdminConfirmDeleteModel:
+		a.DeleteModel(confirm.ModelID)
+	case AdminConfirmDeleteSecret:
+		a.DeleteSecret(confirm.SecretID, confirm.SecretGlobal)
+	case AdminConfirmDeleteChannel:
+		a.DeleteNotificationChannel(confirm.ChannelID)
 	}
 }
 

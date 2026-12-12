@@ -95,16 +95,18 @@ type Client struct {
 	// sees a bearer token.
 	objects *http.Client
 
-	auth       authv1connect.AuthServiceClient
-	admin      adminv1connect.AdminServiceClient
-	enrollment enrollmentv1connect.EnrollmentServiceClient
-	task       taskv1connect.TaskBoardServiceClient
-	graph      taskv1connect.TaskGraphServiceClient
-	tagging    taggingv1connect.TaggingServiceClient
-	hub        hubv1connect.HubControlServiceClient
-	approvals  hubv1connect.ApprovalServiceClient
-	checkpoint hubv1connect.CheckpointServiceClient
-	storage    hubv1connect.StorageServiceClient
+	auth         authv1connect.AuthServiceClient
+	admin        adminv1connect.AdminServiceClient
+	enrollment   enrollmentv1connect.EnrollmentServiceClient
+	task         taskv1connect.TaskBoardServiceClient
+	graph        taskv1connect.TaskGraphServiceClient
+	tagging      taggingv1connect.TaggingServiceClient
+	hub          hubv1connect.HubControlServiceClient
+	approvals    hubv1connect.ApprovalServiceClient
+	checkpoint   hubv1connect.CheckpointServiceClient
+	storage      hubv1connect.StorageServiceClient
+	vault        hubv1connect.VaultServiceClient
+	notification authv1connect.NotificationChannelServiceClient
 
 	onTokensChanged func(Tokens)
 
@@ -165,6 +167,8 @@ func New(cfg Config) (*Client, error) {
 	c.approvals = hubv1connect.NewApprovalServiceClient(hc, base)
 	c.checkpoint = hubv1connect.NewCheckpointServiceClient(hc, base)
 	c.storage = hubv1connect.NewStorageServiceClient(hc, base)
+	c.vault = hubv1connect.NewVaultServiceClient(hc, base)
+	c.notification = authv1connect.NewNotificationChannelServiceClient(hc, base)
 	return c, nil
 }
 

@@ -165,6 +165,19 @@ type Actions interface {
 	CancelAdmin()
 	RefreshAgents()
 	SwitchAdminWorkspace(workspaceID string)
+	UpsertModelProvider(in hubclient.UpsertModelProviderInput)
+	DeleteModelProvider(providerID string)
+	UpsertModel(in hubclient.UpsertModelInput)
+	DeleteModel(modelID string)
+	CreateSecret(global bool, in hubclient.CreateSecretInput)
+	DeleteSecret(secretID string, global bool)
+	CreateNotificationChannel(in hubclient.CreateNotificationChannelInput)
+	DeleteNotificationChannel(channelID string)
+	TestNotificationChannel(channelID, title, body string)
+	RequestDeleteProvider(providerID string)
+	RequestDeleteModel(modelID string)
+	RequestDeleteSecret(secretID string, global bool)
+	RequestDeleteChannel(channelID string)
 }
 
 // Shell is the root MyGo view. Its fields are mutated only on the UI thread;
@@ -271,9 +284,53 @@ type Shell struct {
 	adminTokenNote      string
 	adminTokenTTL       string
 
+	// Catalog/vault/notification drafts (issue #123 Phase A remainder).
+	// adminSecretPlaintext and adminChannelSecret are write-only form fields:
+	// they are cleared on submit and never copied into app.State.
+	adminProviderOpen       bool
+	adminProviderEditID     string
+	adminProviderName       string
+	adminProviderType       int
+	adminProviderBaseURL    string
+	adminProviderSecret     int
+	adminProviderHeaders    string
+	adminProviderEnabled    bool
+	adminModelOpen          bool
+	adminModelEditID        string
+	adminModelProvider      int
+	adminModelCode          string
+	adminModelDisplay       string
+	adminModelContext       string
+	adminModelMaxOutput     string
+	adminModelCapabilities  string
+	adminModelPricingInput  string
+	adminModelPricingOutput string
+	adminModelPricingRead   string
+	adminModelPricingWrite  string
+	adminModelEnabled       bool
+	adminSecretOpen         bool
+	adminSecretScope        int
+	adminSecretName         string
+	adminSecretType         int
+	adminSecretPlaintext    string
+	adminSecretExpiry       string
+	adminChannelOpen        bool
+	adminChannelType        int
+	adminChannelName        string
+	adminChannelConfig      string
+	adminChannelSecret      string
+	adminChannelDeviceID    string
+	adminChannelEnabled     bool
+	adminChannelTestTitle   string
+	adminChannelTestBody    string
+
 	adminWorkspaceList *ui.ListState
 	adminMemberList    *ui.ListState
 	adminDeviceList    *ui.ListState
+	adminProviderList  *ui.ListState
+	adminModelList     *ui.ListState
+	adminSecretList    *ui.ListState
+	adminChannelList   *ui.ListState
 }
 
 func (s *Shell) currentBoard(st app.State) app.BoardState {
@@ -339,6 +396,21 @@ func (s *Shell) resetWorkspaceScoped() {
 	s.adminIncludeRevoked = false
 	s.adminTokenNote = ""
 	s.adminTokenTTL = ""
+	s.adminProviderOpen = false
+	s.adminProviderEditID = ""
+	s.adminProviderSecret = 0
+	s.adminModelOpen = false
+	s.adminModelEditID = ""
+	s.adminModelProvider = 0
+	s.adminSecretOpen = false
+	s.adminSecretScope = 0
+	s.adminSecretPlaintext = ""
+	s.adminChannelOpen = false
+	s.adminChannelSecret = ""
+	s.adminProviderList = nil
+	s.adminModelList = nil
+	s.adminSecretList = nil
+	s.adminChannelList = nil
 }
 
 func (s *Shell) listFor(columnID string) *ui.ListState {
