@@ -100,8 +100,50 @@ func TestWebUIRealHub(t *testing.T) {
 	// A workspace admin is not a system admin: it may manage workspace secrets
 	// and channels but the model catalog stays read-only for it.
 	workspaceAdmin := seedWorkspaceAdmin(t, hub.SysPool, workspaceID)
+	// Phase B surfaces (issue #123): a real budget makes utilization deterministic
+	// and a stored XSS payload proves memory content is rendered as text.
+	seedUsageBudget(t, hub.SysPool, workspaceID, "10.000000")
+	xssMemoryID := seedXSSMemory(t, hub.SysPool, workspaceID)
 
-	runPlaywright(t, root, hub, tagID, suggestion, checkpoint, viewer, workspaceAdmin, approval, multiturn, attachmentSession, closeSession, sseSession)
+	runPlaywright(t, root, hub, tagID, suggestion, checkpoint, viewer, workspaceAdmin, approval, multiturn, attachmentSession, closeSession, sseSession, xssMemoryID)
+}
+
+// seedUsageBudget sets the seeded workspace budget and pins the current budget
+// period to yesterday so the two-hour-old usage fixture is always inside the
+// default window, even when the suite runs just after a month boundary.
+func seedUsageBudget(t *testing.T, pool *pgxpool.Pool, workspaceID uuid.UUID, budget string) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := pool.Exec(ctx, `
+		UPDATE workspaces
+		SET monthly_budget_usd = $2, budget_period_start = now() - interval '1 day'
+		WHERE id = $1`, workspaceID, budget,
+	); err != nil {
+		t.Fatalf("seed usage budget: %v", err)
+	}
+}
+
+// seedXSSMemory stores an active workspace memory whose content is a script and
+// an onerror handler. The console must show it verbatim as text and never
+// execute it.
+func seedXSSMemory(t *testing.T, pool *pgxpool.Pool, workspaceID uuid.UUID) uuid.UUID {
+	t.Helper()
+
+	id := uuid.New()
+	content := `<script>window.__pwned=1</script><img src=x onerror="window.__pwned=1">Web UI XSS marker`
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO memories (
+			id, workspace_id, memory_type, content, importance, confidence, trust_level
+		) VALUES ($1, $2, 'fact', $3, 3, 0.500000, 'unverified')`,
+		id, workspaceID, content,
+	); err != nil {
+		t.Fatalf("seed xss memory: %v", err)
+	}
+	return id
 }
 
 // repoRoot walks up from this file until it finds go.mod.
@@ -425,6 +467,7 @@ func runPlaywright(
 	attachmentSession multiturnFixture,
 	closeSession multiturnFixture,
 	sseSession multiturnFixture,
+	xssMemoryID uuid.UUID,
 ) {
 	t.Helper()
 
@@ -475,6 +518,15 @@ func runPlaywright(
 		"MULTITURN_CLOSE_SESSION_TITLE="+closeSession.Title,
 		"MULTITURN_SSE_SESSION_ID="+sseSession.SessionID.String(),
 		"MULTITURN_SSE_SESSION_TITLE="+sseSession.Title,
+		"AGENT_ID="+hub.AgentID.String(),
+		"DEVICE_ID="+hub.DeviceID.String(),
+		"USAGE_SESSION_ID="+hub.UsageSessionID.String(),
+		"USAGE_MESSAGE_ID="+hub.UsageMessageID.String(),
+		"USAGE_DELEGATION_ID="+hub.UsageDelegationID.String(),
+		"MEMORY_VERIFIED_ID="+hub.MemoryVerifiedID.String(),
+		"MEMORY_UNVERIFIED_ID="+hub.MemoryUnverifiedID.String(),
+		"MEMORY_GLOBAL_ID="+hub.MemoryGlobalID.String(),
+		"XSS_MEMORY_ID="+xssMemoryID.String(),
 	)
 	if artifacts := strings.TrimSpace(os.Getenv(artifactsEnv)); artifacts != "" {
 		cmd.Env = append(cmd.Env, "WEB_UI_E2E_ARTIFACTS="+artifacts)

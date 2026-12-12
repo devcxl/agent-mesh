@@ -121,6 +121,34 @@ audit table, no notification-delivery table, and no writes.
   embedding, so the text modality drives fusion; an optional trust-level filter
   is pushed into SQL. Results keep RRF scores and are tenant-scoped.
 
+## Web console surfaces (Phase B)
+
+The PWA admin console (`web/admin.js` plus `admin-usage.js`,
+`admin-memory.js`, and `admin-a2a.js`) renders the Phase B1/B2 RPCs directly;
+there is no server-side aggregation or denormalized view.
+
+* **Usage** defaults to the workspace budget period and shows budget, session
+  spend/reserved, utilization (`<progress>`), settled-message count, and the
+  separately-reported delegation spend/reserved. The group-by segmented control
+  drives `GetUsageSummary.group_by` (model/device/day/agent) and renders the
+  series as a table; date inputs switch the window and a "Budget period" button
+  clears them. The record table is `ListUsageRecords` with kind/date filters and
+  `limit`/`offset` paging. It never requests or displays prompts or content.
+* **Memory** filters by scope (workspace, or global for system admins), type,
+  trust, and include-superseded; the search box calls `SearchMemories` and shows
+  RRF scores until cleared. Verify/unverify and delete are confirmed, gated by
+  `canEditWorkspace` (workspace) or `isSystemAdmin` (global), and the Hub
+  re-checks every write. Content is stored in text nodes, never `innerHTML`.
+* **A2A** lists `ListDelegations` with a status chip set plus parent-session /
+  target-agent / date filters and paging. Selecting a row calls `GetDelegation`
+  and renders the call chain, collaboration mode and depth, merge status, git
+  refs, return-artifact metadata (filename/MIME/size/SHA-256), and the
+  created/dispatched/completed timeline. The projection has no ticket field, so
+  no JWT or `ticket_jti` can reach the DOM, and the E2E asserts it over the wire.
+
+`internal/testhub` mounts `DelegationService` on the public plane with a nil
+ticket issuer: reads work, ticket issuance stays fail-closed.
+
 ## Indexes
 
 Usage aggregates reuse `idx_sessions_workspace_updated`,

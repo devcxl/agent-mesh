@@ -5683,6 +5683,123 @@ body.is-dragging {
   overflow-wrap: anywhere;
 }
 
+/* Usage, memory and A2A sections (issue #123 Phase B). */
+.admin-filter-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+
+.admin-filter-input {
+  flex: 0 1 150px;
+  min-width: 120px;
+}
+
+.admin-filter-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.admin-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r2);
+}
+
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-12);
+}
+
+.admin-table th,
+.admin-table td {
+  padding: 7px var(--s3);
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.admin-table th {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  background: var(--surface);
+}
+
+.admin-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.admin-table tbody tr:hover {
+  background: var(--surface-hover);
+}
+
+.admin-usage-summary {
+  margin-bottom: var(--s4);
+}
+
+.admin-progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin: var(--s2) 0 var(--s3);
+  accent-color: var(--accent, currentColor);
+}
+
+.admin-pager {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-top: var(--s3);
+  flex-wrap: wrap;
+}
+
+.admin-pager--list {
+  justify-content: space-between;
+  padding: var(--s2) var(--s4);
+  border-top: 1px solid var(--border);
+}
+
+.admin-memory-content {
+  margin: 0 0 var(--s4);
+  padding: var(--s3);
+  border: 1px solid var(--border);
+  border-radius: var(--r2);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.admin-call-chain,
+.admin-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 var(--s3);
+  padding-left: var(--s5);
+  font-size: var(--fs-12);
+}
+
+.admin-timeline {
+  list-style: none;
+  padding-left: 0;
+}
+
+.admin-timeline-entry {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
 @media (max-width: 960px) {
   .admin-body {
     grid-template-columns: 280px minmax(0, 1fr);
