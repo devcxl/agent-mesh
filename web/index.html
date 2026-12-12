@@ -665,6 +665,7 @@
                 <div class="session-filters" id="session-filters" data-testid="session-filters" role="tablist">
                   <button class="filter-chip is-on" type="button" data-session-filter="" data-i18n="sessions.filter.all">All</button>
                   <button class="filter-chip" type="button" data-session-filter="ACTIVE" data-i18n="sessions.filter.active">Active</button>
+                  <button class="filter-chip" type="button" data-session-filter="WAITING_INPUT" data-i18n="sessions.filter.ready">Ready</button>
                   <button class="filter-chip" type="button" data-session-filter="WAITING_APPROVAL" data-i18n="sessions.filter.waiting">Waiting</button>
                   <button class="filter-chip" type="button" data-session-filter="QUEUED" data-i18n="sessions.filter.queued">Queued</button>
                   <button class="filter-chip" type="button" data-session-filter="COMPLETED" data-i18n="sessions.filter.completed">Completed</button>
@@ -725,12 +726,81 @@
                     aria-relevant="additions text"
                   ></div>
                 </div>
-                <footer class="transcript-foot">
-                  <span class="dot" id="transcript-foot-dot" aria-hidden="true"></span>
-                  <span data-i18n="sessions.readOnly">Live follow · transcript is read-only; multi-turn send is not supported yet</span>
-                  <button class="btn btn--sm btn--primary" type="button" data-view-target="inbox" data-i18n="sessions.review">
-                    Review approval
-                  </button>
+                <footer class="transcript-foot transcript-foot--composer" id="transcript-foot">
+                  <div class="composer" id="session-composer" data-testid="session-composer">
+                    <div class="composer-head">
+                      <span class="dot" id="transcript-foot-dot" aria-hidden="true"></span>
+                      <span
+                        class="composer-hint"
+                        id="composer-hint"
+                        data-testid="composer-hint"
+                        data-i18n="session.composer.disabled.none"
+                      >Open a session to send a follow-up.</span>
+                      <span class="ctx-spacer"></span>
+                      <button
+                        class="btn btn--sm"
+                        type="button"
+                        id="session-close"
+                        data-testid="session-close"
+                        data-i18n="session.close.action"
+                        hidden
+                      >Complete session</button>
+                    </div>
+                    <div
+                      class="composer-chips"
+                      id="composer-attachments"
+                      data-testid="composer-attachments"
+                      aria-live="polite"
+                    ></div>
+                    <div
+                      class="composer-uploads"
+                      id="composer-uploads"
+                      data-testid="composer-uploads"
+                      aria-live="polite"
+                    ></div>
+                    <div class="composer-input">
+                      <button
+                        class="icon-btn composer-attach"
+                        type="button"
+                        id="composer-attach"
+                        data-testid="composer-attach"
+                        aria-label="Attach a file"
+                        data-i18n-attr="aria-label:session.composer.attach"
+                      >
+                        <svg width="15" height="15" aria-hidden="true"><use href="#i-paperclip" /></svg>
+                      </button>
+                      <input
+                        id="composer-file-input"
+                        data-testid="composer-file-input"
+                        type="file"
+                        hidden
+                        accept="image/png,image/jpeg,image/gif,image/webp,application/pdf"
+                      />
+                      <textarea
+                        class="composer-textarea"
+                        id="composer-textarea"
+                        data-testid="composer-textarea"
+                        rows="1"
+                        placeholder="Send a follow-up…"
+                        data-i18n-attr="aria-label:session.composer.placeholder;placeholder:session.composer.placeholder"
+                      ></textarea>
+                      <button
+                        class="btn btn--sm btn--primary"
+                        type="button"
+                        id="composer-send"
+                        data-testid="composer-send"
+                        data-i18n="session.composer.send"
+                        disabled
+                      >Send</button>
+                    </div>
+                    <p
+                      class="composer-status"
+                      id="composer-status"
+                      data-testid="composer-status"
+                      role="status"
+                      aria-live="polite"
+                    ></p>
+                  </div>
                 </footer>
               </div>
             </div>

@@ -45,6 +45,18 @@ export const SECOND_MEMBER_EMAIL = requiredEnv("SECOND_MEMBER_EMAIL");
 export const SECOND_MEMBER_PASSWORD = requiredEnv("SECOND_MEMBER_PASSWORD");
 export const VIEWER_EMAIL = requiredEnv("VIEWER_EMAIL");
 export const VIEWER_PASSWORD = requiredEnv("VIEWER_PASSWORD");
+export const ACTIVE_SESSION_ID = requiredEnv("ACTIVE_SESSION_ID");
+export const ACTIVE_SESSION_TITLE = requiredEnv("ACTIVE_SESSION_TITLE");
+export const MULTITURN_SESSION_ID = requiredEnv("MULTITURN_SESSION_ID");
+export const MULTITURN_SESSION_TITLE = requiredEnv("MULTITURN_SESSION_TITLE");
+export const MULTITURN_USER_TEXT = requiredEnv("MULTITURN_USER_TEXT");
+export const MULTITURN_ASSISTANT_TEXT = requiredEnv("MULTITURN_ASSISTANT_TEXT");
+export const MULTITURN_ATTACH_SESSION_ID = requiredEnv("MULTITURN_ATTACH_SESSION_ID");
+export const MULTITURN_ATTACH_SESSION_TITLE = requiredEnv("MULTITURN_ATTACH_SESSION_TITLE");
+export const MULTITURN_CLOSE_SESSION_ID = requiredEnv("MULTITURN_CLOSE_SESSION_ID");
+export const MULTITURN_CLOSE_SESSION_TITLE = requiredEnv("MULTITURN_CLOSE_SESSION_TITLE");
+export const MULTITURN_SSE_SESSION_ID = requiredEnv("MULTITURN_SSE_SESSION_ID");
+export const MULTITURN_SSE_SESSION_TITLE = requiredEnv("MULTITURN_SSE_SESSION_TITLE");
 export const HUB_URL = requiredEnv("HUB_URL");
 
 function requiredEnv(name) {

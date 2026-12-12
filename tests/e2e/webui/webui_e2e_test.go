@@ -76,7 +76,7 @@ func TestWebUIRealHub(t *testing.T) {
 	// granted device for roster/device coverage but mark it offline here.
 	markSeedDeviceOffline(t, hub.SysPool, hub.DeviceID)
 	tagID := seedTag(t, hub.SysPool, workspaceID)
-	seedPendingApproval(t, hub.SysPool, workspaceID, hub.AgentID)
+	approval := seedPendingApproval(t, hub.SysPool, workspaceID, hub.AgentID)
 	// A real WIP limit on Review lets the browser prove the wip_override_confirmed
 	// retry path without changing the canonical five-column board.
 	seedWipLimit(t, hub.SysPool, hub.Bootstrap.BoardID, 1)
@@ -86,12 +86,19 @@ func TestWebUIRealHub(t *testing.T) {
 	worktreeID := seedOfflineWorker(t, hub.SysPool, workspaceID, hub.Bootstrap.UserID)
 	suggestion := seedTagSuggestion(t, hub.SysPool, workspaceID, hub.Bootstrap.BoardID, tagID, worktreeID)
 	checkpoint := seedCheckpointSession(t, hub.SysPool, workspaceID, hub.AgentID)
+	// waiting_input is the idle multi-turn state: the composer is enabled and
+	// AppendUserMessage/CloseSession act on this session, while the active
+	// approval session above proves the busy state is rejected by the Hub.
+	multiturn := seedMultiturnSession(t, hub.SysPool, workspaceID, hub.AgentID)
+	attachmentSession := seedMultiturnSession(t, hub.SysPool, workspaceID, hub.AgentID)
+	closeSession := seedMultiturnSession(t, hub.SysPool, workspaceID, hub.AgentID)
+	sseSession := seedMultiturnSession(t, hub.SysPool, workspaceID, hub.AgentID)
 	// A viewer proves the admin console's read-only RBAC path end to end: the
 	// seeded second member is a plain member, and this viewer has a password so
 	// Playwright can sign in as a non-admin in a second browser context.
 	viewer := seedViewer(t, hub.SysPool, workspaceID)
 
-	runPlaywright(t, root, hub, tagID, suggestion, checkpoint, viewer)
+	runPlaywright(t, root, hub, tagID, suggestion, checkpoint, viewer, approval, multiturn, attachmentSession, closeSession, sseSession)
 }
 
 // repoRoot walks up from this file until it finds go.mod.
@@ -226,13 +233,14 @@ func seedTag(t *testing.T, pool *pgxpool.Pool, workspaceID uuid.UUID) uuid.UUID 
 // seedPendingApproval inserts the minimal real rows behind one pending tool
 // approval (session -> message -> block -> approval) so the browser can render
 // and resolve it through the real ApprovalService.
-func seedPendingApproval(t *testing.T, pool *pgxpool.Pool, workspaceID, agentID uuid.UUID) uuid.UUID {
+func seedPendingApproval(t *testing.T, pool *pgxpool.Pool, workspaceID, agentID uuid.UUID) approvalFixture {
 	t.Helper()
 
 	sessionID := uuid.New()
 	messageID := uuid.New()
 	blockID := uuid.New()
 	approvalID := uuid.New()
+	title := "Web UI E2E session"
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -245,8 +253,8 @@ func seedPendingApproval(t *testing.T, pool *pgxpool.Pool, workspaceID, agentID 
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO sessions (id, workspace_id, agent_id, title, max_budget_usd, status, execution_fencing_token)
-		VALUES ($1, $2, $3, 'Web UI E2E session', 5.000000, 'active', 1)`,
-		sessionID, workspaceID, agentID,
+		VALUES ($1, $2, $3, $4, 5.000000, 'active', 1)`,
+		sessionID, workspaceID, agentID, title,
 	); err != nil {
 		t.Fatalf("seed approval session: %v", err)
 	}
@@ -281,7 +289,7 @@ func seedPendingApproval(t *testing.T, pool *pgxpool.Pool, workspaceID, agentID 
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit approval seed: %v", err)
 	}
-	return approvalID
+	return approvalFixture{ApprovalID: approvalID, SessionID: sessionID, Title: title}
 }
 
 // seedWipLimit sets a work-in-progress ceiling on one canonical column so the
@@ -408,6 +416,11 @@ func runPlaywright(
 	suggestion suggestionFixture,
 	checkpoint checkpointFixture,
 	viewer viewerFixture,
+	approval approvalFixture,
+	multiturn multiturnFixture,
+	attachmentSession multiturnFixture,
+	closeSession multiturnFixture,
+	sseSession multiturnFixture,
 ) {
 	t.Helper()
 
@@ -444,6 +457,18 @@ func runPlaywright(
 		"SECOND_MEMBER_PASSWORD="+hub.SecondUserPassword,
 		"VIEWER_EMAIL="+viewer.Email,
 		"VIEWER_PASSWORD="+viewer.Password,
+		"ACTIVE_SESSION_ID="+approval.SessionID.String(),
+		"ACTIVE_SESSION_TITLE="+approval.Title,
+		"MULTITURN_SESSION_ID="+multiturn.SessionID.String(),
+		"MULTITURN_SESSION_TITLE="+multiturn.Title,
+		"MULTITURN_USER_TEXT="+multiturn.UserText,
+		"MULTITURN_ASSISTANT_TEXT="+multiturn.AssistantText,
+		"MULTITURN_ATTACH_SESSION_ID="+attachmentSession.SessionID.String(),
+		"MULTITURN_ATTACH_SESSION_TITLE="+attachmentSession.Title,
+		"MULTITURN_CLOSE_SESSION_ID="+closeSession.SessionID.String(),
+		"MULTITURN_CLOSE_SESSION_TITLE="+closeSession.Title,
+		"MULTITURN_SSE_SESSION_ID="+sseSession.SessionID.String(),
+		"MULTITURN_SSE_SESSION_TITLE="+sseSession.Title,
 	)
 	if artifacts := strings.TrimSpace(os.Getenv(artifactsEnv)); artifacts != "" {
 		cmd.Env = append(cmd.Env, "WEB_UI_E2E_ARTIFACTS="+artifacts)
@@ -595,6 +620,94 @@ func seedViewer(t *testing.T, pool *pgxpool.Pool, workspaceID uuid.UUID) viewerF
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit viewer seed: %v", err)
+	}
+	return fixture
+}
+
+// approvalFixture exposes the active session behind the seeded pending approval
+// so Playwright can assert the composer is disabled on a busy session.
+type approvalFixture struct {
+	ApprovalID uuid.UUID
+	SessionID  uuid.UUID
+	Title      string
+}
+
+// multiturnFixture is a real waiting_input session with a user + assistant
+// branch. It is idle (no lease, no pending turn), so the browser can append a
+// follow-up and close it through the public Hub API.
+type multiturnFixture struct {
+	SessionID     uuid.UUID
+	Title         string
+	UserText      string
+	AssistantText string
+}
+
+func seedMultiturnSession(t *testing.T, pool *pgxpool.Pool, workspaceID, agentID uuid.UUID) multiturnFixture {
+	t.Helper()
+
+	suffix := uuid.NewString()[:8]
+	fixture := multiturnFixture{
+		SessionID:     uuid.New(),
+		Title:         "Web UI E2E ready " + suffix,
+		UserText:      "seeded follow-up prompt " + suffix,
+		AssistantText: "seeded assistant reply " + suffix,
+	}
+	userMessage := uuid.New()
+	assistantMessage := uuid.New()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin multiturn seed tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// No lease, fencing token or pending turn: waiting_input means idle and the
+	// Hub accepts AppendUserMessage (which sets pending_turn_at itself).
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO sessions (id, workspace_id, agent_id, title, max_budget_usd, status, pending_turn_at)
+		VALUES ($1, $2, $3, $4, 5.000000, 'waiting_input', NULL)`,
+		fixture.SessionID, workspaceID, agentID, fixture.Title,
+	); err != nil {
+		t.Fatalf("seed multiturn session: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO messages (id, session_id, role, status, created_at)
+		VALUES ($1, $2, 'user', 'completed', now() - interval '2 minutes')`,
+		userMessage, fixture.SessionID,
+	); err != nil {
+		t.Fatalf("seed multiturn user message: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO message_blocks (id, message_id, seq_index, block_type, content)
+		VALUES ($1, $2, 0, 'text', $3)`,
+		uuid.New(), userMessage, fixture.UserText,
+	); err != nil {
+		t.Fatalf("seed multiturn user block: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO messages (id, session_id, parent_id, role, status, created_at)
+		VALUES ($1, $2, $3, 'assistant', 'completed', now() - interval '1 minute')`,
+		assistantMessage, fixture.SessionID, userMessage,
+	); err != nil {
+		t.Fatalf("seed multiturn assistant message: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO message_blocks (id, message_id, seq_index, block_type, content)
+		VALUES ($1, $2, 0, 'text', $3)`,
+		uuid.New(), assistantMessage, fixture.AssistantText,
+	); err != nil {
+		t.Fatalf("seed multiturn assistant block: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id = $2 WHERE id = $1`,
+		fixture.SessionID, assistantMessage,
+	); err != nil {
+		t.Fatalf("seed multiturn session head: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit multiturn seed: %v", err)
 	}
 	return fixture
 }
