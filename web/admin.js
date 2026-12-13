@@ -30,6 +30,7 @@ import { loadUsageSection } from "./admin-usage.js";
 import { loadMemorySection } from "./admin-memory.js";
 import { loadDelegationsSection, selectDelegation } from "./admin-a2a.js";
 import { loadAuditSection } from "./admin-audit.js";
+import { loadDeliverySection } from "./admin-delivery.js";
 import {
   canWriteSecret,
   ensureCatalogSelection,
@@ -98,6 +99,7 @@ export class AdminView {
       models: "",
       secrets: "",
       channels: "",
+      deliveries: "",
     };
     this.resetPhaseBState();
     this.enrollment = null;
@@ -167,11 +169,38 @@ export class AdminView {
     this.auditFrom = "";
     this.auditTo = "";
 
+    this.deliveries = [];
+    this.deliveryChannels = [];
+    this.deliveryTotal = 0;
+    this.deliveryOffset = 0;
+    this.deliveryPageSize = 10;
+    this.deliveryChannelId = "";
+    this.deliveryStatus = "all";
+    this.deliveryFrom = "";
+    this.deliveryTo = "";
+
+    this.usageSnapshots = [];
+    this.usageSnapshotOffset = 0;
+    this.usageSnapshotsOffset = 0;
+    this.usageSnapshotTotal = 0;
+    this.usageSnapshotPageSize = 10;
+    this.usageSnapshotFrom = "";
+    this.usageSnapshotTo = "";
+    this.usageSnapshotPeriod = null;
+
+    this.memorySearchMode = "";
+    this.memoryDegradedReason = "";
+    this.memoryReembedLimit = 50;
+    this.memoryReembedding = false;
+    this.memoryReembedResult = null;
+    this.memoryReembedError = "";
+
     if (this.selection) {
       this.selection.usage = "";
       this.selection.memory = "";
       this.selection.a2a = "";
       this.selection.audit = "";
+      this.selection.deliveries = "";
     }
   }
 
@@ -326,6 +355,7 @@ export class AdminView {
       models: "",
       secrets: "",
       channels: "",
+      deliveries: "",
     };
     this.resetPhaseBState();
     this.memorySearchTimer = 0;
@@ -367,6 +397,7 @@ export class AdminView {
       else if (this.section === "memory") await loadMemorySection(this);
       else if (this.section === "a2a") await loadDelegationsSection(this);
       else if (this.section === "audit") await loadAuditSection(this);
+      else if (this.section === "deliveries") await loadDeliverySection(this);
       else await this.loadAgents();
       if (seq !== this.loadSeq) return;
       this.ensureSelection();
@@ -385,7 +416,7 @@ export class AdminView {
     if (this.section === "agents") return;
     if (this.section === "usage") return;
     if (this.section === "memory" || this.section === "a2a") return;
-    if (this.section === "audit") return;
+    if (this.section === "audit" || this.section === "deliveries") return;
     if (this.section === "models" || this.section === "secrets" || this.section === "notifications") {
       ensureCatalogSelection(this);
       return;

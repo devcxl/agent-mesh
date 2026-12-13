@@ -31,6 +31,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/protobuf/encoding/protojson"
 
+	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/admin"
@@ -38,6 +39,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/catalog"
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
+	"github.com/devcxl/agent-mesh/internal/hub/memory"
 	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
 	"github.com/devcxl/agent-mesh/internal/hub/reaper"
 	"github.com/devcxl/agent-mesh/internal/hub/storage"
@@ -70,6 +72,11 @@ type Options struct {
 	EnablePasskey bool
 	// PasskeyRPName is the WebAuthn display name; empty uses "Agent Mesh E2E".
 	PasskeyRPName string
+	// EnableEmbedder wires a deterministic in-process embedder into the admin
+	// service so SearchMemories returns HYBRID and ReembedMemories mutates real
+	// rows. It stays opt-in so suites that do not exercise embeddings keep the
+	// text-only behavior.
+	EnableEmbedder bool
 }
 
 // Hub is a fully wired in-process Hub reachable over two httptest servers.
@@ -380,7 +387,14 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	if err != nil {
 		t.Fatalf("testhub: init auth interceptor: %v", err)
 	}
-	adminSvc, err := admin.NewService(appPool)
+	adminOpts := []admin.Option{}
+	if opts.EnableEmbedder {
+		adminOpts = append(adminOpts, admin.WithEmbedder(testEmbedder{
+			modelID:   modelID,
+			modelCode: "e2e-model-" + modelID.String(),
+		}))
+	}
+	adminSvc, err := admin.NewService(appPool, adminOpts...)
 	if err != nil {
 		t.Fatalf("testhub: init admin service: %v", err)
 	}
@@ -526,7 +540,7 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		WakeupPublisher: batchWakeupPublisher{broker: broker},
 		// Deliveries are simulated: the UI gate must be able to exercise
 		// TestNotificationChannel without reaching the public internet.
-		Notifier: e2eNotifier{},
+		Notifier: e2eNotifier{recorder: approval.NewDBDeliveryRecorder(appPool)},
 	})
 	if err != nil {
 		t.Fatalf("testhub: init approval service: %v", err)
@@ -713,11 +727,17 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 // e2eNotifier simulates notification delivery. It performs no network I/O and
 // reports failure deterministically for URLs whose host is fail.invalid, so the
 // UI can exercise both the delivered and error surfaces.
-type e2eNotifier struct{}
+//
+// Test sends go through the real approval.Notifier delivery wrapper (with a
+// simulated sender), so they persist the same durable notification_deliveries
+// row as a production dispatch. Batch dispatch stays a no-op.
+type e2eNotifier struct {
+	recorder approval.DeliveryRecorder
+}
 
 func (e2eNotifier) DispatchApprovalBatchAsync(context.Context, approval.ApprovalNotification) {}
 
-func (e2eNotifier) SendToChannel(_ context.Context, ch approval.ChannelRecord, _ []byte, _ approval.NotificationPayload) error {
+func e2eDeliveryError(ch approval.ChannelRecord) error {
 	var cfg map[string]any
 	if len(ch.ConfigJSON) > 0 {
 		_ = json.Unmarshal(ch.ConfigJSON, &cfg)
@@ -731,8 +751,63 @@ func (e2eNotifier) SendToChannel(_ context.Context, ch approval.ChannelRecord, _
 	return nil
 }
 
-func (e e2eNotifier) SendTestToChannel(ctx context.Context, ch approval.ChannelRecord, secret []byte, payload approval.NotificationPayload) error {
-	return e.SendToChannel(ctx, ch, secret, payload)
+func (e2eNotifier) SendToChannel(_ context.Context, ch approval.ChannelRecord, _ []byte, _ approval.NotificationPayload) error {
+	return e2eDeliveryError(ch)
+}
+
+// e2eChannelSender is the simulated transport behind the real delivery wrapper.
+type e2eChannelSender struct{}
+
+func (e2eChannelSender) Send(_ context.Context, ch approval.ChannelRecord, _ []byte, _ approval.NotificationPayload) error {
+	return e2eDeliveryError(ch)
+}
+
+func (n e2eNotifier) SendTestToChannel(ctx context.Context, ch approval.ChannelRecord, secret []byte, payload approval.NotificationPayload) error {
+	senders := map[authv1.NotificationChannelType]approval.ChannelSender{}
+	for _, channelType := range []authv1.NotificationChannelType{
+		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEB_PUSH,
+		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEBHOOK,
+		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_NTFY,
+		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_BARK,
+		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_TELEGRAM,
+		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_SLACK,
+		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_FEISHU,
+		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WECOM,
+		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_EMAIL,
+	} {
+		senders[channelType] = e2eChannelSender{}
+	}
+	notifier := approval.NewNotifier(approval.NotifierConfig{
+		Senders:  senders,
+		Recorder: n.recorder,
+	})
+	return notifier.SendTestToChannel(ctx, ch, secret, payload)
+}
+
+// testEmbedder is a deterministic in-process embedder for admin re-embed and
+// hybrid-search tests. It binds every result to the seeded e2e model.
+type testEmbedder struct {
+	modelID   uuid.UUID
+	modelCode string
+}
+
+func (e testEmbedder) Embed(_ context.Context, texts []string) (memory.EmbeddingResult, error) {
+	// A deterministic outage lets the browser prove the text-fallback surface.
+	for _, text := range texts {
+		if strings.Contains(text, "force_embedding_failure") {
+			return memory.EmbeddingResult{}, errors.New("e2e embedder: simulated provider outage")
+		}
+	}
+	vectors := make([][]float32, len(texts))
+	for i := range vectors {
+		vectors[i] = make([]float32, memory.EmbeddingDimensions)
+		vectors[i][0] = 0.01
+	}
+	return memory.EmbeddingResult{
+		Vectors:   vectors,
+		ModelID:   e.modelID,
+		ModelCode: e.modelCode,
+	}, nil
 }
 
 type batchWakeupPublisher struct {

@@ -5733,6 +5733,13 @@ body.is-dragging {
   flex-wrap: wrap;
 }
 
+.admin-reembed {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .admin-table-wrap {
   overflow-x: auto;
   border: 1px solid var(--border);

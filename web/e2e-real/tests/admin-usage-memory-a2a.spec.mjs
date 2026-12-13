@@ -198,15 +198,17 @@ test("memory list, search, verify/unverify, delete, and text-only content", asyn
   await expect(page.getByTestId("memory-content")).toContainText("<img");
   expect(await page.evaluate(() => window.__pwned)).toBeUndefined();
 
-  // SearchMemories returns scored hits; clearing restores the list.
+  // SearchMemories returns scored hits; clearing restores the list. Hybrid
+  // retrieval can also surface other embedded rows, so assert the matching row
+  // and its score rather than an exact hit count.
   await page.getByTestId("admin-search").fill("runbook");
   await expect(page.getByTestId("memory-search-clear")).toBeVisible();
-  await expect(page.getByTestId("memory-row")).toHaveCount(1);
   await expect(row(MEMORY_VERIFIED_ID)).toBeVisible();
   await expect(row(MEMORY_VERIFIED_ID)).toContainText(/score/);
   await page.getByTestId("memory-search-clear").click();
   await expect(page.getByTestId("memory-search-clear")).toHaveCount(0);
-  await expect(page.getByTestId("memory-row")).toHaveCount(3);
+  // Issue #141 adds one failed-embedding fixture to the same workspace.
+  await expect(page.getByTestId("memory-row")).toHaveCount(4);
 
   // Verify an unverified memory.
   await row(MEMORY_UNVERIFIED_ID).click();

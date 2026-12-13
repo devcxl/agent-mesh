@@ -27,9 +27,54 @@ const PATH = "/admin.v1.AdminService/ListAuditEvents";
 const SOURCE_PROTO = {
   task: "AUDIT_EVENT_SOURCE_TASK",
   approval: "AUDIT_EVENT_SOURCE_APPROVAL",
+  notification: "AUDIT_EVENT_SOURCE_NOTIFICATION",
+  workspace: "AUDIT_EVENT_SOURCE_WORKSPACE",
+  member: "AUDIT_EVENT_SOURCE_MEMBER",
+  device: "AUDIT_EVENT_SOURCE_DEVICE",
+  catalog: "AUDIT_EVENT_SOURCE_CATALOG",
+  secret: "AUDIT_EVENT_SOURCE_SECRET",
+  memory: "AUDIT_EVENT_SOURCE_MEMORY",
 };
 
-const SOURCES = ["all", "task", "approval"];
+// New durable audit sources (issue #141) join the task/approval projections.
+const SOURCES = [
+  "all",
+  "task",
+  "approval",
+  "notification",
+  "workspace",
+  "member",
+  "device",
+  "catalog",
+  "secret",
+  "memory",
+];
+
+// DURABLE_EVENT_TYPES mirrors the event_type values internal/hub/audit writers
+// persist. They are matched verbatim by the Hub, so the datalist stays exact.
+export const DURABLE_EVENT_TYPES = [
+  "notification.channel_created",
+  "notification.channel_deleted",
+  "workspace.updated",
+  "workspace.archived",
+  "workspace.unarchived",
+  "member.added",
+  "member.updated",
+  "member.removed",
+  "device.grant_upserted",
+  "device.grant_removed",
+  "device.revoked",
+  "device.enrollment_token_created",
+  "catalog.provider_upserted",
+  "catalog.provider_deleted",
+  "catalog.model_upserted",
+  "catalog.model_deleted",
+  "secret.created",
+  "secret.deleted",
+  "memory.verified",
+  "memory.unverified",
+  "memory.deleted",
+];
 
 export const APPROVAL_EVENT_TYPES = [
   "approval.created",
@@ -65,7 +110,11 @@ export const TASK_EVENT_TYPES = [
   "classification_failed",
 ];
 
-export const KNOWN_EVENT_TYPES = [...APPROVAL_EVENT_TYPES, ...TASK_EVENT_TYPES];
+export const KNOWN_EVENT_TYPES = [
+  ...APPROVAL_EVENT_TYPES,
+  ...TASK_EVENT_TYPES,
+  ...DURABLE_EVENT_TYPES,
+];
 
 const DATALIST_ID = "admin-audit-event-types";
 
@@ -91,8 +140,18 @@ export function sourceKey(value) {
     ? raw.slice("audit_event_source_".length)
     : raw;
   if (short === "unspecified" || short === "0") return "";
-  if (short === "1") return "task";
-  if (short === "2") return "approval";
+  const numeric = {
+    1: "task",
+    2: "approval",
+    3: "notification",
+    4: "workspace",
+    5: "member",
+    6: "device",
+    7: "catalog",
+    8: "secret",
+    9: "memory",
+  };
+  if (/^\d+$/.test(short)) return numeric[Number(short)] || short;
   return short;
 }
 
@@ -109,6 +168,8 @@ export function normalizeAuditEvent(raw) {
     taskId: text(pick(raw, "taskId", "task_id")),
     sessionId: text(pick(raw, "sessionId", "session_id")),
     approvalId: text(pick(raw, "approvalId", "approval_id")),
+    resourceType: text(pick(raw, "resourceType", "resource_type")),
+    resourceId: text(pick(raw, "resourceId", "resource_id")),
     summary: text(raw.summary),
     payloadJson: text(pick(raw, "payloadJson", "payload_json")),
     createdAt: text(pick(raw, "createdAt", "created_at")),
@@ -395,6 +456,7 @@ export function renderAuditList(view, rows) {
         event.taskId ? `${t("admin.audit.task")} ${shortID(event.taskId, 8)}` : "",
         event.sessionId ? `${t("admin.audit.session")} ${shortID(event.sessionId, 8)}` : "",
         event.approvalId ? `${t("admin.audit.approval")} ${shortID(event.approvalId, 8)}` : "",
+        event.resourceId ? `${t("admin.audit.resource")} ${shortID(event.resourceId, 8)}` : "",
       ]),
     ]);
     node.dataset.source = event.source;
@@ -473,6 +535,8 @@ export function renderAuditDetail(view, detail) {
       fact(t("admin.audit.task"), event.taskId, "audit-task-id"),
       fact(t("admin.audit.session"), event.sessionId, "audit-session-id"),
       fact(t("admin.audit.approval"), event.approvalId, "audit-approval-id"),
+      fact(t("admin.audit.resourceType"), event.resourceType, "audit-resource-type"),
+      fact(t("admin.audit.resourceId"), event.resourceId, "audit-resource-id"),
       fact(t("admin.audit.created"), formatTime(event.createdAt), "audit-created"),
     ]),
   );

@@ -6,7 +6,7 @@
 // Members and viewers are read-only (the Hub returns PermissionDenied for every
 // write). Content is untrusted text and always reaches the DOM as a text node.
 
-import { rpc } from "./api.js";
+import { describeError, rpc } from "./api.js";
 import { el, formatTime } from "./dom.js";
 import { t, tn } from "./i18n/index.js";
 import {
@@ -25,7 +25,18 @@ const PATHS = {
   search: "/admin.v1.AdminService/SearchMemories",
   remove: "/admin.v1.AdminService/DeleteMemory",
   verify: "/admin.v1.AdminService/VerifyMemory",
+  reembed: "/admin.v1.AdminService/ReembedMemories",
 };
+
+const NUMERIC_EMBEDDING_STATUS = {
+  1: "pending",
+  2: "ready",
+  3: "failed",
+  4: "skipped",
+  5: "stale",
+};
+
+const NUMERIC_SEARCH_MODE = { 1: "hybrid", 2: "text" };
 
 const MEMORY_TYPES = ["fact", "preference", "episodic", "procedural"];
 const TRUST_KEYS = ["all", "verified", "unverified"];
@@ -73,6 +84,29 @@ export function memoryTrustKey(value) {
   });
 }
 
+// embeddingStatusKey accepts the short status, the proto-like name, or the
+// stored number a proxy might emit.
+export function embeddingStatusKey(value) {
+  if (typeof value === "number") return NUMERIC_EMBEDDING_STATUS[value] || "";
+  const raw = text(value).trim().toLowerCase();
+  if (!raw) return "";
+  if (/^\d+$/.test(raw)) return NUMERIC_EMBEDDING_STATUS[Number(raw)] || "";
+  return raw.startsWith("memory_embedding_status_")
+    ? raw.slice("memory_embedding_status_".length)
+    : raw;
+}
+
+export function searchModeKey(value) {
+  if (typeof value === "number") return NUMERIC_SEARCH_MODE[value] || "";
+  const raw = text(value).trim().toLowerCase();
+  if (!raw) return "";
+  if (/^\d+$/.test(raw)) return NUMERIC_SEARCH_MODE[Number(raw)] || "";
+  const short = raw.startsWith("memory_search_mode_")
+    ? raw.slice("memory_search_mode_".length)
+    : raw;
+  return short === "unspecified" ? "" : short;
+}
+
 function normalizeMemory(raw) {
   return {
     id: text(raw?.id),
@@ -88,6 +122,15 @@ function normalizeMemory(raw) {
     createdAt: text(pick(raw, "createdAt", "created_at")),
     updatedAt: text(pick(raw, "updatedAt", "updated_at")),
     expiresAt: text(pick(raw, "expiresAt", "expires_at")),
+    embeddingStatus: embeddingStatusKey(
+      pick(raw, "embeddingStatus", "embedding_status"),
+    ),
+    embeddingErrorRedacted: text(
+      pick(raw, "embeddingErrorRedacted", "embedding_error_redacted"),
+    ),
+    embeddingAttemptedAt: text(
+      pick(raw, "embeddingAttemptedAt", "embedding_attempted_at"),
+    ),
   };
 }
 
@@ -121,10 +164,28 @@ export async function searchMemories(
   const body = { workspaceId, query, limit, includeGlobal };
   if (trustLevel) body.trustLevel = TRUST_PROTO[trustLevel] || "";
   const response = await rpc(PATHS.search, body, { workspaceId });
-  return (Array.isArray(response.memories) ? response.memories : []).map((hit) => ({
-    memory: normalizeMemory(hit.memory),
-    score: number(hit.score),
-  }));
+  return {
+    hits: (Array.isArray(response.memories) ? response.memories : []).map((hit) => ({
+      memory: normalizeMemory(hit.memory),
+      score: number(hit.score),
+    })),
+    searchMode: searchModeKey(pick(response, "searchMode", "search_mode")) || "text",
+    degradedReason: text(pick(response, "degradedReason", "degraded_reason")),
+  };
+}
+
+// reembedMemories runs one bounded re-embed batch. The Hub re-authorizes the
+// caller; the UI disables the control for read-only members.
+export async function reembedMemories(workspaceId, limit) {
+  const body = { workspaceId };
+  if (Number.isInteger(limit) && limit > 0) body.limit = limit;
+  const response = await rpc(PATHS.reembed, body, { workspaceId });
+  return {
+    processed: number(response.processed),
+    ready: number(response.ready),
+    failed: number(response.failed),
+    skipped: number(response.skipped),
+  };
 }
 
 function idempotencyKey() {
@@ -158,6 +219,15 @@ export function canManageMemory(view, memory) {
   if (!memory) return false;
   if (!memory.workspaceId) return view.isSystemAdmin();
   return view.canEditWorkspace(view.activeWorkspaceId());
+}
+
+// Re-embedding is a workspace mutation: workspace owner/admin or a system
+// owner/admin. It is never available in the global-only scope because the Hub
+// requires a workspace id.
+export function canReembedMemories(view) {
+  const workspaceId = view.activeWorkspaceId();
+  if (!workspaceId || view.memoryScope === "global") return false;
+  return view.isSystemAdmin() || view.canEditWorkspace(workspaceId);
 }
 
 // --- state transitions -----------------------------------------------------
@@ -238,16 +308,18 @@ export async function loadMemorySection(view) {
   const query = view.memoryQuery.trim();
   if (query && !globalScope) {
     // SearchMemories requires a workspace; global-only search is out of scope.
-    const hits = await searchMemories(workspaceId, {
+    const result = await searchMemories(workspaceId, {
       query,
       limit: 50,
       includeGlobal: false,
       trustLevel: view.memoryTrust === "all" ? "" : view.memoryTrust,
     });
-    view.memoryResults = hits;
+    view.memoryResults = result.hits;
     view.memories = [];
     view.memorySearched = true;
-    view.memoryTotal = hits.length;
+    view.memoryTotal = result.hits.length;
+    view.memorySearchMode = result.searchMode;
+    view.memoryDegradedReason = result.degradedReason;
   } else {
     const result = await listMemories(workspaceId, {
       memoryType: view.memoryType === "all" ? "" : view.memoryType,
@@ -260,6 +332,8 @@ export async function loadMemorySection(view) {
     view.memories = result.memories;
     view.memoryResults = null;
     view.memorySearched = false;
+    view.memorySearchMode = "";
+    view.memoryDegradedReason = "";
     view.memoryTotal = result.totalCount;
     if (result.memories.length === 0 && view.memoryOffset > 0) {
       view.memoryOffset = 0;
@@ -269,6 +343,41 @@ export async function loadMemorySection(view) {
 }
 
 // --- mutations -------------------------------------------------------------
+
+async function runReembed(view, limit) {
+  view.memoryReembedding = true;
+  view.memoryReembedResult = null;
+  view.memoryReembedError = "";
+  view.refresh();
+  try {
+    const result = await reembedMemories(view.activeWorkspaceId(), limit);
+    view.memoryReembedResult = { ...result, limit };
+    view.showToast(t("admin.memory.reembed.done"));
+    await view.load();
+  } catch (err) {
+    view.memoryReembedError = describeError(err);
+    view.showToast(view.memoryReembedError, "error");
+    view.refresh();
+  } finally {
+    view.memoryReembedding = false;
+    if (!view.memoryReembedError) view.refresh();
+  }
+}
+
+export function requestReembedMemories(view, limit) {
+  if (!canReembedMemories(view)) {
+    view.showToast(t("admin.memory.reembed.permission"), "error");
+    return;
+  }
+  const batch = limit === 100 ? 100 : 50;
+  confirmAction(view, {
+    title: t("admin.memory.reembed.title"),
+    body: t("admin.memory.reembed.body", { limit: batch }),
+    confirmLabel: t("admin.memory.reembed.confirm"),
+    testId: "memory-reembed-dialog",
+    onConfirm: () => runReembed(view, batch),
+  });
+}
 
 async function runVerify(view, memory, trusted) {
   await verifyMemory(memory.workspaceId, memory.id, trusted ? "verified" : "unverified");
@@ -338,6 +447,23 @@ function trustTone(trust) {
   if (trust === "verified") return "chip--success";
   if (trust === "agent_inferred") return "chip--warn";
   return "";
+}
+
+function embeddingStatusLabel(status) {
+  const key = `admin.memory.embeddingStatus.${status || "unknown"}`;
+  return t(key);
+}
+
+function embeddingStatusTone(status) {
+  if (status === "ready") return "chip--success";
+  if (status === "failed") return "chip--danger";
+  if (status === "stale" || status === "pending") return "chip--warn";
+  return "";
+}
+
+function searchModeLabel(mode) {
+  const key = `admin.memory.searchMode.${mode || "text"}`;
+  return t(key);
 }
 
 export function findMemory(view, memoryId) {
@@ -441,6 +567,94 @@ export function renderMemoryFilters(view, container) {
         : tn("admin.memory.count", view.memoryTotal),
     ),
   );
+  if (view.memorySearched) {
+    const mode = view.memorySearchMode || "text";
+    const modeChip = chip(searchModeLabel(mode), mode === "hybrid" ? "chip--success" : "chip--warn");
+    modeChip.setAttribute("data-testid", "memory-search-mode");
+    modeChip.dataset.mode = mode;
+    container.appendChild(
+      el("span", { class: "admin-filter-label", text: t("admin.memory.searchMode") }),
+    );
+    container.appendChild(modeChip);
+    if (mode !== "hybrid") {
+      container.appendChild(
+        el("span", {
+          class: "set-note",
+          attrs: { "data-testid": "memory-search-degraded" },
+          text: view.memoryDegradedReason
+            ? t("admin.memory.searchDegraded", { reason: view.memoryDegradedReason })
+            : t("admin.memory.searchDegradedNoEmbedder"),
+        }),
+      );
+    }
+  }
+  container.appendChild(renderReembedControls(view));
+}
+
+function renderReembedControls(view) {
+  const block = el("div", { class: "admin-reembed" });
+  if (!canReembedMemories(view)) return block;
+
+  const limit = el(
+    "select",
+    {
+      class: "select select--sm admin-filter-input",
+      attrs: {
+        "data-testid": "memory-reembed-limit",
+        "aria-label": t("admin.memory.reembed.limit"),
+      },
+    },
+    [50, 100].map((value) =>
+      el("option", {
+        value: String(value),
+        text: t("admin.memory.reembed.limitValue", { count: value }),
+        selected: value === (view.memoryReembedLimit || 50),
+      }),
+    ),
+  );
+  limit.addEventListener("change", () => {
+    view.memoryReembedLimit = Number(limit.value) === 100 ? 100 : 50;
+  });
+  const button = el("button", {
+    class: "btn btn--sm",
+    type: "button",
+    text: view.memoryReembedding
+      ? t("admin.memory.reembed.running")
+      : t("admin.memory.reembed"),
+    attrs: { "data-testid": "memory-reembed", "aria-busy": view.memoryReembedding ? "true" : "false" },
+    disabled: Boolean(view.memoryReembedding),
+    onClick: () => requestReembedMemories(view, view.memoryReembedLimit || 50),
+  });
+  block.appendChild(limit);
+  block.appendChild(button);
+
+  if (view.memoryReembedError) {
+    block.appendChild(
+      el("span", {
+        class: "inline-error",
+        attrs: { "data-testid": "memory-reembed-error", role: "alert" },
+        text: view.memoryReembedError,
+      }),
+    );
+  } else if (view.memoryReembedResult) {
+    const result = view.memoryReembedResult;
+    block.appendChild(
+      el("span", {
+        class: "set-note",
+        attrs: { "data-testid": "memory-reembed-result", role: "status" },
+        text:
+          result.processed === 0
+            ? t("admin.memory.reembed.none")
+            : t("admin.memory.reembed.result", {
+                processed: result.processed,
+                ready: result.ready,
+                failed: result.failed,
+                skipped: result.skipped,
+              }),
+      }),
+    );
+  }
+  return block;
 }
 
 export function renderMemoryList(view, rows) {
@@ -469,9 +683,12 @@ export function renderMemoryList(view, rows) {
     return;
   }
   for (const memory of items) {
+    const embeddingStatus =
+      memory.embeddingStatus || (memory.hasEmbedding ? "ready" : "pending");
     const chips = [
       chip(typeLabel(memory.memoryType)),
       chip(trustLabel(memory.trustLevel), trustTone(memory.trustLevel)),
+      chip(embeddingStatusLabel(embeddingStatus), embeddingStatusTone(embeddingStatus)),
     ];
     if (!memory.workspaceId) chips.push(chip(t("admin.memory.global")));
     const meta = [
@@ -487,6 +704,7 @@ export function renderMemoryList(view, rows) {
       rowMeta(meta),
     ]);
     row.dataset.workspaceId = memory.workspaceId;
+    row.dataset.embeddingStatus = embeddingStatus;
     rows.appendChild(row);
   }
   if (view.memorySearched) return;
@@ -532,11 +750,14 @@ export function renderMemoryDetail(view, detail) {
     return;
   }
   const manage = canManageMemory(view, memory);
+  const embeddingStatus =
+    memory.embeddingStatus || (memory.hasEmbedding ? "ready" : "pending");
   detail.appendChild(
     el("div", { class: "admin-detail-head" }, [
       el("h2", { class: "admin-detail-title", text: typeLabel(memory.memoryType) }),
       chip(trustLabel(memory.trustLevel), trustTone(memory.trustLevel)),
       chip(memory.workspaceId ? t("admin.memory.scope.workspace") : t("admin.memory.global")),
+      chip(embeddingStatusLabel(embeddingStatus), embeddingStatusTone(embeddingStatus)),
       memory.hasEmbedding ? chip(t("admin.memory.embedded"), "chip--accent") : null,
     ]),
   );
@@ -562,6 +783,26 @@ export function renderMemoryDetail(view, detail) {
         t("admin.memory.detail.embedding"),
         memory.hasEmbedding ? t("admin.memory.embedded") : t("admin.memory.notEmbedded"),
         "memory-embedding",
+      ),
+      fact(
+        t("admin.memory.detail.embeddingStatus"),
+        embeddingStatusLabel(embeddingStatus),
+        "memory-embedding-status",
+      ),
+      fact(
+        t("admin.memory.detail.embeddingModel"),
+        memory.embeddingModelCode || t("admin.memory.embeddingModelNone"),
+        "memory-embedding-model",
+      ),
+      fact(
+        t("admin.memory.detail.embeddingAttempted"),
+        memory.embeddingAttemptedAt ? formatTime(memory.embeddingAttemptedAt) : "—",
+        "memory-embedding-attempted",
+      ),
+      fact(
+        t("admin.memory.detail.embeddingError"),
+        memory.embeddingErrorRedacted || "—",
+        "memory-embedding-error",
       ),
       fact(t("admin.memory.detail.created"), formatTime(memory.createdAt)),
       fact(t("admin.memory.detail.updated"), formatTime(memory.updatedAt || memory.createdAt)),

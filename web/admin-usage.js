@@ -17,6 +17,7 @@ import { chip, countLine, detailState, listState } from "./admin-kit.js";
 
 const PATHS = {
   summary: "/admin.v1.AdminService/GetUsageSummary",
+  snapshots: "/admin.v1.AdminService/ListUsageSnapshots",
   records: "/admin.v1.AdminService/ListUsageRecords",
 };
 
@@ -87,6 +88,7 @@ function normalizeSummary(raw) {
     messageCount: number(pick(raw, "messageCount", "message_count")),
     delegationSpentUsd: text(pick(raw, "delegationSpentUsd", "delegation_spent_usd")),
     delegationReservedUsd: text(pick(raw, "delegationReservedUsd", "delegation_reserved_usd")),
+    source: text(raw?.source).toLowerCase(),
     series: (Array.isArray(raw?.series) ? raw.series : []).map((point) => ({
       key: text(point.key),
       spentUsd: text(pick(point, "spentUsd", "spent_usd")),
@@ -173,6 +175,58 @@ export async function listUsageRecords(
   };
 }
 
+function periodKindKey(value) {
+  if (typeof value === "number") {
+    return { 1: "calendar_month", 2: "budget_period" }[value] || "";
+  }
+  const raw = text(value).trim().toLowerCase();
+  if (!raw) return "";
+  if (/^\d+$/.test(raw)) return periodKindKey(Number(raw));
+  const short = raw.startsWith("usage_period_kind_")
+    ? raw.slice("usage_period_kind_".length)
+    : raw;
+  return short === "unspecified" ? "" : short;
+}
+
+function normalizeSnapshot(raw) {
+  if (!raw) return null;
+  return {
+    id: text(raw.id),
+    periodKind: periodKindKey(pick(raw, "periodKind", "period_kind")),
+    periodStart: text(pick(raw, "periodStart", "period_start")),
+    periodEnd: text(pick(raw, "periodEnd", "period_end")),
+    totalSpentUsd: text(pick(raw, "totalSpentUsd", "total_spent_usd")),
+    reservedUsd: text(pick(raw, "reservedUsd", "reserved_usd")),
+    settledMessageCostUsd: text(
+      pick(raw, "settledMessageCostUsd", "settled_message_cost_usd"),
+    ),
+    delegationSpentUsd: text(pick(raw, "delegationSpentUsd", "delegation_spent_usd")),
+    delegationReservedUsd: text(
+      pick(raw, "delegationReservedUsd", "delegation_reserved_usd"),
+    ),
+    sessionCount: number(pick(raw, "sessionCount", "session_count")),
+    messageCount: number(pick(raw, "messageCount", "message_count")),
+    generatedAt: text(pick(raw, "generatedAt", "generated_at")),
+    createdAt: text(pick(raw, "createdAt", "created_at")),
+  };
+}
+
+export async function listUsageSnapshots(
+  workspaceId,
+  { periodStart, periodEnd, limit = 10, offset = 0 } = {},
+) {
+  const body = { workspaceId, limit, offset };
+  if (periodStart) body.periodStart = periodStart;
+  if (periodEnd) body.periodEnd = periodEnd;
+  const response = await rpc(PATHS.snapshots, body, { workspaceId });
+  return {
+    snapshots: (Array.isArray(response.snapshots) ? response.snapshots : [])
+      .map(normalizeSnapshot)
+      .filter(Boolean),
+    totalCount: number(pick(response, "totalCount", "total_count")),
+  };
+}
+
 // --- state transitions ----------------------------------------------------
 
 export function setUsageGroupBy(view, groupBy) {
@@ -184,12 +238,65 @@ export function setUsageGroupBy(view, groupBy) {
 export function setUsagePeriod(view, { start, end }) {
   view.usagePeriodStart = text(start).trim();
   view.usagePeriodEnd = text(end).trim();
+  // A manual window overrides a snapshot selection; the summary goes back to
+  // live aggregation unless the window exactly matches a closed snapshot.
+  view.usageSnapshotPeriod = null;
   view.load();
 }
 
 export function resetUsagePeriod(view) {
   view.usagePeriodStart = "";
   view.usagePeriodEnd = "";
+  view.usageSnapshotPeriod = null;
+  view.load();
+}
+
+// selectUsageSnapshot loads the exact closed period behind one snapshot. The
+// date inputs track it for orientation, but the exact timestamps are what make
+// GetUsageSummary return source=snapshot.
+export function selectUsageSnapshot(view, snapshot) {
+  if (!snapshot) return;
+  view.usageSnapshotPeriod = {
+    start: snapshot.periodStart,
+    end: snapshot.periodEnd,
+  };
+  view.usagePeriodStart = dateOnly(snapshot.periodStart);
+  if (snapshot.periodEnd) {
+    const end = new Date(snapshot.periodEnd);
+    if (!Number.isNaN(end.getTime())) {
+      end.setUTCMilliseconds(end.getUTCMilliseconds() - 1);
+      view.usagePeriodEnd = dateOnly(end.toISOString());
+    }
+  }
+  view.usageRecordOffset = 0;
+  view.load();
+}
+
+export function clearUsageSnapshot(view) {
+  view.usageSnapshotPeriod = null;
+  view.usagePeriodStart = "";
+  view.usagePeriodEnd = "";
+  view.load();
+}
+
+export function setUsageSnapshotRange(view, { from, to }) {
+  view.usageSnapshotFrom = text(from).trim();
+  view.usageSnapshotTo = text(to).trim();
+  view.usageSnapshotOffset = 0;
+  view.load();
+}
+
+export function setUsageSnapshotPage(view, delta) {
+  const pageSize = view.usageSnapshotPageSize;
+  const next = Math.max(
+    0,
+    Math.min(
+      view.usageSnapshotOffset + delta * pageSize,
+      Math.max(0, view.usageSnapshotTotal - 1),
+    ),
+  );
+  if (next === view.usageSnapshotOffset) return;
+  view.usageSnapshotOffset = next;
   view.load();
 }
 
@@ -228,26 +335,44 @@ export async function loadUsageSection(view, seq = view.loadSeq) {
   const from = windowFromDate(view.usageRecordFrom);
   const to = windowToDate(view.usageRecordTo);
   const groupBy = view.usageGroupBy;
-  const summary = await getUsageSummary(workspaceId, {
-    periodStart: windowFromDate(view.usagePeriodStart),
-    periodEnd: windowToDate(view.usagePeriodEnd),
-    groupBy: GROUP_BY_PROTO[groupBy],
-    limit: 100,
-  });
-  const records = await listUsageRecords(workspaceId, {
-    kind,
-    from,
-    to,
-    limit: view.usagePageSize,
-    offset,
-  });
+  const snapshotPeriod = view.usageSnapshotPeriod;
+  const snapshotOffset = view.usageSnapshotOffset;
+  const [summary, records, snapshots] = await Promise.all([
+    getUsageSummary(workspaceId, {
+      periodStart: snapshotPeriod
+        ? snapshotPeriod.start
+        : windowFromDate(view.usagePeriodStart),
+      periodEnd: snapshotPeriod ? snapshotPeriod.end : windowToDate(view.usagePeriodEnd),
+      groupBy: GROUP_BY_PROTO[groupBy],
+      limit: 100,
+    }),
+    listUsageRecords(workspaceId, {
+      kind,
+      from,
+      to,
+      limit: view.usagePageSize,
+      offset,
+    }),
+    listUsageSnapshots(workspaceId, {
+      periodStart: windowFromDate(view.usageSnapshotFrom),
+      periodEnd: windowToDate(view.usageSnapshotTo),
+      limit: view.usageSnapshotPageSize,
+      offset: snapshotOffset,
+    }),
+  ]);
   if (seq !== view.loadSeq) return;
   view.usage = summary;
   view.usageRecords = records.records;
   view.usageRecordsOffset = offset;
   view.usageRecordTotal = records.totalCount;
+  view.usageSnapshots = snapshots.snapshots;
+  view.usageSnapshotsOffset = snapshotOffset;
+  view.usageSnapshotTotal = snapshots.totalCount;
   if (records.records.length === 0 && offset > 0) {
     view.usageRecordOffset = 0;
+  }
+  if (snapshots.snapshots.length === 0 && snapshotOffset > 0) {
+    view.usageSnapshotOffset = 0;
   }
 }
 
@@ -277,12 +402,12 @@ function filterChip(view, { testId, active, label, onClick }) {
   });
 }
 
-function dateInput(testId, value, onChange) {
+function dateInput(testId, value, onChange, label = "") {
   return el("input", {
     class: "input input--sm admin-filter-input",
     type: "date",
     value: value || "",
-    attrs: { "data-testid": testId },
+    attrs: label ? { "data-testid": testId, "aria-label": label } : { "data-testid": testId },
     onChange,
   });
 }
@@ -303,19 +428,27 @@ export function renderUsageFilters(view, container) {
     el("span", { class: "admin-filter-label", text: t("admin.usage.period") }),
   );
   container.appendChild(
-    dateInput("usage-period-start", view.usagePeriodStart, (event) =>
-      setUsagePeriod(view, {
-        start: event.currentTarget.value,
-        end: view.usagePeriodEnd,
-      }),
+    dateInput(
+      "usage-period-start",
+      view.usagePeriodStart,
+      (event) =>
+        setUsagePeriod(view, {
+          start: event.currentTarget.value,
+          end: view.usagePeriodEnd,
+        }),
+      t("admin.usage.filter.from"),
     ),
   );
   container.appendChild(
-    dateInput("usage-period-end", view.usagePeriodEnd, (event) =>
-      setUsagePeriod(view, {
-        start: view.usagePeriodStart,
-        end: event.currentTarget.value,
-      }),
+    dateInput(
+      "usage-period-end",
+      view.usagePeriodEnd,
+      (event) =>
+        setUsagePeriod(view, {
+          start: view.usagePeriodStart,
+          end: event.currentTarget.value,
+        }),
+      t("admin.usage.filter.to"),
     ),
   );
   container.appendChild(
@@ -404,9 +537,18 @@ function renderSummary(view, detail) {
   }
   const hasBudget = number(summary.budgetUsd) > 0;
   const percent = utilizationPercent(summary);
+  const snapshotSource = summary.source === "snapshot";
+  const sourceChip = chip(
+    snapshotSource
+      ? t("admin.usage.source.snapshot")
+      : t("admin.usage.source.live"),
+    snapshotSource ? "chip--accent" : "chip--success",
+  );
+  sourceChip.setAttribute("data-testid", "usage-source");
   detail.appendChild(
     el("div", { class: "admin-detail-head" }, [
       el("h2", { class: "admin-detail-title", text: t("admin.usage.title") }),
+      sourceChip,
       chip(
         hasBudget
           ? t("admin.usage.utilizationValue", { percent })
@@ -470,7 +612,182 @@ function renderSummary(view, detail) {
       el("p", { class: "set-note", text: t("admin.usage.accountingNote") }),
     ],
   );
+  if (view.usageSnapshotPeriod) {
+    summaryBlock.appendChild(
+      el("div", { class: "admin-actions" }, [
+        el("button", {
+          class: "btn btn--sm btn--ghost",
+          type: "button",
+          text: t("admin.usage.snapshot.clear"),
+          attrs: { "data-testid": "usage-snapshot-clear" },
+          onClick: () => clearUsageSnapshot(view),
+        }),
+      ]),
+    );
+  }
   detail.appendChild(summaryBlock);
+}
+
+function periodKindLabel(kind) {
+  const key = `admin.usage.snapshot.kind.${kind || "unknown"}`;
+  return t(key);
+}
+
+function renderSnapshots(view, detail) {
+  detail.appendChild(
+    el("h3", {
+      class: "admin-section-title",
+      text: t("admin.usage.snapshots"),
+      attrs: { "data-testid": "usage-snapshots-title" },
+    }),
+  );
+  detail.appendChild(el("p", { class: "set-note", text: t("admin.usage.snapshot.hint") }));
+
+  const controls = el("div", { class: "admin-filters" }, [
+    dateInput(
+      "usage-snapshot-from",
+      view.usageSnapshotFrom,
+      (event) =>
+        setUsageSnapshotRange(view, {
+          from: event.currentTarget.value,
+          to: view.usageSnapshotTo,
+        }),
+      t("admin.usage.filter.from"),
+    ),
+    dateInput(
+      "usage-snapshot-to",
+      view.usageSnapshotTo,
+      (event) =>
+        setUsageSnapshotRange(view, {
+          from: view.usageSnapshotFrom,
+          to: event.currentTarget.value,
+        }),
+      t("admin.usage.filter.to"),
+    ),
+  ]);
+  detail.appendChild(controls);
+  detail.appendChild(countLine(tn("admin.usage.snapshot.count", view.usageSnapshotTotal)));
+
+  const snapshots = view.usageSnapshots || [];
+  if (snapshots.length === 0) {
+    detail.appendChild(listState("empty", { title: t("admin.usage.snapshot.empty") }));
+    return;
+  }
+
+  const activeId = view.usageSnapshotPeriod
+    ? snapshots.find(
+        (snapshot) =>
+          snapshot.periodStart === view.usageSnapshotPeriod.start &&
+          snapshot.periodEnd === view.usageSnapshotPeriod.end,
+      )?.id
+    : "";
+  const body = el("tbody");
+  for (const snapshot of snapshots) {
+    body.appendChild(
+      el(
+        "tr",
+        {
+          attrs: {
+            "data-testid": "usage-snapshot-row",
+            "data-id": snapshot.id,
+            "data-active": snapshot.id === activeId ? "true" : "false",
+          },
+        },
+        [
+          el("td", { class: "mono", text: dateOnly(snapshot.periodStart) }),
+          el("td", { class: "mono", text: dateOnly(snapshot.periodEnd) }),
+          el("td", {
+            class: "mono",
+            text: money(snapshot.totalSpentUsd),
+            attrs: { "data-testid": "usage-snapshot-total" },
+          }),
+          el("td", { class: "mono", text: money(snapshot.settledMessageCostUsd) }),
+          el("td", { class: "mono", text: money(snapshot.delegationSpentUsd) }),
+          el("td", { class: "mono", text: String(snapshot.sessionCount) }),
+          el("td", { class: "mono", text: String(snapshot.messageCount) }),
+          el("td", { class: "mono", text: formatTime(snapshot.generatedAt || snapshot.createdAt) }),
+          el("td", {}, [
+            el("button", {
+              class: "btn btn--sm",
+              type: "button",
+              text: t("admin.usage.snapshot.load"),
+              attrs: {
+                "data-testid": "usage-snapshot-load",
+                "aria-label": t("admin.usage.snapshot.loadAria", {
+                  start: dateOnly(snapshot.periodStart),
+                  end: dateOnly(snapshot.periodEnd),
+                }),
+              },
+              onClick: () => selectUsageSnapshot(view, snapshot),
+            }),
+          ]),
+        ],
+      ),
+    );
+  }
+  detail.appendChild(
+    el("div", { class: "admin-table-wrap" }, [
+      el("table", { class: "admin-table" }, [
+        el("thead", {}, [
+          el("tr", {}, [
+            el("th", { text: t("admin.usage.snapshot.start") }),
+            el("th", { text: t("admin.usage.snapshot.end") }),
+            el("th", { text: t("admin.usage.snapshot.total") }),
+            el("th", { text: t("admin.usage.snapshot.messageCost") }),
+            el("th", { text: t("admin.usage.snapshot.delegation") }),
+            el("th", { text: t("admin.usage.snapshot.sessions") }),
+            el("th", { text: t("admin.usage.snapshot.messages") }),
+            el("th", { text: t("admin.usage.snapshot.generated") }),
+            el("th", { text: "" }),
+          ]),
+        ]),
+        body,
+      ]),
+    ]),
+  );
+  detail.appendChild(
+    el("p", {
+      class: "set-note",
+      text: t("admin.usage.snapshot.kindValue", {
+        kind: periodKindLabel(snapshots[0]?.periodKind),
+      }),
+    }),
+  );
+
+  const pageOffset = Number.isFinite(view.usageSnapshotsOffset)
+    ? view.usageSnapshotsOffset
+    : view.usageSnapshotOffset;
+  const pageStart = pageOffset + 1;
+  const pageEnd = Math.min(pageOffset + snapshots.length, view.usageSnapshotTotal);
+  detail.appendChild(
+    el("div", { class: "admin-pager" }, [
+      el("button", {
+        class: "btn btn--sm",
+        type: "button",
+        text: t("admin.page.prev"),
+        attrs: { "data-testid": "usage-snapshot-prev" },
+        disabled: pageOffset <= 0,
+        onClick: () => setUsageSnapshotPage(view, -1),
+      }),
+      el("span", {
+        class: "set-note",
+        text: t("admin.page.range", {
+          from: pageStart,
+          to: pageEnd,
+          total: view.usageSnapshotTotal,
+        }),
+        attrs: { "data-testid": "usage-snapshot-page" },
+      }),
+      el("button", {
+        class: "btn btn--sm",
+        type: "button",
+        text: t("admin.page.next"),
+        attrs: { "data-testid": "usage-snapshot-next" },
+        disabled: pageEnd >= view.usageSnapshotTotal,
+        onClick: () => setUsageSnapshotPage(view, 1),
+      }),
+    ]),
+  );
 }
 
 function fact(label, value, testId) {
@@ -499,19 +816,27 @@ function renderRecords(view, detail) {
     ),
   ]);
   controls.appendChild(
-    dateInput("usage-record-from", view.usageRecordFrom, (event) =>
-      setUsageRecordRange(view, {
-        from: event.currentTarget.value,
-        to: view.usageRecordTo,
-      }),
+    dateInput(
+      "usage-record-from",
+      view.usageRecordFrom,
+      (event) =>
+        setUsageRecordRange(view, {
+          from: event.currentTarget.value,
+          to: view.usageRecordTo,
+        }),
+      t("admin.usage.filter.from"),
     ),
   );
   controls.appendChild(
-    dateInput("usage-record-to", view.usageRecordTo, (event) =>
-      setUsageRecordRange(view, {
-        from: view.usageRecordFrom,
-        to: event.currentTarget.value,
-      }),
+    dateInput(
+      "usage-record-to",
+      view.usageRecordTo,
+      (event) =>
+        setUsageRecordRange(view, {
+          from: view.usageRecordFrom,
+          to: event.currentTarget.value,
+        }),
+      t("admin.usage.filter.to"),
     ),
   );
   detail.appendChild(controls);
@@ -621,5 +946,6 @@ function renderRecords(view, detail) {
 
 export function renderUsageDetail(view, detail) {
   renderSummary(view, detail);
+  renderSnapshots(view, detail);
   renderRecords(view, detail);
 }
