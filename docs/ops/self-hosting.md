@@ -89,7 +89,7 @@ goose -version   # 确认 v3.30.2
 export MIGRATION_URL='postgres://agent_mesh:REPLACE_MIGRATION_PASSWORD@127.0.0.1:5432/agent_mesh?sslmode=disable'
 goose -dir sql/migrations postgres "$MIGRATION_URL" up
 goose -dir sql/migrations postgres "$MIGRATION_URL" status
-goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 15
+goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 21
 ```
 
 > 迁移文件与部署模板以仓库 `main` 分支为准；v0.0.1-beta tag 内的 systemd 单元含已废弃的 `--wg-*` 标志，本指南的 `deploy/hub-systemd/agent-hub.service` 已修正。迁移只允许前进；不要把 `goose down` 当恢复手段，详见 [migrations.md](../database/migrations.md)。
@@ -548,7 +548,7 @@ RestartSec=5
 2. **每会话 unit 实例**：`agent-node@.service` 用 `%i` 注入 session ID，由外部调度器启动。
 3. **一次性 CLI/容器**：为每个会话准备 worktree/token，执行一次 `agent-node` 并回收。
 
-**仍缺的自动化**：Desktop 对新建会话的 auto-follow/autostart 与 queued/reused 会话 UI 仍属下一阶段；daemon 本身不创建 worktree/session。离线排队与第一条指令持久化已由 schema `00016` 统一，daemon 只负责领取与执行。
+**Desktop 监督**：`v0.0.1-beta.9` 起桌面端可以监督常驻 daemon 并展示 queued/reused 状态；daemon 本身仍不创建 worktree/session，只领取 Hub 已排队的任务与追问。
 
 工作树注册/查询已经可用（`agent-cli worktree register|list`）；同机单会话自动交接仍在 [#85](https://github.com/devcxl/agent-mesh/issues/85) 跟踪。
 
@@ -604,7 +604,7 @@ scripts/desktop-release-smoke.sh
 脚本会：
 
 1. 创建一次性数据库，跑 `sql/migrations`，用 `agent-hub bootstrap` 写入已知 owner/workspace；
-2. 从 `RELEASE_TAG`（默认 `v0.0.1-beta.8`）下载 `agent-desktop-<version>-linux-amd64.tar.gz` 和 `SHA256SUMS`，逐个校验 SHA-256；
+2. 从 `RELEASE_TAG`（默认 `v0.0.1-beta.9`）下载 `agent-desktop-<version>-linux-amd64.tar.gz` 和 `SHA256SUMS`，逐个校验 SHA-256；
 3. 用 release 里的 `agent-hub` 启动真实 Hub（local 存储、loopback 端口、一次性 JWT/KEK）；
 4. 在 Xvfb 中启动解包后的 `agent-desktop --hub-url ...`，用 `xdotool search --name "Agent Mesh"` + 键盘输入 owner 邮箱和密码；
 5. 在 `auth_refresh_tokens` 中查到该 owner 的新增行（Hub 确实收到了 `LoginLocal`），并确认登录后窗口在 5 秒后仍然存活；
@@ -622,7 +622,7 @@ scripts/desktop-release-smoke.sh
 CI 入口是 `.github/workflows/desktop-release-smoke.yml`，只支持 `workflow_dispatch`：draft release 资产需要带 push 权限的 token，只读 `GITHUB_TOKEN` 会返回 404（PR #110 实测）；工作流仅为下载资产申请 `contents: write`，因此不挂在 PR 上。出 draft 后在分支上手动触发：
 
 ```bash
-gh workflow run desktop-release-smoke.yml --ref <branch> -f version=v0.0.1-beta.8
+gh workflow run desktop-release-smoke.yml --ref <branch> -f version=v0.0.1-beta.9
 ```
 
 `version` 为当前输入；`release_tag` 仅作为旧 runbook 的兼容别名。脚本与工作流都可指向任意 draft/已发布 tag。截图与日志作为 artifact 上传。
@@ -661,6 +661,16 @@ journalctl -u agent-hub -n 50 --no-pager
 3. 替换 `agent-hub` 二进制并重启；如升级前已把 Hub 应用角色限制为迁移后授权，请按 §6.1 第 5 步重新 GRANT。
 4. 验证：`agent-hub version`、`/healthz`、`/readyz`、`goose version`=15，以及 `sessions` 上存在 `waiting_input`/`pending_turn_at`。
 5. 多轮会话的节点侧有两种驻留方式：`agent-node --follow` 固定服务一个会话，`agent-node --daemon` 自动领取本设备的 queued 任务与 `pending_turn` 追问并在每轮后回到 `waiting_input`（见 §4.5.1）。没有在线节点时 `AppendUserMessage` 只会置位 `pending_turn_at`，daemon 上线后领取；桌面 supervisor 仍不会自动开启 `--follow`。
+
+**beta.8 → beta.9（schema v15 → v21）**：
+
+1. 备份数据库、二进制和 `hub.env`：`pg_dump -Fc` 到 `/root/backups/agent_mesh_pre_beta9_<UTC>.dump`，保留 `/usr/local/bin/agent-hub.bak-beta.8`。
+2. 迁移前检查同一 task 是否有多个未关闭会话（`00016` 会创建 `uq_sessions_open_task` 部分唯一索引）。若有重复，先人工确认并关闭/迁移，不要直接删数据；迁移会 fail loudly。
+3. 执行 `goose -dir sql/migrations postgres "$MIGRATION_URL" up`，确认 `goose version` 为 **21**。新增：`00016` 统一启动/容量/首条指令，`00018` `notification_deliveries`，`00019` `audit_events` + 回填，`00020` `usage_period_snapshots`，`00021` `memories.embedding_status`；`00017` 是保留空号。
+4. 按 §6.1 第 5 步重新 GRANT；替换 `agent-hub` 并重启。验证 `agent-hub version`、`/healthz`、`/readyz`、`goose version`=21，以及 `sessions` 的 `waiting_input`/`pending_turn_at`、`notification_deliveries`、`audit_events`、`usage_period_snapshots` 和 `memories.embedding_status` 存在。
+5. 需要查询嵌入/重嵌入时，在 `hub.env` 配置共享嵌入模型（可选；未配置时管理端搜索会显示文本回退）：
+   `AGENT_MESH_MEMORY_EMBEDDING_MODEL_ID` 或 `_MODEL_CODE`，必要时 `AGENT_MESH_MEMORY_EMBEDDING_PROVIDER`。模型/provider 仍由 Vault/模型目录管理，密钥不写入 env 明文。
+6. 节点自动接单使用 `agent-node --daemon --max-sessions N`（见 §4.5.1）；桌面端可监督 daemon 并展示 queued/reused。当前仍需要至少一个在线 daemon/follow 节点；没有在线节点时追问保持在 `pending_turn_at`。用量快照巡检由 `AGENT_MESH_USAGE_SNAPSHOT_SWEEP_INTERVAL`（默认 `1h`，`0` 关闭）控制。
 
 ### 6.2 密钥轮换
 
