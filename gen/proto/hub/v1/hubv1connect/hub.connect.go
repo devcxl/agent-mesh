@@ -77,6 +77,9 @@ const (
 	// HubControlServiceWaitForTurnProcedure is the fully-qualified name of the HubControlService's
 	// WaitForTurn RPC.
 	HubControlServiceWaitForTurnProcedure = "/hub.v1.HubControlService/WaitForTurn"
+	// HubControlServiceWaitForWorkProcedure is the fully-qualified name of the HubControlService's
+	// WaitForWork RPC.
+	HubControlServiceWaitForWorkProcedure = "/hub.v1.HubControlService/WaitForWork"
 	// HubControlServiceCloseSessionProcedure is the fully-qualified name of the HubControlService's
 	// CloseSession RPC.
 	HubControlServiceCloseSessionProcedure = "/hub.v1.HubControlService/CloseSession"
@@ -185,6 +188,12 @@ type HubControlServiceClient interface {
 	// WaitForTurn is the internal node long-poll used by a follow-mode node. It
 	// returns as soon as a follow-up is appended, or when the session closes.
 	WaitForTurn(context.Context, *connect.Request[v1.WaitForTurnRequest]) (*connect.Response[v1.WaitForTurnResponse], error)
+	// WaitForWork is the internal, device-authenticated work-discovery
+	// long-poll for a resident node daemon. It returns queued task sessions this
+	// device may start and follow-up turns already bound to it. It never claims,
+	// leases or mutates anything: the daemon calls SessionClaim and
+	// AcquireWorktreeLease after receiving work, and those calls resolve races.
+	WaitForWork(context.Context, *connect.Request[v1.WaitForWorkRequest]) (*connect.Response[v1.WaitForWorkResponse], error)
 	// CloseSession terminally closes an idle interactive session from the public
 	// plane (completed, or aborted on user abort).
 	CloseSession(context.Context, *connect.Request[v1.CloseSessionRequest]) (*connect.Response[v1.CloseSessionResponse], error)
@@ -283,6 +292,12 @@ func NewHubControlServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(hubControlServiceMethods.ByName("WaitForTurn")),
 			connect.WithClientOptions(opts...),
 		),
+		waitForWork: connect.NewClient[v1.WaitForWorkRequest, v1.WaitForWorkResponse](
+			httpClient,
+			baseURL+HubControlServiceWaitForWorkProcedure,
+			connect.WithSchema(hubControlServiceMethods.ByName("WaitForWork")),
+			connect.WithClientOptions(opts...),
+		),
 		closeSession: connect.NewClient[v1.CloseSessionRequest, v1.CloseSessionResponse](
 			httpClient,
 			baseURL+HubControlServiceCloseSessionProcedure,
@@ -336,6 +351,7 @@ type hubControlServiceClient struct {
 	appendUserMessage      *connect.Client[v1.AppendUserMessageRequest, v1.AppendUserMessageResponse]
 	sessionTurnEnd         *connect.Client[v1.SessionTurnEndRequest, v1.SessionTurnEndResponse]
 	waitForTurn            *connect.Client[v1.WaitForTurnRequest, v1.WaitForTurnResponse]
+	waitForWork            *connect.Client[v1.WaitForWorkRequest, v1.WaitForWorkResponse]
 	closeSession           *connect.Client[v1.CloseSessionRequest, v1.CloseSessionResponse]
 	listMessages           *connect.Client[v1.ListMessagesRequest, v1.ListMessagesResponse]
 	listSessions           *connect.Client[v1.ListSessionsRequest, v1.ListSessionsResponse]
@@ -404,6 +420,11 @@ func (c *hubControlServiceClient) WaitForTurn(ctx context.Context, req *connect.
 	return c.waitForTurn.CallUnary(ctx, req)
 }
 
+// WaitForWork calls hub.v1.HubControlService.WaitForWork.
+func (c *hubControlServiceClient) WaitForWork(ctx context.Context, req *connect.Request[v1.WaitForWorkRequest]) (*connect.Response[v1.WaitForWorkResponse], error) {
+	return c.waitForWork.CallUnary(ctx, req)
+}
+
 // CloseSession calls hub.v1.HubControlService.CloseSession.
 func (c *hubControlServiceClient) CloseSession(ctx context.Context, req *connect.Request[v1.CloseSessionRequest]) (*connect.Response[v1.CloseSessionResponse], error) {
 	return c.closeSession.CallUnary(ctx, req)
@@ -457,6 +478,12 @@ type HubControlServiceHandler interface {
 	// WaitForTurn is the internal node long-poll used by a follow-mode node. It
 	// returns as soon as a follow-up is appended, or when the session closes.
 	WaitForTurn(context.Context, *connect.Request[v1.WaitForTurnRequest]) (*connect.Response[v1.WaitForTurnResponse], error)
+	// WaitForWork is the internal, device-authenticated work-discovery
+	// long-poll for a resident node daemon. It returns queued task sessions this
+	// device may start and follow-up turns already bound to it. It never claims,
+	// leases or mutates anything: the daemon calls SessionClaim and
+	// AcquireWorktreeLease after receiving work, and those calls resolve races.
+	WaitForWork(context.Context, *connect.Request[v1.WaitForWorkRequest]) (*connect.Response[v1.WaitForWorkResponse], error)
 	// CloseSession terminally closes an idle interactive session from the public
 	// plane (completed, or aborted on user abort).
 	CloseSession(context.Context, *connect.Request[v1.CloseSessionRequest]) (*connect.Response[v1.CloseSessionResponse], error)
@@ -551,6 +578,12 @@ func NewHubControlServiceHandler(svc HubControlServiceHandler, opts ...connect.H
 		connect.WithSchema(hubControlServiceMethods.ByName("WaitForTurn")),
 		connect.WithHandlerOptions(opts...),
 	)
+	hubControlServiceWaitForWorkHandler := connect.NewUnaryHandler(
+		HubControlServiceWaitForWorkProcedure,
+		svc.WaitForWork,
+		connect.WithSchema(hubControlServiceMethods.ByName("WaitForWork")),
+		connect.WithHandlerOptions(opts...),
+	)
 	hubControlServiceCloseSessionHandler := connect.NewUnaryHandler(
 		HubControlServiceCloseSessionProcedure,
 		svc.CloseSession,
@@ -613,6 +646,8 @@ func NewHubControlServiceHandler(svc HubControlServiceHandler, opts ...connect.H
 			hubControlServiceSessionTurnEndHandler.ServeHTTP(w, r)
 		case HubControlServiceWaitForTurnProcedure:
 			hubControlServiceWaitForTurnHandler.ServeHTTP(w, r)
+		case HubControlServiceWaitForWorkProcedure:
+			hubControlServiceWaitForWorkHandler.ServeHTTP(w, r)
 		case HubControlServiceCloseSessionProcedure:
 			hubControlServiceCloseSessionHandler.ServeHTTP(w, r)
 		case HubControlServiceListMessagesProcedure:
@@ -680,6 +715,10 @@ func (UnimplementedHubControlServiceHandler) SessionTurnEnd(context.Context, *co
 
 func (UnimplementedHubControlServiceHandler) WaitForTurn(context.Context, *connect.Request[v1.WaitForTurnRequest]) (*connect.Response[v1.WaitForTurnResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.WaitForTurn is not implemented"))
+}
+
+func (UnimplementedHubControlServiceHandler) WaitForWork(context.Context, *connect.Request[v1.WaitForWorkRequest]) (*connect.Response[v1.WaitForWorkResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.HubControlService.WaitForWork is not implemented"))
 }
 
 func (UnimplementedHubControlServiceHandler) CloseSession(context.Context, *connect.Request[v1.CloseSessionRequest]) (*connect.Response[v1.CloseSessionResponse], error) {

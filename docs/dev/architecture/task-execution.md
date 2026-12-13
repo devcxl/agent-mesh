@@ -1,9 +1,10 @@
 # Task execution: unified start, capacity and the first instruction
 
-Status: implemented in schema `00016` for online and offline task starts, queued
-dispatch and the `waiting_input` promotion gate. Headless work discovery, a
-resident node daemon and automatic desktop node hand-off remain the next lane
-([#140](https://github.com/devcxl/agent-mesh/issues/140)).
+Status: schema `00016` unifies online and offline task starts, queued dispatch
+and the `waiting_input` promotion gate. Headless work discovery landed as
+`HubControlService.WaitForWork` ([#140](https://github.com/devcxl/agent-mesh/issues/140)
+step 2); the resident node daemon that consumes it and automatic desktop node
+hand-off remain the next lane.
 
 This note records the invariants behind `StartTaskSession` so future work does
 not reintroduce duplicate sessions or capacity overruns.
@@ -90,13 +91,60 @@ live clients see the instruction without refetching. The node reads the same
 message through `sessions.head_message_id`, so a real Node run needs no
 test-side prompt injection.
 
+## Work discovery for a resident daemon
+
+`HubControlService.WaitForWork` is the read-only long-poll a resident node
+daemon uses instead of being started with a `--session-id`. It is internal-plane
+only (the authenticated WSS tunnel proxies to the same handler) and
+device-authenticated: the device comes from the request scope, never from the
+body, and a user-only caller is rejected with `PermissionDenied`.
+
+Request: `timeout_seconds` (default 30, capped at 60) and `limit` (default 1,
+max 16). The server polls PostgreSQL every ~500 ms, returns as soon as work
+exists, honours context cancellation, and never holds a transaction between
+polls. Response: `repeated SessionWork work`, where each item carries
+`session_id`, `task_id`, `workspace_id`, `worktree_id`, `worktree_path`,
+`agent_id`, `model_id`, `system_prompt`, `kind`, `head_message_id`,
+`execution_timeout_seconds` (300 today) and `title`.
+
+Two work kinds, pending turns first because they are user-visible follow-ups:
+
+| Kind | Eligibility |
+| --- | --- |
+| `PENDING_TURN` | `sessions.status = 'waiting_input'`, `pending_turn_at IS NOT NULL`, `sessions.device_id` equals the caller. |
+| `QUEUED` | `sessions.status = 'queued'`, task not archived, `tasks.active_session_id IS NULL`, column not `done`, dependencies complete. Assigned rows require `sessions.device_id = caller`; unassigned rows are offered to any device with an `execute` grant. |
+
+Both kinds also require the caller to have an `execute` grant in the session
+workspace and a device status of `online`/`busy`. Workspace and device capacity
+must have a free slot, counted exactly like `session_start_admit`: `active`,
+`waiting_approval` and `paused` consume a slot; `queued` and `waiting_input` do
+not. Work that cannot be started is withheld rather than returned, so a daemon
+never claims and then fails on capacity.
+
+`model_id` and `system_prompt` come from the session's agent. An empty model id
+means the agent/model row is missing and the worker must fail explicitly.
+`worktree_id`/`worktree_path` describe the caller-hosted worktree for the
+session; `worktree_path` is only joined when the worktree's `device_id` is the
+caller, so a daemon can never read another device's local path. A session with no
+worktree, or one hosted by another device, returns an empty path and the worker
+must fail explicitly instead of guessing.
+
+**The RPC performs no writes and takes no claim/lease.** The daemon calls the
+existing `SessionClaim` and `AcquireWorktreeLease` after receiving work; those
+calls own the capacity gate and resolve concurrent daemons (`FOR UPDATE SKIP
+LOCKED`/fencing), which is why discovery can stay a cheap read.
+
+```text
+WaitForWork → work item → SessionClaim(session, task) →
+AcquireWorktreeLease(session, worktree) → execute → SessionTurnEnd/SessionFinish
+```
+
 ## Next lane
 
 Still open in [#140](https://github.com/devcxl/agent-mesh/issues/140):
 
-- a resident node daemon that discovers work instead of being started with a
-  `--session-id` per process;
-- a guarded internal work-claim RPC for that daemon;
+- the resident node daemon loop that consumes `WaitForWork` and drives
+  claim → lease → execute → park;
 - desktop auto-follow for newly started sessions.
 
 Until then `agent-node` is still started manually against the session returned by

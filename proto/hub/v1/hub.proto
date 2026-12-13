@@ -28,6 +28,12 @@ service HubControlService {
   // WaitForTurn is the internal node long-poll used by a follow-mode node. It
   // returns as soon as a follow-up is appended, or when the session closes.
   rpc WaitForTurn(WaitForTurnRequest) returns (WaitForTurnResponse);
+  // WaitForWork is the internal, device-authenticated work-discovery
+  // long-poll for a resident node daemon. It returns queued task sessions this
+  // device may start and follow-up turns already bound to it. It never claims,
+  // leases or mutates anything: the daemon calls SessionClaim and
+  // AcquireWorktreeLease after receiving work, and those calls resolve races.
+  rpc WaitForWork(WaitForWorkRequest) returns (WaitForWorkResponse);
   // CloseSession terminally closes an idle interactive session from the public
   // plane (completed, or aborted on user abort).
   rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
@@ -560,6 +566,57 @@ message WaitForTurnResponse {
   SessionStatus status = 3;
   string head_message_id = 4;
   google.protobuf.Timestamp pending_turn_at = 5;
+}
+
+// WorkKind distinguishes the two work lanes a resident node daemon can pull.
+enum WorkKind {
+  WORK_KIND_UNSPECIFIED = 0;
+  // A queued task session the authenticated device may start.
+  WORK_KIND_QUEUED = 1;
+  // A follow-up turn already bound to the authenticated device.
+  WORK_KIND_PENDING_TURN = 2;
+}
+
+message WaitForWorkRequest {
+  // Long-poll budget in seconds. Defaults to 30, values above 60 are clamped.
+  int32 timeout_seconds = 1;
+  // Maximum work items to return. Defaults to 1, values above 16 are clamped.
+  int32 limit = 2;
+}
+
+message WaitForWorkResponse {
+  // Eligible work ordered by kind priority (pending turns first) then the
+  // deterministic per-kind cursor. Empty when the timeout elapsed.
+  repeated SessionWork work = 1;
+}
+
+// SessionWork is one unit of work for the authenticated device.
+//
+// The RPC never claims or leases: session_id/task_id are inputs to the existing
+// SessionClaim/AcquireWorktreeLease calls, which resolve concurrent daemons.
+message SessionWork {
+  string session_id = 1;
+  // Empty for a task-less work item (a follow-up turn on a task-less session).
+  string task_id = 2;
+  string workspace_id = 3;
+  // Worktree the daemon should execute in. Empty when the session has no
+  // worktree, or when the worktree is hosted by another device. worktree_path
+  // is never populated for a worktree owned by a different device.
+  string worktree_id = 4;
+  string worktree_path = 5;
+  string agent_id = 6;
+  // Model and system prompt are copied from the session's agent. An empty model
+  // id means the agent/model row is missing; the daemon must fail explicitly
+  // instead of guessing.
+  string model_id = 7;
+  string system_prompt = 8;
+  WorkKind kind = 9;
+  // Current branch head. A follow-up turn is appended below this message.
+  string head_message_id = 10;
+  // Execution timeout the daemon should pass to SessionClaim /
+  // AcquireWorktreeLease.
+  int32 execution_timeout_seconds = 11;
+  string title = 12;
 }
 
 message CloseSessionRequest {
