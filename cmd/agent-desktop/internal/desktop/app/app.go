@@ -125,15 +125,21 @@ type AdminAPI interface {
 	// system owner/admin, enforced by the Hub.
 	GetUsageSummary(ctx context.Context, in hubclient.UsageSummaryInput) (hubclient.UsageSummary, error)
 	ListUsageRecords(ctx context.Context, in hubclient.ListUsageRecordsInput) (hubclient.UsageRecordPage, error)
+	ListUsageSnapshots(ctx context.Context, in hubclient.ListUsageSnapshotsInput) (hubclient.UsageSnapshotPage, error)
 	ListMemories(ctx context.Context, in hubclient.ListMemoriesInput) (hubclient.MemoryPage, error)
-	SearchMemories(ctx context.Context, in hubclient.SearchMemoriesInput) ([]hubclient.ScoredMemory, error)
+	SearchMemories(ctx context.Context, in hubclient.SearchMemoriesInput) (hubclient.MemorySearchResult, error)
+	ReembedMemories(ctx context.Context, workspaceID string, limit int32) (hubclient.ReembedResult, error)
 	DeleteMemory(ctx context.Context, workspaceID, memoryID, idempotencyKey string) (bool, error)
 	VerifyMemory(ctx context.Context, workspaceID, memoryID, trustLevel, idempotencyKey string) (hubclient.Memory, error)
 
-	// ListAuditEvents reads the read-only task/approval audit feed (issue #123
-	// Phase B3). Membership is required by the Hub; approval arguments and
-	// decision notes are never part of the projection.
+	// ListAuditEvents reads the read-only audit feed (issue #123 Phase B3).
+	// Membership is required by the Hub; approval arguments and decision notes
+	// are never part of the projection.
 	ListAuditEvents(ctx context.Context, in hubclient.ListAuditEventsInput) (hubclient.AuditEventPage, error)
+
+	// ListNotificationDeliveries reads the durable delivery attempt history
+	// (issue #141). It never returns channel config, endpoints or secrets.
+	ListNotificationDeliveries(ctx context.Context, in hubclient.ListNotificationDeliveriesInput) (hubclient.NotificationDeliveryPage, error)
 }
 
 // DelegationAPI is the read-only A2A monitor surface (issue #123 Phase B2).

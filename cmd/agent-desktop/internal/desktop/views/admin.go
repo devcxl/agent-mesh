@@ -813,6 +813,15 @@ func (s *Shell) adminConfirmDialog(c *ui.Context, st app.State) {
 		title = i18n.T("admin.confirm.deleteMemory.title", memoryName)
 		message = i18n.T("admin.confirm.deleteMemory.message")
 		action = i18n.T("admin.memory.delete")
+	case app.AdminConfirmReembed:
+		limit := confirm.ReembedLimit
+		if limit != 50 && limit != 100 {
+			limit = 50
+		}
+		title = i18n.T("admin.confirm.reembed.title")
+		message = i18n.T("admin.confirm.reembed.message", limit)
+		action = i18n.T("admin.memory.reembed.confirmAction")
+		destructive = false
 	}
 	open := true
 	choice := ui.AlertDialogWith(c, &open, title, message,

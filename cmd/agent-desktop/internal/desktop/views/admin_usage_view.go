@@ -23,6 +23,7 @@ func (s *Shell) adminUsage(c *ui.Context, st app.State) {
 
 	s.adminUsageControls(c, st)
 	s.adminUsageSummary(c, st)
+	s.adminUsageSnapshots(c, st)
 	s.adminUsageSeries(c, st)
 	s.adminUsageRecords(c, st)
 }
@@ -96,6 +97,10 @@ func (s *Shell) adminUsageSummary(c *ui.Context, st app.State) {
 	ui.Box(c).FillWidth().Padding(10, 12).Radius(10).Background(t.Surface).
 		Border(1, t.Border).Children(func() {
 		ui.Column(c).Gap(8).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, i18n.T("admin.usage.summary")).FontSize(11).Bold()
+				ui.Badge(c, adminUsageSourceLabel(summary.Source)).FontSize(9)
+			})
 			ui.Row(c).FillWidth().Gap(18).Wrap().Children(func() {
 				adminUsageStat(c, i18n.T("admin.usage.budget"), adminUsageBudgetLabel(summary))
 				adminUsageStat(c, i18n.T("admin.usage.spent"), adminUSD(summary.TotalSpentUSD))
@@ -126,6 +131,137 @@ func adminUsageStat(c *ui.Context, label, value string) {
 			ui.Text(c, value).FontSize(11).Bold().SingleLine()
 		}
 	})
+}
+
+// adminUsageSnapshots renders immutable closed-period snapshots. Selecting a
+// row loads the historical summary through the exact period window, which the
+// Hub answers from the snapshot instead of live rows.
+func (s *Shell) adminUsageSnapshots(c *ui.Context, st app.State) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Gap(2).Grow(1).Children(func() {
+			ui.Text(c, i18n.T("admin.usage.snapshots.title")).FontSize(11).Bold()
+			ui.Text(c, i18n.T("admin.usage.snapshots.help")).FontSize(9).TextColor(t.TextMuted).Wrap()
+		})
+		ui.Text(c, i18n.T("admin.usage.snapshots.count", st.Admin.UsageSnapshotTotal)).
+			FontSize(9).TextColor(t.TextMuted)
+	})
+	ui.Row(c).Gap(10).Wrap().AlignItems(ui.End).Children(func() {
+		ui.Field(c, i18n.T("admin.usage.snapshots.from"), func() {
+			ui.TextInput(c, &s.adminUsageSnapshotFrom).Placeholder("YYYY-MM-DD").Width(130)
+		})
+		ui.Field(c, i18n.T("admin.usage.snapshots.to"), func() {
+			ui.TextInput(c, &s.adminUsageSnapshotTo).Placeholder("YYYY-MM-DD").Width(130)
+		})
+		ui.Button(c, i18n.T("admin.usage.snapshots.apply")).OnClick(func() {
+			if s.Actions != nil {
+				s.Actions.SetAdminUsageSnapshotFilter(
+					strings.TrimSpace(s.adminUsageSnapshotFrom), strings.TrimSpace(s.adminUsageSnapshotTo))
+			}
+		})
+		ui.Button(c, i18n.T("admin.usage.snapshots.reset")).OnClick(func() {
+			s.adminUsageSnapshotFrom = ""
+			s.adminUsageSnapshotTo = ""
+			if s.Actions != nil {
+				s.Actions.SetAdminUsageSnapshotFilter("", "")
+			}
+		})
+		ui.Button(c, i18n.T("admin.usage.snapshots.live")).OnClick(func() {
+			s.adminUsageFrom = ""
+			s.adminUsageTo = ""
+			if s.Actions != nil {
+				s.Actions.SetAdminUsagePeriod("", "")
+			}
+		})
+	})
+	if st.Admin.UsageSnapshotsLoading && len(st.Admin.UsageSnapshots) == 0 {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Spinner(c)
+			ui.Text(c, i18n.T("admin.loading")).FontSize(10).TextColor(t.TextMuted)
+		})
+		return
+	}
+	if st.Admin.UsageSnapshotsErr != "" {
+		ui.Text(c, st.Admin.UsageSnapshotsErr).FontSize(10).TextColor(t.Danger).Wrap()
+		return
+	}
+	snapshots := st.Admin.UsageSnapshots
+	if len(snapshots) == 0 {
+		ui.Text(c, i18n.T("admin.usage.snapshots.empty")).FontSize(10).TextColor(t.TextMuted)
+		return
+	}
+	list := s.adminListFor(&s.adminUsageSnapshotList)
+	list.Key = func(i int) any {
+		if i >= 0 && i < len(snapshots) {
+			return snapshots[i].ID
+		}
+		return i
+	}
+	cols := []ui.TableColumn{
+		{Title: i18n.T("admin.usage.snapshots.colPeriod"), Width: 230},
+		{Title: i18n.T("admin.usage.snapshots.colTotal"), Width: 110},
+		{Title: i18n.T("admin.usage.snapshots.colMessages"), Width: 110},
+		{Title: i18n.T("admin.usage.snapshots.colDelegation"), Width: 110},
+		{Title: i18n.T("admin.usage.snapshots.colCounts"), Width: 130},
+		{Title: i18n.T("admin.usage.snapshots.colGenerated"), Width: 170},
+		{Title: ""},
+	}
+	ui.Table(c, list, cols, len(snapshots), func(row, col int) {
+		snapshot := snapshots[row]
+		switch col {
+		case 0:
+			ui.Column(c).Gap(1).Children(func() {
+				ui.Text(c, fmt.Sprintf("%s – %s",
+					i18n.FormatShortDateTime(snapshot.PeriodStart),
+					i18n.FormatShortDateTime(snapshot.PeriodEnd))).FontSize(10).SingleLine()
+				ui.Badge(c, adminUsagePeriodKindLabel(snapshot.PeriodKind)).FontSize(9)
+			})
+		case 1:
+			ui.Text(c, adminUSD(snapshot.TotalSpentUSD)).FontSize(10).SingleLine()
+		case 2:
+			ui.Text(c, adminUSD(snapshot.SettledMessageCostUSD)).FontSize(10).SingleLine()
+		case 3:
+			ui.Text(c, adminUSD(snapshot.DelegationSpentUSD)).FontSize(10).SingleLine()
+		case 4:
+			ui.Text(c, i18n.T("admin.usage.snapshots.countsValue",
+				i18n.FormatNumber(snapshot.SessionCount), i18n.FormatNumber(snapshot.MessageCount))).
+				FontSize(10).SingleLine()
+		case 5:
+			ui.Text(c, i18n.FormatShortDateTime(snapshot.GeneratedAt)).FontSize(10).SingleLine()
+		case 6:
+			ui.Button(c, i18n.T("admin.usage.snapshots.view")).OnClick(func() {
+				if s.Actions != nil {
+					s.Actions.ViewAdminUsageSnapshot(snapshot.PeriodStart, snapshot.PeriodEnd)
+				}
+			}).Label(i18n.T("admin.usage.snapshots.viewLabel", i18n.FormatShortDateTime(snapshot.PeriodStart)))
+		}
+	}).FillWidth()
+	s.adminPager(c, "admin.usage.snapshots", st.Admin.UsageSnapshotOffset,
+		st.Admin.UsageSnapshotTotal, adminUsageSnapshotPageSize, func(delta int) {
+			if s.Actions != nil {
+				s.Actions.SetAdminUsageSnapshotPage(delta)
+			}
+		})
+}
+
+func adminUsageSourceLabel(source string) string {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case hubclient.UsageSourceSnapshot:
+		return i18n.T("admin.usage.source.snapshot")
+	default:
+		return i18n.T("admin.usage.source.live")
+	}
+}
+
+func adminUsagePeriodKindLabel(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "budget_period":
+		return i18n.T("admin.usage.snapshots.kind.budget")
+	case "calendar_month":
+		return i18n.T("admin.usage.snapshots.kind.calendar")
+	default:
+		return kind
+	}
 }
 
 func (s *Shell) adminUsageSeries(c *ui.Context, st app.State) {

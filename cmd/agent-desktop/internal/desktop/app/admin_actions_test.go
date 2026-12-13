@@ -136,6 +136,8 @@ type fakeAdmin struct {
 	memoryCalls           int
 	lastMemoryInput       hubclient.ListMemoriesInput
 	memorySearchResults   []hubclient.ScoredMemory
+	memorySearchMode      string
+	memorySearchDegraded  string
 	memorySearchCalls     int
 	lastMemorySearchInput hubclient.SearchMemoriesInput
 	memoryVerifyCalls     int
@@ -151,6 +153,22 @@ type fakeAdmin struct {
 	auditErr       error
 	auditCalls     int
 	lastAuditInput hubclient.ListAuditEventsInput
+
+	deliveries         []hubclient.NotificationDelivery
+	deliveryTotal      int64
+	deliveryErr        error
+	deliveryCalls      int
+	lastDeliveryInput  hubclient.ListNotificationDeliveriesInput
+	usageSnapshots     []hubclient.UsageSnapshot
+	usageSnapshotTotal int64
+	usageSnapshotErr   error
+	usageSnapshotCalls int
+	lastSnapshotInput  hubclient.ListUsageSnapshotsInput
+	reembedCalls       int
+	reembedWS          string
+	reembedLimit       int32
+	reembedResult      hubclient.ReembedResult
+	reembedErr         error
 }
 
 func (f *fakeAdmin) ListAdminWorkspaces(context.Context) ([]hubclient.Workspace, error) {
@@ -487,15 +505,57 @@ func (f *fakeAdmin) ListMemories(_ context.Context, in hubclient.ListMemoriesInp
 	return hubclient.MemoryPage{Memories: f.memories, Total: f.memoryTotal}, nil
 }
 
-func (f *fakeAdmin) SearchMemories(_ context.Context, in hubclient.SearchMemoriesInput) ([]hubclient.ScoredMemory, error) {
+func (f *fakeAdmin) SearchMemories(_ context.Context, in hubclient.SearchMemoriesInput) (hubclient.MemorySearchResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.memorySearchCalls++
 	f.lastMemorySearchInput = in
 	if f.memoryErr != nil {
-		return nil, f.memoryErr
+		return hubclient.MemorySearchResult{}, f.memoryErr
 	}
-	return f.memorySearchResults, nil
+	mode := f.memorySearchMode
+	if mode == "" {
+		mode = hubclient.MemorySearchModeHybrid
+	}
+	return hubclient.MemorySearchResult{
+		Memories:       f.memorySearchResults,
+		SearchMode:     mode,
+		DegradedReason: f.memorySearchDegraded,
+	}, nil
+}
+
+func (f *fakeAdmin) ReembedMemories(_ context.Context, workspaceID string, limit int32) (hubclient.ReembedResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reembedCalls++
+	f.reembedWS = workspaceID
+	f.reembedLimit = limit
+	if f.reembedErr != nil {
+		return hubclient.ReembedResult{}, f.reembedErr
+	}
+	return f.reembedResult, nil
+}
+
+func (f *fakeAdmin) ListNotificationDeliveries(_ context.Context, in hubclient.ListNotificationDeliveriesInput) (hubclient.NotificationDeliveryPage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deliveryCalls++
+	f.lastDeliveryInput = in
+	if f.deliveryErr != nil {
+		return hubclient.NotificationDeliveryPage{}, f.deliveryErr
+	}
+	return hubclient.NotificationDeliveryPage{Deliveries: f.deliveries, Total: f.deliveryTotal}, nil
+}
+
+func (f *fakeAdmin) ListUsageSnapshots(_ context.Context, in hubclient.ListUsageSnapshotsInput) (hubclient.UsageSnapshotPage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.usageSnapshotCalls++
+	f.lastSnapshotInput = in
+	if f.usageSnapshotErr != nil {
+		return hubclient.UsageSnapshotPage{}, f.usageSnapshotErr
+	}
+	return hubclient.UsageSnapshotPage{Snapshots: f.usageSnapshots, Total: f.usageSnapshotTotal}, nil
 }
 
 func (f *fakeAdmin) VerifyMemory(_ context.Context, workspaceID, memoryID, trustLevel, _ string) (hubclient.Memory, error) {
@@ -587,6 +647,14 @@ type fakeAdminView struct {
 	auditCalls     int
 	lastAuditInput hubclient.ListAuditEventsInput
 
+	deliveryCalls     int
+	lastDeliveryInput hubclient.ListNotificationDeliveriesInput
+	snapshotCalls     int
+	lastSnapshotInput hubclient.ListUsageSnapshotsInput
+	reembedCalls      int
+	reembedWS         string
+	reembedLimit      int32
+
 	listSecretCalls     int
 	secretCreateCalls   int
 	secretCreateWS      string
@@ -663,6 +731,13 @@ func (f *fakeAdmin) inspect() fakeAdminView {
 		memoryDeleteID:        f.memoryDeleteID,
 		auditCalls:            f.auditCalls,
 		lastAuditInput:        f.lastAuditInput,
+		deliveryCalls:         f.deliveryCalls,
+		lastDeliveryInput:     f.lastDeliveryInput,
+		snapshotCalls:         f.usageSnapshotCalls,
+		lastSnapshotInput:     f.lastSnapshotInput,
+		reembedCalls:          f.reembedCalls,
+		reembedWS:             f.reembedWS,
+		reembedLimit:          f.reembedLimit,
 		listSecretCalls:       f.listSecretCalls,
 		secretCreateCalls:     f.secretCreateCalls,
 		secretCreateWS:        f.secretCreateWS,

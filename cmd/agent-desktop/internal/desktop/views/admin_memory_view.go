@@ -27,6 +27,9 @@ func (s *Shell) adminMemory(c *ui.Context, st app.State) {
 		})
 	}
 	s.adminMemoryFilters(c, st)
+	if canManage {
+		s.adminMemoryReembed(c, st)
+	}
 	if st.Admin.MemoryScope != hubclient.MemoryScopeGlobal {
 		s.adminMemorySearchBox(c, st)
 	}
@@ -123,6 +126,65 @@ func (s *Shell) adminMemoryFilters(c *ui.Context, st app.State) {
 	})
 }
 
+// adminMemoryReembed renders the bounded re-embed batch control. It is
+// workspace-scoped and only visible to workspace/system admins; the Hub
+// re-checks the same rule and fails closed when no embedder is configured.
+func (s *Shell) adminMemoryReembed(c *ui.Context, st app.State) {
+	t := c.Theme()
+	limits := []int32{50, 100}
+	limitLabels := []string{
+		i18n.T("admin.memory.reembed.limit50"),
+		i18n.T("admin.memory.reembed.limit100"),
+	}
+	limit := st.Admin.MemoryReembedLimit
+	if limit != 50 && limit != 100 {
+		limit = 50
+	}
+	ui.Box(c).FillWidth().Padding(8, 10).Radius(8).Background(t.Surface).
+		Border(1, t.Border).Children(func() {
+		ui.Column(c).Gap(6).Children(func() {
+			ui.Row(c).Gap(10).Wrap().AlignItems(ui.End).Children(func() {
+				ui.Column(c).Gap(2).Grow(1).Children(func() {
+					ui.Text(c, i18n.T("admin.memory.reembed.title")).FontSize(11).Bold()
+					ui.Text(c, i18n.T("admin.memory.reembed.help")).FontSize(9).TextColor(t.TextMuted).Wrap()
+				})
+				selected := limitLabels[0]
+				if limit == 100 {
+					selected = limitLabels[1]
+				}
+				ui.Field(c, i18n.T("admin.memory.reembed.batch"), func() {
+					ui.Select(c, &selected, limitLabels).Width(150).OnChange(func() {
+						if s.Actions == nil {
+							return
+						}
+						idx := adminLabelIndex(limitLabels, selected)
+						if idx >= 0 && idx < len(limits) {
+							s.Actions.SetAdminMemoryReembedLimit(limits[idx])
+						}
+					})
+				})
+				ui.Button(c, i18n.T("admin.memory.reembed.action")).OnClick(func() {
+					if s.Actions != nil {
+						s.Actions.RequestReembedMemories(limit)
+					}
+				}).AccessDisabled(st.Admin.MemoryReembedLoading)
+			})
+			if st.Admin.MemoryReembedResult != nil {
+				result := st.Admin.MemoryReembedResult
+				ui.Text(c, i18n.T("admin.memory.reembed.result",
+					result.Processed, result.Ready, result.Failed, result.Skipped)).
+					FontSize(9).TextColor(t.TextMuted).Wrap()
+			}
+			if st.Admin.MemoryReembedLoading {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Spinner(c)
+					ui.Text(c, i18n.T("admin.memory.reembed.running")).FontSize(9).TextColor(t.TextMuted)
+				})
+			}
+		})
+	})
+}
+
 func (s *Shell) adminMemorySearchBox(c *ui.Context, st app.State) {
 	ui.Row(c).Gap(10).Wrap().AlignItems(ui.End).Children(func() {
 		ui.Field(c, i18n.T("admin.memory.search"), func() {
@@ -186,7 +248,16 @@ func (s *Shell) adminMemoryListSection(c *ui.Context, st app.State, canManage bo
 func (s *Shell) adminMemorySearchResults(c *ui.Context, st app.State, canManage bool) {
 	t := c.Theme()
 	hits := st.Admin.MemorySearchResults
-	ui.Text(c, i18n.T("admin.memory.searchResults", len(hits))).FontSize(11).Bold()
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+		ui.Text(c, i18n.T("admin.memory.searchResults", len(hits))).FontSize(11).Bold()
+		if st.Admin.MemorySearchMode != "" {
+			ui.Badge(c, adminMemorySearchModeLabel(st.Admin.MemorySearchMode)).FontSize(9)
+		}
+	})
+	if st.Admin.MemorySearchDegraded != "" {
+		ui.Text(c, i18n.T("admin.memory.searchDegraded", st.Admin.MemorySearchDegraded)).
+			FontSize(9).TextColor(t.Warning).Wrap()
+	}
 	if st.Admin.MemorySearchLoading {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Spinner(c)
@@ -240,10 +311,13 @@ func (s *Shell) adminMemoryRow(c *ui.Context, st app.State, memory hubclient.Mem
 					i18n.T("admin.memory.importance", memory.Importance),
 					i18n.T("admin.memory.confidence", memory.Confidence),
 				}
-				if memory.HasEmbedding {
-					meta = append(meta, i18n.T("admin.memory.embedding"))
-				} else {
-					meta = append(meta, i18n.T("admin.memory.noEmbedding"))
+				meta = append(meta, adminMemoryEmbeddingLabel(memory))
+				if !memory.EmbeddingAttemptedAt.IsZero() {
+					meta = append(meta, i18n.T("admin.memory.embeddingAttempted",
+						i18n.FormatShortDateTime(memory.EmbeddingAttemptedAt)))
+				}
+				if memory.EmbeddingModelCode != "" {
+					meta = append(meta, i18n.T("admin.memory.embeddingModel", memory.EmbeddingModelCode))
 				}
 				if !memory.UpdatedAt.IsZero() {
 					meta = append(meta, i18n.T("admin.memory.updated", i18n.FormatShortDateTime(memory.UpdatedAt)))
@@ -252,6 +326,10 @@ func (s *Shell) adminMemoryRow(c *ui.Context, st app.State, memory hubclient.Mem
 					meta = append(meta, i18n.T("admin.memory.expires", i18n.FormatShortDateTime(memory.ExpiresAt)))
 				}
 				ui.Text(c, strings.Join(meta, " · ")).FontSize(9).TextColor(t.TextMuted).Wrap()
+				if memory.EmbeddingErrorRedacted != "" {
+					ui.Text(c, i18n.T("admin.memory.embeddingError", memory.EmbeddingErrorRedacted)).
+						FontSize(9).TextColor(t.Danger).Wrap()
+				}
 			})
 			if canManageRow {
 				ui.Row(c).Gap(6).Wrap().Children(func() {
@@ -291,6 +369,47 @@ func adminMemoryTitle(memory hubclient.Memory) string {
 		return string(runes[:48]) + "…"
 	}
 	return content
+}
+
+func adminMemoryEmbeddingLabel(memory hubclient.Memory) string {
+	status := strings.ToLower(strings.TrimSpace(memory.EmbeddingStatus))
+	if status == "" {
+		if memory.HasEmbedding {
+			return i18n.T("admin.memory.embedding")
+		}
+		return i18n.T("admin.memory.noEmbedding")
+	}
+	statusLabel := adminMemoryEmbeddingStatusLabel(status)
+	if memory.HasEmbedding {
+		return i18n.T("admin.memory.embeddingStatus.embedded", statusLabel)
+	}
+	return i18n.T("admin.memory.embeddingStatus.value", statusLabel)
+}
+
+func adminMemoryEmbeddingStatusLabel(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "ready":
+		return i18n.T("admin.memory.embeddingStatus.ready")
+	case "pending":
+		return i18n.T("admin.memory.embeddingStatus.pending")
+	case "failed":
+		return i18n.T("admin.memory.embeddingStatus.failed")
+	case "skipped":
+		return i18n.T("admin.memory.embeddingStatus.skipped")
+	case "stale":
+		return i18n.T("admin.memory.embeddingStatus.stale")
+	default:
+		return status
+	}
+}
+
+func adminMemorySearchModeLabel(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case hubclient.MemorySearchModeHybrid:
+		return i18n.T("admin.memory.searchMode.hybrid")
+	default:
+		return i18n.T("admin.memory.searchMode.text")
+	}
 }
 
 func adminMemoryTypeIndex(memoryType string) int {

@@ -1,6 +1,8 @@
 package views
 
 import (
+	"time"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/command"
 
@@ -184,6 +186,9 @@ type Actions interface {
 	SetAdminUsagePeriod(from, to string)
 	SetAdminUsageKind(kind string)
 	SetAdminUsagePage(delta int)
+	SetAdminUsageSnapshotFilter(from, to string)
+	SetAdminUsageSnapshotPage(delta int)
+	ViewAdminUsageSnapshot(start, end time.Time)
 	SetAdminMemoryScope(scope string)
 	SetAdminMemoryFilter(memoryType, trust string, includeSuperseded bool)
 	SetAdminMemoryQuery(query string)
@@ -192,6 +197,11 @@ type Actions interface {
 	ClearAdminMemorySearch()
 	VerifyMemory(memoryID, trust string, global bool)
 	RequestDeleteMemory(memoryID string, global bool)
+	SetAdminMemoryReembedLimit(limit int32)
+	RequestReembedMemories(limit int32)
+	SetAdminNotificationFilter(channelID, status, from, to string)
+	ResetAdminNotificationFilters()
+	SetAdminNotificationPage(delta int)
 	SetAdminDelegationFilter(status, parent, target, from, to string)
 	SetAdminDelegationPage(delta int)
 	SelectDelegation(delegationID string)
@@ -347,35 +357,43 @@ type Shell struct {
 	adminChannelTestTitle   string
 	adminChannelTestBody    string
 
+	// Notification delivery history drafts (issue #141).
+	adminNotificationFrom string
+	adminNotificationTo   string
+
 	// Usage/memory/A2A drafts (issue #123 Phase B). They are form buffers only;
 	// the submitted filters live in app.AdminState.
-	adminUsageFrom        string
-	adminUsageTo          string
-	adminMemoryQuery      string
-	adminMemorySearch     string
-	adminDelegationParent string
-	adminDelegationTarget string
-	adminDelegationFrom   string
-	adminDelegationTo     string
-	adminAuditEventType   string
-	adminAuditActorUser   string
-	adminAuditActorDevice string
-	adminAuditFrom        string
-	adminAuditTo          string
+	adminUsageFrom         string
+	adminUsageTo           string
+	adminUsageSnapshotFrom string
+	adminUsageSnapshotTo   string
+	adminMemoryQuery       string
+	adminMemorySearch      string
+	adminDelegationParent  string
+	adminDelegationTarget  string
+	adminDelegationFrom    string
+	adminDelegationTo      string
+	adminAuditEventType    string
+	adminAuditActorUser    string
+	adminAuditActorDevice  string
+	adminAuditFrom         string
+	adminAuditTo           string
 
-	adminWorkspaceList    *ui.ListState
-	adminMemberList       *ui.ListState
-	adminDeviceList       *ui.ListState
-	adminProviderList     *ui.ListState
-	adminModelList        *ui.ListState
-	adminSecretList       *ui.ListState
-	adminChannelList      *ui.ListState
-	adminUsageSeriesList  *ui.ListState
-	adminUsageRecordsList *ui.ListState
-	adminMemoryList       *ui.ListState
-	adminMemorySearchList *ui.ListState
-	adminDelegationList   *ui.ListState
-	adminAuditList        *ui.ListState
+	adminWorkspaceList     *ui.ListState
+	adminMemberList        *ui.ListState
+	adminDeviceList        *ui.ListState
+	adminProviderList      *ui.ListState
+	adminModelList         *ui.ListState
+	adminSecretList        *ui.ListState
+	adminChannelList       *ui.ListState
+	adminNotificationList  *ui.ListState
+	adminUsageSeriesList   *ui.ListState
+	adminUsageRecordsList  *ui.ListState
+	adminUsageSnapshotList *ui.ListState
+	adminMemoryList        *ui.ListState
+	adminMemorySearchList  *ui.ListState
+	adminDelegationList    *ui.ListState
+	adminAuditList         *ui.ListState
 
 	adminAuditPayloadOpen map[string]*bool
 
@@ -461,8 +479,14 @@ func (s *Shell) resetWorkspaceScoped() {
 	s.adminModelList = nil
 	s.adminSecretList = nil
 	s.adminChannelList = nil
+	s.adminNotificationList = nil
+	s.adminNotificationFrom = ""
+	s.adminNotificationTo = ""
 	s.adminUsageFrom = ""
 	s.adminUsageTo = ""
+	s.adminUsageSnapshotFrom = ""
+	s.adminUsageSnapshotTo = ""
+	s.adminUsageSnapshotList = nil
 	s.adminMemoryQuery = ""
 	s.adminMemorySearch = ""
 	s.adminDelegationParent = ""

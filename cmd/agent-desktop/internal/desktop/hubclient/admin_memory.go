@@ -34,19 +34,22 @@ const (
 // desktop renders it as text and never as markup. IsGlobal reports a
 // workspace-less row.
 type Memory struct {
-	ID                 string
-	WorkspaceID        string
-	MemoryType         string
-	Content            string
-	Importance         int32
-	Confidence         float64
-	TrustLevel         string
-	EmbeddingModelCode string
-	HasEmbedding       bool
-	SupersededBy       string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	ExpiresAt          time.Time
+	ID                     string
+	WorkspaceID            string
+	MemoryType             string
+	Content                string
+	Importance             int32
+	Confidence             float64
+	TrustLevel             string
+	EmbeddingModelCode     string
+	HasEmbedding           bool
+	EmbeddingStatus        string
+	EmbeddingErrorRedacted string
+	EmbeddingAttemptedAt   time.Time
+	SupersededBy           string
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
+	ExpiresAt              time.Time
 }
 
 // IsGlobal reports whether the memory is system-owned (workspace_id IS NULL).
@@ -62,10 +65,33 @@ func (m Memory) EffectiveTrust() string {
 	return trust
 }
 
+// Memory search modes mirror admin.v1.MemorySearchMode.
+const (
+	MemorySearchModeHybrid = "hybrid"
+	MemorySearchModeText   = "text"
+)
+
 // ScoredMemory is one SearchMemories hit with its hybrid retriever score.
 type ScoredMemory struct {
 	Memory Memory
 	Score  float64
+}
+
+// MemorySearchResult is SearchMemories' projection: scored hits plus the mode
+// the Hub actually used. DegradedReason is non-empty when a configured embedder
+// failed and the request fell back to text; it never contains query text.
+type MemorySearchResult struct {
+	Memories       []ScoredMemory
+	SearchMode     string
+	DegradedReason string
+}
+
+// ReembedResult is one bounded ReembedMemories batch outcome.
+type ReembedResult struct {
+	Processed int32
+	Ready     int32
+	Failed    int32
+	Skipped   int32
 }
 
 // MemoryPage is one page of ListMemories.
@@ -141,14 +167,15 @@ func (c *Client) ListMemories(ctx context.Context, in ListMemoriesInput) (Memory
 	return page, nil
 }
 
-// SearchMemories runs the Hub's hybrid retriever and returns scored hits.
-func (c *Client) SearchMemories(ctx context.Context, in SearchMemoriesInput) ([]ScoredMemory, error) {
+// SearchMemories runs the Hub's hybrid retriever and returns scored hits plus
+// the effective search mode.
+func (c *Client) SearchMemories(ctx context.Context, in SearchMemoriesInput) (MemorySearchResult, error) {
 	if err := c.ensureFresh(ctx, false); err != nil {
-		return nil, err
+		return MemorySearchResult{}, err
 	}
 	trust, err := memoryTrustEnum(in.TrustLevel)
 	if err != nil {
-		return nil, err
+		return MemorySearchResult{}, err
 	}
 	includeGlobal := in.IncludeGlobal
 	req := &adminv1.SearchMemoriesRequest{
@@ -162,13 +189,41 @@ func (c *Client) SearchMemories(ctx context.Context, in SearchMemoriesInput) ([]
 		return c.admin.SearchMemories(ctx, c.withAuth(connect.NewRequest(req)))
 	})
 	if err != nil {
-		return nil, mapAdminError(err)
+		return MemorySearchResult{}, mapAdminError(err)
 	}
-	out := make([]ScoredMemory, 0, len(resp.GetMemories()))
+	result := MemorySearchResult{
+		Memories:       make([]ScoredMemory, 0, len(resp.GetMemories())),
+		SearchMode:     memorySearchModeLabel(resp.GetSearchMode()),
+		DegradedReason: resp.GetDegradedReason(),
+	}
 	for _, hit := range resp.GetMemories() {
-		out = append(out, ScoredMemory{Memory: memoryFromProto(hit.GetMemory()), Score: hit.GetScore()})
+		result.Memories = append(result.Memories, ScoredMemory{Memory: memoryFromProto(hit.GetMemory()), Score: hit.GetScore()})
 	}
-	return out, nil
+	return result, nil
+}
+
+// ReembedMemories re-embeds one bounded batch of active workspace memories that
+// are missing a vector or failed/stale. Idempotent: rows already ready on the
+// current model code are skipped by the Hub.
+func (c *Client) ReembedMemories(ctx context.Context, workspaceID string, limit int32) (ReembedResult, error) {
+	if err := c.ensureFresh(ctx, false); err != nil {
+		return ReembedResult{}, err
+	}
+	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[adminv1.ReembedMemoriesResponse], error) {
+		return c.admin.ReembedMemories(ctx, c.withAuth(connect.NewRequest(&adminv1.ReembedMemoriesRequest{
+			WorkspaceId: strings.TrimSpace(workspaceID),
+			Limit:       limit,
+		})))
+	})
+	if err != nil {
+		return ReembedResult{}, mapAdminError(err)
+	}
+	return ReembedResult{
+		Processed: resp.GetProcessed(),
+		Ready:     resp.GetReady(),
+		Failed:    resp.GetFailed(),
+		Skipped:   resp.GetSkipped(),
+	}, nil
 }
 
 // DeleteMemory soft-deletes a memory. Empty workspaceID targets a global row
@@ -219,19 +274,33 @@ func memoryFromProto(memory *adminv1.MemoryProjection) Memory {
 		return Memory{}
 	}
 	return Memory{
-		ID:                 memory.GetId(),
-		WorkspaceID:        memory.GetWorkspaceId(),
-		MemoryType:         normalizeEnum(memory.GetMemoryType().String(), "MEMORY_TYPE_"),
-		Content:            memory.GetContent(),
-		Importance:         memory.GetImportance(),
-		Confidence:         memory.GetConfidence(),
-		TrustLevel:         normalizeEnum(memory.GetTrustLevel().String(), "MEMORY_TRUST_LEVEL_"),
-		EmbeddingModelCode: memory.GetEmbeddingModelCode(),
-		HasEmbedding:       memory.GetHasEmbedding(),
-		SupersededBy:       memory.GetSupersededBy(),
-		CreatedAt:          timestampTime(memory.GetCreatedAt()),
-		UpdatedAt:          timestampTime(memory.GetUpdatedAt()),
-		ExpiresAt:          timestampTime(memory.GetExpiresAt()),
+		ID:                     memory.GetId(),
+		WorkspaceID:            memory.GetWorkspaceId(),
+		MemoryType:             normalizeEnum(memory.GetMemoryType().String(), "MEMORY_TYPE_"),
+		Content:                memory.GetContent(),
+		Importance:             memory.GetImportance(),
+		Confidence:             memory.GetConfidence(),
+		TrustLevel:             normalizeEnum(memory.GetTrustLevel().String(), "MEMORY_TRUST_LEVEL_"),
+		EmbeddingModelCode:     memory.GetEmbeddingModelCode(),
+		HasEmbedding:           memory.GetHasEmbedding(),
+		EmbeddingStatus:        strings.ToLower(strings.TrimSpace(memory.GetEmbeddingStatus())),
+		EmbeddingErrorRedacted: memory.GetEmbeddingErrorRedacted(),
+		EmbeddingAttemptedAt:   timestampTime(memory.GetEmbeddingAttemptedAt()),
+		SupersededBy:           memory.GetSupersededBy(),
+		CreatedAt:              timestampTime(memory.GetCreatedAt()),
+		UpdatedAt:              timestampTime(memory.GetUpdatedAt()),
+		ExpiresAt:              timestampTime(memory.GetExpiresAt()),
+	}
+}
+
+func memorySearchModeLabel(mode adminv1.MemorySearchMode) string {
+	switch mode {
+	case adminv1.MemorySearchMode_MEMORY_SEARCH_MODE_HYBRID:
+		return MemorySearchModeHybrid
+	case adminv1.MemorySearchMode_MEMORY_SEARCH_MODE_TEXT:
+		return MemorySearchModeText
+	default:
+		return MemorySearchModeText
 	}
 }
 

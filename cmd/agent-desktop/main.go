@@ -602,6 +602,13 @@ func (s *shellActions) SetAdminUsagePeriod(from, to string) {
 }
 func (s *shellActions) SetAdminUsageKind(kind string) { s.app.SetAdminUsageKind(kind) }
 func (s *shellActions) SetAdminUsagePage(delta int)   { s.app.SetAdminUsagePage(delta) }
+func (s *shellActions) SetAdminUsageSnapshotFilter(from, to string) {
+	s.app.SetAdminUsageSnapshotFilter(from, to)
+}
+func (s *shellActions) SetAdminUsageSnapshotPage(delta int) { s.app.SetAdminUsageSnapshotPage(delta) }
+func (s *shellActions) ViewAdminUsageSnapshot(start, end time.Time) {
+	s.app.ViewAdminUsageSnapshot(start, end)
+}
 func (s *shellActions) SetAdminMemoryScope(scope string) {
 	s.app.SetAdminMemoryScope(scope)
 }
@@ -617,6 +624,19 @@ func (s *shellActions) VerifyMemory(memoryID, trust string, global bool) {
 }
 func (s *shellActions) RequestDeleteMemory(memoryID string, global bool) {
 	s.app.RequestDeleteMemory(memoryID, global)
+}
+func (s *shellActions) SetAdminMemoryReembedLimit(limit int32) {
+	s.app.SetAdminMemoryReembedLimit(limit)
+}
+func (s *shellActions) RequestReembedMemories(limit int32) {
+	s.app.RequestReembedMemories(limit)
+}
+func (s *shellActions) SetAdminNotificationFilter(channelID, status, from, to string) {
+	s.app.SetAdminNotificationFilter(channelID, status, from, to)
+}
+func (s *shellActions) ResetAdminNotificationFilters() { s.app.ResetAdminNotificationFilters() }
+func (s *shellActions) SetAdminNotificationPage(delta int) {
+	s.app.SetAdminNotificationPage(delta)
 }
 func (s *shellActions) SetAdminDelegationFilter(status, parent, target, from, to string) {
 	s.app.SetAdminDelegationFilter(status, parent, target, from, to)

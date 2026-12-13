@@ -111,6 +111,20 @@ func normalizeAuditSource(source string) string {
 		return hubclient.AuditSourceTask
 	case hubclient.AuditSourceApproval:
 		return hubclient.AuditSourceApproval
+	case hubclient.AuditSourceNotification:
+		return hubclient.AuditSourceNotification
+	case hubclient.AuditSourceWorkspace:
+		return hubclient.AuditSourceWorkspace
+	case hubclient.AuditSourceMember:
+		return hubclient.AuditSourceMember
+	case hubclient.AuditSourceDevice:
+		return hubclient.AuditSourceDevice
+	case hubclient.AuditSourceCatalog:
+		return hubclient.AuditSourceCatalog
+	case hubclient.AuditSourceSecret:
+		return hubclient.AuditSourceSecret
+	case hubclient.AuditSourceMemory:
+		return hubclient.AuditSourceMemory
 	default:
 		return hubclient.AuditSourceAll
 	}

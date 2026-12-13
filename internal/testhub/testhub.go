@@ -125,6 +125,9 @@ type Hub struct {
 	UsageSessionID     uuid.UUID
 	UsageMessageID     uuid.UUID
 	UsageDelegationID  uuid.UUID
+	UsageSnapshotID    uuid.UUID
+	UsageSnapshotStart time.Time
+	UsageSnapshotEnd   time.Time
 	MemoryVerifiedID   uuid.UUID
 	MemoryUnverifiedID uuid.UUID
 	MemoryGlobalID     uuid.UUID
@@ -182,6 +185,10 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	providerID, modelID, agentID := uuid.New(), uuid.New(), uuid.New()
 	secondUserID, deviceID, channelID := uuid.New(), uuid.New(), uuid.New()
 	usageSessionID, usageMessageID, usageDelegationID := uuid.New(), uuid.New(), uuid.New()
+	usageSnapshotID := uuid.New()
+	usageSnapshotEnd := time.Now().UTC().Truncate(24 * time.Hour)
+	usageSnapshotEnd = time.Date(usageSnapshotEnd.Year(), usageSnapshotEnd.Month(), 1, 0, 0, 0, 0, time.UTC)
+	usageSnapshotStart := usageSnapshotEnd.AddDate(0, -1, 0)
 	memoryVerifiedID, memoryUnverifiedID, memoryGlobalID := uuid.New(), uuid.New(), uuid.New()
 	secondUserEmail := fmt.Sprintf("e2e-member-%s@example.invalid", uuid.NewString())
 	secondUserPassword := "e2e-member-password-" + uuid.NewString()
@@ -301,26 +308,48 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 			usageDelegationID, bootstrap.WorkspaceID, usageSessionID, agentID, deviceID); err != nil {
 			return err
 		}
+		// Closed-period usage snapshot: the previous calendar month, captured
+		// at rollover. Its totals are deliberately distinct from the live
+		// session so the UI can prove it is reading history, not live rows.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO usage_period_snapshots (
+				id, workspace_id, period_kind, period_start, period_end,
+				total_spent_usd, reserved_usd, settled_message_cost_usd,
+				delegation_spent_usd, delegation_reserved_usd,
+				session_count, message_count, dimensions, generated_at, created_at
+			) VALUES (
+				$1, $2, 'budget_period', $3, $4,
+				1.750000, 0.100000, 1.500000,
+				0.200000, 0.020000,
+				2, 3, '{"legacy_budget_period_spent_usd":"1.750000"}'::jsonb,
+				$4, $4
+			)`, usageSnapshotID, bootstrap.WorkspaceID, usageSnapshotStart, usageSnapshotEnd); err != nil {
+			return err
+		}
 		// Memory fixtures: verified+embedded workspace row, unverified workspace
 		// row without a vector, and a system-owned global row.
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO memories (
 				id, workspace_id, memory_type, content, embedding, importance, confidence,
-				embedding_model_id, embedding_model_code, trust_level, created_at, updated_at
+				embedding_model_id, embedding_model_code, trust_level, embedding_status,
+				embedding_attempted_at, created_at, updated_at
 			) VALUES (
 				$1, $2, 'procedural', 'E2E workspace runbook: postgres backups run nightly',
 				array_fill(0.01::real, ARRAY[1536])::vector, 8, 0.950000,
-				$3, $4, 'verified', now() - interval '3 hours', now() - interval '3 hours'
+				$3, $4, 'verified', 'ready',
+				now() - interval '3 hours', now() - interval '3 hours', now() - interval '3 hours'
 			)`, memoryVerifiedID, bootstrap.WorkspaceID, modelID, "e2e-model-"+modelID.String()); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO memories (
 				id, workspace_id, memory_type, content, importance, confidence, trust_level,
+				embedding_status, embedding_error_redacted, embedding_attempted_at,
 				created_at, updated_at
 			) VALUES (
 				$1, $2, 'fact', 'E2E workspace note: deploy window is friday',
-				5, 0.600000, 'unverified', now() - interval '2 hours', now() - interval '2 hours'
+				5, 0.600000, 'unverified', 'failed', 'provider 503',
+				now() - interval '2 hours', now() - interval '2 hours', now() - interval '2 hours'
 			)`, memoryUnverifiedID, bootstrap.WorkspaceID); err != nil {
 			return err
 		}
@@ -389,6 +418,10 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	}
 	adminOpts := []admin.Option{}
 	if opts.EnableEmbedder {
+		// The deterministic embedder makes hybrid search and the bounded
+		// re-embed backfill exercise their real success path without any vendor
+		// call. A sentinel query simulates a provider outage so both gates can
+		// prove text degradation is visible.
 		adminOpts = append(adminOpts, admin.WithEmbedder(testEmbedder{
 			modelID:   modelID,
 			modelCode: "e2e-model-" + modelID.String(),
@@ -679,6 +712,9 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		UsageSessionID:         usageSessionID,
 		UsageMessageID:         usageMessageID,
 		UsageDelegationID:      usageDelegationID,
+		UsageSnapshotID:        usageSnapshotID,
+		UsageSnapshotStart:     usageSnapshotStart,
+		UsageSnapshotEnd:       usageSnapshotEnd,
 		MemoryVerifiedID:       memoryVerifiedID,
 		MemoryUnverifiedID:     memoryUnverifiedID,
 		MemoryGlobalID:         memoryGlobalID,
@@ -792,9 +828,12 @@ type testEmbedder struct {
 }
 
 func (e testEmbedder) Embed(_ context.Context, texts []string) (memory.EmbeddingResult, error) {
-	// A deterministic outage lets the browser prove the text-fallback surface.
+	// A deterministic outage lets the browser and the desktop prove the
+	// text-fallback surface. Both sentinels are supported because the web and
+	// desktop gates spell the outage differently.
 	for _, text := range texts {
-		if strings.Contains(text, "force_embedding_failure") {
+		lower := strings.ToLower(text)
+		if strings.Contains(lower, "force_embedding_failure") || strings.Contains(lower, "force-text-fallback") {
 			return memory.EmbeddingResult{}, errors.New("e2e embedder: simulated provider outage")
 		}
 	}
@@ -808,6 +847,11 @@ func (e testEmbedder) Embed(_ context.Context, texts []string) (memory.Embedding
 		ModelID:   e.modelID,
 		ModelCode: e.modelCode,
 	}, nil
+}
+
+// Binding reports the seeded catalog model so re-embed can detect rotation.
+func (e testEmbedder) Binding(context.Context) (uuid.UUID, string, error) {
+	return e.modelID, e.modelCode, nil
 }
 
 type batchWakeupPublisher struct {
