@@ -522,6 +522,8 @@ sudo systemctl restart agent-node
 
 **多会话调度缺口**：v0.0.1-beta 没有“常驻 Node 自动领取 Hub 会话”的实现；不要把 `agent-node.service` 当成多会话 daemon，也不要依赖 `Restart=on-failure` 自动接新会话（成功退出不会重启）。这是当前版本最重要的部署限制。
 
+离线任务的排队现在是并发安全的：在线/离线启动共用一套路径，每个任务最多一个未终态会话，派发不会超过工作空间/设备的 `max_concurrent_sessions`，并且任务描述会作为第一条用户消息持久化（schema `00016`）。但“把队列交给在线节点”的 headless 派发与常驻 daemon 仍未实现，属于 [#140](https://github.com/devcxl/agent-mesh/issues/140) 的下一阶段；当前仍按 `StartTaskSession` 返回的 session id 手动启动节点。
+
 工作树注册/查询已经可用（`agent-cli worktree register|list`）；从 `StartTaskSession` 到自动拉起同机 node 的单会话交接仍在 [#85](https://github.com/devcxl/agent-mesh/issues/85) 跟踪。在那之前，请把上面的手动参数或 Desktop 监督视为正式运行方式。
 
 ### 4.6 Windows / macOS 补充

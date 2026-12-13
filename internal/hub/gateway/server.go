@@ -246,6 +246,45 @@ func (s *Server) AcquireWorktreeLease(
 			}
 		}
 
+		// A waiting_input session with a pending turn (or a queued row that a
+		// node starts directly) becomes active here. It must pass the same
+		// workspace/device capacity gate as a fresh start; otherwise two idle
+		// sessions could promote themselves past max_concurrent_sessions.
+		var sessionStatus string
+		statusErr := tx.QueryRow(ctx, `
+			SELECT status FROM sessions WHERE id = $1 AND workspace_id = $2`,
+			sessionID, *scope.WorkspaceID,
+		).Scan(&sessionStatus)
+		if statusErr != nil && !errors.Is(statusErr, pgx.ErrNoRows) {
+			return statusErr
+		}
+		if statusErr == nil && (sessionStatus == "waiting_input" || sessionStatus == "queued") {
+			var (
+				admitted bool
+				reason   string
+			)
+			if err := tx.QueryRow(ctx, `
+				SELECT admitted, reason
+				FROM session_start_admit($1::uuid, $2::uuid, $3::uuid)`,
+				*scope.WorkspaceID, sessionID, *scope.DeviceID,
+			).Scan(&admitted, &reason); err != nil {
+				return err
+			}
+			if !admitted {
+				resp = &hubv1.AcquireWorktreeLeaseResponse{Acquired: false, Reason: reason}
+				if idemKey != "" {
+					payload, err := protojson.Marshal(resp)
+					if err != nil {
+						return err
+					}
+					if err := s.completeIdempotency(ctx, tx, *scope.WorkspaceID, idemKey, payload); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+		}
+
 		var (
 			acquired bool
 			token    *int64

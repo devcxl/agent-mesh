@@ -86,12 +86,9 @@ func firstColumnID(t *testing.T, clients rpcClients, workspaceID string) string 
 	return columns[0].GetId()
 }
 
-func pushUserPrompt(t *testing.T, client hubv1connect.HubControlServiceClient, sessionID string) {
-	t.Helper()
-	pushMessageText(t, client, sessionID, realE2EPrompt)
-}
-
-// pushMessageText pushes one complete user message and returns its id.
+// pushMessageText pushes one complete user message and returns its id. Task
+// sessions already persist their task description as the first user message;
+// this helper covers explicit follow-up/append regression paths.
 func pushMessageText(t *testing.T, client hubv1connect.HubControlServiceClient, sessionID, text string) string {
 	t.Helper()
 	return pushMessageBlock(t, client, sessionID, text, hubv1.MessageRole_MESSAGE_ROLE_USER)

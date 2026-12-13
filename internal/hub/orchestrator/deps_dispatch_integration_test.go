@@ -16,13 +16,31 @@ import (
 	"github.com/devcxl/agent-mesh/internal/db"
 )
 
+type recordingInstructionPublisher struct {
+	mu     sync.Mutex
+	events []SessionInstruction
+}
+
+func (p *recordingInstructionPublisher) publish(_ context.Context, sessionID, messageID uuid.UUID, content string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.events = append(p.events, SessionInstruction{SessionID: sessionID, MessageID: messageID, Content: content})
+}
+
+func (p *recordingInstructionPublisher) snapshot() []SessionInstruction {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]SessionInstruction(nil), p.events...)
+}
+
 type queueDispatchHarness struct {
-	board   *BoardService
-	svc     *DepsService
-	pub     *depsRecordingPublisher
-	f       depsFixture
-	sysPool *pgxpool.Pool
-	appPool *pgxpool.Pool
+	board        *BoardService
+	svc          *DepsService
+	pub          *depsRecordingPublisher
+	instructions *recordingInstructionPublisher
+	f            depsFixture
+	sysPool      *pgxpool.Pool
+	appPool      *pgxpool.Pool
 }
 
 func newQueueDispatchHarness(t *testing.T) *queueDispatchHarness {
@@ -30,17 +48,19 @@ func newQueueDispatchHarness(t *testing.T) *queueDispatchHarness {
 	sysPool, appPool := db.OpenTestPools(t)
 	f := seedDepsFixture(t, sysPool)
 	pub := &depsRecordingPublisher{}
+	instructions := &recordingInstructionPublisher{}
 	svc, err := NewDepsService(appPool, WithDepsEventPublisher(pub))
 	if err != nil {
 		t.Fatalf("NewDepsService: %v", err)
 	}
 	board, err := NewBoardService(appPool,
 		WithBoardEventPublisher(pub),
-		WithBoardDependencyService(svc))
+		WithBoardDependencyService(svc),
+		WithBoardSessionInstructionPublisher(instructions.publish))
 	if err != nil {
 		t.Fatalf("NewBoardService: %v", err)
 	}
-	return &queueDispatchHarness{board: board, svc: svc, pub: pub, f: f, sysPool: sysPool, appPool: appPool}
+	return &queueDispatchHarness{board: board, svc: svc, pub: pub, instructions: instructions, f: f, sysPool: sysPool, appPool: appPool}
 }
 
 func (h *queueDispatchHarness) start(t *testing.T, req *taskv1.StartTaskSessionRequest) (*taskv1.StartTaskSessionResponse, error) {

@@ -476,8 +476,19 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	if err != nil {
 		t.Fatalf("testhub: init deps service: %v", err)
 	}
+	broker := gateway.NewBroker(gateway.BrokerConfig{})
 	boardOpts := []orchestrator.BoardServiceOption{
 		orchestrator.WithBoardEventPublisher(boardPublisher),
+		orchestrator.WithBoardSessionInstructionPublisher(func(ctx context.Context, sessionID, messageID uuid.UUID, content string) {
+			_, _ = broker.PublishSessionDelta(sessionID.String(), &hubv1.BlockDeltaEvent{
+				MessageId:    messageID.String(),
+				SeqIndex:     0,
+				BlockType:    hubv1.BlockType_BLOCK_TYPE_TEXT,
+				ContentDelta: content,
+				IsFinal:      true,
+				Role:         hubv1.MessageRole_MESSAGE_ROLE_USER,
+			})
+		}),
 	}
 	if opts.EnableTaskDispatch {
 		// Gate start on dependencies and route to an eligible device exactly like
@@ -500,7 +511,6 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		t.Fatalf("testhub: init tagging api: %v", err)
 	}
 
-	broker := gateway.NewBroker(gateway.BrokerConfig{})
 	flusher, err := gateway.NewFlusher(gateway.FlusherConfig{
 		Pool:   appPool,
 		Logger: logger,

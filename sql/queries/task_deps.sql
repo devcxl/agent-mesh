@@ -252,11 +252,6 @@ INSERT INTO sessions (
 )
 RETURNING id, task_id, device_id, status, created_at;
 
--- name: DepsMarkQueuedSessionActive :execrows
-UPDATE sessions
-SET status = 'active'
-WHERE id = $1 AND workspace_id = $2 AND status = 'queued';
-
 -- name: DepsListDispatchableQueuedSessions :many
 SELECT
     s.id AS session_id,

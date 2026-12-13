@@ -2125,8 +2125,14 @@ type StartTaskSessionResponse struct {
 	Queued          bool   `protobuf:"varint,5,opt,name=queued,proto3" json:"queued,omitempty"`
 	QueuedSessionId string `protobuf:"bytes,6,opt,name=queued_session_id,json=queuedSessionId,proto3" json:"queued_session_id,omitempty"`
 	QueueReason     string `protobuf:"bytes,7,opt,name=queue_reason,json=queueReason,proto3" json:"queue_reason,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Reuse: the task already had a non-terminal session (queued, active,
+	// waiting_approval, paused or waiting_input). The Hub returned that session
+	// instead of creating a second one. A new idempotency key therefore never
+	// leaves two open sessions for one task.
+	Reused            bool   `protobuf:"varint,8,opt,name=reused,proto3" json:"reused,omitempty"`
+	ExistingSessionId string `protobuf:"bytes,9,opt,name=existing_session_id,json=existingSessionId,proto3" json:"existing_session_id,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *StartTaskSessionResponse) Reset() {
@@ -2204,6 +2210,20 @@ func (x *StartTaskSessionResponse) GetQueuedSessionId() string {
 func (x *StartTaskSessionResponse) GetQueueReason() string {
 	if x != nil {
 		return x.QueueReason
+	}
+	return ""
+}
+
+func (x *StartTaskSessionResponse) GetReused() bool {
+	if x != nil {
+		return x.Reused
+	}
+	return false
+}
+
+func (x *StartTaskSessionResponse) GetExistingSessionId() string {
+	if x != nil {
+		return x.ExistingSessionId
 	}
 	return ""
 }
@@ -3015,7 +3035,7 @@ const file_task_v1_task_proto_rawDesc = "" +
 	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKey\x12B\n" +
 	"\x1ddependency_override_confirmed\x18\f \x01(\bR\x1bdependencyOverrideConfirmed\x12:\n" +
 	"\x19dependency_override_token\x18\r \x01(\tR\x17dependencyOverrideToken\x128\n" +
-	"\x18dependency_override_note\x18\x0e \x01(\tR\x16dependencyOverrideNote\"\xba\x02\n" +
+	"\x18dependency_override_note\x18\x0e \x01(\tR\x16dependencyOverrideNote\"\x82\x03\n" +
 	"\x18StartTaskSessionResponse\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12%\n" +
@@ -3024,7 +3044,9 @@ const file_task_v1_task_proto_rawDesc = "" +
 	"\x15execution_deadline_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x13executionDeadlineAt\x12\x16\n" +
 	"\x06queued\x18\x05 \x01(\bR\x06queued\x12*\n" +
 	"\x11queued_session_id\x18\x06 \x01(\tR\x0fqueuedSessionId\x12!\n" +
-	"\fqueue_reason\x18\a \x01(\tR\vqueueReason\"\x8f\x01\n" +
+	"\fqueue_reason\x18\a \x01(\tR\vqueueReason\x12\x16\n" +
+	"\x06reused\x18\b \x01(\bR\x06reused\x12.\n" +
+	"\x13existing_session_id\x18\t \x01(\tR\x11existingSessionId\"\x8f\x01\n" +
 	"\x15ListTaskEventsRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x1b\n" +

@@ -42,8 +42,11 @@ func testCheckpoints(t *testing.T, f *e2eFixture) {
 
 	thirdID := pushMessageText(t, f.clients.hub, sessionID, "CHECKPOINT-THREE")
 	mutated := listMessages(t, f.clients.hub, sessionID)
-	if len(mutated) != 3 || mutated[len(mutated)-1].GetId() != thirdID {
-		t.Fatalf("active branch after mutation = %d messages, want 3 ending at %s", len(mutated), thirdID)
+	if len(mutated) != 4 || mutated[len(mutated)-1].GetId() != thirdID {
+		t.Fatalf("active branch after mutation = %d messages, want 4 (instruction + three pushes) ending at %s", len(mutated), thirdID)
+	}
+	if got := messageText(mutated[0]); got != "branch switch through the real Hub" {
+		t.Fatalf("instruction text = %q, want task description", got)
 	}
 
 	// 2. ListCheckpoints hides safety snapshots by default; the explicit
@@ -86,10 +89,13 @@ func testCheckpoints(t *testing.T, f *e2eFixture) {
 		t.Fatalf("restore returned checkpoint %q, want %q", restored.Msg.GetRestoredCheckpoint().GetId(), checkpoint.GetId())
 	}
 	after := listMessages(t, f.clients.hub, sessionID)
-	if len(after) != 1 || after[0].GetId() != firstID {
-		t.Fatalf("active branch after restore = %v, want only %s", messageIDs(after), firstID)
+	if len(after) != 2 || after[1].GetId() != firstID {
+		t.Fatalf("active branch after restore = %v, want instruction + %s", messageIDs(after), firstID)
 	}
-	if got := after[0].GetBlocks(); len(got) != 1 || got[0].GetContent() != "CHECKPOINT-ONE" {
+	if got := messageText(after[0]); got != "branch switch through the real Hub" {
+		t.Fatalf("restored instruction text = %q", got)
+	}
+	if got := after[1].GetBlocks(); len(got) != 1 || got[0].GetContent() != "CHECKPOINT-ONE" {
 		t.Fatalf("restored message blocks = %+v", got)
 	}
 

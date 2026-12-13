@@ -166,7 +166,10 @@ INSERT INTO worktrees (id, workspace_id, device_id, name, local_path, branch_nam
 INSERT INTO tasks (id, board_id, column_id, title, position) VALUES
     ('a8000000-0000-4000-8000-000000000001', 'a4000000-0000-4000-8000-000000000001', 'a4100000-0000-4000-8000-000000000001', 'scope-task-1', 1),
     ('a8000000-0000-4000-8000-000000000002', 'a4000000-0000-4000-8000-000000000001', 'a4100000-0000-4000-8000-000000000002', 'scope-task-2', 2),
-    ('a8000000-0000-4000-8000-000000000003', 'a4000000-0000-4000-8000-000000000002', 'a4100000-0000-4000-8000-000000000003', 'scope-task-3', 3);
+    ('a8000000-0000-4000-8000-000000000003', 'a4000000-0000-4000-8000-000000000002', 'a4100000-0000-4000-8000-000000000003', 'scope-task-3', 3),
+    -- task-4 is in the other workspace and has no open session; it is used by the
+    -- session-task scope FK check so uq_sessions_open_task cannot mask the FK.
+    ('a8000000-0000-4000-8000-000000000004', 'a4000000-0000-4000-8000-000000000002', 'a4100000-0000-4000-8000-000000000003', 'scope-task-4', 4);
 INSERT INTO sessions (id, workspace_id, worktree_id, agent_id, task_id) VALUES
     ('a9000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000001', 'a7000000-0000-4000-8000-000000000001', 'a3000000-0000-4000-8000-000000000001', 'a8000000-0000-4000-8000-000000000001'),
     ('a9000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000001', NULL, 'a3000000-0000-4000-8000-000000000001', NULL),
@@ -270,7 +273,7 @@ SELECT pg_temp.expect_fk($q$INSERT INTO task_tags (id, workspace_id, name, paren
 SELECT pg_temp.expect_fk($q$UPDATE sessions SET compacted_up_to_message_id =
         'aa000000-0000-4000-8000-000000000003' WHERE id = 'a9000000-0000-4000-8000-000000000001'$q$,
     'fk_sessions_compacted_message_scope');
-SELECT pg_temp.expect_fk($q$UPDATE sessions SET task_id = 'a8000000-0000-4000-8000-000000000003'
+SELECT pg_temp.expect_fk($q$UPDATE sessions SET task_id = 'a8000000-0000-4000-8000-000000000004'
     WHERE id = 'a9000000-0000-4000-8000-000000000002'$q$, 'fk_sessions_task_scope');
 SELECT pg_temp.expect_fk($q$UPDATE tasks SET active_session_id = 'a9000000-0000-4000-8000-000000000006'
     WHERE id = 'a8000000-0000-4000-8000-000000000002'$q$, 'fk_tasks_active_session_scope');

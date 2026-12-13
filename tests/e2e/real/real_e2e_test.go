@@ -37,8 +37,10 @@ func TestRealBinariesEndToEnd(t *testing.T) {
 // persists exactly one assistant message, releases the lease, leaves the
 // worktree byte-for-byte unchanged, and rejects a second Node start.
 func testNoToolTurn(t *testing.T, f *e2eFixture) {
-	_, sessionID := f.newSession(t, "Real binary E2E task", "created by tests/e2e/real")
-	pushUserPrompt(t, f.clients.hub, sessionID)
+	// The task description itself is the user instruction: it is persisted by
+	// StartTaskSession and picked up by the real Node without test-side prompt
+	// injection.
+	_, sessionID := f.newSession(t, "Real binary E2E task", realE2EPrompt)
 
 	// 1. Drive the real Node to acquire the lease and complete the turn.
 	node := f.startNode(t, f.nodeArgs(sessionID, "no-tool"))
@@ -93,10 +95,15 @@ func testNoToolTurn(t *testing.T, f *e2eFixture) {
 	// 4. The worktree is byte-for-byte unchanged: no tool ran, so no edits.
 	assertRepoUnchanged(t, f.repoDir, f.baseSHA)
 
-	// 5. The HubControl ListMessages RPC agrees with the persisted branch.
+	// 5. The HubControl ListMessages RPC agrees with the persisted branch and
+	// the first user message is the task instruction, persisted once.
 	messages := listMessages(t, f.clients.hub, sessionID)
 	if len(messages) != 2 {
-		t.Fatalf("ListMessages returned %d messages, want user+assistant", len(messages))
+		t.Fatalf("ListMessages returned %d messages, want instruction+assistant", len(messages))
+	}
+	if messages[0].GetRole() != hubv1.MessageRole_MESSAGE_ROLE_USER || messageText(messages[0]) != realE2EPrompt {
+		t.Fatalf("instruction message = %s %q, want user %q",
+			messages[0].GetRole(), messageText(messages[0]), realE2EPrompt)
 	}
 	last := messages[len(messages)-1]
 	if last.GetRole() != hubv1.MessageRole_MESSAGE_ROLE_ASSISTANT {

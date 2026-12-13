@@ -208,6 +208,9 @@ type StartRoute struct {
 	Queued    bool         `json:"queued"`
 	SessionID *uuid.UUID   `json:"session_id,omitempty"`
 	Reason    string       `json:"reason,omitempty"`
+	// Reused reports that SessionID was an existing open row rather than a new
+	// session created by this start.
+	Reused bool `json:"reused,omitempty"`
 }
 
 // DispatchResult is one successfully claimed queued task session.

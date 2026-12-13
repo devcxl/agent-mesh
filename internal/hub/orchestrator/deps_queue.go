@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -116,6 +115,11 @@ func (s *DepsService) ClaimQueuedTask(ctx context.Context, workspaceID, sessionI
 
 // ClaimQueuedTaskTx claims a queued session inside a system/scheduler tx.
 func (s *DepsService) ClaimQueuedTaskTx(ctx context.Context, tx pgx.Tx, workspaceID, sessionID uuid.UUID) (DispatchResult, []PendingBoardEvent, error) {
+	// Canonical lock order: workspace -> session -> task. Holding the workspace
+	// row also makes the capacity count stable for the guarded claim below.
+	if err := lockWorkspaceForSessionStartTx(ctx, tx, workspaceID); err != nil {
+		return DispatchResult{}, nil, err
+	}
 	q := db.New(tx)
 	sess, err := q.DepsGetQueuedSession(ctx, db.DepsGetQueuedSessionParams{ID: pgUUID(sessionID), WorkspaceID: pgUUID(workspaceID)})
 	if err != nil {
@@ -177,26 +181,24 @@ func (s *DepsService) ClaimQueuedTaskTx(ctx context.Context, tx pgx.Tx, workspac
 			return DispatchResult{}, nil, ErrQueuedSessionDeviceOffline
 		}
 	}
-	var claimed bool
-	var claimedTask pgtype.UUID
-	var deadline *time.Time
-	var reason string
-	if err := tx.QueryRow(ctx, `
-		SELECT claimed, task_id, execution_deadline_at, reason
-		FROM session_execution_claim($1::uuid, $2::uuid, $3::uuid, $4::integer)`,
-		taskID, sessionID, uuidFromPG(deviceID), defaultDepsSessionTimeoutS,
-	).Scan(&claimed, &claimedTask, &deadline, &reason); err != nil {
-		return DispatchResult{}, nil, err
-	}
-	if !claimed {
-		return DispatchResult{}, nil, fmt.Errorf("%w: %s", ErrStartBlocked, reason)
-	}
-	rows, err := q.DepsMarkQueuedSessionActive(ctx, db.DepsMarkQueuedSessionActiveParams{ID: pgUUID(sessionID), WorkspaceID: pgUUID(workspaceID)})
+	dev := uuidFromPG(deviceID)
+	claimed, deadline, reason, capacityErr, err := claimTaskSessionGuardedTx(
+		ctx, tx, taskID, sessionID, &dev, defaultDepsSessionTimeoutS)
 	if err != nil {
 		return DispatchResult{}, nil, err
 	}
-	if rows == 0 {
-		return DispatchResult{}, nil, ErrSessionNotQueued
+	if !claimed {
+		if capacityErr != nil {
+			// Leave the row queued for the next pass; the capacity was the only
+			// blocker, so this is not a claim failure that mutates state.
+			return DispatchResult{}, nil, capacityErr
+		}
+		return DispatchResult{}, nil, fmt.Errorf("%w: %s", ErrStartBlocked, reason)
+	}
+	// Legacy rows may predate the instruction insert; this is a no-op for rows
+	// created by 00016.
+	if _, _, err := ensureInitialInstructionTx(ctx, tx, workspaceID, sessionID, task.Title, task.Description); err != nil {
+		return DispatchResult{}, nil, err
 	}
 	updated, err := getTaskForUpdateTx(ctx, tx, workspaceID, taskID)
 	if err != nil {
@@ -206,7 +208,6 @@ func (s *DepsService) ClaimQueuedTaskTx(ctx context.Context, tx pgx.Tx, workspac
 	if err != nil {
 		return DispatchResult{}, nil, err
 	}
-	dev := uuidFromPG(deviceID)
 	result := DispatchResult{SessionID: sessionID, TaskID: taskID, DeviceID: &dev, Status: "active"}
 	if deadline != nil {
 		s := deadline.UTC().Format(time.RFC3339Nano)
@@ -215,11 +216,28 @@ func (s *DepsService) ClaimQueuedTaskTx(ctx context.Context, tx pgx.Tx, workspac
 	return result, []PendingBoardEvent{depsTaskUpsertedBoardEvent(pb)}, nil
 }
 
-// DispatchQueued claims all currently dispatchable queued sessions.
+// DispatchQueued claims queued sessions for one workspace.
+//
+// The whole pass holds the workspace row lock, so free slots cannot change
+// between listing and claiming. It claims at most the free slots, stops when the
+// workspace is full, and never claims a row only to roll it back: a capacity
+// miss is reported as a DispatchFailure and leaves the row untouched. All claims
+// share the pass transaction; events are published only after it commits.
 func (s *DepsService) DispatchQueued(ctx context.Context, workspaceID uuid.UUID, limit int) (DispatchReport, error) {
 	report := DispatchReport{}
 	var events []PendingBoardEvent
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		// Canonical order and the serialization point for concurrent passes and
+		// online starts.
+		if err := lockWorkspaceForSessionStartTx(ctx, tx, workspaceID); err != nil {
+			return err
+		}
+		capacity, _, err := readSessionStartCapacityTx(ctx, tx, workspaceID, nil, uuid.Nil)
+		if err != nil {
+			return err
+		}
+		free := capacity.workspaceFree()
+
 		rows, err := db.New(tx).DepsListDispatchableQueuedSessions(ctx, db.DepsListDispatchableQueuedSessionsParams{WorkspaceID: pgUUID(workspaceID), RowLimit: int32(depsQueueLimit(limit))})
 		if err != nil {
 			return err
@@ -228,33 +246,48 @@ func (s *DepsService) DispatchQueued(ctx context.Context, workspaceID uuid.UUID,
 		if s.queueObserver != nil {
 			s.queueObserver(ctx, "session_dispatch", "queued", int64(len(rows)))
 		}
+
+		processed := 0
 		for _, row := range rows {
-			sub, err := tx.Begin(ctx)
-			if err != nil {
-				return err
+			if free <= 0 {
+				break
 			}
-			res, evts, claimErr := s.ClaimQueuedTaskTx(ctx, sub, workspaceID, uuidFromPG(row.SessionID))
+			sessionID := uuidFromPG(row.SessionID)
+			taskID := uuidFromPG(row.TaskID)
+			processed++
+			res, evts, claimErr := s.ClaimQueuedTaskTx(ctx, tx, workspaceID, sessionID)
 			if claimErr != nil {
-				_ = sub.Rollback(ctx)
-				report.Failures = append(report.Failures, DispatchFailure{SessionID: uuidFromPG(row.SessionID), TaskID: uuidFromPG(row.TaskID), Reason: claimErr.Error()})
-				continue
-			}
-			if err := sub.Commit(ctx); err != nil {
-				report.Failures = append(report.Failures, DispatchFailure{SessionID: uuidFromPG(row.SessionID), TaskID: uuidFromPG(row.TaskID), Reason: err.Error()})
+				report.Failures = append(report.Failures, DispatchFailure{SessionID: sessionID, TaskID: taskID, Reason: claimErr.Error()})
+				var capacityErr *sessionCapacityError
+				if errors.As(claimErr, &capacityErr) {
+					// The row stays queued. A full workspace ends the pass; a full
+					// device only skips this row so another device may still start.
+					if capacityErr.Reason == "workspace_concurrency_reached" {
+						break
+					}
+					continue
+				}
 				continue
 			}
 			report.Claimed = append(report.Claimed, res)
 			events = append(events, evts...)
+			free--
+		}
+		if free <= 0 && processed < len(rows) {
+			// The remaining rows stay queued because the pass filled every slot;
+			// record one reason so operators see why the backlog did not drain.
+			row := rows[processed]
+			report.Failures = append(report.Failures, DispatchFailure{
+				SessionID: uuidFromPG(row.SessionID),
+				TaskID:    uuidFromPG(row.TaskID),
+				Reason:    (&sessionCapacityError{Reason: "workspace_concurrency_reached", WorkspaceLimit: capacity.WorkspaceLimit}).Error(),
+			})
 		}
 
 		// Task-less child sessions created by session_create share the queue but
 		// are not covered by DepsListDispatchableQueuedSessions (which joins
 		// tasks). Start them on an online execute device once it reconnects.
-		if err := enforceWorkspaceSessionLimitTx(ctx, tx, workspaceID); err != nil {
-			var connectErr *connect.Error
-			if !errors.As(err, &connectErr) {
-				return err
-			}
+		if free <= 0 {
 			return nil
 		}
 		childRows, err := tx.Query(ctx, `
@@ -293,19 +326,21 @@ func (s *DepsService) DispatchQueued(ctx context.Context, workspaceID uuid.UUID,
 			return err
 		}
 		for _, child := range children {
-			tag, err := tx.Exec(ctx, `
-				UPDATE sessions
-				SET status = 'active',
-				    execution_started_at = COALESCE(execution_started_at, clock_timestamp()),
-				    execution_deadline_at = clock_timestamp() + interval '300 seconds'
-				WHERE id = $1 AND workspace_id = $2 AND status = 'queued'`,
-				child.sessionID, workspaceID,
-			)
+			if free <= 0 {
+				break
+			}
+			claimed, capErr, err := s.claimQueuedChildSessionTx(ctx, tx, workspaceID, child.sessionID, child.deviceID)
 			if err != nil {
-				report.Failures = append(report.Failures, DispatchFailure{SessionID: child.sessionID, Reason: err.Error()})
+				return err
+			}
+			if capErr != nil {
+				report.Failures = append(report.Failures, DispatchFailure{SessionID: child.sessionID, Reason: capErr.Error()})
+				if capErr.Reason == "workspace_concurrency_reached" {
+					break
+				}
 				continue
 			}
-			if tag.RowsAffected() == 0 {
+			if !claimed {
 				continue
 			}
 			dev := child.deviceID
@@ -314,6 +349,7 @@ func (s *DepsService) DispatchQueued(ctx context.Context, workspaceID uuid.UUID,
 				DeviceID:  &dev,
 				Status:    "active",
 			})
+			free--
 		}
 		return nil
 	})
@@ -322,6 +358,35 @@ func (s *DepsService) DispatchQueued(ctx context.Context, workspaceID uuid.UUID,
 	}
 	s.publishDepsEvents(ctx, workspaceID, events)
 	return report, nil
+}
+
+// claimQueuedChildSessionTx starts one task-less queued child session after the
+// capacity gate admits it. The update and admission share the pass transaction,
+// so the child cannot exceed the workspace or device ceiling.
+func (s *DepsService) claimQueuedChildSessionTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	workspaceID, sessionID, deviceID uuid.UUID,
+) (bool, *sessionCapacityError, error) {
+	_, capErr, err := admitSessionStartTx(ctx, tx, workspaceID, sessionID, &deviceID)
+	if err != nil {
+		return false, nil, err
+	}
+	if capErr != nil {
+		return false, capErr, nil
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE sessions
+		SET status = 'active',
+		    execution_started_at = COALESCE(execution_started_at, clock_timestamp()),
+		    execution_deadline_at = clock_timestamp() + interval '300 seconds'
+		WHERE id = $1 AND workspace_id = $2 AND status = 'queued'`,
+		sessionID, workspaceID,
+	)
+	if err != nil {
+		return false, nil, err
+	}
+	return tag.RowsAffected() > 0, nil, nil
 }
 
 // DispatchAllQueued dispatches queued sessions across every workspace that has
@@ -438,7 +503,15 @@ func depsResolveRoute(ctx context.Context, q *db.Queries, workspaceID uuid.UUID,
 func (s *DepsService) queueTaskTx(ctx context.Context, tx pgx.Tx, q *db.Queries, workspaceID uuid.UUID, task taskRow, route DeviceRoute, req StartRequest, actor BoardActor) (StartRoute, []PendingBoardEvent, error) {
 	if existing, err := q.DepsGetQueuedSessionForTask(ctx, db.DepsGetQueuedSessionForTaskParams{WorkspaceID: pgUUID(workspaceID), TaskID: pgUUID(task.ID)}); err == nil {
 		id := uuidFromPG(existing.ID)
-		return StartRoute{TaskID: task.ID, DeviceID: route.DeviceID, Source: route.Source, Queued: true, SessionID: &id, Reason: route.Reason}, nil, nil
+		var events []PendingBoardEvent
+		// Legacy queued rows created before 00016 get their instruction backfilled
+		// once; the deterministic ids make every later start a no-op.
+		if instr, inserted, instrErr := ensureInitialInstructionTx(ctx, tx, workspaceID, id, task.Title, task.Description); instrErr != nil {
+			return StartRoute{}, nil, instrErr
+		} else if inserted {
+			events = append(events, instructionPendingEvent(instr))
+		}
+		return StartRoute{TaskID: task.ID, DeviceID: route.DeviceID, Source: route.Source, Queued: true, SessionID: &id, Reason: route.Reason, Reused: true}, events, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return StartRoute{}, nil, err
 	}
@@ -466,6 +539,10 @@ func (s *DepsService) queueTaskTx(ctx context.Context, tx pgx.Tx, q *db.Queries,
 	if err != nil {
 		return StartRoute{}, nil, err
 	}
+	instr := buildInitialInstruction(sessionID, task.Title, task.Description)
+	if _, err := insertInitialInstructionTx(ctx, tx, workspaceID, instr); err != nil {
+		return StartRoute{}, nil, err
+	}
 	ev, _, err := insertTaskEventTx(ctx, tx, workspaceID, task.ID, actor,
 		taskv1.TaskEventType_TASK_EVENT_TYPE_UPDATED, nil, nil,
 		depsPayload(map[string]any{
@@ -476,7 +553,8 @@ func (s *DepsService) queueTaskTx(ctx context.Context, tx pgx.Tx, q *db.Queries,
 		return StartRoute{}, nil, err
 	}
 	id := uuidFromPG(row.ID)
-	return StartRoute{TaskID: task.ID, DeviceID: route.DeviceID, Source: route.Source, Queued: true, SessionID: &id, Reason: route.Reason}, []PendingBoardEvent{depsTaskEventBoardEvent(ev)}, nil
+	return StartRoute{TaskID: task.ID, DeviceID: route.DeviceID, Source: route.Source, Queued: true, SessionID: &id, Reason: route.Reason},
+		[]PendingBoardEvent{depsTaskEventBoardEvent(ev), instructionPendingEvent(&instr)}, nil
 }
 
 func (s *DepsService) resolveQueueAgentTx(ctx context.Context, q *db.Queries, workspaceID uuid.UUID, task taskRow, req StartRequest) (uuid.UUID, pgtype.Numeric, error) {

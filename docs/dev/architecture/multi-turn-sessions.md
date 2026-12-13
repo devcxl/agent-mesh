@@ -32,7 +32,7 @@ executes turns.
   `execution_started_at` / `execution_deadline_at`;
 - `sessions.pending_turn_at` is the single "a follow-up is queued" flag;
 - the reaper (`execution_lifecycle_converge`) never fails it, and
-  `enforceWorkspaceSessionLimitTx` does not count it as concurrency;
+  `session_start_admit` does not count it as concurrency;
 - terminal statuses remain irreversible (`exec_guard_session_terminal`).
   Reopening `completed`/`failed`/`aborted`/`archived` is still forbidden.
 
@@ -176,6 +176,10 @@ following remain future work:
 
 1. Headless dispatch of a pending turn when no node is online (the queue
    dispatcher currently only mutates the DB; it does not hand off to a device).
+   The start/queue side is now capacity-safe and persists the task instruction
+   (schema `00016`, see [`task-execution.md`](task-execution.md)); the resident
+   daemon/work-claim RPC is the next lane
+   ([#140](https://github.com/devcxl/agent-mesh/issues/140)).
 2. Desktop/supervisor auto-follow wiring (`--follow` is opt-in; the desktop
    supervisor does not yet enable it automatically).
 3. Multi-turn approval continuity across a process restart: the approval adapter
