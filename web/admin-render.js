@@ -50,6 +50,12 @@ import {
   renderAuditFilters,
   renderAuditList,
 } from "./admin-audit.js";
+import {
+  deliveryHasRows,
+  renderDeliveryDetail,
+  renderDeliveryFilters,
+  renderDeliveryList,
+} from "./admin-delivery.js";
 
 const DEVICE_DOT = {
   online: "is-online is-live",
@@ -237,6 +243,10 @@ function renderFilters(view) {
     renderAuditFilters(view, container);
     return;
   }
+  if (view.section === "deliveries") {
+    renderDeliveryFilters(view, container);
+    return;
+  }
   container.appendChild(countLine(tn("admin.agents.count", view.agents.length)));
 }
 
@@ -273,6 +283,7 @@ function renderList(view) {
   else if (view.section === "memory") renderMemoryList(view, rows);
   else if (view.section === "a2a") renderA2AList(view, rows);
   else if (view.section === "audit") renderAuditList(view, rows);
+  else if (view.section === "deliveries") renderDeliveryList(view, rows);
   else renderAgentRows(view, rows);
 }
 
@@ -289,6 +300,7 @@ function hasRows(view) {
   if (view.section === "memory") return memoryHasRows(view);
   if (view.section === "a2a") return delegationHasRows(view);
   if (view.section === "audit") return auditHasRows(view);
+  if (view.section === "deliveries") return deliveryHasRows(view);
   return view.agents.length > 0;
 }
 
@@ -432,6 +444,10 @@ function renderDetail(view) {
   }
   if (view.section === "audit") {
     renderAuditDetail(view, detail);
+    return;
+  }
+  if (view.section === "deliveries") {
+    renderDeliveryDetail(view, detail);
     return;
   }
   if (view.section === "workspaces") renderWorkspaceDetail(view, detail);

@@ -69,6 +69,7 @@ func TestWebUIRealHub(t *testing.T) {
 		OwnerName:          "Web UI E2E Owner",
 		EnableTaskDispatch: true,
 		EnablePasskey:      true,
+		EnableEmbedder:     true,
 	})
 
 	workspaceID := hub.Bootstrap.WorkspaceID
@@ -126,8 +127,15 @@ func TestWebUIRealHub(t *testing.T) {
 	// Phase B3 audit feed (issue #123): real task_events rows plus a decided
 	// approval whose arguments and decision note must never reach the browser.
 	audit := seedAuditFeed(t, hub.SysPool, workspaceID, hub.Bootstrap.BoardID, hub.Bootstrap.UserID, hub.AgentID, suggestion.TaskID)
+	durableAudit := seedDurableAuditEvents(t, hub.SysPool, workspaceID, hub.Bootstrap.UserID)
+	// Issue #141 admin history surfaces: durable delivery attempts (one real
+	// channel test send still records its own row), closed usage snapshots, and
+	// a memory whose embedding failed so re-embed has real work to do.
+	delivery := seedNotificationDeliveries(t, hub.SysPool, workspaceID, hub.Bootstrap.UserID, hub.NotificationChannelID)
+	snapshots := seedUsageSnapshots(t, hub.SysPool, workspaceID)
+	memoryFailedID := seedFailedEmbeddingMemory(t, hub.SysPool, workspaceID)
 
-	runPlaywright(t, root, hub, tagID, suggestion, checkpoint, viewer, workspaceAdmin, approval, multiturn, attachmentSession, closeSession, sseSession, recovery, xssMemoryID, audit)
+	runPlaywright(t, root, hub, tagID, suggestion, checkpoint, viewer, workspaceAdmin, approval, multiturn, attachmentSession, closeSession, sseSession, recovery, xssMemoryID, audit, durableAudit, delivery, snapshots, memoryFailedID)
 }
 
 // recoveryFixtures groups the sessions the transcript recovery specs drive.
@@ -196,6 +204,202 @@ func seedXSSMemory(t *testing.T, pool *pgxpool.Pool, workspaceID uuid.UUID) uuid
 		id, workspaceID, content,
 	); err != nil {
 		t.Fatalf("seed xss memory: %v", err)
+	}
+	return id
+}
+
+// deliveryFixture describes the durable notification delivery rows the browser
+// asserts on. The three featured rows cover delivered, failed, and a deleted
+// channel; twelve older rows make the history paginate at the 10-row page size.
+type deliveryFixture struct {
+	DeliveredID  uuid.UUID
+	FailedID     uuid.UUID
+	DeadLetterID uuid.UUID
+	ChannelID    uuid.UUID
+	Total        int
+	ErrorMarker  string
+}
+
+const (
+	deliveryErrorMarker        = "upstream returned http 502 after retry"
+	deliveryConfigURL          = "https://example.invalid/hook"
+	deliveryOldRows            = 12
+	memoryEmbeddingErrorMarker = "provider timeout: credential [REDACTED]"
+)
+
+// seedNotificationDeliveries inserts real notification_deliveries rows. The
+// channel config URL is included here only so the browser can prove it never
+// appears in the history projection or DOM; the delivery table has no config
+// column at all.
+func seedNotificationDeliveries(
+	t *testing.T,
+	pool *pgxpool.Pool,
+	workspaceID, ownerID, channelID uuid.UUID,
+) deliveryFixture {
+	t.Helper()
+
+	fixture := deliveryFixture{
+		DeliveredID:  uuid.New(),
+		FailedID:     uuid.New(),
+		DeadLetterID: uuid.New(),
+		ChannelID:    channelID,
+		Total:        3 + deliveryOldRows,
+		ErrorMarker:  deliveryErrorMarker,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin delivery seed tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO notification_deliveries (
+			id, workspace_id, channel_id, channel_type, channel_name, user_id,
+			event_type, delivery_key, attempt, status, http_status, duration_ms,
+			recipient_hint, created_at, finished_at
+		) VALUES ($1, $2, $3, 'webhook', 'e2e-notify', $4,
+			'approval.required', $5, 1, 'delivered', 200, 120,
+			'webhook · e2e-notify', now() - interval '5 minutes', now() - interval '5 minutes')`,
+		fixture.DeliveredID, workspaceID, channelID, ownerID,
+		"webui-delivery-"+fixture.DeliveredID.String(),
+	); err != nil {
+		t.Fatalf("seed delivered notification: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO notification_deliveries (
+			id, workspace_id, channel_id, channel_type, channel_name, user_id,
+			event_type, delivery_key, attempt, status, http_status, error_code,
+			error_redacted, duration_ms, recipient_hint, created_at, finished_at
+		) VALUES ($1, $2, $3, 'webhook', 'e2e-notify', $4,
+			'notification.test', $5, 2, 'failed', 502, 'http_error',
+			$6, 340, 'webhook · e2e-notify',
+			now() - interval '3 minutes', now() - interval '3 minutes')`,
+		fixture.FailedID, workspaceID, channelID, ownerID,
+		"webui-delivery-"+fixture.FailedID.String(), deliveryErrorMarker,
+	); err != nil {
+		t.Fatalf("seed failed notification: %v", err)
+	}
+	// A delivery whose channel was deleted keeps its label snapshot.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO notification_deliveries (
+			id, workspace_id, channel_id, channel_type, channel_name, user_id,
+			event_type, delivery_key, attempt, status, error_code, error_redacted,
+			recipient_hint, created_at, finished_at
+		) VALUES ($1, $2, NULL, 'webhook', 'e2e-deleted-channel', $3,
+			'approval.required', $4, 3, 'dead_letter', 'max_attempts',
+			'delivery retries exhausted', 'webhook · e2e-deleted-channel',
+			now() - interval '10 minutes', now() - interval '10 minutes')`,
+		fixture.DeadLetterID, workspaceID, ownerID,
+		"webui-delivery-"+fixture.DeadLetterID.String(),
+	); err != nil {
+		t.Fatalf("seed dead-letter notification: %v", err)
+	}
+	for i := 0; i < deliveryOldRows; i++ {
+		id := uuid.New()
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO notification_deliveries (
+				id, workspace_id, channel_id, channel_type, channel_name, user_id,
+				event_type, delivery_key, attempt, status, http_status, duration_ms,
+				recipient_hint, created_at, finished_at
+			) VALUES ($1, $2, $3, 'webhook', 'e2e-notify', $4,
+				'approval.required', $5, 1, 'delivered', 200, 90,
+				'webhook · e2e-notify',
+				now() - interval '30 days' + ($6 * interval '1 day'),
+				now() - interval '30 days' + ($6 * interval '1 day'))`,
+			id, workspaceID, channelID, ownerID, "webui-delivery-old-"+id.String(), i,
+		); err != nil {
+			t.Fatalf("seed old notification %d: %v", i, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit delivery seed: %v", err)
+	}
+	return fixture
+}
+
+// usageSnapshotFixture is the newest closed-period snapshot the browser loads.
+// Twelve daily snapshots make the snapshot table paginate.
+type usageSnapshotFixture struct {
+	FeaturedID    uuid.UUID
+	PeriodStart   time.Time
+	PeriodEnd     time.Time
+	TotalSpentUSD string
+	Total         int
+}
+
+func seedUsageSnapshots(t *testing.T, pool *pgxpool.Pool, workspaceID uuid.UUID) usageSnapshotFixture {
+	t.Helper()
+
+	const count = 12
+	base := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -40)
+	fixture := usageSnapshotFixture{Total: count, TotalSpentUSD: "42.000000"}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin snapshot seed tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for i := 0; i < count; i++ {
+		id := uuid.New()
+		start := base.AddDate(0, 0, i)
+		end := start.AddDate(0, 0, 1)
+		total := "10.000000"
+		messageCost := "8.000000"
+		sessions := 2
+		messages := 6
+		if i == count-1 {
+			total = fixture.TotalSpentUSD
+			messageCost = "30.000000"
+			sessions = 7
+			messages = 40
+			fixture.FeaturedID = id
+			fixture.PeriodStart = start
+			fixture.PeriodEnd = end
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO usage_period_snapshots (
+				id, workspace_id, period_kind, period_start, period_end,
+				total_spent_usd, reserved_usd, settled_message_cost_usd,
+				delegation_spent_usd, delegation_reserved_usd,
+				session_count, message_count, dimensions, generated_at, created_at
+			) VALUES ($1, $2, 'budget_period', $3, $4,
+				$5, 0.500000, $6, 2.000000, 0.100000,
+				$7, $8, '{}'::jsonb, $4, $4)`,
+			id, workspaceID, start, end, total, messageCost, sessions, messages,
+		); err != nil {
+			t.Fatalf("seed usage snapshot %d: %v", i, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit snapshot seed: %v", err)
+	}
+	return fixture
+}
+
+// seedFailedEmbeddingMemory stores an active workspace memory whose last
+// embedding attempt failed with a redacted reason. It is eligible for the
+// re-embed backfill and visible in the memory list.
+func seedFailedEmbeddingMemory(t *testing.T, pool *pgxpool.Pool, workspaceID uuid.UUID) uuid.UUID {
+	t.Helper()
+
+	id := uuid.New()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO memories (
+			id, workspace_id, memory_type, content, importance, confidence, trust_level,
+			embedding_status, embedding_error_redacted, embedding_attempted_at
+		) VALUES ($1, $2, 'fact', 'E2E embedding failure marker: retry the backfill',
+			4, 0.400000, 'unverified', 'failed', $3, now() - interval '1 hour')`,
+		id, workspaceID, memoryEmbeddingErrorMarker,
+	); err != nil {
+		t.Fatalf("seed failed-embedding memory: %v", err)
 	}
 	return id
 }
@@ -349,6 +553,87 @@ func seedAuditFeed(
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit audit seed: %v", err)
+	}
+	return fixture
+}
+
+// durableAuditFixture seeds one audit_events row per new durable source so the
+// browser can exercise every source chip, exact event-type filter, and the
+// resource identity columns. Payloads carry a credential-shaped token to prove
+// the projection redacts them.
+type durableAuditFixture struct {
+	NotificationID uuid.UUID
+	WorkspaceID    uuid.UUID
+	MemberID       uuid.UUID
+	DeviceID       uuid.UUID
+	CatalogID      uuid.UUID
+	SecretID       uuid.UUID
+	MemoryID       uuid.UUID
+	MemoryResource uuid.UUID
+	PayloadToken   string
+	Total          int
+}
+
+const durableAuditPayloadToken = "ghp_webuidurableaudittoken000000001"
+
+func seedDurableAuditEvents(
+	t *testing.T,
+	pool *pgxpool.Pool,
+	workspaceID, actorID uuid.UUID,
+) durableAuditFixture {
+	t.Helper()
+
+	fixture := durableAuditFixture{
+		NotificationID: uuid.New(),
+		WorkspaceID:    uuid.New(),
+		MemberID:       uuid.New(),
+		DeviceID:       uuid.New(),
+		CatalogID:      uuid.New(),
+		SecretID:       uuid.New(),
+		MemoryID:       uuid.New(),
+		MemoryResource: uuid.New(),
+		PayloadToken:   durableAuditPayloadToken,
+		Total:          7,
+	}
+	rows := []struct {
+		id           uuid.UUID
+		source       string
+		eventType    string
+		resourceType string
+		resourceID   uuid.UUID
+		summary      string
+	}{
+		{fixture.NotificationID, "notification", "notification.channel_created", "notification_channel", uuid.New(), "webui durable notification channel created"},
+		{fixture.WorkspaceID, "workspace", "workspace.updated", "workspace", workspaceID, "webui durable workspace updated"},
+		{fixture.MemberID, "member", "member.added", "member", uuid.New(), "webui durable member added"},
+		{fixture.DeviceID, "device", "device.grant_upserted", "device", uuid.New(), "webui durable device grant"},
+		{fixture.CatalogID, "catalog", "catalog.model_upserted", "model", uuid.New(), "webui durable model saved"},
+		{fixture.SecretID, "secret", "secret.created", "secret", uuid.New(), "webui durable secret created"},
+		{fixture.MemoryID, "memory", "memory.verified", "memory", fixture.MemoryResource, "webui durable memory verified"},
+	}
+	payload := fmt.Sprintf(`{"token":%q,"note":"webui durable audit"}`, durableAuditPayloadToken)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin durable audit seed tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, row := range rows {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO audit_events (
+				id, workspace_id, source, event_type, actor_type, actor_user_id,
+				resource_type, resource_id, summary, payload, occurred_at
+			) VALUES ($1, $2, $3, $4, 'user', $5, $6, $7, $8, $9::jsonb, now())`,
+			row.id, workspaceID, row.source, row.eventType, actorID,
+			row.resourceType, row.resourceID, row.summary, payload,
+		); err != nil {
+			t.Fatalf("seed durable audit %s: %v", row.source, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit durable audit seed: %v", err)
 	}
 	return fixture
 }
@@ -677,6 +962,10 @@ func runPlaywright(
 	recovery recoveryFixtures,
 	xssMemoryID uuid.UUID,
 	audit auditFixture,
+	durableAudit durableAuditFixture,
+	delivery deliveryFixture,
+	snapshots usageSnapshotFixture,
+	memoryFailedID uuid.UUID,
 ) {
 	t.Helper()
 
@@ -775,6 +1064,30 @@ func runPlaywright(
 		"AUDIT_PAYLOAD_TOKEN="+auditPayloadToken,
 		"AUDIT_PAYLOAD_JWT="+auditPayloadJWT,
 		"AUDIT_XSS_MARKER="+auditXSSMarker,
+		"AUDIT_NOTIFICATION_EVENT_ID="+durableAudit.NotificationID.String(),
+		"AUDIT_WORKSPACE_EVENT_ID="+durableAudit.WorkspaceID.String(),
+		"AUDIT_MEMBER_EVENT_ID="+durableAudit.MemberID.String(),
+		"AUDIT_DEVICE_EVENT_ID="+durableAudit.DeviceID.String(),
+		"AUDIT_CATALOG_EVENT_ID="+durableAudit.CatalogID.String(),
+		"AUDIT_SECRET_EVENT_ID="+durableAudit.SecretID.String(),
+		"AUDIT_MEMORY_EVENT_ID="+durableAudit.MemoryID.String(),
+		"AUDIT_MEMORY_RESOURCE_ID="+durableAudit.MemoryResource.String(),
+		"AUDIT_DURABLE_TOKEN="+durableAudit.PayloadToken,
+		"AUDIT_DURABLE_TOTAL="+strconv.Itoa(durableAudit.Total),
+		"DELIVERY_CHANNEL_ID="+delivery.ChannelID.String(),
+		"DELIVERY_DELIVERED_ID="+delivery.DeliveredID.String(),
+		"DELIVERY_FAILED_ID="+delivery.FailedID.String(),
+		"DELIVERY_DEAD_LETTER_ID="+delivery.DeadLetterID.String(),
+		"DELIVERY_TOTAL="+strconv.Itoa(delivery.Total),
+		"DELIVERY_ERROR_MARKER="+delivery.ErrorMarker,
+		"DELIVERY_CONFIG_URL="+deliveryConfigURL,
+		"USAGE_SNAPSHOT_ID="+snapshots.FeaturedID.String(),
+		"USAGE_SNAPSHOT_START="+snapshots.PeriodStart.Format(time.RFC3339),
+		"USAGE_SNAPSHOT_END="+snapshots.PeriodEnd.Format(time.RFC3339),
+		"USAGE_SNAPSHOT_TOTAL="+snapshots.TotalSpentUSD,
+		"USAGE_SNAPSHOT_COUNT="+strconv.Itoa(snapshots.Total),
+		"MEMORY_FAILED_ID="+memoryFailedID.String(),
+		"MEMORY_EMBEDDING_ERROR="+memoryEmbeddingErrorMarker,
 	)
 	if artifacts := strings.TrimSpace(os.Getenv(artifactsEnv)); artifacts != "" {
 		cmd.Env = append(cmd.Env, "WEB_UI_E2E_ARTIFACTS="+artifacts)
