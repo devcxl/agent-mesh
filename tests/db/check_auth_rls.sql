@@ -1,7 +1,7 @@
 -- ============================================================================
 -- tests/db/check_auth_rls.sql
 -- Integration assertions for migration 00008:
---   * 39 core tables + 33 FORCE RLS tables (00013 adds 2 passkey tables);
+--   * 41 core tables + 35 FORCE RLS tables (00013 passkeys, 00018/00019 history);
 --   * Fail-closed RLS under a NOBYPASSRLS role (no GUC -> 0 rows, write denied);
 --   * Member / viewer / admin / device execute / device read_only isolation;
 --   * Cross-workspace inbox SELECT aggregation (user_id only, write denied);
@@ -28,18 +28,18 @@ BEGIN
     END IF;
 END $$;
 
--- 1. Catalog contract: 39 tables, 33 FORCE RLS tables, auto_apply default false
+-- 1. Catalog contract: 41 tables, 35 FORCE RLS tables, auto_apply default false
 SELECT pg_temp.assert_true(
     (SELECT count(*) FROM pg_tables
-     WHERE schemaname = 'public' AND tablename NOT LIKE 'goose%') = 39,
-    '00008/00013: total core table count is 39');
+     WHERE schemaname = 'public' AND tablename NOT LIKE 'goose%') = 41,
+    '00008..00019: total core table count is 41');
 
 SELECT pg_temp.assert_true(
     (SELECT count(*) FROM pg_class c
      JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = 'public' AND c.relkind = 'r'
-       AND c.relrowsecurity AND c.relforcerowsecurity) = 33,
-    '00008/00013: 33 tables enforce FORCE ROW LEVEL SECURITY');
+       AND c.relrowsecurity AND c.relforcerowsecurity) = 35,
+    '00008..00019: 35 tables enforce FORCE ROW LEVEL SECURITY');
 
 SELECT pg_temp.assert_true(
     (SELECT column_default FROM information_schema.columns
