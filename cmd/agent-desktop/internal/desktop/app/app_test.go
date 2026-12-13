@@ -317,21 +317,6 @@ func TestDeepLinkQueuedUntilReadyAndRouted(t *testing.T) {
 	}
 }
 
-func TestSessionCursorLoadedFromCache(t *testing.T) {
-	auth := &fakeAuth{workspaces: []hubclient.Workspace{{ID: "ws-1"}}}
-	cache := newFakeCache()
-	_ = cache.SaveSessionCursor(context.Background(), "s1", "7:abc")
-	a := newTestApp(auth, &fakeBoard{snap: testSnapshot()}, &fakeApprovals{}, nil, cache)
-	if err := a.Login(context.Background(), "a", "b"); err != nil {
-		t.Fatal(err)
-	}
-	a.FocusSession("s1")
-	st := a.State()
-	if st.Tab != TabSessions || st.Session.LastEventID != "7:abc" {
-		t.Fatalf("session state = %+v", st.Session)
-	}
-}
-
 func TestRestoreKeepsSessionWhenRefreshNetworkFails(t *testing.T) {
 	auth := &fakeAuth{
 		authenticated: true,

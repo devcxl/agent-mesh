@@ -369,6 +369,68 @@ func (d *uiFileDialogs) savedSnapshot() map[string][]byte {
 	return out
 }
 
+// uiCache is the disposable SQLite-cache stand-in for the real UI gate. It
+// persists session cursors across focused sessions so the reopen scenario
+// exercises the cached-cursor path.
+type uiCache struct {
+	mu      sync.Mutex
+	cursors map[string]string
+	boards  map[string]hubclient.BoardSnapshot
+}
+
+func newUICache() *uiCache {
+	return &uiCache{cursors: map[string]string{}, boards: map[string]hubclient.BoardSnapshot{}}
+}
+
+func (c *uiCache) SaveBoard(_ context.Context, snap hubclient.BoardSnapshot) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.boards[snap.WorkspaceID] = snap
+	return nil
+}
+
+func (c *uiCache) LoadBoard(_ context.Context, workspaceID string) (hubclient.BoardSnapshot, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	snap, ok := c.boards[workspaceID]
+	if !ok {
+		return hubclient.BoardSnapshot{}, fmt.Errorf("ui cache: missing board")
+	}
+	return snap, nil
+}
+
+func (c *uiCache) ListWorkspaceIDs(context.Context) ([]string, error) { return nil, nil }
+
+func (c *uiCache) SaveApprovals(context.Context, string, []hubclient.Approval) error { return nil }
+func (c *uiCache) LoadApprovals(context.Context, string) ([]hubclient.Approval, error) {
+	return nil, nil
+}
+
+func (c *uiCache) SaveSessionCursor(_ context.Context, sessionID, cursor string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cursors[sessionID] = cursor
+	return nil
+}
+
+func (c *uiCache) LoadSessionCursor(_ context.Context, sessionID string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cursor, ok := c.cursors[sessionID]
+	if !ok {
+		return "", fmt.Errorf("ui cache: missing cursor")
+	}
+	return cursor, nil
+}
+
+func (c *uiCache) Clear(context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cursors = map[string]string{}
+	c.boards = map[string]hubclient.BoardSnapshot{}
+	return nil
+}
+
 // uiFixture is a real app + real Hub + headless MyGo window.
 type uiFixture struct {
 	hub     *testhub.Hub
@@ -390,10 +452,27 @@ func newUIFixture(t *testing.T) *uiFixture {
 	return newUIFixtureWithHub(t, testhub.New(t, testhub.Options{}))
 }
 
+// newUIFixtureWithCache is newUIFixture with a cache that survives focused
+// session changes, used by the reopen scenario.
+func newUIFixtureWithCache(t *testing.T, cache *uiCache) *uiFixture {
+	t.Helper()
+	if os.Getenv("AGENT_MESH_DESKTOP_UI_E2E") != "1" {
+		t.Skip("set AGENT_MESH_DESKTOP_UI_E2E=1 to run the real desktop UI/Hub gate")
+	}
+	return newUIFixtureWithHubCache(t, testhub.New(t, testhub.Options{}), cache)
+}
+
 // newUIFixtureWithHub mounts a second real app against an existing Hub. Each
 // fixture gets a fresh device fingerprint, so a different user can sign in on
 // a different desktop without tripping the Hub's fingerprint ownership check.
 func newUIFixtureWithHub(t *testing.T, hub *testhub.Hub) *uiFixture {
+	t.Helper()
+	return newUIFixtureWithHubCache(t, hub, nil)
+}
+
+// newUIFixtureWithHubCache is the same fixture with a caller-supplied cache so
+// a restart test can reuse the persisted cursors of a previous process.
+func newUIFixtureWithHubCache(t *testing.T, hub *testhub.Hub, cache *uiCache) *uiFixture {
 	t.Helper()
 	client, err := hubclient.New(hubclient.Config{
 		BaseURL:  hub.PublicURL,
@@ -430,6 +509,9 @@ func newUIFixtureWithHub(t *testing.T, hub *testhub.Hub) *uiFixture {
 	opts.Files = client
 	opts.SessionHistory = client
 	opts.Composer = client
+	if cache != nil {
+		opts.Cache = cache
+	}
 	dialogs := newUIFileDialogs(t)
 	opts.Dialogs = dialogs
 
@@ -957,6 +1039,47 @@ func seedUICheckpointSession(t *testing.T, f *uiFixture) (sessionID, messageID, 
 		t.Fatalf("seed checkpoint session: %v", err)
 	}
 	return sessionID, messageID, worktreeID
+}
+
+// seedTwoMessageSession inserts an active session with a two-message branch
+// (first -> second, head = second) and real text blocks, so a transcript
+// reopen or a checkpoint restore has a branch to compare.
+func seedTwoMessageSession(t *testing.T, f *uiFixture, title, firstContent, secondContent, summary string) (sessionID, firstID, secondID uuid.UUID) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	sessionID, firstID, secondID = uuid.New(), uuid.New(), uuid.New()
+	now := time.Now().UTC()
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO sessions (
+				id, workspace_id, agent_id, title, summary, max_budget_usd, spent_usd,
+				reserved_budget_usd, status, session_depth, call_chain, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, 5.000000, 0.000000, 0.000000, 'active', 0, '{}', $6, $6)`,
+			sessionID, f.hub.Bootstrap.WorkspaceID, f.hub.AgentID, title, summary, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO messages (id, session_id, parent_id, role, status, created_at)
+			VALUES ($1, $3, NULL, 'user', 'completed', $4),
+			       ($2, $3, $1, 'assistant', 'completed', $5)`,
+			firstID, secondID, sessionID, now.Add(-4*time.Minute), now.Add(-3*time.Minute)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (id, message_id, seq_index, block_type, content, payload, created_at)
+			VALUES ($1, $3, 0, 'text', $4, '{}'::jsonb, $5),
+			       ($2, $6, 0, 'text', $7, '{}'::jsonb, $8)`,
+			uuid.New(), uuid.New(), firstID, firstContent, now.Add(-4*time.Minute),
+			secondID, secondContent, now.Add(-3*time.Minute)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id = $2 WHERE id = $1`, sessionID, secondID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed two-message session: %v", err)
+	}
+	return sessionID, firstID, secondID
 }
 
 func fetchBoardTask(t *testing.T, f *uiFixture, workspaceID, taskID string) (hubclient.BoardTask, bool) {
@@ -3173,5 +3296,121 @@ func TestUIE2EAdminAudit(t *testing.T) {
 	}
 	if page.Total < total || len(page.Events) != 5 {
 		t.Fatalf("member audit page = total %d rows %d", page.Total, len(page.Events))
+	}
+}
+
+// TestUIE2ESessionReopenKeepsTranscript drives the real restore path that
+// regressed: open session A (the Hub streams a snapshot and the cached cursor
+// is persisted), open B, then reopen A. The fresh view must request a snapshot
+// instead of resuming from A's cached cursor, so both messages remain visible.
+func TestUIE2ESessionReopenKeepsTranscript(t *testing.T) {
+	f := newUIFixtureWithCache(t, newUICache())
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+
+	const (
+		titleA = "E2E Reopen A"
+		titleB = "E2E Reopen B"
+	)
+	aID, _, _ := seedTwoMessageSession(t, f, titleA, "reopen A first", "reopen A second", "")
+	bID, _, _ := seedTwoMessageSession(t, f, titleB, "reopen B first", "reopen B second", "")
+
+	openSeededSession(t, f, aID, titleA)
+	frameUntil(t, f.tt, 30*time.Second, "A transcript", func() bool {
+		st := f.app.State()
+		return st.Session.SessionID == aID.String() && len(st.Session.Messages) == 2
+	})
+	f.tt.Advance(2 * time.Second)
+	frameUntil(t, f.tt, 10*time.Second, "A second message rendered", func() bool {
+		return f.tt.HasText("reopen A second")
+	})
+
+	openSeededSession(t, f, bID, titleB)
+	frameUntil(t, f.tt, 30*time.Second, "B transcript", func() bool {
+		st := f.app.State()
+		return st.Session.SessionID == bID.String() && len(st.Session.Messages) == 2
+	})
+
+	openSeededSession(t, f, aID, titleA)
+	frameUntil(t, f.tt, 30*time.Second, "A transcript after reopen", func() bool {
+		st := f.app.State()
+		return st.Session.SessionID == aID.String() && len(st.Session.Messages) == 2 &&
+			st.Session.Source == app.SourceLive
+	})
+	f.tt.Advance(2 * time.Second)
+	f.tt.Frame()
+	if !f.tt.HasText("reopen A first") || !f.tt.HasText("reopen A second") {
+		t.Fatalf("reopened transcript lost messages; blocks=%+v texts=%v", f.app.State().Session.Blocks, f.tt.Texts())
+	}
+	st := f.app.State()
+	for _, block := range st.Session.Blocks {
+		if block.Content == "reopen B second" {
+			t.Fatalf("B branch leaked into the reopened A transcript: %+v", st.Session.Blocks)
+		}
+	}
+}
+
+// TestUIE2EPeerCheckpointRestoreSwitchesBranch restores a checkpoint through
+// the real Hub while the desktop is viewing the newer branch. The peer status
+// event must clear the old transcript and refetch the restored snapshot.
+func TestUIE2EPeerCheckpointRestoreSwitchesBranch(t *testing.T) {
+	f := newUIFixture(t)
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+	ctx := context.Background()
+	workspaceID := f.hub.Bootstrap.WorkspaceID.String()
+
+	const title = "E2E Peer Restore"
+	sessionID, firstID, secondID := seedTwoMessageSession(t, f, title, "peer branch one", "peer branch two", "")
+	cp, err := f.client.CreateCheckpoint(ctx, hubclient.CreateCheckpointInput{
+		WorkspaceID:    workspaceID,
+		SessionID:      sessionID.String(),
+		MessageID:      firstID.String(),
+		Label:          "peer restore target",
+		IdempotencyKey: uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckpoint: %v", err)
+	}
+
+	openSeededSession(t, f, sessionID, title)
+	frameUntil(t, f.tt, 30*time.Second, "newer branch loaded", func() bool {
+		st := f.app.State()
+		return st.Session.SessionID == sessionID.String() && len(st.Session.Messages) == 2 &&
+			st.Session.HeadMessageID == secondID.String()
+	})
+	f.tt.Advance(2 * time.Second)
+	f.tt.Frame()
+	if !f.tt.HasText("peer branch two") {
+		t.Fatalf("newer branch missing; blocks=%+v texts=%v", f.app.State().Session.Blocks, f.tt.Texts())
+	}
+
+	// A peer (the same real client, bypassing the app's restore dialog) switches
+	// the branch back to the checkpoint while the view keeps its stream open.
+	if _, err := f.client.RestoreCheckpoint(ctx, workspaceID, sessionID.String(), cp.ID, 0, false, uuid.NewString()); err != nil {
+		t.Fatalf("RestoreCheckpoint: %v", err)
+	}
+	frameUntil(t, f.tt, 30*time.Second, "restored branch loaded", func() bool {
+		st := f.app.State()
+		return st.Session.SessionID == sessionID.String() &&
+			st.Session.HeadMessageID == firstID.String() &&
+			len(st.Session.Messages) == 1 &&
+			st.Session.Source == app.SourceLive
+	})
+	st := f.app.State()
+	if st.Session.Messages[0].ID != firstID.String() {
+		t.Fatalf("restored branch messages = %+v", st.Session.Messages)
+	}
+	for _, block := range st.Session.Blocks {
+		if block.Content == "peer branch two" {
+			t.Fatalf("old branch block survived the peer restore: %+v", st.Session.Blocks)
+		}
+	}
+	f.tt.Advance(2 * time.Second)
+	f.tt.Frame()
+	if !f.tt.HasText("peer branch one") {
+		t.Fatalf("restored branch not rendered; texts=%v", f.tt.Texts())
 	}
 }

@@ -258,6 +258,12 @@ func (s *Store) SetFocused(focused bool) {
 // MarkRead clears the unread indicator.
 func (s *Store) MarkRead() { s.unread = false }
 
+// ClearCursor drops the Last-Event-ID cursor so the next subscription asks the
+// Hub for a snapshot instead of replaying events the store no longer holds.
+func (s *Store) ClearCursor() {
+	s.lastEventID = ""
+}
+
 // SetCursor seeds the Last-Event-ID cursor from the offline cache so a
 // reconnect resumes where phase 1 stopped.
 func (s *Store) SetCursor(cursor string) {
