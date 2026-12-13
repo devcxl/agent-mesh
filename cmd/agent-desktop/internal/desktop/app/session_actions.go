@@ -11,13 +11,18 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
 )
 
-// FocusSession opens a session, loads its cached cursor, and starts the live
-// session stream. An empty id clears the panel.
+// FocusSession opens a session and starts the live session stream. The
+// transcript store is always empty on a fresh open, so the stream starts with
+// no cursor and the Hub answers with a snapshot; a cursor cached by an earlier
+// process would only replay events newer than it and leave the panel blank.
+// An empty id clears the panel.
 func (a *App) FocusSession(sessionID string) {
 	sessionID = strings.TrimSpace(sessionID)
 	a.cancelSessionStream()
 	if sessionID == "" {
 		a.mu.Lock()
+		// Invalidate streams and async work queued against the old view.
+		a.sessionEpoch++
 		if a.session != nil {
 			a.session.Reset("", "")
 		}
@@ -28,14 +33,11 @@ func (a *App) FocusSession(sessionID string) {
 		return
 	}
 
-	cursor := ""
-	if a.cache != nil {
-		ctx, cancel := a.actionContext(5 * time.Second)
-		cursor, _ = a.cache.LoadSessionCursor(ctx, sessionID)
-		cancel()
-	}
-
 	a.mu.Lock()
+	// Bump the view epoch before installing the new transcript: any page,
+	// attachment refresh or stream event captured for the previous view is
+	// now stale.
+	a.sessionEpoch++
 	worktreeID := ""
 	for _, item := range a.state.Sessions.Items {
 		if item.ID == sessionID {
@@ -58,18 +60,17 @@ func (a *App) FocusSession(sessionID string) {
 	}
 	a.session.Reset(sessionID, a.state.CurrentWorkspace)
 	a.session.SetFocused(true)
-	if cursor != "" {
-		a.session.SetCursor(cursor)
-	}
+	a.session.ClearCursor()
 	state := a.session.Snapshot()
 	a.state.Session = sessionStateFrom(state, SessionState{FollowEnd: true})
 	a.state.Session.Source = SourceNone
 	a.state.Session.FollowEnd = true
 	a.state.Session.SessionID = sessionID
 	a.state.Session.WorktreeID = worktreeID
-	a.state.Session.LastEventID = cursor
+	a.state.Session.LastEventID = ""
 	a.state.Session.Attachments = nil
 	a.state.Session.AttachmentsSessionID = ""
+	a.state.Session.AttachmentsLoading = false
 	a.state.Session.AttachmentsErr = ""
 	a.state.Session.HistoryLoading = false
 	a.state.Session.HistoryErr = ""
@@ -86,15 +87,31 @@ func (a *App) FocusSession(sessionID string) {
 	a.RefreshSessionAttachmentsAsync(sessionID)
 }
 
-// RefreshSession reconnects the current session stream from the last cursor.
+// RefreshSession reconnects the current session stream. It only resumes from
+// the last cursor while the corresponding transcript is still held; an empty
+// store drops the cursor so the reconnect asks for a snapshot instead of
+// replaying events whose base messages are gone.
 func (a *App) RefreshSession() {
+	a.cancelSessionStream()
 	a.mu.Lock()
 	sessionID := a.state.Session.SessionID
-	a.mu.Unlock()
 	if sessionID == "" {
+		a.mu.Unlock()
 		return
 	}
-	a.cancelSessionStream()
+	if a.session == nil || a.session.MessageCount() == 0 {
+		if a.session != nil {
+			a.session.ClearCursor()
+		}
+		a.state.Session.LastEventID = ""
+		a.state.Session.HistoryLoading = false
+		a.state.Session.HistoryErr = ""
+		a.state.Session.HistoryExhausted = false
+		a.state.Session.HistoryPageToken = ""
+	}
+	a.state.UpdatedAt = a.now()
+	a.mu.Unlock()
+	a.publish()
 	a.startSessionStream(sessionID)
 }
 
@@ -346,10 +363,24 @@ func (a *App) restoreCheckpoint(dialog RestoreDialog) {
 		return
 	}
 	key := newIdempotencyKey()
+	a.mu.Lock()
+	state := a.currentCheckpointRestoreLocked(sessionID)
+	// A new restore supersedes any marker from a previous one, so restoring
+	// the same head twice still reloads.
+	state.pending = true
+	state.head = ""
+	state.eventID = ""
+	a.mu.Unlock()
 	go func() {
 		ctx, cancel := a.actionContext(60 * time.Second)
 		defer cancel()
 		res, err := api.RestoreCheckpoint(ctx, workspaceID, sessionID, dialog.CheckpointID, fencing, dialog.SafetySnapshot, key)
+		a.mu.Lock()
+		state := a.currentCheckpointRestoreLocked(sessionID)
+		state.pending = false
+		eventSeen := state.head != "" || state.eventID != ""
+		seenHead := state.head
+		a.mu.Unlock()
 		if err != nil {
 			a.update(func(s *State) {
 				if s.Session.SessionID == sessionID {
@@ -357,6 +388,13 @@ func (a *App) restoreCheckpoint(dialog RestoreDialog) {
 				}
 			})
 			a.logger.Warn("restore checkpoint failed", "session", sessionID, "checkpoint", dialog.CheckpointID, "err", err)
+			if eventSeen {
+				// The Hub still published checkpoint_restored before the RPC
+				// reply failed; refresh so the panel does not keep the old
+				// branch.
+				a.reloadSessionFromSnapshotAt(sessionID, seenHead)
+				a.noteCheckpointReload(sessionID, seenHead, "")
+			}
 			return
 		}
 		a.update(func(s *State) {
@@ -373,23 +411,37 @@ func (a *App) restoreCheckpoint(dialog RestoreDialog) {
 			s.Banner = i18n.T("session.notice.restored", dialog.CheckpointID)
 		})
 		// A restore rewrites the branch head; drop the old transcript and
-		// resubscribe with no cursor so the Hub sends a fresh snapshot.
-		a.reloadSessionFromSnapshot(sessionID)
+		// resubscribe with no cursor so the Hub sends a fresh snapshot. A
+		// preceding checkpoint_restored event is absorbed by this reload via
+		// the pending flag, so only one stream is opened.
+		a.reloadSessionFromSnapshotAt(sessionID, res.NewHeadMessageID)
+		a.noteCheckpointReload(sessionID, res.NewHeadMessageID, "")
 	}()
 }
 
 // reloadSessionFromSnapshot clears the transcript and reconnects with an empty
 // cursor, forcing a snapshot instead of replaying events from the old branch.
+// It bumps the view epoch so in-flight pages and refresh responses for the
+// previous branch are discarded.
 func (a *App) reloadSessionFromSnapshot(sessionID string) {
+	a.reloadSessionFromSnapshotAt(sessionID, "")
+}
+
+// reloadSessionFromSnapshotAt is reloadSessionFromSnapshot with the restored
+// branch head (when the caller already knows it) shown until the snapshot
+// arrives. The snapshot remains authoritative for messages, summary and head.
+func (a *App) reloadSessionFromSnapshotAt(sessionID, headMessageID string) {
 	if sessionID == "" {
 		return
 	}
 	a.cancelSessionStream()
 	a.mu.Lock()
+	a.sessionEpoch++
 	if a.session == nil {
 		a.session = &sessions.Store{}
 	}
 	a.session.Reset(sessionID, a.state.CurrentWorkspace)
+	a.session.ClearCursor()
 	a.session.SetFocused(a.state.Tab == TabSessions && !a.state.Offline)
 	prev := a.state.Session
 	a.state.Session = sessionStateFrom(a.session.Snapshot(), prev)
@@ -397,10 +449,12 @@ func (a *App) reloadSessionFromSnapshot(sessionID string) {
 	a.state.Session.LastEventID = ""
 	a.state.Session.Source = SourceNone
 	a.state.Session.FollowEnd = prev.FollowEnd
-	a.state.Session.HeadMessageID = prev.HeadMessageID
-	a.state.Session.Summary = prev.Summary
 	a.state.Session.WorktreeID = prev.WorktreeID
+	if head := strings.TrimSpace(headMessageID); head != "" {
+		a.state.Session.HeadMessageID = head
+	}
 	a.state.Session.Restore = nil
+	a.state.Session.HistoryLoading = false
 	a.state.Session.HistoryPageToken = ""
 	a.state.Session.HistoryExhausted = false
 	a.state.Session.HistoryErr = ""
@@ -423,21 +477,35 @@ func (a *App) startSessionStream(sessionID string) {
 	}
 	ctx, cancel := context.WithCancel(root)
 	a.sessionCancel = cancel
+	// Every subscription gets a new sequence. Events, cursors and snapshots
+	// from a superseded stream are dropped even within the same view epoch.
+	a.sessionStreamSeq++
+	streamSeq := a.sessionStreamSeq
+	viewEpoch := a.sessionEpoch
 	lastEventID := a.state.Session.LastEventID
+	// A cursor is only meaningful while the store still holds the messages it
+	// points past. Otherwise the Hub would replay deltas into a blank panel.
+	if a.session == nil || a.session.MessageCount() == 0 {
+		lastEventID = ""
+		if a.session != nil {
+			a.session.ClearCursor()
+		}
+		a.state.Session.LastEventID = ""
+	}
 	a.mu.Unlock()
 
 	handlers := hubclient.SessionEventHandlers{
 		OnEvent: func(ev hubclient.SessionEvent) {
-			a.applySessionEvent(sessionID, ev)
+			a.applySessionEvent(sessionID, viewEpoch, streamSeq, ev)
 		},
 		OnCursor: func(id string) {
-			a.setSessionCursor(sessionID, id)
+			a.setSessionCursor(sessionID, streamSeq, id)
 		},
 		OnError: func(err error) {
 			if errors.Is(err, context.Canceled) {
 				return
 			}
-			a.sessionDisconnected(sessionID, err)
+			a.sessionDisconnected(sessionID, streamSeq, err)
 		},
 	}
 	go func() {
@@ -448,10 +516,40 @@ func (a *App) startSessionStream(sessionID string) {
 	}()
 }
 
-func (a *App) applySessionEvent(sessionID string, ev hubclient.SessionEvent) {
+func (a *App) applySessionEvent(sessionID string, viewEpoch, streamSeq uint64, ev hubclient.SessionEvent) {
 	a.mu.Lock()
-	if a.state.Session.SessionID != sessionID {
+	if a.state.Session.SessionID != sessionID || a.sessionEpoch != viewEpoch || a.sessionStreamSeq != streamSeq {
 		a.mu.Unlock()
+		return
+	}
+	if ev.Kind == hubclient.SessionEventStatus && ev.Status != nil &&
+		strings.TrimSpace(ev.Status.Reason) == "checkpoint_restored" {
+		// The status transition carries previous == new and would otherwise
+		// leave the old branch on screen. The snapshot reload below replaces
+		// messages, summary and pagination with the restored branch.
+		head := strings.TrimSpace(ev.Status.HeadMessageID)
+		state := a.currentCheckpointRestoreLocked(sessionID)
+		if state.pending {
+			// The app's own restore RPC is in flight and will reload once it
+			// returns. Remember the event so an RPC reply that races it does
+			// not trigger a second stream.
+			state.eventID = ev.EventID
+			state.head = head
+			a.mu.Unlock()
+			return
+		}
+		if ev.EventID != "" && state.eventID == ev.EventID {
+			a.mu.Unlock()
+			return
+		}
+		if head != "" && state.head == head {
+			state.eventID = ev.EventID
+			a.mu.Unlock()
+			return
+		}
+		a.mu.Unlock()
+		a.reloadSessionFromSnapshotAt(sessionID, head)
+		a.noteCheckpointReload(sessionID, head, ev.EventID)
 		return
 	}
 	focused := a.state.Tab == TabSessions && !a.state.Offline
@@ -468,6 +566,21 @@ func (a *App) applySessionEvent(sessionID string, ev hubclient.SessionEvent) {
 		if ev.Kind == hubclient.SessionEventBlockDelta {
 			a.state.Session.FollowEnd = prev.FollowEnd
 		}
+		if ev.Kind == hubclient.SessionEventSnapshot {
+			// A snapshot is a fresh branch base: older pages fetched against
+			// the previous transcript no longer apply.
+			a.state.Session.HistoryLoading = false
+			a.state.Session.HistoryErr = ""
+			a.state.Session.HistoryPageToken = ""
+			a.state.Session.HistoryExhausted = false
+		}
+		// A snapshot loaded at subscribe time (or a delta replay from it) can
+		// arrive after a local follow-up was appended. The pending composer
+		// entry is the current head; do not roll it back to the older head the
+		// snapshot or replayed delta carries.
+		if pending := a.state.Session.Composer.Pending; pending != nil && pending.MessageID != "" {
+			a.state.Session.HeadMessageID = pending.MessageID
+		}
 	}
 	a.state.UpdatedAt = a.now()
 	a.mu.Unlock()
@@ -481,6 +594,35 @@ func (a *App) applySessionEvent(sessionID string, ev hubclient.SessionEvent) {
 	if refreshSessions {
 		a.RefreshSessionsAsync()
 	}
+}
+
+// currentCheckpointRestoreLocked returns (creating if needed) the restore
+// bookkeeping for a session. Callers must hold App.mu.
+func (a *App) currentCheckpointRestoreLocked(sessionID string) *checkpointRestoreState {
+	if a.checkpointRestores == nil {
+		a.checkpointRestores = map[string]*checkpointRestoreState{}
+	}
+	state := a.checkpointRestores[sessionID]
+	if state == nil {
+		state = &checkpointRestoreState{}
+		a.checkpointRestores[sessionID] = state
+	}
+	return state
+}
+
+// noteCheckpointReload records that a snapshot reload already covers the given
+// restored head, so a duplicate checkpoint_restored delivery does not start a
+// second stream.
+func (a *App) noteCheckpointReload(sessionID, head, eventID string) {
+	a.mu.Lock()
+	if a.state.Session.SessionID == sessionID {
+		state := a.currentCheckpointRestoreLocked(sessionID)
+		state.head = head
+		if eventID != "" {
+			state.eventID = eventID
+		}
+	}
+	a.mu.Unlock()
 }
 
 // reconcileComposerLocked folds a stream event into the follow-up composer.
@@ -552,25 +694,28 @@ func terminalStatusName(status string) bool {
 	}
 }
 
-func (a *App) sessionDisconnected(sessionID string, err error) {
-	a.update(func(s *State) {
-		if s.Session.SessionID != sessionID {
-			return
-		}
-		s.Session.Reconnecting = true
-		s.Session.RetryAttempts++
-		s.Session.Streaming = false
-		s.Session.Err = hubclient.DescribeError(err)
-	})
+func (a *App) sessionDisconnected(sessionID string, streamSeq uint64, err error) {
+	a.mu.Lock()
+	if a.state.Session.SessionID != sessionID || a.sessionStreamSeq != streamSeq {
+		a.mu.Unlock()
+		return
+	}
+	a.state.Session.Reconnecting = true
+	a.state.Session.RetryAttempts++
+	a.state.Session.Streaming = false
+	a.state.Session.Err = hubclient.DescribeError(err)
+	a.state.UpdatedAt = a.now()
+	a.mu.Unlock()
+	a.publish()
 	a.logger.Warn("session stream disconnected", "session", sessionID, "err", err)
 }
 
-func (a *App) setSessionCursor(sessionID, id string) {
+func (a *App) setSessionCursor(sessionID string, streamSeq uint64, id string) {
 	if id == "" {
 		return
 	}
 	a.mu.Lock()
-	if a.state.Session.SessionID != sessionID {
+	if a.state.Session.SessionID != sessionID || a.sessionStreamSeq != streamSeq {
 		a.mu.Unlock()
 		return
 	}
@@ -604,44 +749,45 @@ func (a *App) cancelSessionStream() {
 
 func sessionStateFrom(model sessions.State, prev SessionState) SessionState {
 	return SessionState{
-		SessionID:            model.SessionID,
-		WorkspaceID:          model.WorkspaceID,
-		WorktreeID:           prev.WorktreeID,
-		Status:               model.Status,
-		HeadMessageID:        model.HeadMessageID,
-		Summary:              model.Summary,
-		Blocks:               cloneBlocks(model.Blocks),
-		Messages:             append([]sessions.Message(nil), model.Messages...),
-		Streaming:            model.Streaming,
-		Unread:               model.Unread,
-		FollowEnd:            prev.FollowEnd,
-		LastEventID:          model.LastEventID,
-		Source:               prev.Source,
-		Err:                  model.Err,
-		Reconnecting:         model.Reconnecting,
-		RetryAttempts:        model.RetryAttempts,
-		ApprovalPending:      model.ApprovalPending,
-		MaxBudgetUSD:         model.MaxBudgetUSD,
-		SpentUSD:             model.SpentUSD,
-		ReservedBudgetUSD:    model.ReservedBudgetUSD,
-		Checkpoints:          append([]CheckpointRef(nil), prev.Checkpoints...),
-		CheckpointList:       append([]CheckpointRef(nil), prev.CheckpointList...),
-		CheckpointSessionID:  prev.CheckpointSessionID,
-		CheckpointsLoading:   prev.CheckpointsLoading,
-		CheckpointsErr:       prev.CheckpointsErr,
-		CheckpointsLoadedAt:  prev.CheckpointsLoadedAt,
-		CheckpointCreating:   prev.CheckpointCreating,
-		Restore:              prev.Restore,
-		LoadedAt:             prev.LoadedAt,
-		Attachments:          cloneAttachments(prev.Attachments),
-		AttachmentsSessionID: prev.AttachmentsSessionID,
-		AttachmentsLoading:   prev.AttachmentsLoading,
-		AttachmentsErr:       prev.AttachmentsErr,
-		HistoryLoading:       prev.HistoryLoading,
-		HistoryErr:           prev.HistoryErr,
-		HistoryExhausted:     prev.HistoryExhausted,
-		HistoryPageToken:     prev.HistoryPageToken,
-		Composer:             cloneComposer(prev.Composer),
+		SessionID:              model.SessionID,
+		WorkspaceID:            model.WorkspaceID,
+		WorktreeID:             prev.WorktreeID,
+		Status:                 model.Status,
+		HeadMessageID:          model.HeadMessageID,
+		Summary:                model.Summary,
+		CompactedUpToMessageID: model.CompactedUpToMessageID,
+		Blocks:                 cloneBlocks(model.Blocks),
+		Messages:               append([]sessions.Message(nil), model.Messages...),
+		Streaming:              model.Streaming,
+		Unread:                 model.Unread,
+		FollowEnd:              prev.FollowEnd,
+		LastEventID:            model.LastEventID,
+		Source:                 prev.Source,
+		Err:                    model.Err,
+		Reconnecting:           model.Reconnecting,
+		RetryAttempts:          model.RetryAttempts,
+		ApprovalPending:        model.ApprovalPending,
+		MaxBudgetUSD:           model.MaxBudgetUSD,
+		SpentUSD:               model.SpentUSD,
+		ReservedBudgetUSD:      model.ReservedBudgetUSD,
+		Checkpoints:            append([]CheckpointRef(nil), prev.Checkpoints...),
+		CheckpointList:         append([]CheckpointRef(nil), prev.CheckpointList...),
+		CheckpointSessionID:    prev.CheckpointSessionID,
+		CheckpointsLoading:     prev.CheckpointsLoading,
+		CheckpointsErr:         prev.CheckpointsErr,
+		CheckpointsLoadedAt:    prev.CheckpointsLoadedAt,
+		CheckpointCreating:     prev.CheckpointCreating,
+		Restore:                prev.Restore,
+		LoadedAt:               prev.LoadedAt,
+		Attachments:            cloneAttachments(prev.Attachments),
+		AttachmentsSessionID:   prev.AttachmentsSessionID,
+		AttachmentsLoading:     prev.AttachmentsLoading,
+		AttachmentsErr:         prev.AttachmentsErr,
+		HistoryLoading:         prev.HistoryLoading,
+		HistoryErr:             prev.HistoryErr,
+		HistoryExhausted:       prev.HistoryExhausted,
+		HistoryPageToken:       prev.HistoryPageToken,
+		Composer:               cloneComposer(prev.Composer),
 	}
 }
 
@@ -835,6 +981,7 @@ func (a *App) RefreshSessionAttachments(ctx context.Context, sessionID string) e
 	a.mu.Lock()
 	api := a.files
 	workspaceID := a.state.CurrentWorkspace
+	epoch := a.sessionEpoch
 	a.mu.Unlock()
 	if api == nil || workspaceID == "" || sessionID == "" {
 		return nil
@@ -852,7 +999,7 @@ func (a *App) RefreshSessionAttachments(ctx context.Context, sessionID string) e
 	})
 	if err != nil {
 		a.update(func(s *State) {
-			if s.Session.SessionID == sessionID {
+			if s.Session.SessionID == sessionID && a.sessionEpoch == epoch {
 				s.Session.AttachmentsLoading = false
 				s.Session.AttachmentsErr = i18n.T("session.attachments.error", hubclient.DescribeError(err))
 			}
@@ -866,7 +1013,7 @@ func (a *App) RefreshSessionAttachments(ctx context.Context, sessionID string) e
 		}
 	}
 	a.update(func(s *State) {
-		if s.Session.SessionID != sessionID {
+		if s.Session.SessionID != sessionID || a.sessionEpoch != epoch {
 			return
 		}
 		s.Session.AttachmentsLoading = false
@@ -884,16 +1031,18 @@ func (a *App) LoadOlderMessages() {
 	api := a.sessionHistory
 	sessionID := a.state.Session.SessionID
 	workspaceID := a.state.CurrentWorkspace
+	epoch := a.sessionEpoch
 	loading := a.state.Session.HistoryLoading
 	exhausted := a.state.Session.HistoryExhausted
 	token := a.state.Session.HistoryPageToken
 	offline := a.state.Offline
+	branchHead := a.state.Session.HeadMessageID
 	oldest := ""
 	if a.session != nil {
 		oldest = a.session.OldestMessageID()
 	}
 	if oldest == "" {
-		oldest = a.state.Session.HeadMessageID
+		oldest = branchHead
 	}
 	a.mu.Unlock()
 
@@ -942,12 +1091,31 @@ func (a *App) LoadOlderMessages() {
 			return
 		}
 		a.mu.Lock()
-		if a.state.Session.SessionID != sessionID {
+		if a.state.Session.SessionID != sessionID || a.sessionEpoch != epoch {
 			a.mu.Unlock()
 			return
 		}
 		if a.session == nil {
 			a.session = &sessions.Store{}
+		}
+		// The page was requested before a branch/view change if the anchor
+		// message it was paged around is gone or the head moved out from under
+		// an empty transcript. Dropping it keeps a restored branch clean.
+		if oldest != "" && !a.session.HasMessage(oldest) {
+			a.state.Session.HistoryLoading = false
+			a.state.Session.HistoryErr = ""
+			a.state.UpdatedAt = a.now()
+			a.mu.Unlock()
+			a.publish()
+			return
+		}
+		if oldest == "" && a.state.Session.HeadMessageID != branchHead {
+			a.state.Session.HistoryLoading = false
+			a.state.Session.HistoryErr = ""
+			a.state.UpdatedAt = a.now()
+			a.mu.Unlock()
+			a.publish()
+			return
 		}
 		_ = a.session.PrependMessages(page.Messages)
 		prev := a.state.Session

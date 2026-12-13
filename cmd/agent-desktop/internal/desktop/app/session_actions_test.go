@@ -73,6 +73,20 @@ func (f *fakeStreams) lastCursor() string {
 	return f.lastID
 }
 
+func (f *fakeStreams) streamCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// handlerRef returns the handlers installed by the latest subscription, so a
+// test can keep driving a superseded stream after a newer one starts.
+func (f *fakeStreams) handlerRef() *hubclient.SessionEventHandlers {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.handlers
+}
+
 type fakeCheckpoints struct {
 	mu    sync.Mutex
 	calls int
@@ -98,6 +112,10 @@ type fakeCheckpoints struct {
 	createArgs  struct {
 		workspace, session, message, worktree, label, key string
 	}
+	// gate blocks a restore reply so a test can deliver the peer status event
+	// while the initiator's RPC is still in flight.
+	gate    chan struct{}
+	started chan struct{}
 }
 
 func (f *fakeCheckpoints) ListCheckpoints(_ context.Context, workspaceID, sessionID, _ string, _ bool, _ int32, _ string) (hubclient.ListCheckpointsResult, error) {
@@ -145,14 +163,25 @@ func (f *fakeCheckpoints) listSnapshot() (int, string, string) {
 
 func (f *fakeCheckpoints) RestoreCheckpoint(_ context.Context, workspaceID, sessionID, checkpointID string, fencingToken int64, safety bool, key string) (hubclient.RestoreCheckpointResult, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.calls++
 	f.args.workspace, f.args.session, f.args.checkpoint = workspaceID, sessionID, checkpointID
 	f.args.fencing, f.args.safety, f.args.key = fencingToken, safety, key
-	if f.err != nil {
-		return hubclient.RestoreCheckpointResult{}, f.err
+	req, err, gate, started := f.req, f.err, f.gate, f.started
+	f.mu.Unlock()
+	if started != nil {
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
 	}
-	return f.req, nil
+	if gate != nil {
+		<-gate
+	}
+	if err != nil {
+		return hubclient.RestoreCheckpointResult{}, err
+	}
+	return req, nil
 }
 
 func (f *fakeCheckpoints) snapshot() (int, int64, string) {

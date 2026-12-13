@@ -17,17 +17,42 @@ type fakeHistoryAPI struct {
 	err   error
 	input hubclient.ListMessagesInput
 	calls int
+	// gate blocks ListMessages until closed so a test can land a page after a
+	// branch reload; started/done signal the request's lifecycle.
+	gate    chan struct{}
+	started chan struct{}
+	done    chan struct{}
 }
 
 func (f *fakeHistoryAPI) ListMessages(_ context.Context, in hubclient.ListMessagesInput) (hubclient.MessagePage, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.input = in
 	f.calls++
-	if f.err != nil {
-		return hubclient.MessagePage{}, f.err
+	page, err := f.page, f.err
+	gate := f.gate
+	started := f.started
+	f.mu.Unlock()
+	if started != nil {
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
 	}
-	return f.page, nil
+	if gate != nil {
+		<-gate
+	}
+	if f.done != nil {
+		select {
+		case <-f.done:
+		default:
+			close(f.done)
+		}
+	}
+	if err != nil {
+		return hubclient.MessagePage{}, err
+	}
+	return page, nil
 }
 
 func newHistoryTestApp(t *testing.T, history *fakeHistoryAPI, messages ...hubclient.SessionMessage) *App {

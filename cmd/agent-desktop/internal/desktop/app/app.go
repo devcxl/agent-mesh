@@ -328,10 +328,36 @@ type App struct {
 	// composerEpoch orders follow-up sends/closes so a stale reply from a
 	// previous session (or a superseded attempt) cannot mutate the composer.
 	composerEpoch uint64
+	// sessionEpoch is the transcript view/branch epoch. Focus changes,
+	// workspace switches and checkpoint reloads bump it; async pages,
+	// attachment refreshes and stream events captured under an older epoch are
+	// dropped so they cannot contaminate the restored branch.
+	sessionEpoch uint64
+	// sessionStreamSeq identifies the current session stream subscription. A
+	// superseded stream (explicit reconnect, restore) must not deliver events,
+	// cursors or snapshots even within the same view epoch.
+	sessionStreamSeq uint64
+	// checkpointRestores tracks app-initiated restores and the restore heads a
+	// snapshot reload already covered. It makes the initiator's explicit reload
+	// idempotent with a peer checkpoint_restored event.
+	checkpointRestores map[string]*checkpointRestoreState
 	// tagSeq/tagOps order concurrent manual tag mutations per task+tag so a
 	// slow add reply cannot resurrect a tag the user already removed.
 	tagSeq uint64
 	tagOps map[string]uint64
+}
+
+// checkpointRestoreState is the idempotency bookkeeping for one session's
+// checkpoint restore. It is guarded by App.mu.
+type checkpointRestoreState struct {
+	// pending is set while the app's own RestoreCheckpoint RPC is in flight;
+	// checkpoint_restored events are absorbed by the explicit reload instead
+	// of starting a second stream.
+	pending bool
+	// eventID/head identify the last checkpoint_restored delivery a reload
+	// already covered, so replayed or post-RPC duplicates do not reload again.
+	eventID string
+	head    string
 }
 
 // nodeRunState is the supervisor's bookkeeping for the child it owns. It is

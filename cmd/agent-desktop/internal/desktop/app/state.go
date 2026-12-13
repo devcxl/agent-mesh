@@ -704,24 +704,29 @@ func (s State) SessionComposerUnavailableReason() string {
 // flags and checkpoint restore dialog are phase 2 additions; the cursor and
 // source fields remain compatible with the cached phase-1 view.
 type SessionState struct {
-	SessionID       string
-	WorkspaceID     string
-	WorktreeID      string
-	Status          string
-	HeadMessageID   string
-	Summary         string
-	Blocks          []sessions.Block
-	Messages        []sessions.Message
-	Streaming       bool
-	Unread          bool
-	FollowEnd       bool
-	LastEventID     string
-	Source          Source
-	Err             string
-	Reconnecting    bool
-	RetryAttempts   int
-	ApprovalPending int
-	Checkpoints     []CheckpointRef
+	SessionID     string
+	WorkspaceID   string
+	WorktreeID    string
+	Status        string
+	HeadMessageID string
+	Summary       string
+	// CompactedUpToMessageID is the compaction watermark the Hub snapshot
+	// reports. Messages up to it are folded into Summary, so the snapshot's
+	// active branch starts after it. The panel carries it for diagnostics and
+	// header context; the transcript itself never renders compacted history.
+	CompactedUpToMessageID string
+	Blocks                 []sessions.Block
+	Messages               []sessions.Message
+	Streaming              bool
+	Unread                 bool
+	FollowEnd              bool
+	LastEventID            string
+	Source                 Source
+	Err                    string
+	Reconnecting           bool
+	RetryAttempts          int
+	ApprovalPending        int
+	Checkpoints            []CheckpointRef
 	// Budget fields are parsed from the Hub session snapshot. They are kept so
 	// the transcript header can show spend against the workspace budget.
 	MaxBudgetUSD      string
