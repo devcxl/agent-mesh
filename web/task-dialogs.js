@@ -4,7 +4,7 @@
 
 import { describeError } from "./api.js";
 import { dialogHead, field, mountDialog, openDialog } from "./dialog-kit.js";
-import { colorDot, el, humanizeEnum } from "./dom.js";
+import { colorDot, el, humanizeEnum, shortID } from "./dom.js";
 import { t, tn } from "./i18n/index.js";
 import { createTask, startTaskSession } from "./task-actions.js";
 import { comparePosition } from "./task-api.js";
@@ -273,20 +273,86 @@ export class TaskDialogs {
           dependencyOverride: Boolean(blocked && overrideToggle?.checked),
           dependencyOverrideToken: overrideToken,
         });
+        const existingSessionId =
+          response.existingSessionId || response.existing_session_id || "";
+        const queuedSessionId =
+          response.queuedSessionId ||
+          response.queued_session_id ||
+          (response.queued ? response.sessionId : "") ||
+          "";
+        const reused = Boolean(response.reused || existingSessionId);
         const queued = Boolean(response.queued);
-        const sessionId = response.sessionId || response.queuedSessionId || "";
+        const sessionId = response.sessionId || queuedSessionId || existingSessionId || "";
         result.replaceChildren();
-        result.dataset.state = queued ? "queued" : "started";
-        if (queued) {
-          result.appendChild(el("p", { text: t("insp.run.queued") }));
+        result.hidden = false;
+        if (reused) {
+          result.dataset.state = "reused";
+          result.appendChild(
+            el("p", {
+              attrs: { "data-testid": "run-task-notice", "data-state": "reused" },
+              text: t("insp.run.reused"),
+            }),
+          );
+          if (existingSessionId) {
+            result.appendChild(
+              el("p", {
+                class: "muted small mono",
+                attrs: { "data-testid": "run-task-existing-session" },
+                text: t("insp.run.reusedSession", { id: shortID(existingSessionId, 8) }),
+              }),
+            );
+          }
+          result.appendChild(
+            el("button", {
+              class: "btn btn--sm",
+              type: "button",
+              text: t("insp.run.openExisting"),
+              attrs: { "data-testid": "run-task-open-existing-session" },
+              onClick: () => {
+                close();
+                if (existingSessionId) {
+                  this.view.onOpenSession(existingSessionId, this.view.workspaceId);
+                }
+              },
+            }),
+          );
+          this.showToast(t("insp.run.reusedToast"));
+          // Open the existing session once; the notice stays visible in the
+          // dialog so the user can read what happened before dismissing it.
+          if (existingSessionId) {
+            this.view.onOpenSession(existingSessionId, this.view.workspaceId);
+          }
+        } else if (queued) {
+          result.dataset.state = "queued";
+          result.appendChild(
+            el("p", {
+              attrs: { "data-testid": "run-task-notice", "data-state": "queued" },
+              text: t("insp.run.queued"),
+            }),
+          );
           result.appendChild(
             el("p", {
               class: "muted small mono",
+              attrs: { "data-testid": "run-task-queue-reason" },
               text: response.queueReason
                 ? t("insp.run.queuedReason", { reason: response.queueReason })
                 : t("insp.run.queuedReasonUnknown"),
             }),
           );
+          if (queuedSessionId) {
+            result.appendChild(
+              el("button", {
+                class: "btn btn--sm",
+                type: "button",
+                text: t("insp.run.openQueuedSession"),
+                attrs: { "data-testid": "run-task-open-queued-session" },
+                onClick: () => {
+                  close();
+                  this.view.onOpenSession(queuedSessionId, this.view.workspaceId);
+                },
+              }),
+            );
+          }
           result.appendChild(
             el("button", {
               class: "btn btn--sm",
@@ -295,18 +361,23 @@ export class TaskDialogs {
               attrs: { "data-testid": "run-task-open-sessions" },
               onClick: () => {
                 close();
-                this.view.onOpenSessions();
+                this.view.onOpenSessions({ status: "QUEUED" });
               },
             }),
           );
           this.showToast(t("insp.run.queuedToast"), "warn");
         } else {
-          result.appendChild(el("p", { text: t("insp.run.started") }));
+          result.dataset.state = "started";
+          result.appendChild(
+            el("p", {
+              attrs: { "data-testid": "run-task-notice", "data-state": "started" },
+              text: t("insp.run.started"),
+            }),
+          );
           this.showToast(t("insp.run.startedToast"));
           close();
           if (sessionId) this.view.onOpenSession(sessionId, this.view.workspaceId);
         }
-        result.hidden = false;
       } catch (err) {
         error.textContent = describeError(err);
         error.hidden = false;

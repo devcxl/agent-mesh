@@ -212,6 +212,26 @@ export async function getBoard(page) {
   return hubRPC(page, "/task.v1.TaskBoardService/GetBoard", { workspaceId: WORKSPACE_ID });
 }
 
+export async function listSessions(page, body = {}) {
+  return hubRPC(page, "/hub.v1.HubControlService/ListSessions", {
+    workspaceId: WORKSPACE_ID,
+    limit: 200,
+    ...body,
+  });
+}
+
+// closeSession aborts a queued (or idle) session through the real Hub so the
+// board can prove a queued badge clears once the session is no longer queued.
+export async function abortSession(page, { sessionId, reason = "e2e_queued_badge_clear" }) {
+  return hubRPC(page, "/hub.v1.HubControlService/CloseSession", {
+    workspaceId: WORKSPACE_ID,
+    sessionId,
+    abort: true,
+    reason,
+    idempotencyKey: crypto.randomUUID(),
+  });
+}
+
 export async function listTasks(page, body = {}) {
   return hubRPC(page, "/task.v1.TaskBoardService/ListTasks", {
     workspaceId: WORKSPACE_ID,

@@ -79,7 +79,7 @@ function boot() {
         if (state.view === "board") updateViewChrome();
       },
       onOpenSession: (sessionId, workspaceId) => openSession(sessionId, workspaceId),
-      onOpenSessions: () => switchView("session", { autoWorkspace: true }),
+      onOpenSessions: (options) => openSessions(options),
       onUnauthorized: async () => {
         try {
           await refreshAccessToken();
@@ -533,6 +533,9 @@ async function switchView(view, options = {}) {
       state.sessionId = options.sessionId;
       views.sessions.openExternal(options.sessionId);
       rewriteSessionURL(options.sessionId);
+    } else if (options.preserveSession) {
+      // The transcript is already connected; only refresh the list selection.
+      views.sessions.selectSession(options.preserveSession, { silent: true });
     } else if (state.sessionId && views.sessions.sessions.some((s) => s.id === state.sessionId)) {
       views.sessions.openExternal(state.sessionId);
     }
@@ -631,9 +634,24 @@ function openSession(sessionId, workspaceId) {
     renderWorkspaceMenu();
     views.settings.render();
   }
+  const alreadyOpen = views?.sessions?.transcript?.sessionId === sessionId;
   state.sessionId = sessionId;
   rewriteSessionURL(sessionId);
+  if (alreadyOpen) {
+    // Re-use the live transcript instead of reconnecting to a session that is
+    // already open (e.g. a second Run returned an existing session).
+    switchView("session", { autoWorkspace: true, preserveSession: sessionId });
+    return;
+  }
   switchView("session", { sessionId, autoWorkspace: true });
+}
+
+// openSessions opens the browser and can apply a status filter for the queued
+// run notice, so "view queued sessions" lands on the queued slice.
+async function openSessions(options = {}) {
+  await switchView("session", { autoWorkspace: true });
+  if (options.status) views.sessions.setFilter(options.status);
+  if (options.sessionId) views.sessions.openExternal(options.sessionId);
 }
 
 function rewriteSessionURL(sessionId) {

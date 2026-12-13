@@ -8,6 +8,8 @@ import { BoardDragController } from "./board-drag.js";
 import { renderBoardMeta, renderColumns, renderTagFilters, visibleTasks } from "./board-render.js";
 import { clear, el } from "./dom.js";
 import { t } from "./i18n/index.js";
+import { normalizeSessionStatus } from "./session-format.js";
+import { fetchQueuedSessions } from "./sessions.js";
 import { BoardStream } from "./sse.js";
 import { loadGraph, loadSuggestions, moveTaskTo } from "./task-actions.js";
 import {
@@ -47,6 +49,9 @@ export class BoardView {
     this.columns = [];
     this.tasks = [];
     this.tags = [];
+    // task_id -> queued session id. Populated from ListSessions on load so the
+    // board can badge queued work without one request per card.
+    this.queuedByTask = new Map();
     this.selectedTaskId = "";
     this.events = [];
     this.eventsLoading = false;
@@ -84,6 +89,7 @@ export class BoardView {
     this.columns = [];
     this.tasks = [];
     this.tags = [];
+    this.queuedByTask = new Map();
     this.selectedTaskId = "";
     this.events = [];
     this.filters = { archived: false, tagIds: new Set() };
@@ -156,15 +162,17 @@ export class BoardView {
 
     if (!options.fromStream || switched) this.renderLoading();
     try {
-      const [boardResponse, tasks] = await Promise.all([
+      const [boardResponse, tasks, queuedSessions] = await Promise.all([
         rpc(GET_BOARD_PATH, { workspaceId: this.workspaceId }, { workspaceId: this.workspaceId }),
         fetchAllTasks(this.workspaceId, { includeArchived: true }),
+        fetchQueuedSessions(this.workspaceId).catch(() => []),
       ]);
       if (seq !== this.loadSeq) return;
       this.board = boardResponse.board || null;
       this.columns = boardResponse.columns || [];
       this.tasks = tasks;
       this.tags = Array.isArray(boardResponse.tags) ? boardResponse.tags : [];
+      this.setQueuedSessions(queuedSessions);
       this.render();
       const target = options.pendingTaskId || "";
       if (target) this.selectTask(target, { reveal: true });
@@ -266,6 +274,38 @@ export class BoardView {
     this.filters.archived = false;
     this.filters.tagIds.clear();
     this.render();
+  }
+
+  // setQueuedSessions rebuilds the task -> queued-session projection from one
+  // authoritative ListSessions page. It only replaces state; the caller renders.
+  setQueuedSessions(sessions) {
+    const next = new Map();
+    for (const session of sessions || []) {
+      const status = normalizeSessionStatus(session.status);
+      if (status !== "QUEUED") continue;
+      const taskId = session.taskId || session.task_id || "";
+      const sessionId = session.id || "";
+      if (taskId && sessionId) next.set(taskId, sessionId);
+    }
+    this.queuedByTask = next;
+  }
+
+  queuedSessionFor(taskId) {
+    return this.queuedByTask.get(taskId) || "";
+  }
+
+  // setTaskQueued keeps the badge honest immediately after a start/reuse
+  // response, without waiting for the next ListSessions refresh. Callers render.
+  setTaskQueued(taskId, sessionId) {
+    if (!taskId) return;
+    if (sessionId) this.queuedByTask.set(taskId, sessionId);
+    else this.queuedByTask.delete(taskId);
+  }
+
+  openQueuedSession(taskId) {
+    const sessionId = this.queuedSessionFor(taskId);
+    if (sessionId) this.onOpenSession(sessionId, this.workspaceId);
+    else this.onOpenSessions({ status: "QUEUED" });
   }
 
   openCreateTask(columnId) {

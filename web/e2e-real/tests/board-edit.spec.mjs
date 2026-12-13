@@ -5,6 +5,7 @@ import {
   SUGGESTION_TASK_TITLE,
   TAG_ID,
   TAG_NAME,
+  abortSession,
   columnByName,
   columnLocator,
   createTask,
@@ -12,10 +13,12 @@ import {
   expect,
   expectTaskInColumn,
   getBoard,
+  listSessions,
   listTasks,
   openBoard,
   openTask,
   reloadBoard,
+  taskCard,
   test,
   uniqueTitle,
 } from "./helpers.mjs";
@@ -209,12 +212,14 @@ test("confirms a WIP override and retries the move", async ({ page }) => {
   await expectTaskInColumn(page, "Review", candidate);
 });
 
-test("runs a task and reports the queued session when no worker is online", async ({ page }) => {
+test("queues a run with no worker online, badges the card, and clears after abort", async ({
+  page,
+}) => {
   await openBoard(page);
   const board = await getBoard(page);
   const ready = columnByName(board, "Ready");
   const title = uniqueTitle("Run task");
-  await createTask(page, { title, columnId: ready.id });
+  const task = await createTask(page, { title, columnId: ready.id });
   await reloadBoard(page);
   await openTask(page, title);
 
@@ -226,8 +231,90 @@ test("runs a task and reports the queued session when no worker is online", asyn
   const result = page.getByTestId("run-task-result");
   await expect(result).toBeVisible();
   await expect(result).toHaveAttribute("data-state", "queued");
+  // The notice must describe a queued dispatch, never a started session.
+  const notice = result.getByTestId("run-task-notice");
+  await expect(notice).toHaveAttribute("data-state", "queued");
+  await expect(notice).toContainText("Queued for a worker");
+  await expect(notice).not.toContainText("Session started");
+  await expect(result.getByTestId("run-task-queue-reason")).toContainText("device_offline");
 
+  // "View queued sessions" lands on the queued filter, not an unfiltered list.
   await page.getByTestId("run-task-open-sessions").click();
   await expect(page.getByTestId("view-session")).toBeVisible();
+  await expect(page.locator('[data-session-filter="QUEUED"]')).toHaveClass(/is-on/);
   await expect(page.getByTestId("session-row").filter({ hasText: title })).toBeVisible();
+  await page.getByTestId("tab-board").click();
+
+  // Resolve the real queued session through ListSessions.
+  const queued = await listSessions(page, { status: "SESSION_STATUS_QUEUED" });
+  const queuedSession = (queued.sessions || []).find(
+    (session) => (session.taskId || session.task_id) === task.id,
+  );
+  expect(queuedSession).toBeTruthy();
+
+  // The card carries a queued badge, and it survives a hard reload.
+  await expect(taskCard(page, title).getByTestId("task-queued-badge")).toBeVisible();
+  await reloadBoard(page);
+  await expect(taskCard(page, title).getByTestId("task-queued-badge")).toBeVisible();
+
+  // The badge opens the queued session, and the title maps to exactly one row.
+  await taskCard(page, title).getByTestId("task-queued-badge").click();
+  await expect(page.getByTestId("view-session")).toBeVisible();
+  const row = page.getByTestId("session-row").filter({ hasText: title });
+  await expect(row).toBeVisible();
+  await expect(row).toHaveCount(1);
+
+  // Abort the queued session through the real Hub; the badge must clear.
+  await page.getByTestId("tab-board").click();
+  await abortSession(page, { sessionId: queuedSession.id });
+  await reloadBoard(page);
+  await expect(taskCard(page, title).getByTestId("task-queued-badge")).toHaveCount(0);
+});
+
+test("reuses an existing open session instead of starting a second one", async ({ page }) => {
+  await openBoard(page);
+  const board = await getBoard(page);
+  const ready = columnByName(board, "Ready");
+  const title = uniqueTitle("Reuse task");
+  const task = await createTask(page, { title, columnId: ready.id });
+  await reloadBoard(page);
+  await openTask(page, title);
+
+  // First run queues a real session because the seeded worker is offline.
+  await page.getByTestId("task-run").click();
+  await page.getByTestId("run-task-submit").click();
+  const result = page.getByTestId("run-task-result");
+  await expect(result).toHaveAttribute("data-state", "queued");
+  const firstQueued = await listSessions(page, {
+    status: "SESSION_STATUS_QUEUED",
+    taskId: task.id,
+  });
+  const firstSession = (firstQueued.sessions || [])[0];
+  expect(firstSession).toBeTruthy();
+  await page.getByTestId("run-task-close").click();
+
+  // A second start must return that same session and say "reusing", not start.
+  await page.getByTestId("task-run").click();
+  await page.getByTestId("run-task-submit").click();
+  await expect(result).toHaveAttribute("data-state", "reused");
+  const notice = result.getByTestId("run-task-notice");
+  await expect(notice).toHaveAttribute("data-state", "reused");
+  await expect(notice).toContainText("Reusing");
+  await expect(notice).not.toContainText("Session started");
+
+  // The existing session opens once; the dialog stays until dismissed.
+  await expect(page.getByTestId("view-session")).toBeVisible();
+  const row = page.getByTestId("session-row").filter({ hasText: title });
+  await expect(row).toHaveCount(1);
+  await page.getByTestId("run-task-close").click();
+  await expect(page.getByTestId("run-task-dialog")).toBeHidden();
+
+  // The Hub still has exactly one open session for this task, and it is the
+  // session the reused response pointed at.
+  const queued = await listSessions(page, {
+    status: "SESSION_STATUS_QUEUED",
+    taskId: task.id,
+  });
+  expect((queued.sessions || []).length).toBe(1);
+  expect(queued.sessions[0].id).toBe(firstSession.id);
 });

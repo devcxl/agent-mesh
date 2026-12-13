@@ -32,6 +32,18 @@ export async function listSessions(workspaceId, options = {}) {
   return rpc(LIST_SESSIONS_PATH, body, { workspaceId });
 }
 
+// fetchQueuedSessions is the board's queue projection: one ListSessions call
+// filtered to SESSION_STATUS_QUEUED. The board maps task_id -> session id so a
+// card can show a queued badge without a request per card.
+export async function fetchQueuedSessions(workspaceId, options = {}) {
+  const response = await listSessions(workspaceId, {
+    status: "QUEUED",
+    limit: Number(options.limit || 200),
+    offset: Number(options.offset || 0),
+  });
+  return Array.isArray(response.sessions) ? response.sessions : [];
+}
+
 export class SessionsView {
   constructor(options = {}) {
     this.showToast = options.showToast || (() => {});
