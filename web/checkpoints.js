@@ -251,7 +251,7 @@ export class CheckpointPanel {
           onClick: async (event) => {
             event.currentTarget.disabled = true;
             try {
-              await rpc(
+              const restored = await rpc(
                 RESTORE_CHECKPOINT,
                 {
                   workspaceId: this.getWorkspaceId(),
@@ -264,7 +264,12 @@ export class CheckpointPanel {
               );
               close();
               this.showToast(t("checkpoints.restored"), "success");
-              this.onRestored({ sessionId, session: this.session });
+              this.onRestored({
+                sessionId,
+                session: this.session,
+                headMessageId:
+                  restored?.newHeadMessageId || restored?.new_head_message_id || "",
+              });
               await this.load();
             } catch (err) {
               event.currentTarget.disabled = false;

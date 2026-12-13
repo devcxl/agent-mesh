@@ -36,6 +36,13 @@ const STATUS_LABELS = {
   disconnected: "session.badge.offline",
 };
 
+// A checkpoint restore is announced by a status event whose previous and new
+// status are equal, and the Hub publishes it before the initiator's RPC reply.
+// The peer event and the explicit reload are therefore both delivered; the
+// second one within this window reuses the stream the first one opened instead
+// of resubscribing again. A later restore to the same head still reloads.
+const RESTORE_DEDUPE_MS = 15000;
+
 export class SessionTranscript {
   constructor(options = {}) {
     this.showToast = options.showToast || (() => {});
@@ -69,6 +76,14 @@ export class SessionTranscript {
     this.historyButton = null;
     this.snapshotRendered = false;
     this.errorNotified = false;
+    this.compactedUpTo = "";
+    // viewEpoch invalidates stream callbacks and in-flight pages captured by a
+    // superseded transcript view; historyToken additionally resets pagination
+    // whenever the branch base changes (snapshot, reload, open).
+    this.viewEpoch = 0;
+    this.historyToken = 0;
+    this.reloadInFlight = false;
+    this.pendingRestore = null;
     this.composer = new SessionComposer(this, { showToast: this.showToast });
   }
 
@@ -81,6 +96,9 @@ export class SessionTranscript {
       return false;
     }
     if (this.sessionId !== id) this.stop();
+    // Bump the epoch before resetting so queued events, snapshots and pages for
+    // the previous view cannot render into the new one.
+    this.viewEpoch += 1;
     this.sessionId = id;
     this.workspaceId = workspaceId || "";
     this.title = String(meta.title || "");
@@ -94,6 +112,8 @@ export class SessionTranscript {
     this.historyLoading = false;
     this.snapshotRendered = false;
     this.errorNotified = false;
+    this.compactedUpTo = "";
+    this.pendingRestore = null;
     this.resetLog();
     this.renderComposer();
     this.renderConnecting();
@@ -104,14 +124,26 @@ export class SessionTranscript {
   }
 
   connectStream() {
+    // Each subscription gets its own epoch. Callbacks from a superseded stream
+    // are dropped, so a late snapshot cannot override the current view.
+    const epoch = (this.viewEpoch += 1);
     this.stream?.stop();
     this.stream = new SessionStream({
       sessionId: this.sessionId,
       workspaceId: this.workspaceId,
       getToken: getAccessToken,
-      onEvent: (event) => this.handleEvent(event),
-      onStatus: (status) => this.setStatus(status),
-      onError: (err) => this.handleStreamError(err),
+      onEvent: (event) => {
+        if (epoch !== this.viewEpoch) return;
+        this.handleEvent(event);
+      },
+      onStatus: (status) => {
+        if (epoch !== this.viewEpoch) return;
+        this.setStatus(status);
+      },
+      onError: (err) => {
+        if (epoch !== this.viewEpoch) return;
+        this.handleStreamError(err);
+      },
       onUnauthorized: async () => {
         try {
           await refreshAccessToken();
@@ -144,6 +176,7 @@ export class SessionTranscript {
   }
 
   showIdle() {
+    this.viewEpoch += 1;
     this.stop();
     this.sessionId = "";
     this.title = "";
@@ -152,10 +185,15 @@ export class SessionTranscript {
     this.transportStatus = "disconnected";
     this.messageEls.clear();
     this.blockEls.clear();
+    this.lastCursor = "";
     this.headMessageId = "";
     this.earliestId = "";
     this.historyButton = null;
+    this.historyExhausted = false;
+    this.historyLoading = false;
     this.snapshotRendered = false;
+    this.compactedUpTo = "";
+    this.pendingRestore = null;
     this.composer.reset();
     this.renderChrome();
     if (!this.refs.log) return;
@@ -252,7 +290,51 @@ export class SessionTranscript {
     this.historyButton = null;
     this.snapshotRendered = false;
     this.errorNotified = false;
+    this.compactedUpTo = "";
+    // Pagination belongs to one branch base; a reset invalidates it.
+    this.historyToken += 1;
     if (this.refs.log) clear(this.refs.log);
+  }
+
+  // reloadTranscript drops the current view and resubscribes without a cursor,
+  // so the Hub answers with an authoritative snapshot. Reconnects, turn
+  // boundaries, checkpoint restores and failed appends use this path: resuming
+  // from a cursor whose base messages are no longer held replays deltas into a
+  // blank panel (the beta.8 regression that removed this method).
+  reloadTranscript() {
+    if (!this.sessionId) return false;
+    if (this.reloadInFlight) return false;
+    this.reloadInFlight = true;
+    try {
+      this.lastCursor = "";
+      this.resetLog();
+      this.renderConnecting();
+      this.connectStream();
+      this.loadInitialHistory();
+      return true;
+    } finally {
+      this.reloadInFlight = false;
+    }
+  }
+
+  // reloadForRestore reloads after a checkpoint restore. The Hub publishes the
+  // checkpoint_restored event before the initiator's RPC reply, so the peer
+  // event and the explicit reload both arrive: the second one is absorbed
+  // instead of opening another stream.
+  reloadForRestore(head, eventId) {
+    const restoreHead = String(head || "");
+    const restoreEvent = String(eventId || "");
+    const pending = this.pendingRestore;
+    if (pending && Date.now() - pending.at < RESTORE_DEDUPE_MS) {
+      if (restoreEvent && pending.eventId === restoreEvent) return false;
+      if (restoreHead && pending.head === restoreHead) {
+        if (restoreEvent) pending.eventId = restoreEvent;
+        return false;
+      }
+    }
+    if (!this.reloadTranscript()) return false;
+    this.pendingRestore = { head: restoreHead, eventId: restoreEvent, at: Date.now() };
+    return true;
   }
 
   renderConnecting() {
@@ -283,9 +365,16 @@ export class SessionTranscript {
     const status = id ? this.transportStatus : "disconnected";
     const badge = this.refs.badge;
     if (badge) {
-      badge.dataset.state = status;
-      const label = STATUS_LABELS[status] ? t(STATUS_LABELS[status]) : status;
-      badge.textContent = label;
+      // A snapshot status is more meaningful than the transport badge: once the
+      // session state is known the chip keeps showing it, even while the stream
+      // reconnects.
+      const sessionLabel = id && this.snapshotStatus
+        ? humanizeEnum(this.snapshotStatus, "SESSION_STATUS_")
+        : "";
+      badge.dataset.state = sessionLabel
+        ? statusLabelsAsState(this.snapshotStatus, status)
+        : status;
+      badge.textContent = sessionLabel || (STATUS_LABELS[status] ? t(STATUS_LABELS[status]) : status);
     }
     const dotClass = status === "live" ? "is-running is-live" : status === "disconnected" ? "is-idle" : "is-waiting is-live";
     for (const node of [this.refs.dot, this.refs.footDot]) {
@@ -298,16 +387,11 @@ export class SessionTranscript {
     const previous = this.transportStatus;
     this.transportStatus = status || "disconnected";
     if (this.transportStatus === "live") this.errorNotified = false;
-    // A snapshot status is more meaningful than the transport badge; keep the
-    // status chip showing the session state once it is known.
     this.renderChrome();
-    if (this.snapshotStatus && this.refs.badge) {
-      const label = humanizeEnum(this.snapshotStatus, "SESSION_STATUS_");
-      if (label) this.refs.badge.textContent = label;
-      this.refs.badge.dataset.state = statusLabelsAsState(this.snapshotStatus, this.transportStatus);
-    }
     // After an interrupted stream, resubscribe from scratch so the snapshot
-    // fills any turn that finished while this tab was disconnected.
+    // fills any turn that finished while this tab was disconnected. The new
+    // stream is connecting at this point, so this reload happens once per
+    // reconnect rather than looping.
     if (this.transportStatus === "live" && previous === "reconnecting" && this.sessionId) {
       this.reloadTranscript();
     }
@@ -338,14 +422,15 @@ export class SessionTranscript {
     }
     switch (kind) {
       case "delta":
-        if (payload && payload.type === "status_changed") this.applyStatusChange(payload);
-        else if (payload && payload.type === "approval_required") {
+        if (payload && payload.type === "status_changed") {
+          this.applyStatusChange(payload, { eventId: cursor });
+        } else if (payload && payload.type === "approval_required") {
           this.showToast(t("session.toast.approvalRequired"), "warn");
           this.onApprovalRequired();
         } else this.applyDelta(payload);
         break;
       case "status_changed":
-        this.applyStatusChange(payload);
+        this.applyStatusChange(payload, { eventId: cursor });
         break;
       case "approval_required":
         this.showToast(t("session.toast.approvalRequired"), "warn");
@@ -366,16 +451,22 @@ export class SessionTranscript {
     this.blockEls.clear();
     if (this.refs.log) clear(this.refs.log);
     this.snapshotRendered = true;
+    // A snapshot is a fresh branch base: pages fetched against the previous
+    // transcript no longer apply.
     this.historyButton = null;
+    this.historyExhausted = false;
+    this.historyLoading = false;
+    this.historyToken += 1;
 
     const status = snapshot.status || "";
     this.snapshotStatus = status;
     this.composer.setStatus(status);
     this.headMessageId = snapshot.headMessageId || snapshot.head_message_id || "";
-    if (this.refs.badge) {
-      this.refs.badge.dataset.state = statusLabelsAsState(status, this.transportStatus);
-      this.refs.badge.textContent = humanizeEnum(status, "SESSION_STATUS_") || t("session.badge.live");
-    }
+    // The summary and the compaction boundary come from the snapshot, so a
+    // restore or reconnect cannot leave a stale summary on screen.
+    this.compactedUpTo =
+      snapshot.compactedUpToMessageId || snapshot.compacted_up_to_message_id || "";
+    this.renderChrome();
 
     if (snapshot.summary) {
       this.refs.log?.appendChild(
@@ -383,6 +474,15 @@ export class SessionTranscript {
           el("summary", { text: t("session.summary") }),
           el("pre", { class: "code", text: snapshot.summary }),
         ]),
+      );
+    }
+    if (this.compactedUpTo) {
+      this.refs.log?.appendChild(
+        el("p", {
+          class: "muted compacted-note",
+          text: t("session.compacted"),
+          attrs: { "data-testid": "session-compacted-boundary" },
+        }),
       );
     }
 
@@ -607,25 +707,29 @@ export class SessionTranscript {
     if (nearBottom) scrollToBottom(this.refs.scroll);
   }
 
-  applyStatusChange(change) {
+  applyStatusChange(change, options = {}) {
     if (!change) return;
     const next = change.newStatus ?? change.new_status;
+    const reason = String(change.reason || "");
+    const head = change.headMessageId || change.head_message_id || "";
     const previous = normalizeSessionStatus(this.sessionStatus);
-    if (change.headMessageId || change.head_message_id) {
-      this.headMessageId = change.headMessageId || change.head_message_id;
-    }
+    if (head) this.headMessageId = head;
     this.snapshotStatus = next;
     this.composer.setStatus(next);
+    this.renderChrome();
+    const normalized = normalizeSessionStatus(next);
+    const changed = Boolean(normalized) && normalized !== previous;
     const label = humanizeEnum(next, "SESSION_STATUS_");
-    if (this.refs.badge && label) {
-      this.refs.badge.dataset.state = statusLabelsAsState(next, this.transportStatus);
-      this.refs.badge.textContent = label;
+    if (changed && label) this.showToast(t("session.toast.status", { status: label }));
+    // A checkpoint restore rewrites the branch head while the status enum stays
+    // the same, so equality is the wrong signal: the old branch must go.
+    if (reason === "checkpoint_restored") {
+      this.reloadForRestore(head, options.eventId || "");
+      this.renderComposer();
+      return;
     }
-    if (label) this.showToast(t("session.toast.status", { status: label }));
     // A turn boundary or terminal transition changes the transcript; resubscribe
     // for an authoritative snapshot instead of relying on deltas alone.
-    const normalized = normalizeSessionStatus(next);
-    const changed = normalized && normalized !== previous;
     if (
       changed &&
       !this.composer.isSending() &&
@@ -639,10 +743,6 @@ export class SessionTranscript {
   // live stream or the loaded history.
   refresh() {
     this.renderChrome();
-    if (this.snapshotStatus && this.refs.badge && this.sessionId) {
-      const label = humanizeEnum(this.snapshotStatus, "SESSION_STATUS_");
-      if (label) this.refs.badge.textContent = label;
-    }
     for (const block of this.refs.log?.querySelectorAll("[data-block-type]") || []) {
       const label = block.querySelector(".block-label");
       if (label) label.textContent = blockLabel(block.dataset.blockType);
@@ -651,6 +751,8 @@ export class SessionTranscript {
     }
     const summary = this.refs.log?.querySelector("details.summary-block > summary");
     if (summary) summary.textContent = t("session.summary");
+    const compacted = this.refs.log?.querySelector('[data-testid="session-compacted-boundary"]');
+    if (compacted) compacted.textContent = t("session.compacted");
     for (const message of this.refs.log?.querySelectorAll("[data-message-id]") || []) {
       const role = message.querySelector(".msg-role");
       if (role) role.textContent = enumLabel(message.dataset.roleEnum) || t("session.roleFallback");

@@ -132,6 +132,7 @@ export default {
   "session.stream.retrying": "{message} 正在自动重试…",
   "session.toast.approvalRequired": "智能体正在等待审批。",
   "session.summary": "压缩后的对话摘要",
+  "session.compacted": "更早的消息已压缩进上方的摘要。",
   "session.empty": "此会话还没有消息。",
   "session.meta.session": "会话",
   "session.meta.status": "状态",

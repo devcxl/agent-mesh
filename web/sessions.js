@@ -64,7 +64,14 @@ export class SessionsView {
       showToast: this.showToast,
       getWorkspaceId: () => this.workspaceId,
       getHeadMessageId: () => this.transcript.currentHeadMessageId(),
-      onRestored: ({ sessionId, session }) => {
+      onRestored: ({ sessionId, session, headMessageId }) => {
+        // The Hub published checkpoint_restored before the RPC reply, so the
+        // event path may already have reloaded for this head. Reloading from
+        // the restored head here is deduplicated against it.
+        if (this.transcript.sessionId === sessionId) {
+          this.transcript.reloadForRestore(headMessageId, "");
+          return;
+        }
         this.transcript.open(sessionId, this.workspaceId, { title: session?.title || "" });
       },
     });
