@@ -321,7 +321,8 @@ func seedNotificationDeliveries(
 }
 
 // usageSnapshotFixture is the newest closed-period snapshot the browser loads.
-// Twelve daily snapshots make the snapshot table paginate.
+// Twelve daily snapshots plus testhub's bootstrap previous-month snapshot make
+// the table paginate (13 rows: 10 + 3).
 type usageSnapshotFixture struct {
 	FeaturedID    uuid.UUID
 	PeriodStart   time.Time
@@ -335,7 +336,8 @@ func seedUsageSnapshots(t *testing.T, pool *pgxpool.Pool, workspaceID uuid.UUID)
 
 	const count = 12
 	base := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -40)
-	fixture := usageSnapshotFixture{Total: count, TotalSpentUSD: "42.000000"}
+	// testhub.New seeds one older bootstrap snapshot; include it in the total.
+	fixture := usageSnapshotFixture{Total: count + 1, TotalSpentUSD: "42.000000"}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
