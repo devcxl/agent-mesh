@@ -32,6 +32,7 @@ func TestPublicHubControlAllowlist(t *testing.T) {
 		hubv1connect.HubControlServiceSessionFinishProcedure,
 		hubv1connect.HubControlServiceSessionTurnEndProcedure,
 		hubv1connect.HubControlServiceWaitForTurnProcedure,
+		hubv1connect.HubControlServiceWaitForWorkProcedure,
 	}
 	for _, path := range blocked {
 		if isPublicAllowedHubControlProcedure(path) {
@@ -72,6 +73,12 @@ func TestGuardPublicHubControlRejectsInternalRPCs(t *testing.T) {
 	guarded.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, hubv1connect.HubControlServiceWaitForTurnProcedure, nil))
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("WaitForTurn status = %d, want 403", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	guarded.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, hubv1connect.HubControlServiceWaitForWorkProcedure, nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("WaitForWork status = %d, want 403", rec.Code)
 	}
 }
 
