@@ -31,7 +31,7 @@
 - 桌面端**默认只观察**本地 node；自动拉起是显式 opt-in（需 `AGENT_MESH_NODE_AUTOSTART=1` + 二进制绝对路径）。
 - node 的入站 A2A **默认关闭**，必须显式 `--a2a-listen` 才开门。
 - OTel 的 SDK 与导出器**已经接线**，但“端到端全链路 Trace 都覆盖”仍待 #48，不能把两者混为一谈。
-- 当前 Node 是“一会话一进程”，多会话编排仍是缺口（见 Phase 1 验收）。
+- 当前 Node 默认“一会话一进程”，但已提供 `agent-node --daemon` 常驻多会话领取（`WaitForWork` → claim/lease → 一轮 → `waiting_input`）；桌面端 auto-follow 与 queued/reused UI 仍是缺口。
 
 当前数据库迁移（`00001`~`00010`）已将 37 张表、复合外键、Fail-Closed PostgreSQL RLS、执行生命周期/队列契约与租约对账收敛齐备，避免后续大规模重构表结构；但在**代码落地阶段严格分三期推进**，先交付可用的最小闭环，防止首版范围失控。可复制粘贴的部署步骤见[自托管部署指南](../ops/self-hosting.md)。
 
@@ -96,7 +96,7 @@ agent-mesh/
   - `kill -9 agent-node` 后由 `hub_startup_reconcile` / `execution_lifecycle_converge` 自动回收租约、会话与 `tasks.active_session_id`；
   - `agent-hub` 滚动重启（30s 租约宽限期）不误杀存活节点会话；
   - 沙箱内 `bash` 默认 `--unshare-net` / `(deny network*)`，无法直连 `10.66.0.1:7443`；
-  - 部署验收按[自托管部署指南](../ops/self-hosting.md)完成 Hub/Node/Desktop 冒烟（当前 Node 为一会话一进程，多会话编排仍是缺口）。
+  - 部署验收按[自托管部署指南](../ops/self-hosting.md)完成 Hub/Node/Desktop 冒烟（单会话与 `--daemon` 常驻多会话均可运行；桌面端自动拉起仍是缺口）。
 
 ### Phase 2｜协作与自动化（看板标签 + 跨机委派）
 

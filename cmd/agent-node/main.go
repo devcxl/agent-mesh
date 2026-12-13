@@ -20,12 +20,8 @@ import (
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/node/lease"
-	"github.com/devcxl/agent-mesh/internal/node/policy"
 	"github.com/devcxl/agent-mesh/internal/node/runtime"
 	"github.com/devcxl/agent-mesh/internal/node/sandbox"
-	"github.com/devcxl/agent-mesh/internal/node/toolhost/local"
-	"github.com/devcxl/agent-mesh/internal/node/toolhost/mcp"
-	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
 // version is injected at build time: -ldflags "-X main.version=<version>".
@@ -92,6 +88,12 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	security := sandbox.ProbeHostSecurity(cfg.WindowsAppContainer, cfg.WindowsAppContainerFallback)
 	logWindowsSecurityPosture(logger, security)
 
+	// A daemon owns no single session/worktree and discovers work for its
+	// device, so it takes a separate path before the per-worktree lock/token.
+	if cfg.Daemon {
+		return runDaemon(ctx, cfg, stderr, logger, provider, security)
+	}
+
 	ownerID, err := lease.NewOwnerID()
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
@@ -151,44 +153,14 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	mcpHost := mcp.NewHost(mcp.HostConfig{DefaultTimeout: 30 * time.Second})
-	defer func() { _ = mcpHost.Close() }()
-	for _, serverCfg := range mcpCfg.Servers {
-		if err := mcpHost.AddServer(serverCfg); err != nil {
-			fmt.Fprintf(stderr, "error: mcp server %q: %v\n", serverCfg.Name, err)
-			return 1
-		}
-	}
-
-	root, err := policy.OpenRoot(cfg.WorktreeDir)
+	tooling, err := buildNodeTooling(ctx, cfg.WorktreeDir, mcpCfg, security)
 	if err != nil {
-		fmt.Fprintf(stderr, "error: open worktree root: %v\n", err)
+		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	defer func() { _ = root.Close() }()
-	policyEngine := policy.NewEngine(root, policy.PolicyRuleBased, nil)
-	registry, err := local.NewRegistry(local.ExecEnv{
-		WorktreeDir:     cfg.WorktreeDir,
-		Root:            root,
-		Policy:          policyEngine,
-		Sandbox:         sandbox.DefaultRunner(),
-		SandboxConfig:   sandbox.Config{WorktreeDir: cfg.WorktreeDir},
-		Redactor:        protocol.DefaultRedactor,
-		WindowsSecurity: security,
-	})
-	if err != nil {
-		fmt.Fprintf(stderr, "error: init local tools: %v\n", err)
-		return 1
-	}
-	defer func() { _ = registry.Close() }()
+	defer func() { _ = tooling.Close() }()
 
-	toolDefs, mcpTools, builtinKeys, err := buildTools(ctx, registry, mcpHost, mcpCfg.Servers)
-	if err != nil {
-		fmt.Fprintf(stderr, "error: discover tools: %v\n", err)
-		return 1
-	}
-
-	if err := reportDeviceEndpoints(ctx, hubClient, cfg.ProtocolVersion, builtinKeys); err != nil {
+	if err := reportDeviceEndpoints(ctx, hubClient, cfg.ProtocolVersion, tooling.builtinKeys); err != nil {
 		fmt.Fprintf(stderr, "error: report device endpoints: %v\n", err)
 		return 1
 	}
@@ -255,29 +227,19 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	stopWGReporter := startWGHandshakeReporter(ctx, newHandshakeProbe(cfg), store, logger)
 	defer stopWGReporter()
 
-	engine, err := runtime.NewEngine(runtime.Config{
-		SessionID:    uuid.MustParse(cfg.SessionID),
-		WorkspaceID:  uuid.MustParse(cfg.Workspace),
-		WorktreeID:   uuid.MustParse(cfg.WorktreeID),
-		ModelID:      cfg.ModelID,
-		SystemPrompt: cfg.SystemPrompt,
-		ToolDefs:     toolDefs,
-		History:      &historyAdapter{client: streamHubClient, sessionID: cfg.SessionID},
-		LLM:          &llmAdapter{client: streamHubClient, modelID: cfg.ModelID},
-		Sink:         &blockSinkAdapter{client: hubClient, sessionID: cfg.SessionID, prefix: "node-" + cfg.SessionID + "-", fencingFn: guard.FencingToken},
-		Lease:        guard,
-		Policy:       &policyAdapter{engine: policyEngine, security: security},
-		ToolExec:     &toolExecutorAdapter{local: registry, mcpHost: mcpHost, mcpTools: mcpTools},
-		Trees:        &treeAdapter{dir: cfg.WorktreeDir},
-		Checkpoints:  &checkpointAdapter{client: checkpointClient, workspaceID: cfg.Workspace, sessionID: cfg.SessionID, worktreeID: cfg.WorktreeID, fencingFn: guard.FencingToken},
-		Approvals:    newApprovalAdapter(approvalClient, cfg.Workspace, cfg.SessionID),
-		Control:      &controlAdapter{client: hubClient},
-		// Deterministic compaction summary by default. Swap in
-		// runtime.LLMSummarizer{Client: ...} when a single-shot completion
-		// client is available; it falls back to the deterministic summary.
-		Summarizer:   runtime.SummarizerFunc(runtime.SummarizeDeterministic),
-		Compaction:   runtime.CompactionOptions{MaxMessages: 80, KeepMessages: 40, MinTurns: 2},
-		RingCapacity: 512,
+	engine, err := newHubEngine(hubEngineConfig{
+		SessionID:        uuid.MustParse(cfg.SessionID),
+		WorkspaceID:      uuid.MustParse(cfg.Workspace),
+		WorktreeID:       uuid.MustParse(cfg.WorktreeID),
+		ModelID:          cfg.ModelID,
+		SystemPrompt:     cfg.SystemPrompt,
+		HubClient:        hubClient,
+		StreamHubClient:  streamHubClient,
+		ApprovalClient:   approvalClient,
+		CheckpointClient: checkpointClient,
+		Guard:            guard,
+		Security:         security,
+		Tooling:          tooling,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: init runtime: %v\n", err)
@@ -299,64 +261,6 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 	return 0
-}
-
-func buildTools(
-	ctx context.Context,
-	registry *local.Registry,
-	host *mcp.Host,
-	servers []mcp.ServerConfig,
-) ([]runtime.ToolDefinition, map[string]mcpToolRef, []string, error) {
-	var (
-		defs    []runtime.ToolDefinition
-		mcpRefs = make(map[string]mcpToolRef)
-		builtin []string
-	)
-	for _, tool := range registry.List() {
-		builtin = append(builtin, tool.Name())
-		defs = append(defs, runtime.ToolDefinition{
-			Name:            tool.Name(),
-			Description:     tool.Description(),
-			InputSchemaJSON: string(tool.InputSchema()),
-		})
-	}
-	for _, serverCfg := range servers {
-		tools, err := host.ListTools(ctx, serverCfg.Name)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("server %q: %w", serverCfg.Name, err)
-		}
-		for _, tool := range tools {
-			name := "mcp__" + sanitizeToolSegment(serverCfg.Name) + "__" + sanitizeToolSegment(tool.Name)
-			mcpRefs[name] = mcpToolRef{server: serverCfg.Name, tool: tool.Name}
-			schema := string(tool.InputSchema)
-			if strings.TrimSpace(schema) == "" {
-				schema = "{}"
-			}
-			defs = append(defs, runtime.ToolDefinition{
-				Name:            name,
-				Description:     tool.Description,
-				InputSchemaJSON: schema,
-			})
-		}
-	}
-	return defs, mcpRefs, builtin, nil
-}
-
-func sanitizeToolSegment(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-', r == '.':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('_')
-		}
-	}
-	out := b.String()
-	if len(out) > 40 {
-		out = out[:40]
-	}
-	return out
 }
 
 func reportDeviceEndpoints(ctx context.Context, client hubv1connect.HubControlServiceClient, protocolVersion string, builtinKeys []string) error {

@@ -512,26 +512,52 @@ sudo systemctl restart agent-node
 
 加 `--follow`（或 `AGENT_MESH_FOLLOW=1`）后，进程会保持同一个会话的交互链路：第一轮结束后调用 `SessionTurnEnd` 把会话停在 `waiting_input` 并释放 worktree lease；空闲期间停止 session/lease 心跳、不持有 Hub lease，但保留进程与本地 worktree flock。之后通过 `WaitForTurn` 等待 `AppendUserMessage` 排队的下一轮，重新 acquire 新 epoch 并继续同一 transcript；收到 `CloseSession` 后以 0 退出。`--max-turns=N`（`AGENT_MESH_MAX_TURNS`）在 N 轮后停在 `waiting_input`，不终止会话。默认（不加 `--follow`）行为与旧版本完全一致。
 
-它**仍然不是**可长期驻留、自动接单的多会话守护进程：一个进程只服务一个 `--session-id`，仍需要外部为每个会话准备 worktree 与 token。仓库里的 `deploy/node-install/agent-node.service` 只是单会话模板。
+### 4.5.1 **常驻多会话 daemon（推荐用于自动接单）**
 
-三种可行运行方式：
+`agent-node --daemon`（或 `AGENT_MESH_DAEMON=1`）是面向单台设备的多会话工作者，**不需要**预配置 `SESSION_ID`/`WORKTREE_ID`/`WORKSPACE_ID`：
 
-1. **Desktop 监督**：`AGENT_MESH_NODE_AUTOSTART=1`、`AGENT_MESH_NODE_BIN=/usr/local/bin/agent-node`、`AGENT_MESH_NODE_ARGS="--workspace-id ... --session-id ... --worktree-id ... --worktree-dir ..."`；需要多轮交互时在参数里加 `--follow`，由桌面端为当前会话拉起并在干净退出后不重启。
-2. **每会话 unit 实例**：把 `agent-node.service` 改成 `agent-node@.service`，用 `%i` 注入 session ID，由外部调度器（systemd transient unit、Nomad、自研 supervisor）在会话创建时启动。
-3. **一次性 CLI/容器**：由上层编排器为每个会话准备 worktree 与 token，执行一次 `agent-node` 并回收；不需要追问时不要加 `--follow`。
+```bash
+agent-node --daemon --max-sessions 4 \
+  --hub-url http://10.66.0.1:7443 \
+  --token-file /etc/agent-node/token \
+  --state-dir /var/lib/agent-node
+```
 
-**多会话调度缺口**：v0.0.1-beta 没有“常驻 Node 自动领取 Hub 会话”的实现；不要把 `agent-node.service` 当成多会话 daemon，也不要依赖 `Restart=on-failure` 自动接新会话（成功退出不会重启）。这是当前版本最重要的部署限制。
+- 进程持有 `<state-dir>/locks/daemon.lock`，同一 state dir/设备只能有一个 daemon；本地服务 socket/token 使用 daemon 专用路径（`agent-node-daemon.sock`、`local-service-daemon.token`）。
+- 通过内部 RPC `WaitForWork` 长轮询本设备的 `queued` 任务会话和 `waiting_input + pending_turn` 追问；拿到工作后按 `worktree_path` 建每 worker 的工具/MCP/policy，执行**一轮**，成功调用 `SessionTurnEnd` 把会话停回 `waiting_input` 并释放 lease，失败调用 `SessionFinish(failed|aborted)`。成功回合不会终止会话，后续追问可继续。
+- `--max-sessions`（`AGENT_MESH_MAX_SESSIONS`，默认 4，范围 1–64）限制本机并发；Hub 仍按 workspace/device 的 `max_concurrent_sessions` 做准入。worktree 忙、容量已满、claim 竞争等属于“稍后重试”，不会把会话判死。
+- daemon 必须能访问所有 worktree 的本地路径；token 是设备级。SIGTERM 会停止发现、取消 worker、释放 lease/lock 后退出，可直接由 systemd 管理并重启。
+- `--daemon` 与 `--session-id`/`--follow` 互斥；入站 A2A（`--a2a-listen`）在 daemon 模式下会记录 warning 并跳过，需要 A2A 时另起单会话节点。
+- `/v1/status` 保持 `/healthz` + Bearer token 约定，但返回 daemon 聚合状态（`state`、`max_sessions`、`active_sessions`、`sessions[]`、`last_error`）。
 
-离线任务的排队现在是并发安全的：在线/离线启动共用一套路径，每个任务最多一个未终态会话，派发不会超过工作空间/设备的 `max_concurrent_sessions`，并且任务描述会作为第一条用户消息持久化（schema `00016`）。但“把队列交给在线节点”的 headless 派发与常驻 daemon 仍未实现，属于 [#140](https://github.com/devcxl/agent-mesh/issues/140) 的下一阶段；当前仍按 `StartTaskSession` 返回的 session id 手动启动节点。
+systemd 示例（替代单会话模板）：
 
-工作树注册/查询已经可用（`agent-cli worktree register|list`）；从 `StartTaskSession` 到自动拉起同机 node 的单会话交接仍在 [#85](https://github.com/devcxl/agent-mesh/issues/85) 跟踪。在那之前，请把上面的手动参数或 Desktop 监督视为正式运行方式。
+```ini
+[Service]
+ExecStart=/usr/local/bin/agent-node --daemon --max-sessions 4
+EnvironmentFile=/etc/agent-node/node.env
+Restart=on-failure
+RestartSec=5
+```
+
+其中 `node.env` 只需 `AGENT_MESH_HUB_URL`、`AGENT_MESH_TOKEN_FILE`、可选的 `AGENT_MESH_STATE_DIR`/`AGENT_MESH_WORKTREE_DIR`、fallback 与 AppContainer 开关；不再需要三个 UUID。
+
+单会话模式仍保留：
+
+1. **Desktop 监督**：`AGENT_MESH_NODE_AUTOSTART=1`、`AGENT_MESH_NODE_BIN=/usr/local/bin/agent-node`、`AGENT_MESH_NODE_ARGS="--workspace-id ... --session-id ... --worktree-id ... --worktree-dir ..."`；需要多轮交互时加 `--follow`。
+2. **每会话 unit 实例**：`agent-node@.service` 用 `%i` 注入 session ID，由外部调度器启动。
+3. **一次性 CLI/容器**：为每个会话准备 worktree/token，执行一次 `agent-node` 并回收。
+
+**仍缺的自动化**：Desktop 对新建会话的 auto-follow/autostart 与 queued/reused 会话 UI 仍属下一阶段；daemon 本身不创建 worktree/session。离线排队与第一条指令持久化已由 schema `00016` 统一，daemon 只负责领取与执行。
+
+工作树注册/查询已经可用（`agent-cli worktree register|list`）；同机单会话自动交接仍在 [#85](https://github.com/devcxl/agent-mesh/issues/85) 跟踪。
 
 ### 4.6 Windows / macOS 补充
 
 - **Windows**：`agent-node_0.0.1-beta_windows_amd64.exe` + `install-windows.ps1`（管理员 PowerShell）。
   - **原生服务（P1-38）**：`agent-node.exe --run-service` 通过 `golang.org/x/sys/windows/svc` 实现 SCM 协议；安装器用 `New-Service` 注册真正的 Win32 服务（`agent-mesh-node`，自动启动），不再是开机计划任务，也不会再出现 Error 1053。普通控制台运行不需要 SCM，只有带 `--run-service` 时才会进入服务模式。
   - **账号**：默认以低权限内置账号 `NT AUTHORITY\LocalService`（SID `S-1-5-19`）运行，**不使用 LocalSystem**。内置服务账号已具备“作为服务登录”权限；若改成自定义账号，必须自行在 `secpol.msc → 本地策略 → 用户权限分配 → 作为服务登录` 授权，否则 `sc start` 会报 1069，安装器会给出明确提示。
-  - **服务语义**：默认一次服务启动执行一个 agent-node turn 后正常退出；加 `--follow` 时同一服务进程会驻留等待该会话的后续轮次（`waiting_input` 空闲期不持有 lease），`CloseSession` 或 `--max-turns` 到达后正常退出。崩溃由 SCM 恢复策略（`sc failure`）重试。常驻多会话 daemon 仍属未来项（见 §4.5）。
+  - **服务语义**：默认一次服务启动执行一个 agent-node turn 后正常退出；加 `--follow` 时同一服务进程会驻留等待该会话的后续轮次（`waiting_input` 空闲期不持有 lease），`CloseSession` 或 `--max-turns` 到达后正常退出；加 `--daemon` 时服务作为常驻多会话 worker 自动领取本设备的 queued 任务与追问（见 §4.5.1），崩溃由 SCM 恢复策略（`sc failure`）重试。
   - **权限与 token**：安装器只授予服务账号所需目录权限（InstallDir/ConfigDir 读执行、StateDir/WorktreeDir 修改），并使用通用 SID 形式（`*S-1-5-18`、`*S-1-5-32-544`、`*S-1-5-19`）调用 `icacls`，避免非英文系统组名失败；每个原生命令后都检查 `$LASTEXITCODE`。token 文件 ACL 关闭继承，仅 SYSTEM、Administrators 与服务账号（只读），安装后立即校验。
   - **Named Pipe（P1-24）**：本地服务使用 `go-winio`，DACL 仅授予当前进程用户 SID（服务模式下即服务账号 SID），并启用 `PIPE_REJECT_REMOTE_CLIENTS` 与重叠/异步 I/O；连接时还会校验客户端进程 token 的用户 SID。其他本地用户和远程 SMB 客户端无法访问。**注意**：因此本地客户端必须与 agent-node 运行在同一账号下；服务以 LocalService 运行时，普通交互式桌面用户不能直接打开该 pipe（这是有意的隔离，不是缺陷）。
   - **Shell 行为**：`bash` 工具在 Windows 上使用 `cmd.exe /c <command>`（不是 `sh -c`），语义与 POSIX shell 不同；默认超时 120s，调用方可指定但上限 600s，不存在无界子进程。
@@ -539,7 +565,7 @@ sudo systemctl restart agent-node
   - **Wintun / 回退**：需要 Wintun 才能用 443/UDP 直连；没有 Wintun 时仍可通过 `-FallbackURL https://hub.example.com` 走 443/TCP（不需要高权限）。直连需要创建适配器时要提权；不要仅为 Wintun 就把整个 Node 跑成 LocalSystem，否则模型驱动的工具会继承本机管理员权限。
   - **服务账号与沙箱的取舍**：LocalService 是低权限账号，若它无权创建 AppContainer profile，`auto` 模式下高风险工具会 fail closed（`bash` 也属于高风险）。此时可显式设置 `AGENT_MESH_WINDOWS_APPCONTAINER=off` 改用 Job Object + 人工审批，或改用具备所需权限的专用账号；不要为此回退到 LocalSystem。
   - **仍需人工**：写入设备 token、安装 Wintun、首次 `sc.exe start`（或安装时加 `-StartService`）、自定义账号的“作为服务登录”授权，以及真机验收（[#4]）。AppContainer `auto|require|off` 与 `AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK=true` 语义不变：高风险工具在隔离不可用时 **fail closed**，且不会先弹审批再必拒。
-- **macOS**：`agent-node_0.0.1-beta_darwin_arm64`（或 amd64）+ `com.agentmesh.node.plist`，放入 `~/Library/LaunchAgents` 或 `/Library/LaunchDaemons` 并 `launchctl load`。plist 是**单会话模板**（`agent-node` 一进程一会话，跑完即退出），加载前必须把占位 UUID、token 路径与 worktree 路径全部替换；不要把它当多会话 daemon。文件内路径按 Apple Silicon 的 Homebrew 前缀 `/opt/homebrew` 编写，Intel Mac 请改成 `/usr/local`（或你实际安装的前缀）。plist 内的 `AGENT_MESH_HUB_URL` 必须是 `http://10.66.0.1:7443`。
+- **macOS**：`agent-node_0.0.1-beta_darwin_arm64`（或 amd64）+ `com.agentmesh.node.plist`，放入 `~/Library/LaunchAgents` 或 `/Library/LaunchDaemons` 并 `launchctl load`。plist 默认是单会话模板（跑完即退出）；多会话自动接单请改用 `--daemon`，并删除占位 UUID、保留 token 路径与状态目录。文件内路径按 Apple Silicon 的 Homebrew 前缀 `/opt/homebrew` 编写，Intel Mac 请改成 `/usr/local`（或你实际安装的前缀）。plist 内的 `AGENT_MESH_HUB_URL` 必须是 `http://10.66.0.1:7443`。
 
 ## 5. Desktop
 
@@ -634,7 +660,7 @@ journalctl -u agent-hub -n 50 --no-pager
 2. 以迁移角色执行 `goose -dir sql/migrations postgres "$MIGRATION_URL" up`，确认 `goose version` 为 **15**。`00014_multiturn_sessions.sql` 增加 `waiting_input`、`sessions.pending_turn_at` 与租约提升/对账逻辑；`00015_admin_audit_indexes.sql` 只增加审计索引。两版都带保护的 down 迁移；有 `waiting_input` 会话时 `00014 down` 会拒绝执行。
 3. 替换 `agent-hub` 二进制并重启；如升级前已把 Hub 应用角色限制为迁移后授权，请按 §6.1 第 5 步重新 GRANT。
 4. 验证：`agent-hub version`、`/healthz`、`/readyz`、`goose version`=15，以及 `sessions` 上存在 `waiting_input`/`pending_turn_at`。
-5. 多轮会话的节点侧使用 `agent-node --follow`（可配 `--max-turns=N`）；它在一个进程内连续执行多轮并在轮次间回到 `waiting_input`。**当前仍需要有一个在线的 follow 节点**：无在线节点时 `AppendUserMessage` 只会置位 `pending_turn_at`，headless 派发/多会话 daemon 尚未实现（见 [#140](https://github.com/devcxl/agent-mesh/issues/140)）。桌面 supervisor 不会自动开启 `--follow`。
+5. 多轮会话的节点侧有两种驻留方式：`agent-node --follow` 固定服务一个会话，`agent-node --daemon` 自动领取本设备的 queued 任务与 `pending_turn` 追问并在每轮后回到 `waiting_input`（见 §4.5.1）。没有在线节点时 `AppendUserMessage` 只会置位 `pending_turn_at`，daemon 上线后领取；桌面 supervisor 仍不会自动开启 `--follow`。
 
 ### 6.2 密钥轮换
 
@@ -727,7 +753,7 @@ go test -count=1 ./tests/e2e/webui/... -v -timeout 12m
 | `--wg-enabled` 启动报 `wireguard handshake failed` | UDP 443 不可达、Hub 公钥不匹配、assigned IP 冲突或 PrivateKey 不是本次 join 的节点密钥 | 按报错检查 `AGENT_MESH_WG_HUB_ENDPOINT`/`_HUB_PUBLIC_KEY`/`_ASSIGNED_IP`；`nc -u -v <hub> 443` 验证 UDP；确认 Hub 侧 peer 公钥与 `--wg-private-key` 对应 |
 | 用户态隧道启动后 `wg show` / `ip link` 看不到设备 | `--wg-enabled` 使用进程内 wireguard-go + gVisor，不创建系统网卡 | 属正常现象；排查看 `journalctl -u agent-node` 与启动错误，不要依赖 `wg show` |
 | 用户态隧道下 `/v1/status` 的 `wg_handshake_at` 为空 | 该字段通过 `wg show <iface> latest-handshakes` 采样，而用户态设备没有系统网卡，命令取不到值 | 已知限制，不是隧道故障；以 Hub RPC 是否正常与启动时首次握手是否通过为准 |
-| Node 显示 `queued`/`offline` | Node 进程已退出（一会话一进程）或租约未续 | 为每个会话启动新进程；检查 `journalctl -u agent-node` 的 lease 错误 |
+| Node 显示 `queued`/`offline` | 设备离线、daemon 未运行或租约未续 | 启动/重启 `agent-node --daemon`；检查 `journalctl -u agent-node` 的 discovery/lease 错误；单会话模式则为每个会话启动新进程 |
 | `missing access token` / `invalid or expired access token` | CLI 未登录、token 过期、设备被 revoke | `agent-cli login`；重新 `node join` 并更新 token 文件 |
 | `sha256sum` 校验失败 | 下载不完整或被篡改 | 删除重下；核对 `SHA256SUMS` 与 Release 页面 |
 | Desktop 一直 offline | `AGENT_MESH_HUB_URL` 错、证书不受信、或 443 不可达 | 用 `curl -v https://hub.example.com/healthz` 排查；检查系统时间与 CA |
@@ -755,7 +781,7 @@ go test -count=1 ./tests/e2e/webui/... -v -timeout 12m
 
 **v0.0.1-beta 已知限制**：
 
-- **Node 一会话一进程**：没有多会话常驻调度，需外部 supervisor/每会话 unit；`agent-node.service` 仅为模板。
+- **Node 多会话**：默认/`--follow` 仍是一会话一进程；多会话请使用 `agent-node --daemon`（见 §4.5.1）。桌面端 auto-follow 与 queued/reused UI 仍属下一阶段；单会话 unit 仍是 `--follow`/一次性运行的模板。
 - **Windows AppContainer**：`auto` 依赖系统能力；不可用时高风险工具 fail closed。每 worktree 独立 profile，正常关闭会撤销 ACL 并删除 profile；进程强杀可能残留，需下次正常关闭或手工 `icacls /remove` 清理。`#42` 的真实桌面验证仍待完成。
 - **无签名/公证**：macOS `.app`、Windows `.exe` 均未签名；无 `.dmg`、无 Windows 安装器。平台签名/公证由 [#87](https://github.com/devcxl/agent-mesh/issues/87) 跟踪。
 - **`#4` 手工视觉检查**：macOS/Windows 的 IME、拖拽、大 Diff、流式 Markdown、剪贴板截图仍需人工验证。

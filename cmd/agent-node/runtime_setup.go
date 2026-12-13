@@ -1,0 +1,243 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	hubv1connect "github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
+	"github.com/devcxl/agent-mesh/internal/node/lease"
+	"github.com/devcxl/agent-mesh/internal/node/policy"
+	"github.com/devcxl/agent-mesh/internal/node/runtime"
+	"github.com/devcxl/agent-mesh/internal/node/sandbox"
+	"github.com/devcxl/agent-mesh/internal/node/toolhost/local"
+	"github.com/devcxl/agent-mesh/internal/node/toolhost/mcp"
+	"github.com/devcxl/agent-mesh/internal/protocol"
+)
+
+// nodeTooling is the per-worktree tool surface: the confined root, local tool
+// registry, MCP host, and the advertised tool definitions. It is built once for
+// a one-shot/follow node and once per daemon worker so concurrent sessions on
+// different worktrees never share a path confinement.
+type nodeTooling struct {
+	root         *policy.RootConfiner
+	policyEngine *policy.Engine
+	registry     *local.Registry
+	mcpHost      *mcp.Host
+	toolDefs     []runtime.ToolDefinition
+	mcpTools     map[string]mcpToolRef
+	builtinKeys  []string
+}
+
+// buildNodeTooling opens the worktree root, constructs local tools, connects the
+// configured MCP servers, and discovers the advertised tool definitions.
+func buildNodeTooling(
+	ctx context.Context,
+	worktreeDir string,
+	mcpCfg MCPConfig,
+	security sandbox.HostSecurity,
+) (*nodeTooling, error) {
+	root, err := policy.OpenRoot(worktreeDir)
+	if err != nil {
+		return nil, fmt.Errorf("open worktree root: %w", err)
+	}
+	policyEngine := policy.NewEngine(root, policy.PolicyRuleBased, nil)
+	registry, err := local.NewRegistry(local.ExecEnv{
+		WorktreeDir:     worktreeDir,
+		Root:            root,
+		Policy:          policyEngine,
+		Sandbox:         sandbox.DefaultRunner(),
+		SandboxConfig:   sandbox.Config{WorktreeDir: worktreeDir},
+		Redactor:        protocol.DefaultRedactor,
+		WindowsSecurity: security,
+	})
+	if err != nil {
+		_ = root.Close()
+		return nil, fmt.Errorf("init local tools: %w", err)
+	}
+
+	mcpHost := mcp.NewHost(mcp.HostConfig{DefaultTimeout: 30 * time.Second})
+	for _, serverCfg := range mcpCfg.Servers {
+		if err := mcpHost.AddServer(serverCfg); err != nil {
+			_ = mcpHost.Close()
+			_ = registry.Close()
+			_ = root.Close()
+			return nil, fmt.Errorf("mcp server %q: %w", serverCfg.Name, err)
+		}
+	}
+
+	toolDefs, mcpTools, builtinKeys, err := buildTools(ctx, registry, mcpHost, mcpCfg.Servers)
+	if err != nil {
+		_ = mcpHost.Close()
+		_ = registry.Close()
+		_ = root.Close()
+		return nil, fmt.Errorf("discover tools: %w", err)
+	}
+
+	return &nodeTooling{
+		root:         root,
+		policyEngine: policyEngine,
+		registry:     registry,
+		mcpHost:      mcpHost,
+		toolDefs:     toolDefs,
+		mcpTools:     mcpTools,
+		builtinKeys:  builtinKeys,
+	}, nil
+}
+
+// Close releases every resource and runs the process-global platform sandbox
+// cleanup. It is used by a one-shot/follow node and once at daemon shutdown.
+func (t *nodeTooling) Close() error {
+	if t == nil {
+		return nil
+	}
+	var errs []error
+	if t.mcpHost != nil {
+		errs = append(errs, t.mcpHost.Close())
+	}
+	if t.registry != nil {
+		errs = append(errs, t.registry.Close())
+	}
+	if t.root != nil {
+		errs = append(errs, t.root.Close())
+	}
+	return errors.Join(errs...)
+}
+
+// CloseWorktree releases only per-worktree resources. It deliberately skips the
+// process-global sandbox cleanup: a daemon runs several workers concurrently and
+// must not revoke another worker's Windows AppContainer profile mid-turn.
+func (t *nodeTooling) CloseWorktree() error {
+	if t == nil {
+		return nil
+	}
+	var errs []error
+	if t.mcpHost != nil {
+		errs = append(errs, t.mcpHost.Close())
+	}
+	if t.root != nil {
+		errs = append(errs, t.root.Close())
+	}
+	return errors.Join(errs...)
+}
+
+// hubEngineConfig is the per-session wiring shared by the one-shot/follow node
+// and every daemon worker.
+type hubEngineConfig struct {
+	SessionID    uuid.UUID
+	WorkspaceID  uuid.UUID
+	WorktreeID   uuid.UUID
+	ModelID      string
+	SystemPrompt string
+
+	HubClient        hubv1connect.HubControlServiceClient
+	StreamHubClient  hubv1connect.HubControlServiceClient
+	ApprovalClient   hubv1connect.ApprovalServiceClient
+	CheckpointClient hubv1connect.CheckpointServiceClient
+
+	Guard    *lease.Guard
+	Security sandbox.HostSecurity
+	Tooling  *nodeTooling
+}
+
+// newHubEngine builds the runtime engine from the shared per-worktree tooling
+// and per-session Hub adapters.
+func newHubEngine(cfg hubEngineConfig) (*runtime.Engine, error) {
+	if cfg.Tooling == nil {
+		return nil, fmt.Errorf("agent-node: tooling is required")
+	}
+	sessionID := cfg.SessionID.String()
+	workspaceID := cfg.WorkspaceID.String()
+	worktreeID := cfg.WorktreeID.String()
+	return runtime.NewEngine(runtime.Config{
+		SessionID:    cfg.SessionID,
+		WorkspaceID:  cfg.WorkspaceID,
+		WorktreeID:   cfg.WorktreeID,
+		ModelID:      cfg.ModelID,
+		SystemPrompt: cfg.SystemPrompt,
+		ToolDefs:     cfg.Tooling.toolDefs,
+		History:      &historyAdapter{client: cfg.StreamHubClient, sessionID: sessionID},
+		LLM:          &llmAdapter{client: cfg.StreamHubClient, modelID: cfg.ModelID},
+		Sink: &blockSinkAdapter{
+			client:    cfg.HubClient,
+			sessionID: sessionID,
+			prefix:    "node-" + sessionID + "-",
+			fencingFn: cfg.Guard.FencingToken,
+		},
+		Lease:       cfg.Guard,
+		Policy:      &policyAdapter{engine: cfg.Tooling.policyEngine, security: cfg.Security},
+		ToolExec:    &toolExecutorAdapter{local: cfg.Tooling.registry, mcpHost: cfg.Tooling.mcpHost, mcpTools: cfg.Tooling.mcpTools},
+		Trees:       &treeAdapter{dir: cfg.Tooling.root.RootDir()},
+		Checkpoints: &checkpointAdapter{client: cfg.CheckpointClient, workspaceID: workspaceID, sessionID: sessionID, worktreeID: worktreeID, fencingFn: cfg.Guard.FencingToken},
+		Approvals:   newApprovalAdapter(cfg.ApprovalClient, workspaceID, sessionID),
+		Control:     &controlAdapter{client: cfg.HubClient},
+		// Deterministic compaction summary by default. Swap in
+		// runtime.LLMSummarizer{Client: ...} when a single-shot completion
+		// client is available; it falls back to the deterministic summary.
+		Summarizer:   runtime.SummarizerFunc(runtime.SummarizeDeterministic),
+		Compaction:   runtime.CompactionOptions{MaxMessages: 80, KeepMessages: 40, MinTurns: 2},
+		RingCapacity: 512,
+	})
+}
+
+func buildTools(
+	ctx context.Context,
+	registry *local.Registry,
+	host *mcp.Host,
+	servers []mcp.ServerConfig,
+) ([]runtime.ToolDefinition, map[string]mcpToolRef, []string, error) {
+	var (
+		defs    []runtime.ToolDefinition
+		mcpRefs = make(map[string]mcpToolRef)
+		builtin []string
+	)
+	for _, tool := range registry.List() {
+		builtin = append(builtin, tool.Name())
+		defs = append(defs, runtime.ToolDefinition{
+			Name:            tool.Name(),
+			Description:     tool.Description(),
+			InputSchemaJSON: string(tool.InputSchema()),
+		})
+	}
+	for _, serverCfg := range servers {
+		tools, err := host.ListTools(ctx, serverCfg.Name)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("server %q: %w", serverCfg.Name, err)
+		}
+		for _, tool := range tools {
+			name := "mcp__" + sanitizeToolSegment(serverCfg.Name) + "__" + sanitizeToolSegment(tool.Name)
+			mcpRefs[name] = mcpToolRef{server: serverCfg.Name, tool: tool.Name}
+			schema := string(tool.InputSchema)
+			if strings.TrimSpace(schema) == "" {
+				schema = "{}"
+			}
+			defs = append(defs, runtime.ToolDefinition{
+				Name:            name,
+				Description:     tool.Description,
+				InputSchemaJSON: schema,
+			})
+		}
+	}
+	return defs, mcpRefs, builtin, nil
+}
+
+func sanitizeToolSegment(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := b.String()
+	if len(out) > 40 {
+		out = out[:40]
+	}
+	return out
+}

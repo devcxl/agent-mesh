@@ -546,12 +546,26 @@ func (s *Server) SessionClaim(
 			outTaskID  *uuid.UUID
 			deadlineAt *time.Time
 			reason     string
+			// Capacity counters are surfaced for observability; the claim itself
+			// already fails with a *_concurrency_reached reason when they bind.
+			workspaceActive int32
+			workspaceLimit  int32
+			deviceActive    int32
+			deviceLimit     int32
 		)
+		// The guarded claim enforces the same workspace/device capacity gate as
+		// an online start, and promotes a queued session to active in the same
+		// statement that records the execution deadline. A resident daemon
+		// claims queued work through this RPC, so an unguarded claim here would
+		// let two daemons exceed max_concurrent_sessions and would leave the
+		// session queued (SessionTurnEnd then rejects a non-active session).
 		const q = `
-			SELECT claimed, task_id, execution_deadline_at, reason
-			FROM session_execution_claim($1, $2, $3, $4)`
+			SELECT claimed, task_id, execution_deadline_at, reason,
+			       workspace_active, workspace_limit, device_active, device_limit
+			FROM session_execution_claim_guarded($1, $2, $3, $4)`
 		if err := tx.QueryRow(ctx, q, taskID, sessionID, scope.DeviceID, timeoutSeconds).Scan(
 			&claimed, &outTaskID, &deadlineAt, &reason,
+			&workspaceActive, &workspaceLimit, &deviceActive, &deviceLimit,
 		); err != nil {
 			return err
 		}

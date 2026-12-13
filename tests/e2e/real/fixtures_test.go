@@ -32,9 +32,9 @@ func newWGPublicKey(t *testing.T) string {
 	return base64.StdEncoding.EncodeToString(key.PublicKey().Bytes())
 }
 
-func newGitRepo(t *testing.T, parent string) (string, string) {
+func newGitRepo(t *testing.T, parent, name string) (string, string) {
 	t.Helper()
-	dir := filepath.Join(parent, "repo")
+	dir := filepath.Join(parent, name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("create repo dir: %v", err)
 	}

@@ -68,6 +68,7 @@ Without `--wg-enabled` the node uses the host OS WireGuard interface managed by
 | --- | --- |
 | Lease acquire / renew / release | `AcquireWorktreeLease`, `RenewWorktreeLease`, `ReleaseWorktreeLease` |
 | Session lifecycle | `SessionClaim`, `SessionHeartbeat`, `SessionFinish` |
+| Work discovery (daemon) | `WaitForWork` (device-authenticated long-poll for queued sessions and pending turns) |
 | Interactive turn boundary | `SessionTurnEnd` (park in `waiting_input`), `WaitForTurn` (long-poll follow-ups/close) |
 | LLM streaming | `StreamChat` |
 | Block persistence / replay | `PushMessageBlocks` (returns `persisted_blocks`) |
@@ -104,6 +105,61 @@ Failure handling: a turn error, a lease-acquire failure, a non-retryable
 `WaitForTurn` error, or context cancellation calls `SessionFinish` with `failed`
 (or `aborted` when the context was cancelled) and exits non-zero. In-process
 approval bookkeeping, MCP connections, and tool state survive across turns.
+
+## Resident multi-session daemon (`--daemon`)
+
+`--daemon` (or `AGENT_MESH_DAEMON=1`) turns the node into a device-scoped
+worker that needs **no preconfigured session**. It is a separate mode: combining
+it with `--session-id` or `--follow` is rejected. `--workspace-id`,
+`--worktree-id` and `--worktree-dir` are not required; when `--worktree-id` is
+present it is ignored with a warning, and a daemon-scoped socket/token file is
+used (`agent-node-daemon.sock`, `local-service-daemon.token`). `--max-sessions`
+(`AGENT_MESH_MAX_SESSIONS`, default 4, 1–64) bounds local workers.
+
+Discovery loop:
+
+1. Hold `<state-dir>/locks/daemon.lock` so two daemons never share one
+   device/state dir. Report the device endpoints once at startup.
+2. Long-poll `WaitForWork` (30s, limit 1) with a free local worker slot. Idle
+   timeouts poll again; transient errors retry with bounded exponential backoff
+   (1s → 15s); non-retryable/auth errors exit the daemon.
+3. An in-flight session id is not started twice. Work items are never hoarded:
+   the slot is reserved before polling and released when the worker exits.
+
+Per work item (one turn):
+
+1. Acquire the same per-worktree local lock as a manual node
+   (`<state-dir>/locks/<worktree-id>.lock`). A busy worktree defers the item
+   without failing the session.
+2. `QUEUED` work calls `SessionClaim`; the Hub's guarded claim enforces
+   workspace/device capacity and promotes the row to `active`. `PENDING_TURN`
+   skips the claim. A capacity/busy/expired claim or lease rejection is retried
+   by a later poll; it is never terminalized.
+3. Acquire the Hub worktree lease with a per-worker `lease.Guard` (owner id
+   includes the session) and run **exactly one** `RunTurn(TurnInput{})`. The head
+   already carries the persisted task instruction or the appended follow-up, so
+   no prompt is injected by the node.
+4. On success call `SessionTurnEnd` with the (possibly re-acquired) fencing token
+   and assistant message id, which releases the Hub lease and parks the session
+   in `waiting_input`. **`SessionFinish(completed)` is never called in daemon
+   mode**, so the conversation stays open for later follow-ups.
+5. On a turn failure call `SessionFinish(failed)` (or `aborted` when the turn
+   context was cancelled). Always release the lease/local lock/slot and close
+   the per-worker tooling.
+
+Local tools, policy, Git trees and MCP servers are built per worker for the
+work item's `worktree_path`, so two sessions on different worktrees never share
+a path confinement. MCP servers without an explicit `worktree_dir` inherit the
+worker's worktree. Inbound A2A (`--a2a-listen`) is disabled in daemon mode
+because it needs a single-session process; a warning is logged and the setting
+is ignored.
+
+`/v1/status` keeps the same `/healthz` + bearer-token contract but returns an
+aggregate daemon shape: `state` (`discovering`/`running`/`draining`/`stopped`),
+`max_sessions`, `active_sessions`, `last_error`, and a `sessions[]` list with
+`session_id`, `workspace_id`, `worktree_id`, `kind`, `state`, `started_at` and
+`last_error`. Recently finished sessions are retained (bounded) with their final
+local state (`parked`, `failed`, `aborted`, `retry`, `skipped`).
 
 ## Windows AppContainer sandbox (#42)
 
@@ -170,11 +226,14 @@ Remaining Windows runtime caveats:
 
 ## Remaining limitations
 
-- Follow mode covers one interactive session per process. Headless dispatch of a
-  pending turn when no node is online, Desktop supervisor auto-follow wiring, and
-  approval continuity across a process restart are not implemented; a node
-  restart starts a fresh turn loop and cannot reconstruct an in-memory approval
-  batch.
+- Approval continuity across a process restart is not implemented; a restarted
+  node starts a fresh turn and cannot reconstruct an in-memory approval batch.
+- The daemon executes one turn per work item and then re-polls. Desktop
+  supervisor auto-follow/autostart wiring for newly created sessions and the
+  queued/reused-session UI remain the next lane; the daemon itself does not
+  create worktrees or sessions.
+- Inbound A2A delegation is disabled in daemon mode (run a single-session node
+  for it).
 - `ListMessages` traverses the active branch by message id server-side
   (`head_message_id -> parent_id`, stopping before
   `compacted_up_to_message_id`). Very long sessions do an O(branch) id walk per
