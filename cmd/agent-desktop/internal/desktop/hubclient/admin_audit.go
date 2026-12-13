@@ -12,12 +12,36 @@ import (
 )
 
 // Audit source values mirror admin.v1.AuditEventSource without leaking
-// protobuf enums into the app. AuditSourceAll asks the Hub for both sources.
+// protobuf enums into the app. AuditSourceAll removes the source filter; the
+// remaining values select one durable or projected source.
 const (
-	AuditSourceAll      = "all"
-	AuditSourceTask     = "task"
-	AuditSourceApproval = "approval"
+	AuditSourceAll          = "all"
+	AuditSourceTask         = "task"
+	AuditSourceApproval     = "approval"
+	AuditSourceNotification = "notification"
+	AuditSourceWorkspace    = "workspace"
+	AuditSourceMember       = "member"
+	AuditSourceDevice       = "device"
+	AuditSourceCatalog      = "catalog"
+	AuditSourceSecret       = "secret"
+	AuditSourceMemory       = "memory"
 )
+
+// AuditSourceValues is the filter order the desktop renders.
+func AuditSourceValues() []string {
+	return []string{
+		AuditSourceAll,
+		AuditSourceTask,
+		AuditSourceApproval,
+		AuditSourceNotification,
+		AuditSourceWorkspace,
+		AuditSourceMember,
+		AuditSourceDevice,
+		AuditSourceCatalog,
+		AuditSourceSecret,
+		AuditSourceMemory,
+	}
+}
 
 // AuditTaskEventTypes and AuditApprovalEventTypes are the event types the
 // desktop filter offers as known values. Task types are matched verbatim and
@@ -53,6 +77,33 @@ var (
 		"approval.expired",
 		"approval.cancelled",
 	}
+	// AuditDurableEventTypes lists the dotted event types written by the
+	// durable audit_events sources (notification/workspace/member/device/
+	// catalog/secret/memory). They are suggestions only; the Hub accepts any
+	// bounded exact event type.
+	AuditDurableEventTypes = []string{
+		"notification.channel_created",
+		"notification.channel_deleted",
+		"workspace.updated",
+		"workspace.archived",
+		"workspace.unarchived",
+		"member.added",
+		"member.updated",
+		"member.removed",
+		"device.grant_upserted",
+		"device.grant_removed",
+		"device.revoked",
+		"device.enrollment_token_created",
+		"catalog.provider_upserted",
+		"catalog.provider_deleted",
+		"catalog.model_upserted",
+		"catalog.model_deleted",
+		"secret.created",
+		"secret.deleted",
+		"memory.verified",
+		"memory.unverified",
+		"memory.deleted",
+	}
 )
 
 // AuditEvent is one row of the read-only task/approval feed. Approval rows
@@ -68,6 +119,8 @@ type AuditEvent struct {
 	TaskID        string
 	SessionID     string
 	ApprovalID    string
+	ResourceType  string
+	ResourceID    string
 	Summary       string
 	PayloadJSON   string
 	CreatedAt     time.Time
@@ -138,6 +191,8 @@ func auditEventFromProto(event *adminv1.AuditEvent) AuditEvent {
 		TaskID:        event.GetTaskId(),
 		SessionID:     event.GetSessionId(),
 		ApprovalID:    event.GetApprovalId(),
+		ResourceType:  event.GetResourceType(),
+		ResourceID:    event.GetResourceId(),
 		Summary:       event.GetSummary(),
 		PayloadJSON:   event.GetPayloadJson(),
 		CreatedAt:     timestampTime(event.GetCreatedAt()),
@@ -164,11 +219,33 @@ func auditSourceEnums(raw []string) ([]adminv1.AuditEventSource, error) {
 			}
 			seen[normalized] = true
 			out = append(out, adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_APPROVAL)
+		case AuditSourceNotification:
+			out = appendAuditDurable(out, seen, normalized, adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_NOTIFICATION)
+		case AuditSourceWorkspace:
+			out = appendAuditDurable(out, seen, normalized, adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_WORKSPACE)
+		case AuditSourceMember:
+			out = appendAuditDurable(out, seen, normalized, adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_MEMBER)
+		case AuditSourceDevice:
+			out = appendAuditDurable(out, seen, normalized, adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_DEVICE)
+		case AuditSourceCatalog:
+			out = appendAuditDurable(out, seen, normalized, adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_CATALOG)
+		case AuditSourceSecret:
+			out = appendAuditDurable(out, seen, normalized, adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_SECRET)
+		case AuditSourceMemory:
+			out = appendAuditDurable(out, seen, normalized, adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_MEMORY)
 		default:
 			return nil, fmt.Errorf("hubclient: unsupported audit source %q", value)
 		}
 	}
 	return out, nil
+}
+
+func appendAuditDurable(out []adminv1.AuditEventSource, seen map[string]bool, name string, source adminv1.AuditEventSource) []adminv1.AuditEventSource {
+	if seen[name] {
+		return out
+	}
+	seen[name] = true
+	return append(out, source)
 }
 
 func auditSourceLabel(source adminv1.AuditEventSource) string {
@@ -177,6 +254,20 @@ func auditSourceLabel(source adminv1.AuditEventSource) string {
 		return AuditSourceTask
 	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_APPROVAL:
 		return AuditSourceApproval
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_NOTIFICATION:
+		return AuditSourceNotification
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_WORKSPACE:
+		return AuditSourceWorkspace
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_MEMBER:
+		return AuditSourceMember
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_DEVICE:
+		return AuditSourceDevice
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_CATALOG:
+		return AuditSourceCatalog
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_SECRET:
+		return AuditSourceSecret
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_MEMORY:
+		return AuditSourceMemory
 	default:
 		return ""
 	}

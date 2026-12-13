@@ -10,9 +10,17 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
-// adminNotifications manages per-user generic notification channels. Config is
-// rendered as plain text (never HTML) and the optional secret is write-only.
+// adminNotifications manages per-user generic notification channels and the
+// durable delivery history. Channel config is rendered as plain text (never
+// HTML) and the optional secret is write-only. Delivery rows only expose the
+// masked recipient hint and a redacted error; config, endpoints, chat ids,
+// email addresses and secrets are never rendered.
 func (s *Shell) adminNotifications(c *ui.Context, st app.State) {
+	s.adminNotificationChannels(c, st)
+	s.adminNotificationHistory(c, st)
+}
+
+func (s *Shell) adminNotificationChannels(c *ui.Context, st app.State) {
 	t := c.Theme()
 
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
@@ -176,6 +184,225 @@ func (s *Shell) adminChannelForm(c *ui.Context) {
 			})
 		})
 	})
+}
+
+// adminNotificationHistory renders the durable delivery attempt history.
+func (s *Shell) adminNotificationHistory(c *ui.Context, st app.State) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Gap(2).Grow(1).Children(func() {
+			ui.Text(c, i18n.T("admin.notifications.history.title")).FontSize(12).Bold()
+			ui.Text(c, i18n.T("admin.notifications.history.help")).FontSize(9).TextColor(t.TextMuted).Wrap()
+			ui.Text(c, i18n.T("admin.notifications.history.readOnly")).FontSize(9).TextColor(t.TextMuted).Wrap()
+		})
+		ui.Text(c, i18n.T("admin.notifications.history.count", st.Admin.NotificationTotal)).
+			FontSize(9).TextColor(t.TextMuted)
+		ui.Button(c, i18n.T("admin.notifications.history.refresh")).OnClick(func() {
+			if s.Actions != nil {
+				s.Actions.RefreshAdmin()
+			}
+		})
+	})
+	s.adminNotificationHistoryFilters(c, st)
+
+	if st.Admin.NotificationsLoading && len(st.Admin.Notifications) == 0 {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Spinner(c)
+			ui.Text(c, i18n.T("admin.loading")).FontSize(10).TextColor(t.TextMuted)
+		})
+		return
+	}
+	if st.Admin.NotificationsErr != "" {
+		ui.Text(c, st.Admin.NotificationsErr).FontSize(10).TextColor(t.Danger).Wrap()
+		return
+	}
+	deliveries := st.Admin.Notifications
+	if len(deliveries) == 0 {
+		ui.Text(c, i18n.T("admin.notifications.history.empty")).FontSize(10).TextColor(t.TextMuted)
+		return
+	}
+	s.adminPager(c, "admin.notifications.history", st.Admin.NotificationOffset,
+		st.Admin.NotificationTotal, adminNotificationPageSize, func(delta int) {
+			if s.Actions != nil {
+				s.Actions.SetAdminNotificationPage(delta)
+			}
+		})
+	list := s.adminListFor(&s.adminNotificationList)
+	list.Key = func(i int) any {
+		if i >= 0 && i < len(deliveries) {
+			return deliveries[i].ID
+		}
+		return i
+	}
+	ui.List(c, list, len(deliveries), func(i int) {
+		s.adminNotificationDeliveryRow(c, deliveries[i])
+	}).FillWidth().Padding(2)
+}
+
+func (s *Shell) adminNotificationHistoryFilters(c *ui.Context, st app.State) {
+	t := c.Theme()
+	channelOptions := []string{i18n.T("admin.notifications.history.allChannels")}
+	channelIDs := []string{""}
+	for _, channel := range st.Admin.Channels {
+		label := channel.Name
+		if strings.TrimSpace(label) == "" {
+			label = shortID(channel.ID)
+		}
+		label = label + " · " + adminChannelTypeLabel(channel.ChannelType)
+		channelOptions = append(channelOptions, label)
+		channelIDs = append(channelIDs, channel.ID)
+	}
+	selected := channelOptions[0]
+	for i, id := range channelIDs {
+		if id == st.Admin.NotificationChannelID {
+			selected = channelOptions[i]
+		}
+	}
+	ui.Row(c).Gap(10).Wrap().AlignItems(ui.End).Children(func() {
+		ui.Field(c, i18n.T("admin.notifications.history.channel"), func() {
+			ui.Select(c, &selected, channelOptions).Width(260).OnChange(func() {
+				idx := adminLabelIndex(channelOptions, selected)
+				if s.Actions == nil || idx < 0 || idx >= len(channelIDs) {
+					return
+				}
+				s.Actions.SetAdminNotificationFilter(channelIDs[idx], st.Admin.NotificationStatus,
+					st.Admin.NotificationFrom, st.Admin.NotificationTo)
+			})
+		})
+		ui.Column(c).Gap(4).Children(func() {
+			ui.Text(c, i18n.T("admin.notifications.history.status")).FontSize(9).TextColor(t.TextMuted)
+			statuses := adminDeliveryStatusValues()
+			labels := adminDeliveryStatusLabels()
+			idx := adminDeliveryStatusIndex(st.Admin.NotificationStatus)
+			ui.Segmented(c, &idx, labels...).OnChange(func() {
+				if s.Actions == nil || idx < 0 || idx >= len(statuses) {
+					return
+				}
+				s.Actions.SetAdminNotificationFilter(st.Admin.NotificationChannelID, statuses[idx],
+					st.Admin.NotificationFrom, st.Admin.NotificationTo)
+			})
+		})
+		ui.Field(c, i18n.T("admin.notifications.history.from"), func() {
+			ui.TextInput(c, &s.adminNotificationFrom).Placeholder("YYYY-MM-DD").Width(130)
+		})
+		ui.Field(c, i18n.T("admin.notifications.history.to"), func() {
+			ui.TextInput(c, &s.adminNotificationTo).Placeholder("YYYY-MM-DD").Width(130)
+		})
+		ui.Button(c, i18n.T("admin.notifications.history.apply")).OnClick(func() {
+			if s.Actions == nil {
+				return
+			}
+			s.Actions.SetAdminNotificationFilter(st.Admin.NotificationChannelID, st.Admin.NotificationStatus,
+				strings.TrimSpace(s.adminNotificationFrom), strings.TrimSpace(s.adminNotificationTo))
+		})
+		ui.Button(c, i18n.T("admin.notifications.history.reset")).OnClick(func() {
+			s.adminNotificationFrom = ""
+			s.adminNotificationTo = ""
+			if s.Actions != nil {
+				s.Actions.ResetAdminNotificationFilters()
+			}
+		})
+	})
+}
+
+func (s *Shell) adminNotificationDeliveryRow(c *ui.Context, delivery hubclient.NotificationDelivery) {
+	t := c.Theme()
+	channelLabel := strings.TrimSpace(delivery.ChannelName)
+	if channelLabel == "" {
+		channelLabel = shortID(delivery.ChannelID)
+	}
+	if channelLabel == "" {
+		channelLabel = i18n.T("admin.notifications.history.deletedChannel")
+	}
+	ui.Box(c).Key("admin-delivery-"+delivery.ID).FillWidth().Padding(8, 10).Radius(8).
+		Background(t.Surface).Border(1, t.Border).Children(func() {
+		ui.Column(c).Gap(3).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Badge(c, adminChannelTypeLabel(delivery.ChannelType)).FontSize(9)
+				ui.Text(c, channelLabel).FontSize(11).Bold().SingleLine()
+				ui.Badge(c, adminDeliveryStatusLabel(delivery.Status)).FontSize(9)
+				ui.Text(c, delivery.EventType).FontSize(9).TextColor(t.TextMuted).SingleLine()
+			})
+			meta := []string{
+				i18n.T("admin.notifications.history.attempt", delivery.Attempt),
+				i18n.T("admin.notifications.history.duration", delivery.DurationMS),
+			}
+			if delivery.HTTPStatus > 0 {
+				meta = append(meta, i18n.T("admin.notifications.history.http", delivery.HTTPStatus))
+			}
+			if delivery.RecipientHint != "" {
+				meta = append(meta, i18n.T("admin.notifications.history.recipient", delivery.RecipientHint))
+			}
+			if !delivery.CreatedAt.IsZero() {
+				meta = append(meta, i18n.T("admin.notifications.history.created",
+					i18n.FormatShortDateTime(delivery.CreatedAt)))
+			}
+			if !delivery.FinishedAt.IsZero() {
+				meta = append(meta, i18n.T("admin.notifications.history.finished",
+					i18n.FormatShortDateTime(delivery.FinishedAt)))
+			}
+			ui.Text(c, strings.Join(meta, " · ")).FontSize(9).TextColor(t.TextMuted).Wrap()
+			if delivery.ErrorCode != "" || delivery.ErrorRedacted != "" {
+				code := delivery.ErrorCode
+				if code == "" {
+					code = i18n.T("admin.notifications.history.error")
+				}
+				ui.Text(c, i18n.T("admin.notifications.history.errorLine", code, delivery.ErrorRedacted)).
+					FontSize(9).TextColor(t.Danger).Wrap()
+			}
+			if len(delivery.ApprovalID) > 0 {
+				ui.Text(c, i18n.T("admin.notifications.history.approval", shortID(delivery.ApprovalID))).
+					FontSize(9).TextColor(t.TextMuted)
+			}
+		})
+	})
+}
+
+func adminDeliveryStatusValues() []string {
+	return []string{
+		hubclient.DeliveryStatusAll,
+		hubclient.DeliveryStatusDelivered,
+		hubclient.DeliveryStatusFailed,
+		hubclient.DeliveryStatusDeadLetter,
+		hubclient.DeliveryStatusPending,
+		hubclient.DeliveryStatusSending,
+	}
+}
+
+func adminDeliveryStatusLabels() []string {
+	return []string{
+		i18n.T("admin.notifications.history.status.all"),
+		i18n.T("admin.notifications.history.status.delivered"),
+		i18n.T("admin.notifications.history.status.failed"),
+		i18n.T("admin.notifications.history.status.deadLetter"),
+		i18n.T("admin.notifications.history.status.pending"),
+		i18n.T("admin.notifications.history.status.sending"),
+	}
+}
+
+func adminDeliveryStatusIndex(status string) int {
+	normalized := strings.ToLower(strings.TrimSpace(status))
+	if normalized == "" {
+		normalized = hubclient.DeliveryStatusAll
+	}
+	for i, value := range adminDeliveryStatusValues() {
+		if value == normalized {
+			return i
+		}
+	}
+	return 0
+}
+
+func adminDeliveryStatusLabel(status string) string {
+	values := adminDeliveryStatusValues()
+	labels := adminDeliveryStatusLabels()
+	normalized := strings.ToLower(strings.TrimSpace(status))
+	for i, value := range values {
+		if value == normalized {
+			return labels[i]
+		}
+	}
+	return status
 }
 
 func adminChannelTypeValues() []string {

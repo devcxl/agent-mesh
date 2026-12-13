@@ -15,25 +15,32 @@ import (
 	"github.com/devcxl/agent-mesh/gen/proto/a2a/v1/a2av1connect"
 	adminv1 "github.com/devcxl/agent-mesh/gen/proto/admin/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/admin/v1/adminv1connect"
+	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 )
 
 type usageStub struct {
 	adminv1connect.UnimplementedAdminServiceHandler
 
-	summary  *adminv1.GetUsageSummaryResponse
-	records  *adminv1.ListUsageRecordsResponse
-	memories *adminv1.ListMemoriesResponse
-	search   *adminv1.SearchMemoriesResponse
-	verify   *adminv1.VerifyMemoryResponse
-	deleteOK bool
-	err      error
+	summary    *adminv1.GetUsageSummaryResponse
+	records    *adminv1.ListUsageRecordsResponse
+	snapshots  *adminv1.ListUsageSnapshotsResponse
+	memories   *adminv1.ListMemoriesResponse
+	search     *adminv1.SearchMemoriesResponse
+	verify     *adminv1.VerifyMemoryResponse
+	deleteOK   bool
+	reembed    *adminv1.ReembedMemoriesResponse
+	deliveries *adminv1.ListNotificationDeliveriesResponse
+	err        error
 
-	lastSummary *adminv1.GetUsageSummaryRequest
-	lastRecords *adminv1.ListUsageRecordsRequest
-	lastList    *adminv1.ListMemoriesRequest
-	lastSearch  *adminv1.SearchMemoriesRequest
-	lastVerify  *adminv1.VerifyMemoryRequest
-	lastDelete  *adminv1.DeleteMemoryRequest
+	lastSummary    *adminv1.GetUsageSummaryRequest
+	lastRecords    *adminv1.ListUsageRecordsRequest
+	lastSnapshots  *adminv1.ListUsageSnapshotsRequest
+	lastList       *adminv1.ListMemoriesRequest
+	lastSearch     *adminv1.SearchMemoriesRequest
+	lastVerify     *adminv1.VerifyMemoryRequest
+	lastDelete     *adminv1.DeleteMemoryRequest
+	lastReembed    *adminv1.ReembedMemoriesRequest
+	lastDeliveries *adminv1.ListNotificationDeliveriesRequest
 }
 
 func (s *usageStub) GetUsageSummary(_ context.Context, req *connect.Request[adminv1.GetUsageSummaryRequest]) (*connect.Response[adminv1.GetUsageSummaryResponse], error) {
@@ -56,6 +63,39 @@ func (s *usageStub) ListUsageRecords(_ context.Context, req *connect.Request[adm
 		return connect.NewResponse(&adminv1.ListUsageRecordsResponse{}), nil
 	}
 	return connect.NewResponse(s.records), nil
+}
+
+func (s *usageStub) ListUsageSnapshots(_ context.Context, req *connect.Request[adminv1.ListUsageSnapshotsRequest]) (*connect.Response[adminv1.ListUsageSnapshotsResponse], error) {
+	s.lastSnapshots = req.Msg
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.snapshots == nil {
+		return connect.NewResponse(&adminv1.ListUsageSnapshotsResponse{}), nil
+	}
+	return connect.NewResponse(s.snapshots), nil
+}
+
+func (s *usageStub) ReembedMemories(_ context.Context, req *connect.Request[adminv1.ReembedMemoriesRequest]) (*connect.Response[adminv1.ReembedMemoriesResponse], error) {
+	s.lastReembed = req.Msg
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.reembed == nil {
+		return connect.NewResponse(&adminv1.ReembedMemoriesResponse{}), nil
+	}
+	return connect.NewResponse(s.reembed), nil
+}
+
+func (s *usageStub) ListNotificationDeliveries(_ context.Context, req *connect.Request[adminv1.ListNotificationDeliveriesRequest]) (*connect.Response[adminv1.ListNotificationDeliveriesResponse], error) {
+	s.lastDeliveries = req.Msg
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.deliveries == nil {
+		return connect.NewResponse(&adminv1.ListNotificationDeliveriesResponse{}), nil
+	}
+	return connect.NewResponse(s.deliveries), nil
 }
 
 func (s *usageStub) ListMemories(_ context.Context, req *connect.Request[adminv1.ListMemoriesRequest]) (*connect.Response[adminv1.ListMemoriesResponse], error) {
@@ -301,16 +341,23 @@ func TestListMemoriesMapsScopeFiltersAndPermissions(t *testing.T) {
 
 func TestSearchVerifyAndDeleteMemories(t *testing.T) {
 	stub := &usageStub{
-		search: &adminv1.SearchMemoriesResponse{Memories: []*adminv1.ScoredMemory{{
-			Memory: &adminv1.MemoryProjection{Id: "mem-1", Content: "runbook"},
-			Score:  0.75,
-		}}},
+		search: &adminv1.SearchMemoriesResponse{
+			Memories: []*adminv1.ScoredMemory{{
+				Memory: &adminv1.MemoryProjection{
+					Id: "mem-1", Content: "runbook", EmbeddingStatus: "failed",
+					EmbeddingErrorRedacted: "provider 503", EmbeddingModelCode: "model-1",
+				},
+				Score: 0.75,
+			}},
+			SearchMode:     adminv1.MemorySearchMode_MEMORY_SEARCH_MODE_HYBRID,
+			DegradedReason: "",
+		},
 		verify:   &adminv1.VerifyMemoryResponse{Memory: &adminv1.MemoryProjection{Id: "mem-1", TrustLevel: adminv1.MemoryTrustLevel_MEMORY_TRUST_LEVEL_VERIFIED}},
 		deleteOK: true,
 	}
 	client := newPhaseBClient(t, stub, &delegationStub{})
 
-	hits, err := client.SearchMemories(context.Background(), SearchMemoriesInput{
+	result, err := client.SearchMemories(context.Background(), SearchMemoriesInput{
 		WorkspaceID: "ws-1", Query: "backup", Limit: 10, TrustLevel: MemoryTrustVerified,
 	})
 	if err != nil {
@@ -319,8 +366,16 @@ func TestSearchVerifyAndDeleteMemories(t *testing.T) {
 	if stub.lastSearch.GetQuery() != "backup" || stub.lastSearch.GetTrustLevel() != adminv1.MemoryTrustLevel_MEMORY_TRUST_LEVEL_VERIFIED {
 		t.Fatalf("search request = %+v", stub.lastSearch)
 	}
-	if len(hits) != 1 || hits[0].Score != 0.75 || hits[0].Memory.ID != "mem-1" {
-		t.Fatalf("hits = %+v", hits)
+	if len(result.Memories) != 1 || result.Memories[0].Score != 0.75 || result.Memories[0].Memory.ID != "mem-1" {
+		t.Fatalf("hits = %+v", result)
+	}
+	if result.SearchMode != MemorySearchModeHybrid {
+		t.Fatalf("search mode = %q, want hybrid", result.SearchMode)
+	}
+	hit := result.Memories[0].Memory
+	if hit.EmbeddingStatus != "failed" || hit.EmbeddingErrorRedacted != "provider 503" ||
+		hit.EmbeddingModelCode != "model-1" {
+		t.Fatalf("embedding projection = %+v", hit)
 	}
 
 	updated, err := client.VerifyMemory(context.Background(), "ws-1", "mem-1", MemoryTrustVerified, "key-1")
@@ -415,5 +470,108 @@ func TestDelegationErrorsMapPermissionDenied(t *testing.T) {
 	client := newPhaseBClient(t, &usageStub{}, stub)
 	if _, err := client.ListDelegations(context.Background(), ListDelegationsInput{WorkspaceID: "ws-1"}); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("ListDelegations error = %v, want ErrPermissionDenied", err)
+	}
+}
+
+func TestUsageSnapshotsDeliveriesAndReembedMappings(t *testing.T) {
+	start := time.Unix(1_690_000_000, 0)
+	end := time.Unix(1_692_000_000, 0)
+	created := time.Unix(1_700_000_000, 0)
+	stub := &usageStub{
+		summary: &adminv1.GetUsageSummaryResponse{TotalSpentUsd: "1.750000", Source: UsageSourceSnapshot},
+		snapshots: &adminv1.ListUsageSnapshotsResponse{
+			TotalCount: 1,
+			Snapshots: []*adminv1.UsageSnapshot{{
+				Id: "snap-1", WorkspaceId: "ws-1",
+				PeriodKind:  adminv1.UsagePeriodKind_USAGE_PERIOD_KIND_BUDGET_PERIOD,
+				PeriodStart: timestamppb.New(start), PeriodEnd: timestamppb.New(end),
+				TotalSpentUsd: "1.750000", ReservedUsd: "0.100000",
+				SettledMessageCostUsd: "1.500000", DelegationSpentUsd: "0.200000",
+				DelegationReservedUsd: "0.020000", SessionCount: 2, MessageCount: 3,
+				DimensionsJson: `{"legacy_budget_period_spent_usd":"1.750000"}`,
+				GeneratedAt:    timestampProto(created), CreatedAt: timestampProto(created),
+			}},
+		},
+		deliveries: &adminv1.ListNotificationDeliveriesResponse{
+			TotalCount: 1,
+			Deliveries: []*adminv1.NotificationDelivery{{
+				Id: "del-1", ChannelId: "ch-1",
+				ChannelType: authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEBHOOK,
+				ChannelName: "e2e-notify", EventType: "notification.test",
+				Status:  adminv1.NotificationDeliveryStatus_NOTIFICATION_DELIVERY_STATUS_DELIVERED,
+				Attempt: 1, HttpStatus: 204, DurationMs: 12,
+				RecipientHint: "webhook e2e-notify", CreatedAt: timestampProto(created),
+				FinishedAt: timestampProto(created),
+			}},
+		},
+		reembed: &adminv1.ReembedMemoriesResponse{Processed: 2, Ready: 1, Failed: 0, Skipped: 1},
+	}
+	client := newPhaseBClient(t, stub, &delegationStub{})
+
+	summary, err := client.GetUsageSummary(context.Background(), UsageSummaryInput{WorkspaceID: "ws-1"})
+	if err != nil {
+		t.Fatalf("GetUsageSummary: %v", err)
+	}
+	if summary.Source != UsageSourceSnapshot {
+		t.Fatalf("summary source = %q", summary.Source)
+	}
+
+	page, err := client.ListUsageSnapshots(context.Background(), ListUsageSnapshotsInput{
+		WorkspaceID: "ws-1", PeriodStart: start, PeriodEnd: end, Limit: 20,
+	})
+	if err != nil {
+		t.Fatalf("ListUsageSnapshots: %v", err)
+	}
+	if stub.lastSnapshots.GetLimit() != 20 || stub.lastSnapshots.GetWorkspaceId() != "ws-1" {
+		t.Fatalf("snapshot request = %+v", stub.lastSnapshots)
+	}
+	if page.Total != 1 || len(page.Snapshots) != 1 || page.Snapshots[0].PeriodKind != "budget_period" ||
+		page.Snapshots[0].TotalSpentUSD != "1.750000" || page.Snapshots[0].SessionCount != 2 {
+		t.Fatalf("snapshots = %+v", page)
+	}
+
+	deliveries, err := client.ListNotificationDeliveries(context.Background(), ListNotificationDeliveriesInput{
+		WorkspaceID: "ws-1", ChannelID: "ch-1", Status: DeliveryStatusDelivered, Limit: 20,
+	})
+	if err != nil {
+		t.Fatalf("ListNotificationDeliveries: %v", err)
+	}
+	if stub.lastDeliveries.GetChannelId() != "ch-1" ||
+		stub.lastDeliveries.GetStatus() != adminv1.NotificationDeliveryStatus_NOTIFICATION_DELIVERY_STATUS_DELIVERED {
+		t.Fatalf("delivery request = %+v", stub.lastDeliveries)
+	}
+	if deliveries.Total != 1 || deliveries.Deliveries[0].ChannelType != "webhook" ||
+		deliveries.Deliveries[0].Status != DeliveryStatusDelivered ||
+		deliveries.Deliveries[0].RecipientHint != "webhook e2e-notify" || deliveries.Deliveries[0].HTTPStatus != 204 {
+		t.Fatalf("deliveries = %+v", deliveries)
+	}
+
+	result, err := client.ReembedMemories(context.Background(), "ws-1", 100)
+	if err != nil {
+		t.Fatalf("ReembedMemories: %v", err)
+	}
+	if stub.lastReembed.GetWorkspaceId() != "ws-1" || stub.lastReembed.GetLimit() != 100 {
+		t.Fatalf("reembed request = %+v", stub.lastReembed)
+	}
+	if result.Processed != 2 || result.Ready != 1 || result.Failed != 0 || result.Skipped != 1 {
+		t.Fatalf("reembed result = %+v", result)
+	}
+}
+
+func timestampProto(t time.Time) *timestamppb.Timestamp { return timestamppb.New(t) }
+
+func TestSearchMemoriesReportsTextFallbackReason(t *testing.T) {
+	stub := &usageStub{search: &adminv1.SearchMemoriesResponse{
+		SearchMode:     adminv1.MemorySearchMode_MEMORY_SEARCH_MODE_TEXT,
+		DegradedReason: "query embedding unavailable: provider down",
+	}}
+	client := newPhaseBClient(t, stub, &delegationStub{})
+	result, err := client.SearchMemories(context.Background(), SearchMemoriesInput{WorkspaceID: "ws-1", Query: "backup"})
+	if err != nil {
+		t.Fatalf("SearchMemories: %v", err)
+	}
+	if result.SearchMode != MemorySearchModeText ||
+		result.DegradedReason != "query embedding unavailable: provider down" {
+		t.Fatalf("fallback = %+v", result)
 	}
 }

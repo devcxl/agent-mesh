@@ -14,9 +14,11 @@ import (
 // mutation is authorized by the Hub even when the UI hides a control.
 
 const (
-	adminUsageRecordsPageSize = 20
-	adminMemoryPageSize       = 20
-	adminDelegationPageSize   = 20
+	adminUsageRecordsPageSize  = 20
+	adminUsageSnapshotPageSize = 20
+	adminMemoryPageSize        = 20
+	adminDelegationPageSize    = 20
+	adminNotificationPageSize  = 20
 
 	adminDateLayout = "2006-01-02"
 )
@@ -69,6 +71,10 @@ func (a *App) refreshAdminPhaseB(ctx context.Context, api AdminAPI, workspaceID 
 	usageEnd := adminParseDateEnd(a.state.Admin.UsageTo)
 	usage.PeriodStart = usageStart
 	usage.PeriodEnd = usageEnd
+	if !a.state.Admin.UsageSummaryStart.IsZero() || !a.state.Admin.UsageSummaryEnd.IsZero() {
+		usage.PeriodStart = a.state.Admin.UsageSummaryStart
+		usage.PeriodEnd = a.state.Admin.UsageSummaryEnd
+	}
 	usageRecords := hubclient.ListUsageRecordsInput{
 		WorkspaceID: workspaceID,
 		Kind:        a.state.Admin.UsageKind,
@@ -99,6 +105,22 @@ func (a *App) refreshAdminPhaseB(ctx context.Context, api AdminAPI, workspaceID 
 	if status := a.state.Admin.DelegationStatus; status != "" && status != hubclient.DelegationStatusAll {
 		delegation.Statuses = []string{status}
 	}
+	deliveries := hubclient.ListNotificationDeliveriesInput{
+		WorkspaceID: workspaceID,
+		ChannelID:   a.state.Admin.NotificationChannelID,
+		Status:      a.state.Admin.NotificationStatus,
+		From:        adminParseDate(a.state.Admin.NotificationFrom),
+		To:          adminParseDateEnd(a.state.Admin.NotificationTo),
+		Limit:       adminNotificationPageSize,
+		Offset:      a.state.Admin.NotificationOffset,
+	}
+	snapshots := hubclient.ListUsageSnapshotsInput{
+		WorkspaceID: workspaceID,
+		PeriodStart: adminParseDate(a.state.Admin.UsageSnapshotFrom),
+		PeriodEnd:   adminParseDateEnd(a.state.Admin.UsageSnapshotTo),
+		Limit:       adminUsageSnapshotPageSize,
+		Offset:      a.state.Admin.UsageSnapshotOffset,
+	}
 	delegations := a.delegations
 	a.mu.Unlock()
 
@@ -112,9 +134,45 @@ func (a *App) refreshAdminPhaseB(ctx context.Context, api AdminAPI, workspaceID 
 	}
 
 	a.refreshAdminUsage(ctx, api, workspaceID, epoch, usage, usageRecords)
+	a.refreshAdminUsageSnapshots(ctx, api, workspaceID, epoch, snapshots)
 	a.refreshAdminMemory(ctx, api, workspaceID, epoch, listMemories)
+	a.refreshAdminNotifications(ctx, api, workspaceID, epoch, deliveries)
 	a.refreshAdminDelegations(ctx, delegations, epoch, delegation)
 	a.refreshAdminAudit(ctx, api, workspaceID, epoch)
+}
+
+func (a *App) refreshAdminNotifications(ctx context.Context, api AdminAPI, workspaceID string, epoch uint64, in hubclient.ListNotificationDeliveriesInput) {
+	page, err := api.ListNotificationDeliveries(ctx, in)
+	if err != nil {
+		a.updateAdmin(workspaceID, epoch, func(s *State) {
+			s.Admin.NotificationsLoading = false
+			s.Admin.NotificationsErr = i18n.T("admin.error.load", hubclient.DescribeError(err))
+		})
+		return
+	}
+	a.updateAdmin(workspaceID, epoch, func(s *State) {
+		s.Admin.Notifications = page.Deliveries
+		s.Admin.NotificationTotal = page.Total
+		s.Admin.NotificationsLoading = false
+		s.Admin.NotificationsErr = ""
+	})
+}
+
+func (a *App) refreshAdminUsageSnapshots(ctx context.Context, api AdminAPI, workspaceID string, epoch uint64, in hubclient.ListUsageSnapshotsInput) {
+	page, err := api.ListUsageSnapshots(ctx, in)
+	if err != nil {
+		a.updateAdmin(workspaceID, epoch, func(s *State) {
+			s.Admin.UsageSnapshotsLoading = false
+			s.Admin.UsageSnapshotsErr = i18n.T("admin.error.load", hubclient.DescribeError(err))
+		})
+		return
+	}
+	a.updateAdmin(workspaceID, epoch, func(s *State) {
+		s.Admin.UsageSnapshots = page.Snapshots
+		s.Admin.UsageSnapshotTotal = page.Total
+		s.Admin.UsageSnapshotsLoading = false
+		s.Admin.UsageSnapshotsErr = ""
+	})
 }
 
 func (a *App) refreshAdminUsage(ctx context.Context, api AdminAPI, workspaceID string, epoch uint64, summaryIn hubclient.UsageSummaryInput, recordsIn hubclient.ListUsageRecordsInput) {
@@ -200,13 +258,103 @@ func (a *App) SetAdminUsageGroup(group string) {
 	a.RefreshAdmin()
 }
 
-// SetAdminUsagePeriod applies the date window and reloads.
+// SetAdminUsagePeriod applies the date window and reloads. A manual window is
+// always live aggregation, so any snapshot override is cleared.
 func (a *App) SetAdminUsagePeriod(from, to string) {
 	a.update(func(s *State) {
 		s.Admin.UsageFrom = strings.TrimSpace(from)
 		s.Admin.UsageTo = strings.TrimSpace(to)
 		s.Admin.UsageOffset = 0
+		s.Admin.UsageSummaryStart = time.Time{}
+		s.Admin.UsageSummaryEnd = time.Time{}
 	})
+	a.RefreshAdmin()
+}
+
+// ViewAdminUsageSnapshot loads the summary for one exact closed period. The
+// Hub answers from the immutable snapshot when the window matches; the
+// date-input strings are kept in sync for display.
+func (a *App) ViewAdminUsageSnapshot(start, end time.Time) {
+	if start.IsZero() || end.IsZero() {
+		return
+	}
+	a.update(func(s *State) {
+		s.Admin.UsageSummaryStart = start.UTC()
+		s.Admin.UsageSummaryEnd = end.UTC()
+		s.Admin.UsageFrom = start.UTC().Format(adminDateLayout)
+		s.Admin.UsageTo = end.UTC().Add(-time.Second).Format(adminDateLayout)
+		s.Admin.UsageOffset = 0
+	})
+	a.RefreshAdmin()
+}
+
+// SetAdminUsageSnapshotFilter applies the snapshot period filters and reloads.
+func (a *App) SetAdminUsageSnapshotFilter(from, to string) {
+	a.update(func(s *State) {
+		s.Admin.UsageSnapshotFrom = strings.TrimSpace(from)
+		s.Admin.UsageSnapshotTo = strings.TrimSpace(to)
+		s.Admin.UsageSnapshotOffset = 0
+	})
+	a.RefreshAdmin()
+}
+
+// SetAdminUsageSnapshotPage moves the snapshot list by delta pages.
+func (a *App) SetAdminUsageSnapshotPage(delta int) {
+	a.mu.Lock()
+	offset := int(a.state.Admin.UsageSnapshotOffset) + delta*adminUsageSnapshotPageSize
+	total := int(a.state.Admin.UsageSnapshotTotal)
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > total && total > 0 {
+		offset = ((total - 1) / adminUsageSnapshotPageSize) * adminUsageSnapshotPageSize
+	}
+	a.mu.Unlock()
+	a.update(func(s *State) { s.Admin.UsageSnapshotOffset = int32(offset) })
+	a.RefreshAdmin()
+}
+
+// SetAdminNotificationFilter applies the delivery history filters and reloads.
+func (a *App) SetAdminNotificationFilter(channelID, status, from, to string) {
+	status = strings.ToLower(strings.TrimSpace(status))
+	if status == "" {
+		status = hubclient.DeliveryStatusAll
+	}
+	a.update(func(s *State) {
+		s.Admin.NotificationChannelID = strings.TrimSpace(channelID)
+		s.Admin.NotificationStatus = status
+		s.Admin.NotificationFrom = strings.TrimSpace(from)
+		s.Admin.NotificationTo = strings.TrimSpace(to)
+		s.Admin.NotificationOffset = 0
+	})
+	a.RefreshAdmin()
+}
+
+// ResetAdminNotificationFilters clears the history filters and reloads.
+func (a *App) ResetAdminNotificationFilters() {
+	a.update(func(s *State) {
+		s.Admin.NotificationChannelID = ""
+		s.Admin.NotificationStatus = hubclient.DeliveryStatusAll
+		s.Admin.NotificationFrom = ""
+		s.Admin.NotificationTo = ""
+		s.Admin.NotificationOffset = 0
+	})
+	a.RefreshAdmin()
+}
+
+// SetAdminNotificationPage moves the delivery history by delta pages.
+func (a *App) SetAdminNotificationPage(delta int) {
+	a.mu.Lock()
+	offset := int(a.state.Admin.NotificationOffset) + delta*adminNotificationPageSize
+	total := int(a.state.Admin.NotificationTotal)
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > total && total > 0 {
+		offset = ((total - 1) / adminNotificationPageSize) * adminNotificationPageSize
+	}
+	a.mu.Unlock()
+	a.update(func(s *State) { s.Admin.NotificationOffset = int32(offset) })
 	a.RefreshAdmin()
 }
 
@@ -308,12 +456,14 @@ func (a *App) SearchAdminMemories(query string) {
 		s.Admin.MemorySearchLoading = true
 		s.Admin.MemorySearchErr = ""
 		s.Admin.MemorySearchActive = true
+		s.Admin.MemorySearchMode = ""
+		s.Admin.MemorySearchDegraded = ""
 		trust = s.Admin.MemoryTrust
 	})
 	go func() {
 		ctx, cancel := a.actionContext(25 * time.Second)
 		defer cancel()
-		hits, err := api.SearchMemories(ctx, hubclient.SearchMemoriesInput{
+		result, err := api.SearchMemories(ctx, hubclient.SearchMemoriesInput{
 			WorkspaceID: workspaceID,
 			Query:       query,
 			Limit:       50,
@@ -327,7 +477,9 @@ func (a *App) SearchAdminMemories(query string) {
 			return
 		}
 		a.updateAdmin(workspaceID, epoch, func(s *State) {
-			s.Admin.MemorySearchResults = hits
+			s.Admin.MemorySearchResults = result.Memories
+			s.Admin.MemorySearchMode = result.SearchMode
+			s.Admin.MemorySearchDegraded = result.DegradedReason
 			s.Admin.MemorySearchLoading = false
 			s.Admin.MemorySearchErr = ""
 		})
@@ -340,8 +492,66 @@ func (a *App) ClearAdminMemorySearch() {
 		s.Admin.MemorySearchActive = false
 		s.Admin.MemorySearchResults = nil
 		s.Admin.MemorySearchQuery = ""
+		s.Admin.MemorySearchMode = ""
+		s.Admin.MemorySearchDegraded = ""
 		s.Admin.MemorySearchErr = ""
 	})
+}
+
+// SetAdminMemoryReembedLimit selects the bounded batch size (50 or 100).
+func (a *App) SetAdminMemoryReembedLimit(limit int32) {
+	if limit != 50 && limit != 100 {
+		limit = 50
+	}
+	a.update(func(s *State) { s.Admin.MemoryReembedLimit = limit })
+}
+
+// RequestReembedMemories opens the confirmation for a re-embed batch.
+func (a *App) RequestReembedMemories(limit int32) {
+	if limit != 50 && limit != 100 {
+		limit = 50
+	}
+	a.update(func(s *State) {
+		s.Admin.Confirm = &AdminConfirm{Kind: AdminConfirmReembed, ReembedLimit: limit}
+	})
+}
+
+// ReembedMemories runs one idempotent re-embed batch. adminContext already
+// rejects users who are not a system or workspace owner/admin; the Hub
+// re-checks the same rule.
+func (a *App) ReembedMemories(limit int32) {
+	api, workspaceID, epoch, ok := a.adminContext()
+	if !ok {
+		return
+	}
+	if limit != 50 && limit != 100 {
+		limit = 50
+	}
+	a.update(func(s *State) {
+		s.Admin.Err = ""
+		s.Admin.Notice = ""
+		s.Admin.MemoryReembedLoading = true
+		s.Admin.MemoryReembedResult = nil
+	})
+	go func() {
+		ctx, cancel := a.actionContext(60 * time.Second)
+		defer cancel()
+		result, err := api.ReembedMemories(ctx, workspaceID, limit)
+		if err != nil {
+			a.updateAdmin(workspaceID, epoch, func(s *State) {
+				s.Admin.MemoryReembedLoading = false
+				s.Admin.Err = adminMemoryError("admin.error.reembed", err)
+			})
+			return
+		}
+		a.updateAdmin(workspaceID, epoch, func(s *State) {
+			s.Admin.MemoryReembedLoading = false
+			s.Admin.MemoryReembedResult = &result
+			s.Admin.Notice = i18n.T("admin.notice.memoryReembedded",
+				result.Processed, result.Ready, result.Failed, result.Skipped)
+		})
+		a.RefreshAdmin()
+	}()
 }
 
 // VerifyMemory sets a memory's trust level. global selects the system scope.

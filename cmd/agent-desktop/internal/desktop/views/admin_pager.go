@@ -9,10 +9,12 @@ import (
 // Page sizes mirror the app layer's request sizes so the pager's math matches
 // the offsets the Hub returns.
 const (
-	adminUsagePageSize      = 20
-	adminMemoryPageSize     = 20
-	adminDelegationPageSize = 20
-	adminAuditPageSize      = 20
+	adminUsagePageSize         = 20
+	adminUsageSnapshotPageSize = 20
+	adminMemoryPageSize        = 20
+	adminDelegationPageSize    = 20
+	adminAuditPageSize         = 20
+	adminNotificationPageSize  = 20
 )
 
 func adminPageNumbers(offset int32, total int64, size int) (page, pages int) {

@@ -34,17 +34,16 @@ func (s *Shell) adminAudit(c *ui.Context, st app.State) {
 }
 
 func (s *Shell) adminAuditFilters(c *ui.Context, st app.State) {
-	sources := []string{hubclient.AuditSourceAll, hubclient.AuditSourceTask, hubclient.AuditSourceApproval}
-	sourceLabels := []string{
-		i18n.T("admin.audit.source.all"),
-		i18n.T("admin.audit.source.task"),
-		i18n.T("admin.audit.source.approval"),
+	sources := hubclient.AuditSourceValues()
+	sourceLabels := make([]string, 0, len(sources))
+	for _, source := range sources {
+		sourceLabels = append(sourceLabels, adminAuditSourceLabel(source))
 	}
 	ui.Row(c).Gap(10).Wrap().AlignItems(ui.End).Children(func() {
 		ui.Column(c).Gap(4).Children(func() {
 			ui.Text(c, i18n.T("admin.audit.source")).FontSize(9).TextColor(c.Theme().TextMuted)
 			idx := adminAuditSourceIndex(st.Admin.AuditSource)
-			ui.Segmented(c, &idx, sourceLabels...).Width(300).OnChange(func() {
+			ui.Segmented(c, &idx, sourceLabels...).OnChange(func() {
 				if s.Actions == nil || idx < 0 || idx >= len(sources) {
 					return
 				}
@@ -195,8 +194,9 @@ func (s *Shell) adminAuditPayloadState(id string) *bool {
 }
 
 func adminAuditSourceIndex(source string) int {
-	for i, candidate := range []string{hubclient.AuditSourceAll, hubclient.AuditSourceTask, hubclient.AuditSourceApproval} {
-		if candidate == strings.ToLower(strings.TrimSpace(source)) {
+	normalized := strings.ToLower(strings.TrimSpace(source))
+	for i, candidate := range hubclient.AuditSourceValues() {
+		if candidate == normalized {
 			return i
 		}
 	}
@@ -205,10 +205,26 @@ func adminAuditSourceIndex(source string) int {
 
 func adminAuditSourceLabel(source string) string {
 	switch strings.ToLower(strings.TrimSpace(source)) {
+	case hubclient.AuditSourceAll:
+		return i18n.T("admin.audit.source.all")
 	case hubclient.AuditSourceTask:
 		return i18n.T("admin.audit.source.task")
 	case hubclient.AuditSourceApproval:
 		return i18n.T("admin.audit.source.approval")
+	case hubclient.AuditSourceNotification:
+		return i18n.T("admin.audit.source.notification")
+	case hubclient.AuditSourceWorkspace:
+		return i18n.T("admin.audit.source.workspace")
+	case hubclient.AuditSourceMember:
+		return i18n.T("admin.audit.source.member")
+	case hubclient.AuditSourceDevice:
+		return i18n.T("admin.audit.source.device")
+	case hubclient.AuditSourceCatalog:
+		return i18n.T("admin.audit.source.catalog")
+	case hubclient.AuditSourceSecret:
+		return i18n.T("admin.audit.source.secret")
+	case hubclient.AuditSourceMemory:
+		return i18n.T("admin.audit.source.memory")
 	default:
 		return i18n.T("admin.audit.source.unknown")
 	}
@@ -249,7 +265,7 @@ func adminAuditActorTypeLabel(actorType string) string {
 }
 
 func adminAuditIDs(event hubclient.AuditEvent) string {
-	ids := make([]string, 0, 3)
+	ids := make([]string, 0, 4)
 	if event.TaskID != "" {
 		ids = append(ids, i18n.T("admin.audit.taskId", shortID(event.TaskID)))
 	}
@@ -259,13 +275,21 @@ func adminAuditIDs(event hubclient.AuditEvent) string {
 	if event.ApprovalID != "" {
 		ids = append(ids, i18n.T("admin.audit.approvalId", shortID(event.ApprovalID)))
 	}
+	if event.ResourceID != "" {
+		label := strings.TrimSpace(event.ResourceType)
+		if label == "" {
+			label = i18n.T("admin.audit.resource")
+		}
+		ids = append(ids, i18n.T("admin.audit.resourceId", label, shortID(event.ResourceID)))
+	}
 	return strings.Join(ids, " · ")
 }
 
 func adminAuditEventTypeOptions() []string {
-	options := make([]string, 0, 1+len(hubclient.AuditTaskEventTypes)+len(hubclient.AuditApprovalEventTypes))
+	options := make([]string, 0, 1+len(hubclient.AuditTaskEventTypes)+len(hubclient.AuditApprovalEventTypes)+len(hubclient.AuditDurableEventTypes))
 	options = append(options, i18n.T("admin.audit.knownEventTypes.all"))
 	options = append(options, hubclient.AuditApprovalEventTypes...)
+	options = append(options, hubclient.AuditDurableEventTypes...)
 	options = append(options, hubclient.AuditTaskEventTypes...)
 	return options
 }

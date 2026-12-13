@@ -165,6 +165,53 @@ func TestListAuditEventsAllSourcesAndValidation(t *testing.T) {
 	}
 }
 
+func TestListAuditEventsDurableSourcesAndResourceIDs(t *testing.T) {
+	stub := &auditStub{events: &adminv1.ListAuditEventsResponse{
+		TotalCount: 1,
+		Events: []*adminv1.AuditEvent{{
+			Id: "evt-memory", Source: adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_MEMORY,
+			EventType: "memory.deleted", ActorType: "user", ResourceType: "memory",
+			ResourceId: "m-1", Summary: "memory.deleted", CreatedAt: timestamppb.Now(),
+		}},
+	}}
+	client := newAuditClient(t, stub)
+	page, err := client.ListAuditEvents(context.Background(), ListAuditEventsInput{
+		WorkspaceID: "ws-1",
+		Sources: []string{
+			AuditSourceNotification, AuditSourceWorkspace, AuditSourceMember,
+			AuditSourceDevice, AuditSourceCatalog, AuditSourceSecret, AuditSourceMemory,
+		},
+	})
+	if err != nil {
+		t.Fatalf("ListAuditEvents: %v", err)
+	}
+	got := stub.lastRequest.GetSource()
+	want := []adminv1.AuditEventSource{
+		adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_NOTIFICATION,
+		adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_WORKSPACE,
+		adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_MEMBER,
+		adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_DEVICE,
+		adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_CATALOG,
+		adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_SECRET,
+		adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_MEMORY,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("sources = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("source[%d] = %v, want %v", i, got[i], want[i])
+		}
+	}
+	if len(page.Events) != 1 || page.Events[0].Source != AuditSourceMemory ||
+		page.Events[0].ResourceType != "memory" || page.Events[0].ResourceID != "m-1" {
+		t.Fatalf("event = %+v", page.Events)
+	}
+	if len(AuditDurableEventTypes) == 0 || AuditSourceValues()[0] != AuditSourceAll {
+		t.Fatal("audit source/event-type lists are empty")
+	}
+}
+
 func TestListAuditEventsMapsPermissionDenied(t *testing.T) {
 	stub := &auditStub{err: connect.NewError(connect.CodePermissionDenied, nil)}
 	client := newAuditClient(t, stub)

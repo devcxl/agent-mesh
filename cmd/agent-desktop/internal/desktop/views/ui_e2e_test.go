@@ -280,6 +280,15 @@ func (a *liveActions) SetAdminUsagePeriod(from, to string) {
 }
 func (a *liveActions) SetAdminUsageKind(kind string) { a.app.SetAdminUsageKind(kind) }
 func (a *liveActions) SetAdminUsagePage(delta int)   { a.app.SetAdminUsagePage(delta) }
+func (a *liveActions) SetAdminUsageSnapshotFilter(from, to string) {
+	a.app.SetAdminUsageSnapshotFilter(from, to)
+}
+func (a *liveActions) SetAdminUsageSnapshotPage(delta int) {
+	a.app.SetAdminUsageSnapshotPage(delta)
+}
+func (a *liveActions) ViewAdminUsageSnapshot(start, end time.Time) {
+	a.app.ViewAdminUsageSnapshot(start, end)
+}
 func (a *liveActions) SetAdminMemoryScope(scope string) {
 	a.app.SetAdminMemoryScope(scope)
 }
@@ -295,6 +304,21 @@ func (a *liveActions) VerifyMemory(memoryID, trust string, global bool) {
 }
 func (a *liveActions) RequestDeleteMemory(memoryID string, global bool) {
 	a.app.RequestDeleteMemory(memoryID, global)
+}
+func (a *liveActions) SetAdminMemoryReembedLimit(limit int32) {
+	a.app.SetAdminMemoryReembedLimit(limit)
+}
+func (a *liveActions) RequestReembedMemories(limit int32) {
+	a.app.RequestReembedMemories(limit)
+}
+func (a *liveActions) SetAdminNotificationFilter(channelID, status, from, to string) {
+	a.app.SetAdminNotificationFilter(channelID, status, from, to)
+}
+func (a *liveActions) ResetAdminNotificationFilters() {
+	a.app.ResetAdminNotificationFilters()
+}
+func (a *liveActions) SetAdminNotificationPage(delta int) {
+	a.app.SetAdminNotificationPage(delta)
 }
 func (a *liveActions) SetAdminDelegationFilter(status, parent, target, from, to string) {
 	a.app.SetAdminDelegationFilter(status, parent, target, from, to)
@@ -449,7 +473,7 @@ func newUIFixture(t *testing.T) *uiFixture {
 	if os.Getenv("AGENT_MESH_DESKTOP_UI_E2E") != "1" {
 		t.Skip("set AGENT_MESH_DESKTOP_UI_E2E=1 to run the real desktop UI/Hub gate")
 	}
-	return newUIFixtureWithHub(t, testhub.New(t, testhub.Options{}))
+	return newUIFixtureWithHub(t, testhub.New(t, testhub.Options{EnableEmbedder: true}))
 }
 
 // newUIFixtureWithOptions lets a scenario opt into Hub behaviour such as task
@@ -3545,5 +3569,297 @@ func TestUIE2EQueuedRunOfflineDevice(t *testing.T) {
 	}
 	if afterCount != 1 {
 		t.Fatalf("sessions after repeat start = %d, want the queued session reused", afterCount)
+	}
+}
+
+// clickAccessPrefix clicks the first accessible control whose name starts with
+// prefix. Snapshot view buttons include the formatted period in their label,
+// so the exact text is not known before the frame.
+func clickAccessPrefix(t *testing.T, tt *ui.Tester, role ui.Role, prefix string) {
+	t.Helper()
+	for _, info := range tt.AccessAll() {
+		if info.Role == role && strings.HasPrefix(info.Name, prefix) {
+			tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+			tt.Frame()
+			return
+		}
+	}
+	t.Fatalf("control with prefix %q not rendered; accessible=%v", prefix, accessibleNames(tt))
+}
+
+// TestUIE2EAdminHistoryEmbedding drives the #141 history/embedding surfaces
+// against the real Hub and PostgreSQL: durable delivery rows and filters, the
+// expanded audit sources, closed-period usage snapshots versus live aggregation,
+// memory embedding status and search mode, an idempotent re-embed batch, and
+// the member RBAC boundary.
+func TestUIE2EAdminHistoryEmbedding(t *testing.T) {
+	f := newUIFixture(t)
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+	workspaceID := f.hub.Bootstrap.WorkspaceID.String()
+	ctx := context.Background()
+
+	// Real delivery attempts: one delivered through the seeded channel, one
+	// failed through a channel whose host the e2e notifier rejects.
+	if _, err := f.client.TestNotificationChannel(ctx, workspaceID, f.hub.NotificationChannelID.String(),
+		"history title", "history body"); err != nil {
+		t.Fatalf("TestNotificationChannel delivered: %v", err)
+	}
+	failing, err := f.client.CreateNotificationChannel(ctx, workspaceID, hubclient.CreateNotificationChannelInput{
+		ChannelType: "webhook",
+		Name:        "e2e-failing",
+		ConfigJSON:  `{"url":"https://fail.invalid/hook"}`,
+		IsEnabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateNotificationChannel: %v", err)
+	}
+	if _, err := f.client.TestNotificationChannel(ctx, workspaceID, failing.ID, "history title", "history body"); err != nil {
+		t.Fatalf("TestNotificationChannel failing: %v", err)
+	}
+
+	if err := f.tt.Click("Admin"); err != nil {
+		t.Fatalf("open admin: %v", err)
+	}
+	frameUntil(t, f.tt, 40*time.Second, "admin history loaded", func() bool {
+		st := f.app.State()
+		return st.Tab == app.TabAdmin && st.Admin.Enabled && st.Admin.Err == "" &&
+			!st.Admin.NotificationsLoading && !st.Admin.UsageSnapshotsLoading &&
+			!st.Admin.MemoryLoading && !st.Admin.UsageSummaryLoading
+	})
+
+	// Notifications: delivery history rows and the status filter.
+	clickRole(t, f.tt, ui.RoleTab, "Notifications")
+	frameUntil(t, f.tt, 20*time.Second, "notifications section", func() bool {
+		return f.app.State().Admin.Section == app.AdminSectionNotifications &&
+			!f.app.State().Admin.NotificationsLoading
+	})
+	st := f.app.State().Admin
+	if st.NotificationTotal < 2 {
+		t.Fatalf("delivery total = %d, want at least 2", st.NotificationTotal)
+	}
+	if !f.tt.HasText("Delivery history") || !f.tt.HasText("e2e-notify") ||
+		!f.tt.HasText("e2e-failing") || !f.tt.HasText("notification.test") ||
+		!f.tt.HasText("webhook/e2e-notify") {
+		t.Fatalf("delivery rows missing; texts=%v", f.tt.Texts())
+	}
+	if !f.tt.HasText("Delivered") || !f.tt.HasText("Failed") {
+		t.Fatalf("delivery statuses missing; texts=%v", f.tt.Texts())
+	}
+	for _, text := range f.tt.Texts() {
+		if strings.Contains(text, "history body") {
+			t.Fatalf("notification body rendered: %q", text)
+		}
+	}
+
+	clickRole(t, f.tt, ui.RoleRadio, "Failed")
+	frameUntil(t, f.tt, 20*time.Second, "failed deliveries", func() bool {
+		st := f.app.State().Admin
+		return st.NotificationStatus == hubclient.DeliveryStatusFailed && !st.NotificationsLoading &&
+			st.NotificationTotal == 1
+	})
+	if rows := f.app.State().Admin.Notifications; len(rows) != 1 || rows[0].Status != hubclient.DeliveryStatusFailed {
+		t.Fatalf("failed delivery rows = %+v", rows)
+	}
+	clickRole(t, f.tt, ui.RoleRadio, "All")
+	frameUntil(t, f.tt, 20*time.Second, "deliveries reset", func() bool {
+		st := f.app.State().Admin
+		return st.NotificationStatus == hubclient.DeliveryStatusAll && !st.NotificationsLoading &&
+			st.NotificationTotal >= 2
+	})
+
+	// Audit: the durable notification source appears without payload secrets.
+	clickRole(t, f.tt, ui.RoleTab, "Audit")
+	frameUntil(t, f.tt, 20*time.Second, "audit section", func() bool {
+		return f.app.State().Admin.Section == app.AdminSectionAudit && !f.app.State().Admin.AuditLoading
+	})
+	clickRole(t, f.tt, ui.RoleRadio, "Notification")
+	frameUntil(t, f.tt, 20*time.Second, "notification audit source", func() bool {
+		st := f.app.State().Admin
+		return st.AuditSource == hubclient.AuditSourceNotification && !st.AuditLoading && st.AuditTotal >= 1
+	})
+	auditEvents := f.app.State().Admin.AuditEvents
+	if len(auditEvents) == 0 || auditEvents[0].Source != hubclient.AuditSourceNotification {
+		t.Fatalf("notification audit rows = %+v", auditEvents)
+	}
+	var sawChannel bool
+	for _, event := range auditEvents {
+		if event.EventType == "notification.channel_created" {
+			sawChannel = true
+		}
+	}
+	if !sawChannel {
+		t.Fatalf("notification audit channel event missing: rows=%+v", auditEvents)
+	}
+	if !f.tt.HasText("Notification") || !f.tt.HasText("notification.channel_created") ||
+		!f.tt.HasText("notification_channel") {
+		t.Fatalf("notification audit UI missing; texts=%v", f.tt.Texts())
+	}
+	for _, text := range f.tt.Texts() {
+		if strings.Contains(text, "fail.invalid") || strings.Contains(text, "history body") {
+			t.Fatalf("audit leaked delivery/config detail: %q", text)
+		}
+	}
+
+	// Usage: closed-period snapshot rows and historical summary source.
+	clickRole(t, f.tt, ui.RoleTab, "Usage")
+	frameUntil(t, f.tt, 20*time.Second, "usage section", func() bool {
+		st := f.app.State()
+		return st.Admin.Section == app.AdminSectionUsage && !st.Admin.UsageSummaryLoading &&
+			!st.Admin.UsageSnapshotsLoading
+	})
+	st = f.app.State().Admin
+	if st.UsageSnapshotTotal < 1 || len(st.UsageSnapshots) == 0 {
+		t.Fatalf("usage snapshots = total %d rows %+v err=%q", st.UsageSnapshotTotal, st.UsageSnapshots, st.UsageSnapshotsErr)
+	}
+	var snapshot hubclient.UsageSnapshot
+	for _, row := range st.UsageSnapshots {
+		if row.ID == f.hub.UsageSnapshotID.String() {
+			snapshot = row
+		}
+	}
+	if snapshot.ID == "" || snapshot.TotalSpentUSD != "1.750000" {
+		t.Fatalf("seeded snapshot missing: %+v", st.UsageSnapshots)
+	}
+	if !f.tt.HasText("Usage snapshots") || !f.tt.HasText("1.750000") || !f.tt.HasText("Budget period") {
+		t.Fatalf("snapshot rows missing; texts=%v", f.tt.Texts())
+	}
+	clickAccessPrefix(t, f.tt, ui.RoleButton, "View summary")
+	frameUntil(t, f.tt, 20*time.Second, "snapshot summary", func() bool {
+		st := f.app.State().Admin
+		return !st.UsageSummaryLoading && st.UsageSummary.Source == hubclient.UsageSourceSnapshot &&
+			st.UsageSummary.TotalSpentUSD == "1.750000"
+	})
+	if !f.tt.HasText("Snapshot") {
+		t.Fatalf("snapshot source badge missing; texts=%v", f.tt.Texts())
+	}
+	clickRole(t, f.tt, ui.RoleButton, "Current period (live)")
+	frameUntil(t, f.tt, 20*time.Second, "live summary", func() bool {
+		st := f.app.State().Admin
+		return !st.UsageSummaryLoading && st.UsageSummary.Source == hubclient.UsageSourceLive &&
+			st.UsageSummary.TotalSpentUSD == "2.500000"
+	})
+	if !f.tt.HasText("Live") || !f.tt.HasText("2.500000") {
+		t.Fatalf("live summary missing; texts=%v", f.tt.Texts())
+	}
+
+	// Memory: durable embedding status, hybrid search, explicit text fallback.
+	clickRole(t, f.tt, ui.RoleTab, "Memory")
+	frameUntil(t, f.tt, 20*time.Second, "memory section", func() bool {
+		st := f.app.State()
+		return st.Admin.Section == app.AdminSectionMemory && !st.Admin.MemoryLoading
+	})
+	if !f.tt.HasText("ready") || !f.tt.HasText("failed") || !f.tt.HasText("provider 503") {
+		t.Fatalf("embedding statuses missing; texts=%v", f.tt.Texts())
+	}
+
+	typeInto(t, f.tt, "Search memories", "runbook")
+	clickRole(t, f.tt, ui.RoleButton, "Search")
+	frameUntil(t, f.tt, 25*time.Second, "hybrid search", func() bool {
+		st := f.app.State().Admin
+		return st.MemorySearchActive && !st.MemorySearchLoading && st.MemorySearchMode == hubclient.MemorySearchModeHybrid
+	})
+	if !f.tt.HasText("Hybrid search") {
+		t.Fatalf("hybrid search mode missing; texts=%v", f.tt.Texts())
+	}
+	clickRole(t, f.tt, ui.RoleButton, "Clear search")
+	frameUntil(t, f.tt, 10*time.Second, "search cleared", func() bool {
+		return !f.app.State().Admin.MemorySearchActive
+	})
+	typeInto(t, f.tt, "Search memories", "force-text-fallback")
+	clickRole(t, f.tt, ui.RoleButton, "Search")
+	frameUntil(t, f.tt, 25*time.Second, "text fallback search", func() bool {
+		st := f.app.State().Admin
+		return st.MemorySearchActive && !st.MemorySearchLoading &&
+			st.MemorySearchMode == hubclient.MemorySearchModeText && st.MemorySearchDegraded != ""
+	})
+	if !f.tt.HasText("Text search") || !f.tt.HasText("Text fallback") {
+		t.Fatalf("text fallback not visible; texts=%v", f.tt.Texts())
+	}
+	clickRole(t, f.tt, ui.RoleButton, "Clear search")
+	frameUntil(t, f.tt, 10*time.Second, "search cleared before reembed", func() bool {
+		return !f.app.State().Admin.MemorySearchActive
+	})
+
+	// Re-embed: confirmed, bounded, idempotent, and reflected in the DB.
+	clickRole(t, f.tt, ui.RoleButton, "Re-embed memories")
+	frameUntil(t, f.tt, 10*time.Second, "reembed confirmation", func() bool {
+		confirm := f.app.State().Admin.Confirm
+		return confirm != nil && confirm.Kind == app.AdminConfirmReembed
+	})
+	if !f.tt.HasText("Re-embed workspace memories?") {
+		t.Fatalf("reembed confirmation text missing; texts=%v", f.tt.Texts())
+	}
+	clickRole(t, f.tt, ui.RoleButton, "Re-embed")
+	frameUntil(t, f.tt, 60*time.Second, "reembed batch", func() bool {
+		st := f.app.State().Admin
+		return !st.MemoryReembedLoading && st.MemoryReembedResult != nil
+	})
+	result := f.app.State().Admin.MemoryReembedResult
+	if result.Processed < 1 || result.Ready < 1 || result.Failed != 0 {
+		t.Fatalf("reembed result = %+v", result)
+	}
+	if !f.tt.HasText("Processed") {
+		t.Fatalf("reembed result missing; texts=%v", f.tt.Texts())
+	}
+	var status string
+	var hasVector bool
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT embedding_status, embedding IS NOT NULL
+			FROM memories WHERE id = $1`, f.hub.MemoryUnverifiedID).Scan(&status, &hasVector)
+	}); err != nil {
+		t.Fatalf("read reembedded memory: %v", err)
+	}
+	if status != "ready" || !hasVector {
+		t.Fatalf("reembedded memory status=%q vector=%v", status, hasVector)
+	}
+
+	clickRole(t, f.tt, ui.RoleButton, "Re-embed memories")
+	clickRole(t, f.tt, ui.RoleButton, "Re-embed")
+	frameUntil(t, f.tt, 60*time.Second, "idempotent reembed", func() bool {
+		st := f.app.State().Admin
+		return !st.MemoryReembedLoading && st.MemoryReembedResult != nil && st.MemoryReembedResult.Processed == 0
+	})
+	if result := f.app.State().Admin.MemoryReembedResult; result.Ready != 0 || result.Failed != 0 {
+		t.Fatalf("idempotent reembed result = %+v", result)
+	}
+
+	// Members may read history/status but cannot re-embed.
+	member, err := hubclient.New(hubclient.Config{
+		BaseURL:  f.hub.PublicURL,
+		Store:    &hubclient.MemoryTokenStore{},
+		DeviceID: "desktop-ui-history-member-" + uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("member client: %v", err)
+	}
+	if err := member.Load(ctx); err != nil {
+		t.Fatalf("member load: %v", err)
+	}
+	if _, err := member.LoginLocal(ctx, f.hub.SecondUserEmail, f.hub.SecondUserPassword); err != nil {
+		t.Fatalf("member login: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = db.WithSystemTx(cleanCtx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM devices WHERE owner_user_id = $1`, f.hub.SecondUserID)
+			return err
+		})
+	})
+	if _, err := member.ListNotificationDeliveries(ctx, hubclient.ListNotificationDeliveriesInput{
+		WorkspaceID: workspaceID, Limit: 5,
+	}); err != nil {
+		t.Fatalf("member ListNotificationDeliveries: %v", err)
+	}
+	if _, err := member.ListUsageSnapshots(ctx, hubclient.ListUsageSnapshotsInput{
+		WorkspaceID: workspaceID, Limit: 5,
+	}); err != nil {
+		t.Fatalf("member ListUsageSnapshots: %v", err)
+	}
+	if _, err := member.ReembedMemories(ctx, workspaceID, 50); !hubclient.IsPermissionDenied(err) {
+		t.Fatalf("member ReembedMemories = %v, want PermissionDenied", err)
 	}
 }

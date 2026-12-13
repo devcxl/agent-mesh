@@ -103,6 +103,12 @@ func (a *App) RefreshAdmin() {
 			s.Admin.Secrets = nil
 			s.Admin.Channels = nil
 			s.Admin.NotificationTest = nil
+			s.Admin.Notifications = nil
+			s.Admin.NotificationTotal = 0
+			s.Admin.NotificationsLoading = false
+			s.Admin.UsageSnapshots = nil
+			s.Admin.UsageSnapshotTotal = 0
+			s.Admin.UsageSnapshotsLoading = false
 			s.Admin.AuditEvents = nil
 			s.Admin.AuditTotal = 0
 			s.Admin.AuditLoading = false
@@ -121,8 +127,10 @@ func (a *App) RefreshAdmin() {
 		s.Admin.ModelsLoading = true
 		s.Admin.SecretsLoading = true
 		s.Admin.ChannelsLoading = true
+		s.Admin.NotificationsLoading = true
 		s.Admin.UsageSummaryLoading = true
 		s.Admin.UsageRecordsLoading = true
+		s.Admin.UsageSnapshotsLoading = true
 		s.Admin.MemoryLoading = true
 		s.Admin.DelegationsLoading = true
 		s.Admin.AuditLoading = true
@@ -134,8 +142,10 @@ func (a *App) RefreshAdmin() {
 		s.Admin.ModelsErr = ""
 		s.Admin.SecretsErr = ""
 		s.Admin.ChannelsErr = ""
+		s.Admin.NotificationsErr = ""
 		s.Admin.UsageSummaryErr = ""
 		s.Admin.UsageRecordsErr = ""
+		s.Admin.UsageSnapshotsErr = ""
 		s.Admin.MemoryErr = ""
 		s.Admin.DelegationsErr = ""
 		s.Admin.AuditErr = ""
@@ -707,6 +717,8 @@ func (a *App) ConfirmAdmin() {
 		a.DeleteNotificationChannel(confirm.ChannelID)
 	case AdminConfirmDeleteMemory:
 		a.DeleteMemory(confirm.MemoryID, confirm.MemoryGlobal)
+	case AdminConfirmReembed:
+		a.ReembedMemories(confirm.ReembedLimit)
 	}
 }
 

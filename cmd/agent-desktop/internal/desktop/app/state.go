@@ -285,6 +285,7 @@ const (
 	AdminConfirmDeleteSecret   AdminConfirmKind = "delete-secret"
 	AdminConfirmDeleteChannel  AdminConfirmKind = "delete-channel"
 	AdminConfirmDeleteMemory   AdminConfirmKind = "delete-memory"
+	AdminConfirmReembed        AdminConfirmKind = "reembed-memories"
 )
 
 // AdminConfirm is the data behind the admin confirmation dialog.
@@ -304,6 +305,8 @@ type AdminConfirm struct {
 	// the system scope instead of the current workspace.
 	MemoryID     string
 	MemoryGlobal bool
+	// ReembedLimit is the bounded batch size for a confirmed re-embed.
+	ReembedLimit int32
 }
 
 // AdminNotificationTest is the last notification channel test result. It can
@@ -379,6 +382,19 @@ type AdminState struct {
 	UsageRecordsLoading bool
 	UsageSummaryErr     string
 	UsageRecordsErr     string
+	// UsageSummaryStart/End override the date inputs for an exact snapshot
+	// window. They are set by ViewAdminUsageSnapshot and cleared by any
+	// manual period apply, so the summary can request a closed period with
+	// full timestamp precision.
+	UsageSummaryStart     time.Time
+	UsageSummaryEnd       time.Time
+	UsageSnapshotFrom     string
+	UsageSnapshotTo       string
+	UsageSnapshotOffset   int32
+	UsageSnapshots        []hubclient.UsageSnapshot
+	UsageSnapshotTotal    int64
+	UsageSnapshotsLoading bool
+	UsageSnapshotsErr     string
 
 	MemoryScope             string
 	MemoryType              string
@@ -391,6 +407,11 @@ type AdminState struct {
 	MemoryTotal             int64
 	MemorySearchResults     []hubclient.ScoredMemory
 	MemorySearchActive      bool
+	MemorySearchMode        string
+	MemorySearchDegraded    string
+	MemoryReembedLimit      int32
+	MemoryReembedResult     *hubclient.ReembedResult
+	MemoryReembedLoading    bool
 	MemoryLoading           bool
 	MemorySearchLoading     bool
 	MemoryErr               string
@@ -411,8 +432,22 @@ type AdminState struct {
 	DelegationsErr          string
 	DelegationDetailErr     string
 
+	// Notification deliveries is the durable delivery attempt history
+	// (issue #141). Filters are the last submitted values; rows never carry
+	// channel config, endpoints, recipient addresses or secrets.
+	NotificationChannelID string
+	NotificationStatus    string
+	NotificationFrom      string
+	NotificationTo        string
+	NotificationOffset    int32
+	Notifications         []hubclient.NotificationDelivery
+	NotificationTotal     int64
+	NotificationsLoading  bool
+	NotificationsErr      string
+
 	// Audit is the read-only task/approval feed (issue #123 Phase B3). Source
-	// is "all", "task" or "approval"; EventType is an exact event-type filter.
+	// is a hubclient.AuditSource* value; EventType is an exact event-type
+	// filter.
 	AuditSource        string
 	AuditEventType     string
 	AuditActorUserID   string
@@ -446,14 +481,16 @@ type AdminState struct {
 // workspace scope with no filters rather than an ambiguous zero value.
 func NewAdminState() AdminState {
 	return AdminState{
-		Section:          AdminSectionWorkspaces,
-		UsageGroupBy:     hubclient.UsageGroupModel,
-		UsageKind:        hubclient.UsageKindAll,
-		MemoryScope:      hubclient.MemoryScopeWorkspace,
-		MemoryType:       hubclient.MemoryFilterAll,
-		MemoryTrust:      hubclient.MemoryFilterAll,
-		DelegationStatus: hubclient.DelegationStatusAll,
-		AuditSource:      hubclient.AuditSourceAll,
+		Section:            AdminSectionWorkspaces,
+		UsageGroupBy:       hubclient.UsageGroupModel,
+		UsageKind:          hubclient.UsageKindAll,
+		MemoryScope:        hubclient.MemoryScopeWorkspace,
+		MemoryType:         hubclient.MemoryFilterAll,
+		MemoryTrust:        hubclient.MemoryFilterAll,
+		MemoryReembedLimit: 50,
+		DelegationStatus:   hubclient.DelegationStatusAll,
+		AuditSource:        hubclient.AuditSourceAll,
+		NotificationStatus: hubclient.DeliveryStatusAll,
 	}
 }
 
@@ -1039,6 +1076,13 @@ func cloneState(s State) State {
 	out.Admin.Models = append([]hubclient.Model(nil), s.Admin.Models...)
 	out.Admin.Secrets = append([]hubclient.SecretMetadata(nil), s.Admin.Secrets...)
 	out.Admin.Channels = append([]hubclient.NotificationChannel(nil), s.Admin.Channels...)
+	out.Admin.Notifications = append([]hubclient.NotificationDelivery(nil), s.Admin.Notifications...)
+	out.Admin.UsageSnapshots = append([]hubclient.UsageSnapshot(nil), s.Admin.UsageSnapshots...)
+	out.Admin.MemorySearchResults = append([]hubclient.ScoredMemory(nil), s.Admin.MemorySearchResults...)
+	if s.Admin.MemoryReembedResult != nil {
+		result := *s.Admin.MemoryReembedResult
+		out.Admin.MemoryReembedResult = &result
+	}
 	if s.Admin.Confirm != nil {
 		confirm := *s.Admin.Confirm
 		out.Admin.Confirm = &confirm

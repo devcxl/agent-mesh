@@ -41,9 +41,16 @@ type UsageSeriesPoint struct {
 	SessionCount int64
 }
 
+// Usage summary sources mirror GetUsageSummaryResponse.source.
+const (
+	UsageSourceLive     = "live"
+	UsageSourceSnapshot = "snapshot"
+)
+
 // UsageSummary is GetUsageSummary's projection. TotalSpentUSD is the single
 // accounting source (SUM(sessions.spent_usd)); delegation spend is reported
-// separately and never added to it.
+// separately and never added to it. Source is "live" for the current rows or
+// "snapshot" when a closed period exactly matches an immutable snapshot.
 type UsageSummary struct {
 	TotalSpentUSD         string
 	ReservedUSD           string
@@ -57,6 +64,7 @@ type UsageSummary struct {
 	PeriodEnd             time.Time
 	BudgetPeriodStart     time.Time
 	GeneratedAt           time.Time
+	Source                string
 	Series                []UsageSeriesPoint
 }
 
@@ -182,6 +190,7 @@ func (c *Client) GetUsageSummary(ctx context.Context, in UsageSummaryInput) (Usa
 		PeriodEnd:             timestampTime(resp.GetPeriodEnd()),
 		BudgetPeriodStart:     timestampTime(resp.GetBudgetPeriodStart()),
 		GeneratedAt:           timestampTime(resp.GetGeneratedAt()),
+		Source:                usageSourceLabel(resp.GetSource()),
 	}
 	for _, point := range resp.GetSeries() {
 		summary.Series = append(summary.Series, UsageSeriesPoint{
@@ -275,6 +284,100 @@ func usageRecordFromProto(record *adminv1.UsageRecord) (UsageRecord, bool) {
 		}}, true
 	}
 	return UsageRecord{}, false
+}
+
+func usageSourceLabel(source string) string {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case UsageSourceSnapshot:
+		return UsageSourceSnapshot
+	case UsageSourceLive:
+		return UsageSourceLive
+	default:
+		return UsageSourceLive
+	}
+}
+
+// UsageSnapshot is one immutable closed-period aggregate. DimensionsJSON is a
+// bounded aggregate object (model/device/agent/day totals); it never contains
+// message content.
+type UsageSnapshot struct {
+	ID                    string
+	WorkspaceID           string
+	PeriodKind            string
+	PeriodStart           time.Time
+	PeriodEnd             time.Time
+	TotalSpentUSD         string
+	ReservedUSD           string
+	SettledMessageCostUSD string
+	DelegationSpentUSD    string
+	DelegationReservedUSD string
+	SessionCount          int64
+	MessageCount          int64
+	DimensionsJSON        string
+	GeneratedAt           time.Time
+	CreatedAt             time.Time
+}
+
+// UsageSnapshotPage is one page of ListUsageSnapshots.
+type UsageSnapshotPage struct {
+	Snapshots []UsageSnapshot
+	Total     int64
+}
+
+// ListUsageSnapshotsInput filters closed-period snapshots.
+type ListUsageSnapshotsInput struct {
+	WorkspaceID string
+	PeriodStart time.Time
+	PeriodEnd   time.Time
+	Limit       int32
+	Offset      int32
+}
+
+// ListUsageSnapshots pages the immutable closed-period usage snapshots.
+func (c *Client) ListUsageSnapshots(ctx context.Context, in ListUsageSnapshotsInput) (UsageSnapshotPage, error) {
+	if err := c.ensureFresh(ctx, false); err != nil {
+		return UsageSnapshotPage{}, err
+	}
+	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[adminv1.ListUsageSnapshotsResponse], error) {
+		return c.admin.ListUsageSnapshots(ctx, c.withAuth(connect.NewRequest(&adminv1.ListUsageSnapshotsRequest{
+			WorkspaceId: strings.TrimSpace(in.WorkspaceID),
+			PeriodStart: optionalTimestamp(in.PeriodStart),
+			PeriodEnd:   optionalTimestamp(in.PeriodEnd),
+			Limit:       in.Limit,
+			Offset:      in.Offset,
+		})))
+	})
+	if err != nil {
+		return UsageSnapshotPage{}, mapAdminError(err)
+	}
+	page := UsageSnapshotPage{Total: resp.GetTotalCount()}
+	for _, snapshot := range resp.GetSnapshots() {
+		page.Snapshots = append(page.Snapshots, usageSnapshotFromProto(snapshot))
+	}
+	return page, nil
+}
+
+func usageSnapshotFromProto(snapshot *adminv1.UsageSnapshot) UsageSnapshot {
+	if snapshot == nil {
+		return UsageSnapshot{}
+	}
+	return UsageSnapshot{
+		ID:                    snapshot.GetId(),
+		WorkspaceID:           snapshot.GetWorkspaceId(),
+		PeriodKind:            normalizeEnum(snapshot.GetPeriodKind().String(), "USAGE_PERIOD_KIND_"),
+		PeriodStart:           timestampTime(snapshot.GetPeriodStart()),
+		PeriodEnd:             timestampTime(snapshot.GetPeriodEnd()),
+		TotalSpentUSD:         snapshot.GetTotalSpentUsd(),
+		ReservedUSD:           snapshot.GetReservedUsd(),
+		SettledMessageCostUSD: snapshot.GetSettledMessageCostUsd(),
+		DelegationSpentUSD:    snapshot.GetDelegationSpentUsd(),
+		DelegationReservedUSD: snapshot.GetDelegationReservedUsd(),
+		SessionCount:          snapshot.GetSessionCount(),
+		MessageCount:          snapshot.GetMessageCount(),
+		DimensionsJSON:        snapshot.GetDimensionsJson(),
+		GeneratedAt:           timestampTime(snapshot.GetGeneratedAt()),
+		CreatedAt:             timestampTime(snapshot.GetCreatedAt()),
+	}
 }
 
 func optionalTimestamp(t time.Time) *timestamppb.Timestamp {

@@ -1,6 +1,7 @@
 package views
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -345,18 +346,26 @@ func (f *fakeActions) RequestDeleteSecret(string, bool)               {}
 func (f *fakeActions) RequestDeleteChannel(string)                    {}
 
 // Phase B admin surfaces (issue #123).
-func (f *fakeActions) SetAdminUsageGroup(string)                 {}
-func (f *fakeActions) SetAdminUsagePeriod(string, string)        {}
-func (f *fakeActions) SetAdminUsageKind(string)                  {}
-func (f *fakeActions) SetAdminUsagePage(int)                     {}
-func (f *fakeActions) SetAdminMemoryScope(string)                {}
-func (f *fakeActions) SetAdminMemoryFilter(string, string, bool) {}
-func (f *fakeActions) SetAdminMemoryQuery(string)                {}
-func (f *fakeActions) SetAdminMemoryPage(int)                    {}
-func (f *fakeActions) SearchAdminMemories(string)                {}
-func (f *fakeActions) ClearAdminMemorySearch()                   {}
-func (f *fakeActions) VerifyMemory(string, string, bool)         {}
-func (f *fakeActions) RequestDeleteMemory(string, bool)          {}
+func (f *fakeActions) SetAdminUsageGroup(string)                                 {}
+func (f *fakeActions) SetAdminUsagePeriod(string, string)                        {}
+func (f *fakeActions) SetAdminUsageKind(string)                                  {}
+func (f *fakeActions) SetAdminUsagePage(int)                                     {}
+func (f *fakeActions) SetAdminUsageSnapshotFilter(string, string)                {}
+func (f *fakeActions) SetAdminUsageSnapshotPage(int)                             {}
+func (f *fakeActions) ViewAdminUsageSnapshot(time.Time, time.Time)               {}
+func (f *fakeActions) SetAdminMemoryScope(string)                                {}
+func (f *fakeActions) SetAdminMemoryFilter(string, string, bool)                 {}
+func (f *fakeActions) SetAdminMemoryQuery(string)                                {}
+func (f *fakeActions) SetAdminMemoryPage(int)                                    {}
+func (f *fakeActions) SearchAdminMemories(string)                                {}
+func (f *fakeActions) ClearAdminMemorySearch()                                   {}
+func (f *fakeActions) VerifyMemory(string, string, bool)                         {}
+func (f *fakeActions) RequestDeleteMemory(string, bool)                          {}
+func (f *fakeActions) SetAdminMemoryReembedLimit(int32)                          {}
+func (f *fakeActions) RequestReembedMemories(int32)                              {}
+func (f *fakeActions) SetAdminNotificationFilter(string, string, string, string) {}
+func (f *fakeActions) ResetAdminNotificationFilters()                            {}
+func (f *fakeActions) SetAdminNotificationPage(int)                              {}
 func (f *fakeActions) SetAdminDelegationFilter(string, string, string, string, string) {
 }
 func (f *fakeActions) SetAdminDelegationPage(int) {}
@@ -1124,5 +1133,115 @@ func TestAdminAuditSectionRender(t *testing.T) {
 	}
 	if _, ok := tt.AccessByRole(ui.RoleButton, i18n.T("admin.audit.payloadShow", shortID(approvalID))); ok {
 		t.Fatal("approval row must not offer a payload toggle")
+	}
+}
+
+func TestAdminHistorySectionsRender(t *testing.T) {
+	st := readyState()
+	st.Tab = app.TabAdmin
+	st.Account = app.Account{ID: "u-1", SystemRole: "owner",
+		Memberships: []app.Membership{{WorkspaceID: "ws-1", Role: "owner"}}}
+	st.Admin = app.NewAdminState()
+	st.Admin.Enabled = true
+	st.Admin.Notifications = []hubclient.NotificationDelivery{{
+		ID: "del-1", ChannelID: "ch-1", ChannelType: "webhook", ChannelName: "e2e-notify",
+		EventType: "notification.test", Status: hubclient.DeliveryStatusFailed,
+		Attempt: 2, HTTPStatus: 503, ErrorCode: "upstream_unavailable",
+		ErrorRedacted: "upstream returned 503", DurationMS: 42,
+		RecipientHint: "webhook e2e-notify", CreatedAt: time.Unix(1_700_000_000, 0),
+		FinishedAt: time.Unix(1_700_000_010, 0),
+	}}
+	st.Admin.NotificationTotal = 1
+	st.Admin.UsageSummary = hubclient.UsageSummary{
+		TotalSpentUSD: "1.750000", BudgetUSD: "10.000000", Source: hubclient.UsageSourceSnapshot,
+	}
+	st.Admin.UsageSnapshots = []hubclient.UsageSnapshot{{
+		ID: "snap-1", PeriodKind: "budget_period",
+		PeriodStart:   time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		PeriodEnd:     time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC),
+		TotalSpentUSD: "1.750000", SettledMessageCostUSD: "1.500000",
+		DelegationSpentUSD: "0.200000", SessionCount: 2, MessageCount: 3,
+		GeneratedAt: time.Date(2026, 2, 1, 0, 1, 0, 0, time.UTC),
+	}}
+	st.Admin.UsageSnapshotTotal = 1
+	st.Admin.Memories = []hubclient.Memory{{
+		ID: "mem-1", WorkspaceID: "ws-1", MemoryType: "fact", Content: "deploy on friday",
+		Importance: 5, Confidence: 0.6, TrustLevel: "unverified",
+		EmbeddingStatus: "failed", EmbeddingErrorRedacted: "provider 503",
+		EmbeddingAttemptedAt: time.Unix(1_700_000_000, 0), EmbeddingModelCode: "model-1",
+	}}
+	st.Admin.MemorySearchActive = true
+	st.Admin.MemorySearchResults = []hubclient.ScoredMemory{{
+		Memory: st.Admin.Memories[0], Score: 0.5,
+	}}
+	st.Admin.MemorySearchMode = hubclient.MemorySearchModeText
+	st.Admin.MemorySearchDegraded = "query embedding unavailable: provider down"
+	st.Admin.MemoryReembedResult = &hubclient.ReembedResult{Processed: 2, Ready: 1, Skipped: 1}
+	st.Admin.AuditTotal = 1
+	st.Admin.AuditEvents = []hubclient.AuditEvent{{
+		ID: "evt-memory", Source: hubclient.AuditSourceMemory, EventType: "memory.deleted",
+		ActorType: "user", ResourceType: "memory", ResourceID: "m-1",
+		Summary: "memory.deleted", CreatedAt: time.Unix(1_700_000_000, 0),
+	}}
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 1200)
+
+	st.Admin.Section = app.AdminSectionNotifications
+	tt.Frame()
+	for _, want := range []string{
+		"Delivery history", "e2e-notify", "Failed", "attempt 2", "42 ms", "HTTP 503",
+		"upstream_unavailable", "upstream returned 503", "webhook e2e-notify",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("notification history missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, "SECRET-ENDPOINT") || strings.Contains(text, "hooks.example.invalid") {
+			t.Fatalf("channel config/endpoint rendered: %q", text)
+		}
+	}
+
+	st.Admin.Section = app.AdminSectionUsage
+	tt.Frame()
+	for _, want := range []string{"Snapshot", "Usage snapshots", "1.750000", "1.500000", "0.200000"} {
+		if !tt.HasText(want) {
+			t.Errorf("usage snapshots missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "View summary"); !ok {
+		// The accessible label includes the period; match by prefix.
+		found := false
+		for _, name := range accessibleNames(tt) {
+			if strings.HasPrefix(name, "View summary") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("snapshot view control missing: %v", accessibleNames(tt))
+		}
+	}
+
+	st.Admin.Section = app.AdminSectionMemory
+	tt.Frame()
+	for _, want := range []string{
+		"failed", "provider 503", "Text search", "query embedding unavailable",
+		"Processed 2", "model-1",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("memory embedding surface missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Re-embed memories"); !ok {
+		t.Fatalf("reembed control missing: %v", accessibleNames(tt))
+	}
+
+	st.Admin.Section = app.AdminSectionAudit
+	tt.Frame()
+	for _, want := range []string{"Notification", "Memory", "memory m-1", "memory.deleted"} {
+		if !tt.HasText(want) {
+			t.Errorf("audit source surface missing %q; texts=%v", want, tt.Texts())
+		}
 	}
 }
