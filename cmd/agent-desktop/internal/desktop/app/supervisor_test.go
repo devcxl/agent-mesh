@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -64,9 +65,10 @@ type fakeRunner struct {
 	err   error
 	paths []string
 	args  [][]string
+	envs  [][]string
 }
 
-func (r *fakeRunner) Start(_ context.Context, path string, args, _ []string) (NodeProcess, error) {
+func (r *fakeRunner) Start(_ context.Context, path string, args, env []string) (NodeProcess, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.err != nil {
@@ -76,6 +78,7 @@ func (r *fakeRunner) Start(_ context.Context, path string, args, _ []string) (No
 	r.procs = append(r.procs, p)
 	r.paths = append(r.paths, path)
 	r.args = append(r.args, append([]string(nil), args...))
+	r.envs = append(r.envs, append([]string(nil), env...))
 	return p, nil
 }
 
@@ -446,5 +449,128 @@ func TestRestartNodeNoOpWhenAutostartDisabled(t *testing.T) {
 	a.RestartNode()
 	if runner.started() != 0 {
 		t.Fatalf("started = %d, want 0 when autostart is disabled", runner.started())
+	}
+}
+
+func TestDaemonModeStartsResidentNode(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	launch := autostartConfig()
+	launch.Mode = NodeModeDaemon
+	launch.MaxSessions = 3
+	a := newSupervisorApp(node, runner, clock, launch)
+
+	a.pollNode(context.Background())
+
+	if runner.started() != 1 {
+		t.Fatalf("started = %d, want 1", runner.started())
+	}
+	args := runner.args[0]
+	want := []string{"--daemon", "--max-sessions=3", "--workspace-id", "ws-1"}
+	if len(args) != len(want) {
+		t.Fatalf("args = %v, want %v", args, want)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("args = %v, want %v", args, want)
+		}
+	}
+	env := strings.Join(runner.envs[0], "\n")
+	for _, want := range []string{"AGENT_MESH_DAEMON=1", "AGENT_MESH_MAX_SESSIONS=3", "AGENT_MESH_SESSION_ID=\n", "AGENT_MESH_WORKTREE_ID="} {
+		if !strings.Contains(env+"\n", want) {
+			t.Fatalf("env missing %q: %v", want, runner.envs[0])
+		}
+	}
+	st := a.State()
+	if !st.Node.Supervised || !st.Node.DaemonConfigured || st.Node.MaxSessions != 3 {
+		t.Fatalf("node = %+v, want supervised daemon mode", st.Node)
+	}
+}
+
+func TestSingleModeDoesNotInjectDaemonFlags(t *testing.T) {
+	launch := autostartConfig()
+	args := launch.normalized().startArgs()
+	if len(args) != 2 || args[0] != "--workspace-id" {
+		t.Fatalf("args = %v, want static single-session args unchanged", args)
+	}
+	if env := launch.normalized().startEnv(); len(env) != 0 {
+		t.Fatalf("env = %v, want no daemon additions", env)
+	}
+}
+
+func TestDaemonModeRejectsStaticSessionAndWorktree(t *testing.T) {
+	cases := [][]string{
+		{"--session-id", "s1"},
+		{"--worktree-id=wt-1"},
+		{"--follow"},
+		{"--max-sessions=2"},
+	}
+	for _, args := range cases {
+		err := DaemonArgConflict(args)
+		if args[0] == "--max-sessions=2" {
+			if err != nil {
+				t.Fatalf("max-sessions must be allowed in daemon args: %v", err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Fatalf("args %v must be rejected in daemon mode", args)
+		}
+	}
+}
+
+func TestDaemonStatusMapsSessionsIntoNodeState(t *testing.T) {
+	node := &fakeNode{
+		health: nodeclient.Health{Status: "ok"},
+		status: nodeclient.Status{
+			State:          "running",
+			MaxSessions:    4,
+			ActiveSessions: 2,
+			Sessions: []nodeclient.SessionStatus{
+				{SessionID: "s1", WorkspaceID: "ws-1", WorktreeID: "wt-1", Kind: "task", State: "running"},
+				{SessionID: "s2", State: "parked", LastError: "boom"},
+			},
+		},
+	}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	launch := autostartConfig()
+	launch.Mode = NodeModeDaemon
+	launch.MaxSessions = 4
+	a := newSupervisorApp(node, runner, clock, launch)
+
+	a.pollNode(context.Background())
+
+	st := a.State()
+	if !st.Node.Daemon || st.Node.MaxSessions != 4 || st.Node.ActiveSessions != 2 || len(st.Node.Sessions) != 2 {
+		t.Fatalf("daemon node state = %+v", st.Node)
+	}
+	if got := st.Node.Sessions[0]; got.SessionID != "s1" || got.Kind != "task" || got.State != "running" {
+		t.Fatalf("session 0 = %+v", got)
+	}
+	if got := st.Node.Sessions[1]; got.SessionID != "s2" || got.LastError != "boom" {
+		t.Fatalf("session 1 = %+v", got)
+	}
+}
+
+func TestDaemonModeCleanExitIsNotRestarted(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	launch := autostartConfig()
+	launch.Mode = NodeModeDaemon
+	a := newSupervisorApp(node, runner, clock, launch)
+
+	a.pollNode(context.Background())
+	a.handleNodeExit(nodeExit{pid: runner.last().Pid(), err: nil})
+
+	if st := a.State(); st.Node.SupervisorPhase != supervisorExited {
+		t.Fatalf("phase = %q, want exited", st.Node.SupervisorPhase)
+	}
+	clock.Advance(time.Hour)
+	a.pollNode(context.Background())
+	if runner.started() != 1 {
+		t.Fatalf("started = %d after clean daemon exit, want 1", runner.started())
 	}
 }

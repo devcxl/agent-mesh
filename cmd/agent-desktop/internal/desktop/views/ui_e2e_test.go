@@ -452,6 +452,16 @@ func newUIFixture(t *testing.T) *uiFixture {
 	return newUIFixtureWithHub(t, testhub.New(t, testhub.Options{}))
 }
 
+// newUIFixtureWithOptions lets a scenario opt into Hub behaviour such as task
+// dispatch (which persists queued sessions for offline devices).
+func newUIFixtureWithOptions(t *testing.T, opts testhub.Options) *uiFixture {
+	t.Helper()
+	if os.Getenv("AGENT_MESH_DESKTOP_UI_E2E") != "1" {
+		t.Skip("set AGENT_MESH_DESKTOP_UI_E2E=1 to run the real desktop UI/Hub gate")
+	}
+	return newUIFixtureWithHub(t, testhub.New(t, opts))
+}
+
 // newUIFixtureWithCache is newUIFixture with a cache that survives focused
 // session changes, used by the reopen scenario.
 func newUIFixtureWithCache(t *testing.T, cache *uiCache) *uiFixture {
@@ -3412,5 +3422,128 @@ func TestUIE2EPeerCheckpointRestoreSwitchesBranch(t *testing.T) {
 	f.tt.Frame()
 	if !f.tt.HasText("peer branch one") {
 		t.Fatalf("restored branch not rendered; texts=%v", f.tt.Texts())
+	}
+}
+
+// TestUIE2EQueuedRunOfflineDevice drives the real board against a real Hub with
+// task dispatch enabled: starting a task routed to an offline device must say
+// "queued", badge the card, and reuse the queued session on a repeat start
+// instead of claiming it started.
+func TestUIE2EQueuedRunOfflineDevice(t *testing.T) {
+	f := newUIFixtureWithOptions(t, testhub.Options{EnableTaskDispatch: true})
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+	ctx := context.Background()
+	workspaceID := f.hub.Bootstrap.WorkspaceID.String()
+
+	// The real Hub's dispatch routes to this device only while it is online.
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE devices SET status = 'offline', last_seen_at = now() - interval '10 minutes'
+			WHERE id = $1`, f.hub.DeviceID)
+		return err
+	}); err != nil {
+		t.Fatalf("mark device offline: %v", err)
+	}
+
+	board, err := f.client.FetchBoard(ctx, workspaceID)
+	if err != nil {
+		t.Fatalf("FetchBoard: %v", err)
+	}
+	const title = "UI E2E queued offline device"
+	created, err := f.client.CreateTask(ctx, hubclient.CreateTaskInput{
+		WorkspaceID:       workspaceID,
+		ColumnID:          board.Columns[0].ID,
+		Title:             title,
+		PreferredDeviceID: f.hub.DeviceID.String(),
+		IdempotencyKey:    uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("seed task: %v", err)
+	}
+	f.app.RefreshBoard()
+	frameUntil(t, f.tt, 20*time.Second, "queued task rendered", func() bool {
+		return f.app.State().Board.Kanban.Card(created.ID) != nil
+	})
+
+	// Run it through the real detail drawer + confirmation dialog.
+	if err := f.tt.Click(title); err != nil {
+		t.Fatalf("open task detail: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "task detail selected", func() bool {
+		return f.app.State().Board.Kanban.Selected == created.ID
+	})
+	if err := f.tt.Click("Run with Agent"); err != nil {
+		t.Fatalf("request run: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "run confirmation open", func() bool {
+		d := f.app.State().Board.Dialog
+		return d != nil && d.Kind == app.DialogRunTask
+	})
+	clickRole(t, f.tt, ui.RoleButton, "Start")
+
+	frameUntil(t, f.tt, 20*time.Second, "queued banner", func() bool {
+		return strings.Contains(f.app.State().Banner, "Queued for a worker")
+	})
+	if banner := f.app.State().Banner; strings.Contains(banner, "Started session") {
+		t.Fatalf("offline run claimed a start: %q", banner)
+	}
+	if !f.tt.HasText("Queued for a worker") {
+		t.Fatalf("queued banner not rendered; texts=%v", f.tt.Texts())
+	}
+	frameUntil(t, f.tt, 10*time.Second, "queued card badge", func() bool {
+		return f.app.State().Board.Queued[created.ID] != ""
+	})
+	if !f.tt.HasText("● Queued") {
+		t.Fatalf("queued card badge missing; texts=%v", f.tt.Texts())
+	}
+
+	// Hub truth: exactly one queued session for the task and no active one.
+	var queuedCount, activeCount int
+	var queuedID string
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*), COALESCE(min(id::text), '')
+			FROM sessions WHERE task_id = $1 AND status = 'queued'`, created.ID).Scan(&queuedCount, &queuedID); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
+			SELECT count(*) FROM sessions WHERE task_id = $1 AND status = 'active'`, created.ID).Scan(&activeCount)
+	}); err != nil {
+		t.Fatalf("read queued session: %v", err)
+	}
+	if queuedCount != 1 || queuedID == "" {
+		t.Fatalf("queued sessions = %d (%q), want 1", queuedCount, queuedID)
+	}
+	if activeCount != 0 {
+		t.Fatalf("active sessions = %d, want 0 for an offline device", activeCount)
+	}
+
+	// A repeat start reuses the same queued session instead of creating a new
+	// one or claiming a start.
+	if err := f.tt.Click("Run with Agent"); err != nil {
+		t.Fatalf("request repeat run: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "repeat run confirmation", func() bool {
+		d := f.app.State().Board.Dialog
+		return d != nil && d.Kind == app.DialogRunTask
+	})
+	clickRole(t, f.tt, ui.RoleButton, "Start")
+	frameUntil(t, f.tt, 20*time.Second, "reused banner", func() bool {
+		return strings.Contains(f.app.State().Banner, "Reusing existing session")
+	})
+	if !strings.Contains(f.app.State().Banner, queuedID) {
+		t.Fatalf("reused banner %q does not name queued session %s", f.app.State().Banner, queuedID)
+	}
+	var afterCount int
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT count(*) FROM sessions WHERE task_id = $1`, created.ID).Scan(&afterCount)
+	}); err != nil {
+		t.Fatalf("count sessions after reuse: %v", err)
+	}
+	if afterCount != 1 {
+		t.Fatalf("sessions after repeat start = %d, want the queued session reused", afterCount)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -217,9 +218,11 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 		Node:       node,
 		NodeRunner: app.NewExecNodeRunner(),
 		NodeLaunch: app.NodeLaunchConfig{
-			Enabled: cfg.NodeAutostart,
-			Path:    cfg.NodeBin,
-			Args:    cfg.NodeArgs,
+			Enabled:     cfg.NodeAutostart,
+			Path:        cfg.NodeBin,
+			Args:        cfg.NodeArgs,
+			Mode:        nodeMode(cfg.NodeDaemon),
+			MaxSessions: cfg.NodeMaxSessions,
 		},
 		Cache: storeAdapter(store),
 		Notify: func() {
@@ -661,6 +664,13 @@ func (c *cacheAdapter) Clear(ctx context.Context) error {
 	return c.store.Clear(ctx)
 }
 
+func nodeMode(daemon bool) string {
+	if daemon {
+		return app.NodeModeDaemon
+	}
+	return app.NodeModeSingle
+}
+
 type config struct {
 	HubURL        string
 	DeviceID      string
@@ -682,20 +692,26 @@ type config struct {
 	NodeAutostart bool
 	NodeBin       string
 	NodeArgs      []string
+	// NodeDaemon runs the supervised node in resident daemon mode (implies
+	// autostart). NodeMaxSessions bounds its concurrent workers.
+	NodeDaemon      bool
+	NodeMaxSessions int
 }
 
 func loadConfig() config {
 	cfg := config{
-		HubURL:        envOr("AGENT_MESH_HUB_URL", ""),
-		DeviceID:      envOr("AGENT_MESH_DEVICE_ID", ""),
-		NodeSocket:    envOr("AGENT_MESH_NODE_SOCKET", nodeclient.DefaultSocketPath()),
-		NodeTokenFile: envOr("AGENT_MESH_NODE_TOKEN_FILE", defaultNodeTokenFile()),
-		DataDir:       envOr("AGENT_MESH_DESKTOP_DATA", ""),
-		Theme:         "system",
-		Notifications: true,
-		NodeAutostart: envBool("AGENT_MESH_NODE_AUTOSTART", false),
-		NodeBin:       envOr("AGENT_MESH_NODE_BIN", ""),
-		NodeArgs:      strings.Fields(envOr("AGENT_MESH_NODE_ARGS", "")),
+		HubURL:          envOr("AGENT_MESH_HUB_URL", ""),
+		DeviceID:        envOr("AGENT_MESH_DEVICE_ID", ""),
+		NodeSocket:      envOr("AGENT_MESH_NODE_SOCKET", nodeclient.DefaultSocketPath()),
+		NodeTokenFile:   envOr("AGENT_MESH_NODE_TOKEN_FILE", defaultNodeTokenFile()),
+		DataDir:         envOr("AGENT_MESH_DESKTOP_DATA", ""),
+		Theme:           "system",
+		Notifications:   true,
+		NodeAutostart:   envBool("AGENT_MESH_NODE_AUTOSTART", false),
+		NodeBin:         envOr("AGENT_MESH_NODE_BIN", ""),
+		NodeArgs:        strings.Fields(envOr("AGENT_MESH_NODE_ARGS", "")),
+		NodeDaemon:      envBool("AGENT_MESH_NODE_DAEMON", false),
+		NodeMaxSessions: envInt("AGENT_MESH_NODE_MAX_SESSIONS", 4),
 	}
 	flag.StringVar(&cfg.HubURL, "hub-url", cfg.HubURL, "Hub control-plane origin, e.g. https://hub.example.com")
 	flag.StringVar(&cfg.DeviceID, "device-id", cfg.DeviceID, "Stable device identifier for this desktop install")
@@ -709,8 +725,25 @@ func loadConfig() config {
 		cfg.NodeArgs = append(cfg.NodeArgs, v)
 		return nil
 	})
+	flag.BoolVar(&cfg.NodeDaemon, "node-daemon", cfg.NodeDaemon, "Run the supervised agent-node as a resident daemon (implies --node-autostart)")
+	flag.IntVar(&cfg.NodeMaxSessions, "node-max-sessions", cfg.NodeMaxSessions, "Daemon concurrent session cap (1-64, default 4)")
 	flag.Parse()
 
+	if cfg.NodeDaemon {
+		// The daemon is still an opt-in supervisor mode, but asking for it is
+		// itself the opt-in; requiring a second flag only causes confusion.
+		cfg.NodeAutostart = true
+	}
+	if cfg.NodeMaxSessions < 1 || cfg.NodeMaxSessions > 64 {
+		fmt.Fprintf(os.Stderr, "agent-desktop: --node-max-sessions must be between 1 and 64, got %d\n", cfg.NodeMaxSessions)
+		os.Exit(2)
+	}
+	if cfg.NodeDaemon {
+		if err := app.DaemonArgConflict(cfg.NodeArgs); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
 	if cfg.NodeAutostart {
 		if cfg.NodeBin == "" {
 			fmt.Fprintln(os.Stderr, "agent-desktop: --node-autostart requires AGENT_MESH_NODE_BIN or --node-bin")
@@ -964,6 +997,15 @@ func envBool(key string, fallback bool) bool {
 	default:
 		return fallback
 	}
+}
+
+func envInt(key string, fallback int) int {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			return parsed
+		}
+	}
+	return fallback
 }
 
 func trimSpace(s string) string { return strings.TrimSpace(s) }

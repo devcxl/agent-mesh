@@ -75,6 +75,37 @@ func TestHealthAndStatusOverUnixSocket(t *testing.T) {
 	}
 }
 
+func TestStatusDecodesDaemonFields(t *testing.T) {
+	var st Status
+	if err := json.Unmarshal([]byte(`{"state":"running","max_sessions":4,"active_sessions":1,"sessions":[{"session_id":"s1","workspace_id":"ws-1","worktree_id":"wt-1","kind":"task","state":"running","started_at":"2026-12-09T10:00:00Z","last_error":"boom"}]}`), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.IsDaemon() {
+		t.Fatal("status with max_sessions must be a daemon snapshot")
+	}
+	if st.MaxSessions != 4 || st.ActiveSessions != 1 || len(st.Sessions) != 1 {
+		t.Fatalf("daemon fields = %+v", st)
+	}
+	session := st.Sessions[0]
+	if session.SessionID != "s1" || session.WorkspaceID != "ws-1" || session.WorktreeID != "wt-1" ||
+		session.Kind != "task" || session.State != "running" || session.LastError != "boom" {
+		t.Fatalf("session = %+v", session)
+	}
+	if session.StartedAt.IsZero() {
+		t.Fatal("session started_at not decoded")
+	}
+}
+
+func TestStatusSingleNodeIsNotDaemon(t *testing.T) {
+	var st Status
+	if err := json.Unmarshal([]byte(`{"state":"running","session_id":"s1"}`), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.IsDaemon() {
+		t.Fatalf("single-session status must not be a daemon: %+v", st)
+	}
+}
+
 func TestStatusFallsBackToLegacyProtocolVersion(t *testing.T) {
 	var st Status
 	if err := json.Unmarshal([]byte(`{"protocol_version":"v2"}`), &st); err != nil {

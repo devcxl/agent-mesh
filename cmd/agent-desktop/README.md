@@ -67,6 +67,13 @@ module builds on its own toolchain (Go 1.27.4). Always pass `GOWORK=off`.
   `StartTaskSession`, `ArchiveTask`, `ListTaskEvents`, `CreateTask`; richer
   `BoardTask`/`BoardColumn` fields (position, description, assignee, worktree,
   parent, preferred device, review note, tag links, updated_at, WIP limit).
+- **Honest run outcomes**: `StartTaskSession` now surfaces the Hub's
+  `queued`/`queue_reason`/`queued_session_id` and `reused`/`existing_session_id`.
+  An offline routed device produces “Queued for a worker” (with the reason) and
+  a warning “● Queued” card badge mapped from one `ListSessions(status=queued)`
+  call per board refresh (never per card); a repeat start says “Reusing existing
+  session …” and opens it instead of claiming a new start. The badge clears
+  once the session is active/finished.
 - **Read-only mode**: offline or cache-backed boards disable drag, writes and
   the create dialog, with an explicit banner.
 
@@ -213,6 +220,11 @@ Flags override environment variables.
 | `--device-id` | `AGENT_MESH_DEVICE_ID` | generated once in `<data-dir>/device-id` (a stable `desktop-<hex>` fingerprint, not a UUID) |
 | `--node-socket` | `AGENT_MESH_NODE_SOCKET` | agent-node's platform default (`$XDG_RUNTIME_DIR/agent-node.sock`, `~/Library/Caches/agent-node/agent-node.sock`, `\\.\pipe\agent-mesh-node`) |
 | `--node-token-file` | `AGENT_MESH_NODE_TOKEN_FILE` | `<user cache dir>/agent-node/local-service.token` |
+| `--node-autostart` | `AGENT_MESH_NODE_AUTOSTART` | off (explicit opt-in) |
+| `--node-bin` | `AGENT_MESH_NODE_BIN` | required with autostart/daemon; must be absolute |
+| `--node-arg` | `AGENT_MESH_NODE_ARGS` | extra static agent-node args (repeatable) |
+| `--node-daemon` | `AGENT_MESH_NODE_DAEMON` | off (implies `--node-autostart`) |
+| `--node-max-sessions` | `AGENT_MESH_NODE_MAX_SESSIONS` | `4` (daemon worker cap, 1–64) |
 | `--data-dir` | `AGENT_MESH_DESKTOP_DATA` | `<user config dir>/agent-mesh` |
 
 Example:
@@ -358,6 +370,31 @@ started with `exec.Command` (never a shell). Behaviour:
   started node.
 - Every start/restart/give-up is logged with structured slog and surfaced in the
   node panel (`starting`, `backoff`, `gave-up`, `exited`, `auth-failed`).
+
+### Resident daemon mode
+
+`--node-daemon` (or `AGENT_MESH_NODE_DAEMON=1`) starts the same owned child as
+`agent-node --daemon --max-sessions=N` instead of one pinned session. It implies
+autostart, still needs an absolute `--node-bin`, and is opt-in because the node
+then executes any queued work routed to this device. `--node-max-sessions` /
+`AGENT_MESH_NODE_MAX_SESSIONS` bounds concurrent workers (default 4, 1–64).
+
+Daemon mode is incompatible with static `--session-id`, `--worktree-id` or
+`--follow` in `AGENT_MESH_NODE_ARGS`/`--node-arg`; the desktop exits with a clear
+error rather than letting agent-node crash-loop. The supervisor also clears
+inherited `AGENT_MESH_SESSION_ID`/`AGENT_MESH_WORKTREE_ID`/`AGENT_MESH_FOLLOW`
+for the child so a desktop environment pinned to one session cannot leak into
+the daemon.
+
+`/v1/status` from a daemon additionally reports `max_sessions`,
+`active_sessions` and a `sessions[]` list. The node panel and Settings → Hub
+render the mode plus each worker (short session id, kind, state, last error), so
+a parked, running or failed worker is visible without attaching a debugger.
+Clean exit still counts as a stop (no restart); crashes keep the same
+backoff/max-attempts rules. The Settings section shows the requested mode and
+the env/flags guidance; a toggle is intentionally not persisted because the
+supervisor configuration is process-startup state ("takes effect after
+restart").
 
 ## Offline cache
 

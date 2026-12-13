@@ -613,7 +613,7 @@ func (a *App) Start(ctx context.Context) {
 	a.rootCtx, a.rootCancel = context.WithCancel(ctx)
 	root := a.rootCtx
 	a.mu.Unlock()
-	a.logger.Info("desktop app started", "node_autostart", a.nodeLaunch.Enabled)
+	a.logger.Info("desktop app started", "node_autostart", a.nodeLaunch.Enabled, "node_mode", a.nodeLaunch.Mode)
 	if a.node != nil {
 		if a.nodeLaunch.Enabled && a.nodeRunner == nil {
 			a.logger.Warn("node autostart enabled but no runner configured; autostart stays off")

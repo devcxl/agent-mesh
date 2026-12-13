@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -40,6 +41,16 @@ type NodeRunner interface {
 	Start(ctx context.Context, path string, args, env []string) (NodeProcess, error)
 }
 
+// Node supervisor launch modes.
+const (
+	// NodeModeSingle starts one agent-node pinned to one session/worktree via
+	// the static --session-id/--worktree-id arguments.
+	NodeModeSingle = "single"
+	// NodeModeDaemon starts one resident agent-node --daemon that discovers
+	// queued work for this device and runs up to MaxSessions workers.
+	NodeModeDaemon = "daemon"
+)
+
 // NodeLaunchConfig configures optional autostart/restart of the local
 // agent-node. Autostart is disabled unless Enabled is set explicitly (see
 // AGENT_MESH_NODE_AUTOSTART); Path is only ever executed when Enabled is true.
@@ -50,6 +61,12 @@ type NodeLaunchConfig struct {
 	Args []string
 	// Env is appended to the desktop process environment for the child.
 	Env []string
+	// Mode is NodeModeSingle (default) or NodeModeDaemon. Daemon mode prepends
+	// --daemon --max-sessions=N and must not carry static session/worktree
+	// arguments.
+	Mode string
+	// MaxSessions is the daemon's concurrent worker cap (1-64, default 4).
+	MaxSessions int
 	// BackoffMin/BackoffMax bound the exponential restart delay (1s → 30s by
 	// default). MaxAttempts caps consecutive failed starts before giving up.
 	BackoffMin  time.Duration
@@ -60,7 +77,19 @@ type NodeLaunchConfig struct {
 	StartupGrace time.Duration
 }
 
+// IsDaemon reports whether the supervisor was configured for resident mode.
+func (c NodeLaunchConfig) IsDaemon() bool { return c.Mode == NodeModeDaemon }
+
 func (c NodeLaunchConfig) normalized() NodeLaunchConfig {
+	switch c.Mode {
+	case NodeModeDaemon:
+		c.Mode = NodeModeDaemon
+	default:
+		c.Mode = NodeModeSingle
+	}
+	if c.MaxSessions < 1 || c.MaxSessions > 64 {
+		c.MaxSessions = 4
+	}
 	if c.BackoffMin <= 0 {
 		c.BackoffMin = time.Second
 	}
@@ -74,6 +103,51 @@ func (c NodeLaunchConfig) normalized() NodeLaunchConfig {
 		c.StartupGrace = 30 * time.Second
 	}
 	return c
+}
+
+// startArgs returns the arguments for a supervised child. Daemon mode prepends
+// the resident flags; single mode forwards the configured args unchanged.
+func (c NodeLaunchConfig) startArgs() []string {
+	args := append([]string(nil), c.Args...)
+	if !c.IsDaemon() {
+		return args
+	}
+	return append([]string{"--daemon", fmt.Sprintf("--max-sessions=%d", c.MaxSessions)}, args...)
+}
+
+// startEnv returns the child environment additions. Daemon mode also clears a
+// session/worktree pinned in the desktop environment: agent-node refuses
+// --daemon with those, and inherited AGENT_MESH_* values would reintroduce the
+// conflict the argument check rejects.
+func (c NodeLaunchConfig) startEnv() []string {
+	env := append([]string(nil), c.Env...)
+	if !c.IsDaemon() {
+		return env
+	}
+	return append(env,
+		"AGENT_MESH_DAEMON=1",
+		fmt.Sprintf("AGENT_MESH_MAX_SESSIONS=%d", c.MaxSessions),
+		"AGENT_MESH_SESSION_ID=",
+		"AGENT_MESH_WORKTREE_ID=",
+		"AGENT_MESH_FOLLOW=0",
+	)
+}
+
+// DaemonArgConflict rejects static session/worktree/follow arguments in daemon
+// mode. agent-node itself refuses --daemon --session-id, so failing at startup
+// with a clear message beats a crash/backoff loop.
+func DaemonArgConflict(args []string) error {
+	for _, arg := range args {
+		name := strings.TrimLeft(strings.TrimSpace(arg), "-")
+		if i := strings.IndexByte(name, '='); i >= 0 {
+			name = name[:i]
+		}
+		switch name {
+		case "session-id", "worktree-id", "follow":
+			return fmt.Errorf("agent-desktop: --node-daemon cannot be combined with static --%s", name)
+		}
+	}
+	return nil
 }
 
 // backoff returns the delay before the given retry attempt (1-based):

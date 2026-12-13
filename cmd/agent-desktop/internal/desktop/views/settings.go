@@ -1,6 +1,7 @@
 package views
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -157,6 +158,15 @@ func (s *Shell) settingsHub(c *ui.Context, st app.State) {
 			nodeVersion = i18n.T("settings.unknown")
 		}
 		row(i18n.T("settings.hub.nodeVersion"), nodeVersion)
+		mode := i18n.T("settings.node.single")
+		if st.Node.Daemon || st.Node.DaemonConfigured {
+			mode = i18n.T("settings.node.daemon")
+		}
+		row(i18n.T("settings.node.mode"), mode)
+		if st.Node.Daemon {
+			row(i18n.T("settings.node.sessions"), fmt.Sprintf("%d/%d", st.Node.ActiveSessions, st.Node.MaxSessions))
+		}
+		ui.Text(c, i18n.T("settings.node.daemonHelp")).FontSize(10).TextColor(t.TextMuted).Wrap()
 		ui.Button(c, i18n.T("node.restart")).Width(220).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.RestartNode()
