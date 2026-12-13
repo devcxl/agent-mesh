@@ -13,7 +13,8 @@ writing.
 | `ListUsers` | denied | denied | allowed |
 | Devices/agents | read | read | read |
 | Usage summary/records | read | read | read any workspace |
-| `ListAuditEvents` (task/approval feed) | read | read | read only where a membership row exists |
+| `ListAuditEvents` (durable + legacy feed) | read | read | read only where a membership row exists |
+| `ListNotificationDeliveries` (delivery history) | read | read | read only where a membership row exists |
 | `ListMemories` / `SearchMemories` | read | read | read any workspace + global-only |
 | `DeleteMemory` / `VerifyMemory` (workspace) | denied | allowed | allowed |
 | Global memory read/write | denied | denied | allowed |
@@ -58,44 +59,89 @@ Budget rollover still overwrites `workspaces.budget_period_spent_usd`; the
 console does not reconstruct prior periods from that column. Explicit
 `period_start`/`period_end` remain the way to look at older windows.
 
-## Audit / event feed (Phase B3)
+## Audit / event feed (Phase B3 + #141)
 
-`ListAuditEvents` is a **read-only union of existing rows**; Phase B3 adds no
-audit table, no notification-delivery table, and no writes.
+`ListAuditEvents` is a **read-only feed**. Since #141 it reads the durable
+`audit_events` table for administrative mutations and keeps the legacy
+`task_events` / `tool_approvals` projections so live lifecycle events appear
+without a second write path.
 
-* **Sources.** `task_events` (append-only task lifecycle: created/updated/moved/
-  assigned, session_*, tag_*, classification_*, archive/unarchive) and
-  `tool_approvals` (exactly one feed row per approval row). The feed does not
-  invent per-decision history: an approval that moved pending→approved appears
-  once with `approval.approved`. A cancelled approval appears as
-  `approval.cancelled` (the five required statuses plus the existing cancelled
-  terminal state).
-* **Event time and order.** Task rows use `task_events.created_at`; approval
-  rows use `COALESCE(decided_at, created_at)`, so a decided approval is ordered
-  and time-filtered at the decision instant. The union orders by
-  `created_at DESC, id DESC` and paginates the merged result; `total_count` is
-  the filtered union count.
-* **Filters.** `source` selects TASK/APPROVAL (empty means both), `event_type`
-  matches exact task names or dotted `approval.*` names, `actor_user_id` /
+* **Durable sources (`audit_events.source`).** `workspace` (update, archive/
+  unarchive), `member` (add/update/remove), `device` (workspace grant upsert/
+  remove, device revocation, enrollment token creation), `catalog` (provider/
+  model upsert and delete), `secret` (create/delete; never plaintext or
+  ciphertext), `memory` (verify/unverify, soft delete), plus `notification`
+  (channel create/delete; a channel test is represented by its delivery row).
+  Source enum values are additive: TASK and APPROVAL keep working unchanged.
+* **Legacy fallback.** Task lifecycle rows are still projected from
+  `task_events` (created/updated/moved/assigned, session_*, tag_*,
+  classification_*, archive/unarchive). Approvals are exactly one feed row per
+  approval row (`approval.created`/`approved`/`modified_approved`/`rejected`/
+  `expired`/`cancelled`). Backfilled `audit_events` rows with source
+  `task`/`approval` are deliberately **not** projected a second time; they are
+  the durability/backfill safety net.
+* **Backfill.** Migration `00019_audit_events.sql` copies historical
+  `task_events` and `tool_approvals` with `ON CONFLICT DO NOTHING` on
+  `(source, source_id, event_type)` where `source_id` is present, so replay is
+  idempotent. Task payloads pass through `audit_redact_jsonb()` (drops
+  secret-looking keys, truncates long strings, depth-bounded) and then 4 KiB
+  bounding. Approval rows copy tool name + risk only; arguments, modified
+  arguments, and decision notes are never selected or stored.
+* **Atomicity.** Every hooked mutation inserts its audit row in the same
+  transaction as the state change, so an audit write failure rolls the mutation
+  back instead of leaving an unrecorded change. Async notification delivery
+  history is its own audit table and is not duplicated into `audit_events`.
+* **Event time and order.** Durable rows use `occurred_at` (default `now()`);
+  legacy task rows use `task_events.created_at`; approval rows use
+  `COALESCE(decided_at, created_at)`. The feed orders by `created_at DESC,
+  id DESC` and paginates the merged result; `total_count` is the filtered union
+  count.
+* **Filters.** `source` selects TASK/APPROVAL plus the durable sources above
+  (empty means all), `event_type` matches exact names, `actor_user_id` /
   `actor_device_id` match the effective actor, and `from`/`to` bound event time
   (`to` exclusive).
-* **Actors.** Task events carry their persisted actor. For approvals the actor
-  is the requester (`requested_by_user_id`/`requested_by_device_id`) while
-  pending/cancelled and the decision maker (`decided_by_user_id`/
-  `decided_by_device_id`) once decided; a device-only actor is reported with
-  `actor_type=agent`.
+* **Actors and resources.** Durable rows carry `actor_type` (`user`/`agent`/
+  `system`), the actor ids, and `resource_type`/`resource_id`. Task events
+  carry their persisted actor. For approvals the actor is the requester while
+  pending/cancelled and the decision maker once decided; a device-only actor is
+  reported with `actor_type=agent`.
 * **Redaction / exclusions.** Task `payload_json` is re-redacted with
   `protocol.RedactJSON` on read and capped at 4 KiB (oversized payloads become
-  `{"truncated":true}`). Approval rows **never select** `arguments_snapshot`,
-  `modified_arguments`, or `decision_note`; their `payload_json` is always empty
-  and `summary` is tool name plus risk reason. Tickets, secrets, prompts, and
-  message content are never part of the projection. Session-only lifecycle rows
-  are not synthesized: a session appears only through an existing `task_events`
-  row or an approval's `session_id`.
+  `{"truncated":true}`). Durable payloads were already redacted and bounded by
+  `internal/hub/audit`. Approval rows **never select** `arguments_snapshot`,
+  `modified_arguments`, or `decision_note`; their `payload_json` is always
+  empty and `summary` is tool name plus risk reason. Tickets, secrets, prompts,
+  and message content are never part of the projection. Session-only lifecycle
+  rows are not synthesized: a session appears only through an existing
+  `task_events` row or an approval's `session_id`.
 * **Tenant scope.** The feed always requires a workspace membership row, even
-  for system owner/admins. Unlike usage reporting there is no Phase B3
-  cross-workspace admin read; a body/header mismatch is rejected before the
-  membership check.
+  for system owner/admins. A body/header mismatch is rejected before the
+  membership check. Global/NULL-workspace audit rows are system-only.
+* **Not yet hooked (documented gap).** A2A ticket create/status transitions,
+  session-only events that never write `task_events`, and retried delivery
+  workers. There is no global (cross-workspace) audit feed.
+
+## Notification delivery history (#141)
+
+`ListNotificationDeliveries` exposes the durable `notification_deliveries`
+table. Every approval-batch dispatch and every synchronous channel test writes
+one row per channel attempt.
+
+* **Lifecycle.** `pending` before the send, `sending` immediately before the
+  network call, then `delivered` / `failed` / `dead_letter` with `finished_at`.
+  Identity columns are immutable (trigger-enforced); only the outcome tail is
+  updated. `attempt` is `1` today, and failed rows get a `next_retry_at` hint
+  for the future worker.
+* **Privacy.** Rows store a masked `recipient_hint` (`channel type + name`) and
+  a redacted error only. Channel config, endpoint, chat id, email address,
+  token, secret, and notification body are never persisted. `http_status` and
+  `error_code` are best-effort (`http_4xx`/`http_5xx`/`timeout`/`network`/...).
+* **RBAC / RLS.** The owner, any workspace member, and system transactions can
+  read; NULL-workspace (global) rows are system-only. Writes are system/app
+  only, with no DELETE policy: application roles cannot erase history.
+  Retention/purge is not implemented yet.
+* **Recorder failures.** A failure to write history is logged as a redacted
+  warning and never fails the delivery itself.
 
 ## Memory semantics (Phase B1)
 
@@ -155,11 +201,14 @@ Usage aggregates reuse `idx_sessions_workspace_updated`,
 `idx_messages_session_created`, and the partial `idx_messages_created_cost`;
 memory listings reuse `idx_memories_active_scope` (active variants avoid
 `OR`-ing the partial predicate) and the existing trigram/HNSW indexes. Migration
-`00015_admin_audit_indexes.sql` adds the only Phase B3 schema objects:
-`idx_task_events_ws_created` and the matching expression index
-`idx_tool_approvals_ws_event_time` on
-`(workspace_id, COALESCE(decided_at, created_at), id)`. They support the audit
-feed's per-source scan and `created_at DESC, id DESC` merge. If usage
-volume ever makes the message→session join the bottleneck, a covering
+`00015_admin_audit_indexes.sql` adds `idx_task_events_ws_created` and the
+matching expression index `idx_tool_approvals_ws_event_time` on
+`(workspace_id, COALESCE(decided_at, created_at), id)` for the legacy
+projections. #141 adds `idx_audit_events_ws_occurred`
+(`workspace_id, occurred_at DESC, id DESC`), `idx_audit_events_source_source_id`,
+and the partial unique dedupe index on `(source, source_id, event_type)`;
+`00018` adds `(workspace_id, created_at DESC)`, `(channel_id, created_at DESC)`,
+and `(status, next_retry_at)` on `notification_deliveries`. If usage volume ever
+makes the message→session join the bottleneck, a covering
 `messages (session_id, created_at)` index already exists, so the next step is a
 query-plan review rather than a schema change.

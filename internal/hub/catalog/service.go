@@ -21,6 +21,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/audit"
 	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
@@ -180,7 +181,18 @@ func (s *Service) UpsertProvider(ctx context.Context, input ModelProviderInput) 
 	err = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		rec, err = upsertProviderTx(ctx, tx, prepared)
-		return err
+		if err != nil {
+			return err
+		}
+		return audit.RecordTx(ctx, tx, audit.Event{
+			Source:       audit.SourceCatalog,
+			EventType:    "catalog.provider_upserted",
+			ResourceType: "model_provider",
+			ResourceID:   &rec.ID,
+			Summary:      "model provider upserted: " + rec.Name,
+			Payload:      map[string]any{"name": rec.Name, "provider_type": rec.ProviderType, "is_enabled": rec.IsEnabled},
+			SourceID:     rec.ID.String(),
+		})
 	})
 	if err != nil {
 		return nil, MapPGError(err)
@@ -237,6 +249,17 @@ func (s *Service) DeleteProvider(ctx context.Context, id uuid.UUID) (bool, error
 			return err
 		}
 		deleted = tag.RowsAffected() > 0
+		if deleted {
+			idCopy := id
+			return audit.RecordTx(ctx, tx, audit.Event{
+				Source:       audit.SourceCatalog,
+				EventType:    "catalog.provider_deleted",
+				ResourceType: "model_provider",
+				ResourceID:   &idCopy,
+				Summary:      "model provider deleted",
+				SourceID:     id.String(),
+			})
+		}
 		return nil
 	})
 	if err != nil {
@@ -256,7 +279,18 @@ func (s *Service) UpsertModelRecord(ctx context.Context, input ModelInput) (*Mod
 	err = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		rec, err = upsertModelTx(ctx, tx, prepared)
-		return err
+		if err != nil {
+			return err
+		}
+		return audit.RecordTx(ctx, tx, audit.Event{
+			Source:       audit.SourceCatalog,
+			EventType:    "catalog.model_upserted",
+			ResourceType: "model",
+			ResourceID:   &rec.ID,
+			Summary:      "model upserted: " + rec.ModelCode,
+			Payload:      map[string]any{"model_code": rec.ModelCode, "provider_id": rec.ProviderID.String(), "is_enabled": rec.IsEnabled},
+			SourceID:     rec.ID.String(),
+		})
 	})
 	if err != nil {
 		return nil, MapPGError(err)
@@ -315,6 +349,17 @@ func (s *Service) DeleteModelRecord(ctx context.Context, id uuid.UUID) (bool, er
 			return err
 		}
 		deleted = tag.RowsAffected() > 0
+		if deleted {
+			idCopy := id
+			return audit.RecordTx(ctx, tx, audit.Event{
+				Source:       audit.SourceCatalog,
+				EventType:    "catalog.model_deleted",
+				ResourceType: "model",
+				ResourceID:   &idCopy,
+				Summary:      "model deleted",
+				SourceID:     id.String(),
+			})
+		}
 		return nil
 	})
 	if err != nil {
@@ -329,6 +374,7 @@ func (s *Service) UpsertModelProvider(ctx context.Context, req *connect.Request[
 	if !ok {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication scope required"))
 	}
+	ctx = audit.WithActor(ctx, audit.Actor{Type: audit.ActorUser, UserID: scope.UserID})
 
 	msg := req.Msg
 	idemKey := strings.TrimSpace(msg.GetIdempotencyKey())
@@ -412,6 +458,17 @@ func (s *Service) UpsertModelProvider(ctx context.Context, req *connect.Request[
 		respProto = &hubv1.UpsertModelProviderResponse{
 			Provider: providerRecordToProto(rec),
 		}
+		if err := audit.RecordTx(ctx, tx, audit.Event{
+			Source:       audit.SourceCatalog,
+			EventType:    "catalog.provider_upserted",
+			ResourceType: "model_provider",
+			ResourceID:   &rec.ID,
+			Summary:      "model provider upserted: " + rec.Name,
+			Payload:      map[string]any{"name": rec.Name, "provider_type": rec.ProviderType, "is_enabled": rec.IsEnabled},
+			SourceID:     rec.ID.String(),
+		}); err != nil {
+			return err
+		}
 		if idemKey != "" {
 			payload, err := protojson.Marshal(respProto)
 			if err != nil {
@@ -490,6 +547,7 @@ func (s *Service) UpsertModel(ctx context.Context, req *connect.Request[hubv1.Up
 	if !ok {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication scope required"))
 	}
+	ctx = audit.WithActor(ctx, audit.Actor{Type: audit.ActorUser, UserID: scope.UserID})
 
 	msg := req.Msg
 	idemKey := strings.TrimSpace(msg.GetIdempotencyKey())
@@ -560,6 +618,17 @@ func (s *Service) UpsertModel(ctx context.Context, req *connect.Request[hubv1.Up
 			return err
 		}
 		respProto = &hubv1.UpsertModelResponse{Model: pbModel}
+		if err := audit.RecordTx(ctx, tx, audit.Event{
+			Source:       audit.SourceCatalog,
+			EventType:    "catalog.model_upserted",
+			ResourceType: "model",
+			ResourceID:   &rec.ID,
+			Summary:      "model upserted: " + rec.ModelCode,
+			Payload:      map[string]any{"model_code": rec.ModelCode, "provider_id": rec.ProviderID.String(), "is_enabled": rec.IsEnabled},
+			SourceID:     rec.ID.String(),
+		}); err != nil {
+			return err
+		}
 		if idemKey != "" {
 			payload, err := protojson.Marshal(respProto)
 			if err != nil {
@@ -652,6 +721,7 @@ func (s *Service) DeleteModelProvider(ctx context.Context, req *connect.Request[
 	if !ok {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication scope required"))
 	}
+	ctx = audit.WithActor(ctx, audit.Actor{Type: audit.ActorUser, UserID: scope.UserID})
 	msg := req.Msg
 	idemKey := strings.TrimSpace(msg.GetIdempotencyKey())
 	if len(idemKey) > idempotency.MaxKeyLen {
@@ -690,6 +760,19 @@ func (s *Service) DeleteModelProvider(ctx context.Context, req *connect.Request[
 			ProviderId: id.String(),
 			Deleted:    tag.RowsAffected() > 0,
 		}
+		if tag.RowsAffected() > 0 {
+			idCopy := id
+			if err := audit.RecordTx(ctx, tx, audit.Event{
+				Source:       audit.SourceCatalog,
+				EventType:    "catalog.provider_deleted",
+				ResourceType: "model_provider",
+				ResourceID:   &idCopy,
+				Summary:      "model provider deleted",
+				SourceID:     id.String(),
+			}); err != nil {
+				return err
+			}
+		}
 		if idemKey != "" {
 			payload, err := protojson.Marshal(respProto)
 			if err != nil {
@@ -711,6 +794,7 @@ func (s *Service) DeleteModel(ctx context.Context, req *connect.Request[hubv1.De
 	if !ok {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication scope required"))
 	}
+	ctx = audit.WithActor(ctx, audit.Actor{Type: audit.ActorUser, UserID: scope.UserID})
 	msg := req.Msg
 	idemKey := strings.TrimSpace(msg.GetIdempotencyKey())
 	if len(idemKey) > idempotency.MaxKeyLen {
@@ -748,6 +832,19 @@ func (s *Service) DeleteModel(ctx context.Context, req *connect.Request[hubv1.De
 		respProto = &hubv1.DeleteModelResponse{
 			ModelId: id.String(),
 			Deleted: tag.RowsAffected() > 0,
+		}
+		if tag.RowsAffected() > 0 {
+			idCopy := id
+			if err := audit.RecordTx(ctx, tx, audit.Event{
+				Source:       audit.SourceCatalog,
+				EventType:    "catalog.model_deleted",
+				ResourceType: "model",
+				ResourceID:   &idCopy,
+				Summary:      "model deleted",
+				SourceID:     id.String(),
+			}); err != nil {
+				return err
+			}
 		}
 		if idemKey != "" {
 			payload, err := protojson.Marshal(respProto)

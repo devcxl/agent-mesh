@@ -684,6 +684,13 @@ func (d *recordingDispatcher) SendToChannel(ctx context.Context, ch approval.Cha
 	return nil
 }
 
+func (d *recordingDispatcher) SendTestToChannel(ctx context.Context, ch approval.ChannelRecord, secret []byte, payload approval.NotificationPayload) error {
+	if d.inner != nil {
+		return d.inner.SendTestToChannel(ctx, ch, secret, payload)
+	}
+	return nil
+}
+
 // ============================================================================
 // Unit Tests
 // ============================================================================
@@ -1808,6 +1815,9 @@ func seedPGFixtures(t *testing.T, sysPool *pgxpool.Pool) pgFixtures {
 
 func TestApprovalAndNotificationNOBYPASSRLSIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
+	// Channel secrets are encrypted with this test's throwaway KEK; serialize
+	// with vault KEK rotation in other packages.
+	db.LockSecretsGlobal(t, sysPool)
 	f := seedPGFixtures(t, sysPool)
 	ctx := context.Background()
 
@@ -2219,6 +2229,7 @@ func TestReconcileExpiredApprovalsAdvancesSession(t *testing.T) {
 // Vault secret, and deleting the channel removes its dedicated secret.
 func TestNotificationChannelIdempotencyAndSecretCleanupIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
+	db.LockSecretsGlobal(t, sysPool)
 	f := seedPGFixtures(t, sysPool)
 	ctx := context.Background()
 

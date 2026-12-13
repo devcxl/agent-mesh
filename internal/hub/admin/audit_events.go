@@ -27,8 +27,11 @@ const (
 	maxAuditSummaryRunes = 256
 )
 
-// ListAuditEvents returns a read-only, workspace-scoped union of task_events and
-// tool_approvals. See sql/queries/admin.sql for the projection rules.
+// ListAuditEvents returns a read-only, workspace-scoped audit feed. Durable
+// audit_events rows (administrative mutations) are the primary source; task
+// events and tool approvals keep being projected from their source tables so
+// live lifecycle events appear without a second write path. Backfilled
+// task/approval audit rows are intentionally not projected twice.
 //
 // Authorization intentionally prefers workspace membership for every caller,
 // including system owner/admins: unlike usage reporting there is no
@@ -46,7 +49,7 @@ func (s *Service) ListAuditEvents(
 	if err != nil {
 		return nil, err
 	}
-	includeTask, includeApproval, err := auditSourceFilter(req.Msg.GetSource())
+	sources, includeTask, includeApproval, err := auditSourceFilter(req.Msg.GetSource())
 	if err != nil {
 		return nil, err
 	}
@@ -75,6 +78,7 @@ func (s *Service) ListAuditEvents(
 		WorkspaceID:     pgUUID(wsID),
 		IncludeTask:     includeTask,
 		IncludeApproval: includeApproval,
+		Sources:         sources,
 		EventTypes:      eventTypes,
 		ActorUserID:     actorUserID,
 		ActorDeviceID:   actorDeviceID,
@@ -91,6 +95,7 @@ func (s *Service) ListAuditEvents(
 			WorkspaceID:     params.WorkspaceID,
 			IncludeTask:     params.IncludeTask,
 			IncludeApproval: params.IncludeApproval,
+			Sources:         params.Sources,
 			EventTypes:      params.EventTypes,
 			ActorUserID:     params.ActorUserID,
 			ActorDeviceID:   params.ActorDeviceID,
@@ -142,10 +147,11 @@ func (s *Service) withAuditWorkspaceRead(
 	})
 }
 
-func auditSourceFilter(sources []adminv1.AuditEventSource) (includeTask, includeApproval bool, err error) {
+func auditSourceFilter(sources []adminv1.AuditEventSource) (selected []string, includeTask, includeApproval bool, err error) {
 	if len(sources) == 0 {
-		return true, true, nil
+		return nil, true, true, nil
 	}
+	seen := make(map[string]struct{}, len(sources))
 	includeTask, includeApproval = false, false
 	for _, source := range sources {
 		switch source {
@@ -156,14 +162,56 @@ func auditSourceFilter(sources []adminv1.AuditEventSource) (includeTask, include
 			includeTask = true
 		case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_APPROVAL:
 			includeApproval = true
+		case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_NOTIFICATION,
+			adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_WORKSPACE,
+			adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_MEMBER,
+			adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_DEVICE,
+			adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_CATALOG,
+			adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_SECRET,
+			adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_MEMORY:
+			name, mapErr := auditSourceFromProto(source)
+			if mapErr != nil {
+				return nil, false, false, mapErr
+			}
+			if _, ok := seen[name]; !ok {
+				seen[name] = struct{}{}
+				selected = append(selected, name)
+			}
 		default:
-			return false, false, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("unsupported audit source %s", source))
+			return nil, false, false, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("unsupported audit source %s", source))
 		}
 	}
-	if !includeTask && !includeApproval {
-		return true, true, nil
+	if !includeTask && !includeApproval && len(selected) == 0 {
+		return nil, true, true, nil
 	}
-	return includeTask, includeApproval, nil
+	if selected == nil {
+		// A legacy-only filter must still suppress durable sources; a nil slice
+		// would be interpreted by SQL as "no durable filter".
+		selected = []string{}
+	}
+	return selected, includeTask, includeApproval, nil
+}
+
+// auditSourceFromProto maps a durable-only source enum to its audit_events value.
+func auditSourceFromProto(source adminv1.AuditEventSource) (string, error) {
+	switch source {
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_NOTIFICATION:
+		return "notification", nil
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_WORKSPACE:
+		return "workspace", nil
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_MEMBER:
+		return "member", nil
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_DEVICE:
+		return "device", nil
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_CATALOG:
+		return "catalog", nil
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_SECRET:
+		return "secret", nil
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_MEMORY:
+		return "memory", nil
+	default:
+		return "", connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("source %s is not a durable audit source", source))
+	}
 }
 
 func normalizeAuditEventTypes(raw []string) ([]string, error) {
@@ -234,21 +282,39 @@ func auditEventFromRow(row db.AdminListAuditEventsRow) (*adminv1.AuditEvent, err
 		TaskId:        pgUUIDString(row.TaskID),
 		SessionId:     pgUUIDString(row.SessionID),
 		ApprovalId:    pgUUIDString(row.ApprovalID),
+		ResourceType:  stringOrEmpty(row.ResourceType),
+		ResourceId:    pgUUIDString(row.ResourceID),
 		CreatedAt:     timestampOrNil(row.CreatedAt),
 	}
-	if source == adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_APPROVAL {
+	switch source {
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_APPROVAL:
 		// Approval rows never expose arguments, modified arguments, or decision
 		// notes. The summary is tool name + risk only.
 		event.Summary = approvalAuditSummary(row)
 		return event, nil
+	case adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_TASK:
+		event.Summary = taskAuditSummary(row)
+		payload, err := boundedRedactedPayload(row.Payload)
+		if err != nil {
+			return nil, err
+		}
+		event.PayloadJson = payload
+		return event, nil
+	default:
+		// Durable audit_events rows already carry a redacted, bounded summary
+		// and payload written by internal/hub/audit. Re-bound defensively.
+		summary := strings.TrimSpace(row.StoredSummary)
+		if summary == "" {
+			summary = row.EventType
+		}
+		event.Summary = truncateRunes(summary, maxAuditSummaryRunes)
+		payload, err := boundedRedactedPayload(row.Payload)
+		if err != nil {
+			return nil, err
+		}
+		event.PayloadJson = payload
+		return event, nil
 	}
-	event.Summary = taskAuditSummary(row)
-	payload, err := boundedRedactedPayload(row.Payload)
-	if err != nil {
-		return nil, err
-	}
-	event.PayloadJson = payload
-	return event, nil
 }
 
 func auditSourceFromDB(source string) (adminv1.AuditEventSource, error) {
@@ -257,6 +323,20 @@ func auditSourceFromDB(source string) (adminv1.AuditEventSource, error) {
 		return adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_TASK, nil
 	case "approval":
 		return adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_APPROVAL, nil
+	case "notification":
+		return adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_NOTIFICATION, nil
+	case "workspace":
+		return adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_WORKSPACE, nil
+	case "member":
+		return adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_MEMBER, nil
+	case "device":
+		return adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_DEVICE, nil
+	case "catalog":
+		return adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_CATALOG, nil
+	case "secret":
+		return adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_SECRET, nil
+	case "memory":
+		return adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_MEMORY, nil
 	default:
 		return adminv1.AuditEventSource_AUDIT_EVENT_SOURCE_UNSPECIFIED, fmt.Errorf("unknown audit source %q", source)
 	}

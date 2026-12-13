@@ -731,6 +731,10 @@ func (e2eNotifier) SendToChannel(_ context.Context, ch approval.ChannelRecord, _
 	return nil
 }
 
+func (e e2eNotifier) SendTestToChannel(ctx context.Context, ch approval.ChannelRecord, secret []byte, payload approval.NotificationPayload) error {
+	return e.SendToChannel(ctx, ch, secret, payload)
+}
+
 type batchWakeupPublisher struct {
 	broker *gateway.Broker
 }

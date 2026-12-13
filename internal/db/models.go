@@ -102,6 +102,28 @@ type Attachment struct {
 	DeletedAt          pgtype.Timestamptz `json:"deleted_at"`
 }
 
+type AuditEvent struct {
+	ID            pgtype.UUID        `json:"id"`
+	WorkspaceID   pgtype.UUID        `json:"workspace_id"`
+	Source        string             `json:"source"`
+	EventType     string             `json:"event_type"`
+	ActorType     string             `json:"actor_type"`
+	ActorUserID   pgtype.UUID        `json:"actor_user_id"`
+	ActorDeviceID pgtype.UUID        `json:"actor_device_id"`
+	ActorAgentID  pgtype.UUID        `json:"actor_agent_id"`
+	ResourceType  *string            `json:"resource_type"`
+	ResourceID    pgtype.UUID        `json:"resource_id"`
+	TaskID        pgtype.UUID        `json:"task_id"`
+	SessionID     pgtype.UUID        `json:"session_id"`
+	ApprovalID    pgtype.UUID        `json:"approval_id"`
+	Summary       string             `json:"summary"`
+	Payload       []byte             `json:"payload"`
+	OccurredAt    pgtype.Timestamptz `json:"occurred_at"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	SourceID      *string            `json:"source_id"`
+	RequestID     *string            `json:"request_id"`
+}
+
 type AuthRefreshToken struct {
 	ID            pgtype.UUID        `json:"id"`
 	UserID        pgtype.UUID        `json:"user_id"`
@@ -331,6 +353,30 @@ type NotificationChannel struct {
 	IsEnabled   bool               `json:"is_enabled"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type NotificationDelivery struct {
+	ID              pgtype.UUID        `json:"id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	ChannelID       pgtype.UUID        `json:"channel_id"`
+	ChannelType     string             `json:"channel_type"`
+	ChannelName     string             `json:"channel_name"`
+	UserID          pgtype.UUID        `json:"user_id"`
+	DeviceID        pgtype.UUID        `json:"device_id"`
+	EventType       string             `json:"event_type"`
+	ApprovalBatchID pgtype.UUID        `json:"approval_batch_id"`
+	ApprovalID      pgtype.UUID        `json:"approval_id"`
+	DeliveryKey     string             `json:"delivery_key"`
+	Attempt         int16              `json:"attempt"`
+	Status          string             `json:"status"`
+	HttpStatus      *int16             `json:"http_status"`
+	ErrorCode       *string            `json:"error_code"`
+	ErrorRedacted   *string            `json:"error_redacted"`
+	DurationMs      *int32             `json:"duration_ms"`
+	RecipientHint   string             `json:"recipient_hint"`
+	NextRetryAt     pgtype.Timestamptz `json:"next_retry_at"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
 }
 
 type PasskeyChallenge struct {

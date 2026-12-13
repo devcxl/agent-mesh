@@ -818,6 +818,50 @@ func TestEnrollmentLifecycleAndNOBYPASSRLSIntegration(t *testing.T) {
 	if releasedWGIP != nil {
 		t.Fatalf("revoked device must release wg_ip for IPAM reuse, got %s", releasedWGIP)
 	}
+
+	// Durable audit hooks: enrollment token creation and device revocation are
+	// recorded with the caller as actor, and never persist token plaintext/hash.
+	tokenID, err := uuid.Parse(tokResp.Msg.GetTokenId())
+	if err != nil {
+		t.Fatalf("parse enrollment token id: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanCancel()
+		_, _ = sysPool.Exec(cleanCtx, `DELETE FROM audit_events WHERE source = 'device' AND resource_id IN ($1, $2)`, dev1ID, tokenID)
+	})
+
+	var createdCount, revokedCount int
+	var auditText string
+	if err := sysPool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE event_type = 'device.enrollment_token_created')::int,
+		       count(*) FILTER (WHERE event_type = 'device.revoked')::int,
+		       COALESCE(string_agg(summary || '|' || COALESCE(payload::text, ''), E'\n'), '')
+		FROM audit_events
+		WHERE source = 'device' AND resource_id IN ($1, $2)`,
+		dev1ID, tokenID).Scan(&createdCount, &revokedCount, &auditText); err != nil {
+		t.Fatalf("query device audit rows: %v", err)
+	}
+	if createdCount == 0 {
+		t.Fatalf("missing enrollment token audit rows:\n%s", auditText)
+	}
+	if revokedCount == 0 {
+		t.Fatalf("missing device revoked audit rows:\n%s", auditText)
+	}
+	if strings.Contains(auditText, tokResp.Msg.GetPlaintextToken()) || strings.Contains(auditText, "token_hash") {
+		t.Fatalf("device audit rows leaked enrollment token material:\n%s", auditText)
+	}
+	var wrongActor int
+	if err := sysPool.QueryRow(ctx, `
+		SELECT count(*)::int FROM audit_events
+		WHERE source = 'device' AND resource_id IN ($1, $2)
+		  AND (actor_type <> 'user' OR actor_user_id <> $3)`,
+		dev1ID, tokenID, ownerID).Scan(&wrongActor); err != nil {
+		t.Fatalf("check device audit actor: %v", err)
+	}
+	if wrongActor != 0 {
+		t.Fatalf("%d device audit rows have the wrong actor", wrongActor)
+	}
 }
 
 type testActorCtxKey struct{}
