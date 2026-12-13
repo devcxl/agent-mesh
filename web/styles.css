@@ -1212,6 +1212,7 @@ svg {
   border-radius: var(--r2);
   background: var(--surface);
   text-align: left;
+  cursor: pointer;
   transition: border-color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out);
 }
 
@@ -4453,6 +4454,31 @@ dialog.dialog:not([open]) {
   padding: 1px 6px;
 }
 
+.card-queued {
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-soft);
+  border-radius: var(--r-pill);
+  padding: 0 6px;
+  cursor: pointer;
+}
+
+.card-queued:hover {
+  border-color: var(--accent);
+}
+
+.card-queued:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.card.is-queued {
+  border-style: dashed;
+}
+
 .col-body.is-drop-target {
   outline: 2px dashed var(--accent);
   outline-offset: 2px;
@@ -4692,6 +4718,11 @@ body.is-dragging {
 .run-result[data-state="queued"] {
   border-color: var(--warning);
   background: var(--warning-soft);
+}
+
+.run-result[data-state="reused"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .run-result[data-state="started"] {

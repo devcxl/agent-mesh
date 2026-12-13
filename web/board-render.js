@@ -181,29 +181,57 @@ function taskCard(view, task, column) {
   const selected = task.id === view.selectedTaskId;
   const archived = isArchivedTask(task);
   const activeSession = task.activeSessionId || task.active_session_id;
-  const card = el("button", {
+  const queuedSession = view.queuedSessionFor?.(task.id) || "";
+  // A div with role=button (rather than a <button>) keeps the queued badge a
+  // real nested button instead of invalid interactive-inside-interactive HTML.
+  const card = el("div", {
     class:
       "card task-card" +
       (selected ? " is-selected" : "") +
-      (archived ? " is-archived" : ""),
-    type: "button",
+      (archived ? " is-archived" : "") +
+      (queuedSession ? " is-queued" : ""),
     dataset: {
       taskId: task.id || "",
       columnId: task.columnId || task.column_id || "",
       position: task.position || "",
     },
     attrs: {
+      role: "button",
+      tabindex: "0",
       "aria-pressed": selected ? "true" : "false",
       "aria-describedby": "board-drag-hint",
       "data-testid": "task-card",
     },
     onClick: () => view.selectTask(task.id, { reveal: true }),
-    onKeydown: (event) => view.handleCardKeydown(event, task),
+    onKeydown: (event) => {
+      if (event.target !== card) return;
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        view.selectTask(task.id, { reveal: true });
+        return;
+      }
+      view.handleCardKeydown(event, task);
+    },
   });
 
   card.appendChild(
     el("span", { class: "card-top" }, [
       el("span", { class: "card-id", text: shortID(task.id, 8) }),
+      queuedSession
+        ? el("button", {
+            class: "card-queued",
+            type: "button",
+            attrs: {
+              "data-testid": "task-queued-badge",
+              title: t("board.queued.hint"),
+              "aria-label": t("board.queued.aria"),
+            },
+            onClick: (event) => {
+              event.stopPropagation();
+              view.openQueuedSession(task.id);
+            },
+          }, [el("span", { text: t("board.queued.badge") })])
+        : null,
       archived
         ? el("span", { class: "card-archived", text: t("board.archived.badge") })
         : null,

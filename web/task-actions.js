@@ -422,6 +422,12 @@ export async function startTaskSession(view, task, options = {}) {
     workspaceId: view.workspaceId,
   });
   if (response.task) replaceTask(view, response.task);
+  // Keep the card badge honest without waiting for the next board refresh: a
+  // queued response (fresh or reused) marks the task, an active start clears it.
+  const queuedSessionId = response.queued
+    ? response.queuedSessionId || response.queued_session_id || response.sessionId || ""
+    : "";
+  view.setTaskQueued?.(task.id, queuedSessionId);
   view.render();
   renderInspector(view);
   return response;
