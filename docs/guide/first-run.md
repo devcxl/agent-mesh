@@ -64,7 +64,7 @@ go install github.com/pressly/goose/v3/cmd/goose@v3.30.2
 
 export DATABASE_URL='postgres://localhost:5432/agent_mesh?sslmode=disable'
 goose -dir sql/migrations postgres "$DATABASE_URL" up
-goose -dir sql/migrations postgres "$DATABASE_URL" version   # 期望输出 10
+goose -dir sql/migrations postgres "$DATABASE_URL" version   # 期望输出 16
 ```
 
 ### B3. 初始化第一个账号
@@ -181,7 +181,7 @@ AGENT_MESH_HUB_URL=https://hub.example.com agent-desktop
 
 > **一句话提醒**：下面这些不是“以后会修的小 bug”，而是使用前必须知道的边界。
 
-- **节点不是常驻接单进程**：`agent-node` 启动时就要指定会话，执行一次就退出；没有“空闲节点自动领任务”的实现。
+- **节点不是常驻接单进程**：`agent-node` 启动时就要指定会话，执行一次就退出；没有“空闲节点自动领任务”的实现。离线会话会按工作空间/设备并发上限安全排队，但把队列交给在线节点仍是下一步（[#140](https://github.com/devcxl/agent-mesh/issues/140)）。新启动的任务会话会把任务描述作为第一条用户消息持久化；节点仍需要你按 `StartTaskSession` 的返回值手动启动。
 - **桌面端不能替你创建节点会话**：默认只观察同机节点，只有显式配置 `AGENT_MESH_NODE_AUTOSTART=1` 与绝对路径 `AGENT_MESH_NODE_BIN` 才会拉起。
 - **发布产物未签名**：macOS 需要右键“打开”，Windows 需要绕过 SmartScreen。
 - **部分能力仍是骨架**：可观测性库、离线缓存等已有代码或设计，但运行时接线仍在推进，见[实施路线图](../architecture/roadmap.md)。

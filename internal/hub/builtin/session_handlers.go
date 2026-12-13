@@ -375,6 +375,13 @@ func handleSessionCreate(ctx context.Context, hctx HandlerContext, argsJSON json
 				return HandlerResult{}, connect.NewError(connect.CodePermissionDenied, errors.New("device does not have execute access to this workspace"))
 			}
 			if devStatus == "online" || devStatus == "busy" {
+				// NOTE: child sessions created here become active immediately.
+				// Capacity is enforced when a queued child is dispatched, not at
+				// this insert: this handler runs inside the parent tool
+				// transaction, which already holds the parent session lock.
+				// Locking the workspace here would invert the canonical
+				// workspace -> session -> task order and could deadlock with
+				// StartTaskSession. See docs/dev/architecture/task-execution.md.
 				childStatus = "active"
 				now := time.Now().UTC()
 				if hctx.Now != nil {

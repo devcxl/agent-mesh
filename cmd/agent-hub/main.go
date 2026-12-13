@@ -517,6 +517,16 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		pool,
 		orchestrator.WithBoardEventPublisher(boardPublisher),
 		orchestrator.WithBoardDependencyService(depsSvc),
+		orchestrator.WithBoardSessionInstructionPublisher(func(ctx context.Context, sessionID, messageID uuid.UUID, content string) {
+			_, _ = broker.PublishSessionDelta(sessionID.String(), &hubv1.BlockDeltaEvent{
+				MessageId:    messageID.String(),
+				SeqIndex:     0,
+				BlockType:    hubv1.BlockType_BLOCK_TYPE_TEXT,
+				ContentDelta: content,
+				IsFinal:      true,
+				Role:         hubv1.MessageRole_MESSAGE_ROLE_USER,
+			})
+		}),
 		orchestrator.WithBoardTaskChangeHook(func(ctx context.Context, taskID uuid.UUID, trigger string) {
 			if tagEnqueue != nil {
 				tagEnqueue(ctx, taskID, trigger)

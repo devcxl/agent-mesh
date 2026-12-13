@@ -111,6 +111,17 @@ func WithBoardClock(now func() time.Time) BoardServiceOption {
 	}
 }
 
+// WithBoardSessionInstructionPublisher injects the post-commit publisher for
+// the first user message. Without it the message is still persisted and served
+// by history RPCs; live clients simply miss the immediate delta.
+func WithBoardSessionInstructionPublisher(pub SessionInstructionPublisher) BoardServiceOption {
+	return func(s *BoardService) {
+		if pub != nil {
+			s.instructionPublisher = pub
+		}
+	}
+}
+
 // WithBoardDependencyService injects the dependency DAG service used to gate
 // task starts and to audit explicit overrides (issue #22).
 func WithBoardDependencyService(deps *DepsService) BoardServiceOption {
@@ -207,18 +218,27 @@ type PendingBoardEvent struct {
 	Cursor   protocol.Cursor
 	Response *taskv1.SubscribeBoardEventsResponse
 	Payload  json.RawMessage
+	// Instruction, when set, asks BoardService to publish the persisted first
+	// user message on the session topic after the transaction commits. It is not
+	// a board event and is ignored by publishDepsEvents.
+	Instruction *SessionInstruction
 }
+
+// SessionInstructionPublisher emits one persisted first user message to live
+// clients. It must be non-blocking and fail-open; the message is already durable.
+type SessionInstructionPublisher func(ctx context.Context, sessionID, messageID uuid.UUID, content string)
 
 // BoardService implements taskv1connect.TaskBoardServiceHandler and exposes transactional
 // helpers for builtin control-plane tools and lifecycle automation.
 type BoardService struct {
-	pool               *pgxpool.Pool
-	publisher          BoardEventPublisher
-	scopeExtractor     ScopeExtractor
-	principalExtractor PrincipalExtractor
-	now                func() time.Time
-	deps               *DepsService
-	onTaskChanged      func(ctx context.Context, taskID uuid.UUID, trigger string)
+	pool                 *pgxpool.Pool
+	publisher            BoardEventPublisher
+	scopeExtractor       ScopeExtractor
+	principalExtractor   PrincipalExtractor
+	now                  func() time.Time
+	deps                 *DepsService
+	onTaskChanged        func(ctx context.Context, taskID uuid.UUID, trigger string)
+	instructionPublisher SessionInstructionPublisher
 }
 
 // NewBoardService constructs a BoardService backed by pool.
@@ -1398,10 +1418,19 @@ func (s *BoardService) StartTaskSessionTx(
 		}
 	}
 
-	// Lock the workspace first so every concurrent start takes locks in the same
-	// order (workspace -> task -> session). The count check itself runs just
-	// before the session insert; queued starts return before then.
+	// Lock order: workspace -> open session -> task. The workspace lock both
+	// serializes concurrent starts and keeps the capacity count stable. The
+	// existing session is locked before the task because session_execution_finish
+	// takes session -> worktree -> task; locking task first here would deadlock
+	// with a finishing node.
 	if err := lockWorkspaceForSessionStartTx(ctx, tx, workspaceID); err != nil {
+		return nil, nil, err
+	}
+	// One task never leaves two open sessions. A repeated start (even with a new
+	// idempotency key) returns the existing row, promoting a queued row in place
+	// when its device is online and capacity allows.
+	open, err := getOpenTaskSessionForUpdateTx(ctx, tx, workspaceID, taskID)
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -1415,7 +1444,11 @@ func (s *BoardService) StartTaskSessionTx(
 	if cur.ArchivedAt != nil {
 		return nil, nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("cannot start session on archived task"))
 	}
+	if open != nil {
+		return s.reuseOpenTaskSessionTx(ctx, tx, workspaceID, open, cur, idemKey)
+	}
 	if cur.ActiveSessionID != nil {
+		// The pointer outlived its session (convergence normally clears this).
 		return nil, nil, connect.NewError(connect.CodeAlreadyExists, errors.New("task already has an active session"))
 	}
 
@@ -1495,6 +1528,10 @@ func (s *BoardService) StartTaskSessionTx(
 				return nil, nil, err
 			}
 			resp := buildQueuedSessionResponse(*route.SessionID, route.Reason, pbTask)
+			if route.Reused {
+				resp.Reused = true
+				resp.ExistingSessionId = route.SessionID.String()
+			}
 			if idemKey != "" {
 				if err := s.completeIdempotencyTx(ctx, tx, workspaceID, idemKey, resp); err != nil {
 					return nil, nil, err
@@ -1569,91 +1606,29 @@ func (s *BoardService) StartTaskSessionTx(
 		budgetNumeric = defaultBudget
 	}
 
-	// Enforce the workspace concurrency ceiling inside the creation transaction.
-	// Locking the workspace row serializes concurrent starts so two racing
-	// requests at the limit cannot both observe a stale count.
-	if err := enforceWorkspaceSessionLimitTx(ctx, tx, workspaceID); err != nil {
-		return nil, nil, err
-	}
-
-	sessionID := newUUIDv7()
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO sessions (
-			id, workspace_id, worktree_id, agent_id, device_id,
-			title, max_budget_usd, status, created_by_user_id, session_depth, call_chain
-		) VALUES (
-			$1, $2, $3, $4, $5,
-			$6, $7, 'active', $8, 0, '{}'
-		)`,
-		sessionID, workspaceID, worktreeID, resolvedAgentID, preferredDevID,
-		cur.Title, budgetNumeric, actor.UserID,
-	); err != nil {
-		return nil, nil, err
-	}
-
-	var claimed bool
-	var claimedTaskID *uuid.UUID
-	var deadlineAt *time.Time
-	var claimReason string
-	if err := tx.QueryRow(ctx, `
-		SELECT claimed, task_id, execution_deadline_at, reason
-		FROM session_execution_claim($1::uuid, $2::uuid, $3::uuid, $4::integer)`,
-		taskID, sessionID, preferredDevID, defaultSessionTimeoutSeconds,
-	).Scan(&claimed, &claimedTaskID, &deadlineAt, &claimReason); err != nil {
-		return nil, nil, err
-	}
-	if !claimed {
-		switch claimReason {
-		case "task_busy":
-			return nil, nil, connect.NewError(connect.CodeAlreadyExists, errors.New("task already has an active session"))
-		case "task_archived":
-			return nil, nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("task is archived"))
-		default:
-			return nil, nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("session_execution_claim rejected: %s", claimReason))
-		}
-	}
-
-	// Re-read task after claim (tasks.active_session_id is now populated).
-	cur, err = getTaskForUpdateTx(ctx, tx, workspaceID, taskID)
+	// Capacity is enforced inside session_execution_claim_guarded, at the claim
+	// point: a full workspace/device rolls the insert back instead of leaving a
+	// second open session behind.
+	sessionID, instruction, deadlineAt, err := insertStartedTaskSessionTx(
+		ctx, tx, workspaceID, taskID, preferredDevID, resolvedAgentID, worktreeID,
+		cur.Title, budgetNumeric, actor.UserID, cur.Description,
+	)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	automation, err := getBoardAutomationTx(ctx, tx, cur.BoardID)
+	cur, moveEvents, err := s.applyAutoMoveOnSessionStartTx(ctx, tx, workspaceID, cur)
 	if err != nil {
 		return nil, nil, err
 	}
-	if automation.shouldAutoMoveOnSessionStart() {
-		var activeColID uuid.UUID
-		err := tx.QueryRow(ctx, `
-			SELECT id FROM task_columns
-			WHERE board_id = $1 AND category = 'active'
-			ORDER BY position ASC, id ASC
-			LIMIT 1`,
-			cur.BoardID,
-		).Scan(&activeColID)
-		if err == nil && activeColID != cur.ColumnID {
-			moveResp, moveEvents, err := s.moveTaskCoreTx(ctx, tx, SystemActor(), workspaceID, cur, activeColID, "", false, false)
-			if err != nil {
-				return nil, nil, err
-			}
-			pending = append(pending, moveEvents...)
-			pbTask := moveResp.GetTask()
-			resp := buildStartSessionResponse(sessionID, "active", pbTask, deadlineAt)
-			if idemKey != "" {
-				if err := s.completeIdempotencyTx(ctx, tx, workspaceID, idemKey, resp); err != nil {
-					return nil, nil, err
-				}
-			}
-			return resp, pending, nil
-		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil, err
-		}
-	}
+	pending = append(pending, moveEvents...)
 
 	pbTask, err := taskRowToProto(ctx, tx, workspaceID, cur)
 	if err != nil {
 		return nil, nil, err
+	}
+	if instruction != nil {
+		pending = append(pending, instructionPendingEvent(instruction))
 	}
 
 	nowTS := timestamppb.New(s.now().UTC())
@@ -1690,38 +1665,6 @@ func lockWorkspaceForSessionStartTx(ctx context.Context, tx pgx.Tx, workspaceID 
 			return connect.NewError(connect.CodeNotFound, errors.New("workspace not found"))
 		}
 		return err
-	}
-	return nil
-}
-
-// enforceWorkspaceSessionLimitTx locks the workspace row and rejects session
-// creation once the configured max_concurrent_sessions ceiling is reached.
-// Queued sessions are excluded: they are not executing yet and get their own
-// check when dispatched. `waiting_input` sessions are excluded too: they are
-// idle between turns and hold no lease, so they must not consume the ceiling.
-func enforceWorkspaceSessionLimitTx(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID) error {
-	var limit int32
-	if err := tx.QueryRow(ctx, `
-		SELECT max_concurrent_sessions
-		FROM workspaces
-		WHERE id = $1
-		FOR UPDATE`, workspaceID).Scan(&limit); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return connect.NewError(connect.CodeNotFound, errors.New("workspace not found"))
-		}
-		return err
-	}
-	var active int32
-	if err := tx.QueryRow(ctx, `
-		SELECT count(*)::int
-		FROM sessions
-		WHERE workspace_id = $1
-		  AND status IN ('active', 'waiting_approval', 'paused')`, workspaceID).Scan(&active); err != nil {
-		return err
-	}
-	if active >= limit {
-		return connect.NewError(connect.CodeFailedPrecondition,
-			fmt.Errorf("workspace concurrency limit reached (max_concurrent_sessions=%d)", limit))
 	}
 	return nil
 }
@@ -2391,16 +2334,33 @@ func (s *BoardService) loadMissedEvents(ctx context.Context, scope db.Scope, cur
 
 // PublishEvents emits post-commit PendingBoardEvents through BoardEventPublisher.
 func (s *BoardService) PublishEvents(ctx context.Context, workspaceID uuid.UUID, events []PendingBoardEvent) {
-	if s.publisher == nil || len(events) == 0 {
+	if len(events) == 0 {
 		return
 	}
 	for _, ev := range events {
+		if ev.Instruction != nil {
+			s.publishSessionInstruction(ctx, ev.Instruction)
+			continue
+		}
+		if s.publisher == nil {
+			continue
+		}
 		sseEvt, err := pendingBoardEventToSSEEvent(workspaceID, ev)
 		if err != nil {
 			continue
 		}
 		_ = s.publisher.Publish(ctx, sseEvt)
 	}
+}
+
+// publishSessionInstruction is fail-open: the instruction is already committed,
+// so a missing hook or a broker error must never fail the start RPC.
+func (s *BoardService) publishSessionInstruction(ctx context.Context, in *SessionInstruction) {
+	if s.instructionPublisher == nil || in == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	s.instructionPublisher(ctx, in.SessionID, in.MessageID, in.Content)
 }
 
 // notifyTaskChanged invokes the post-commit classification hook. Hooks are

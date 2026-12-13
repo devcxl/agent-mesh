@@ -69,7 +69,13 @@ func TestWorkspaceSessionLimitExcludesWaitingInputIntegration(t *testing.T) {
 		t.Helper()
 		var limitErr error
 		if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
-			limitErr = enforceWorkspaceSessionLimitTx(ctx, tx, workspace)
+			_, capErr, err := admitSessionStartTx(ctx, tx, workspace, uuid.Nil, nil)
+			if err != nil {
+				return err
+			}
+			if capErr != nil {
+				limitErr = connect.NewError(connect.CodeFailedPrecondition, capErr)
+			}
 			return nil
 		}); err != nil {
 			t.Fatalf("limit tx: %v", err)

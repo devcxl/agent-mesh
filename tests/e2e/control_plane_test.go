@@ -274,8 +274,10 @@ func TestControlPlaneLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListMessages: %v", err)
 	}
-	if len(messages.Msg.GetMessages()) != 3 {
-		t.Fatalf("ListMessages returned %d messages, want 3", len(messages.Msg.GetMessages()))
+	// The task description is persisted as the first user message by
+	// StartTaskSession; the pushed user/assistant/tool messages follow it.
+	if len(messages.Msg.GetMessages()) != 4 {
+		t.Fatalf("ListMessages returned %d messages, want 4 (instruction + three pushed)", len(messages.Msg.GetMessages()))
 	}
 
 	// Concurrent duplicate block pushes must execute exactly once: the loser

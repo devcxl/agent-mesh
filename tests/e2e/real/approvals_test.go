@@ -21,8 +21,9 @@ import (
 // assistant message.
 func testApprovalFlow(t *testing.T, f *e2eFixture) {
 	ctx := context.Background()
-	taskID, sessionID := f.newSession(t, "Approval fixture task", "write_file requires human approval")
-	pushMessageText(t, f.clients.hub, sessionID, realE2EApprovalPrompt)
+	// The description is persisted as the first user instruction; no separate
+	// prompt push is needed.
+	taskID, sessionID := f.newSession(t, "Approval fixture task", realE2EApprovalPrompt)
 
 	node := f.startNode(t, f.nodeArgs(sessionID, "approval"))
 

@@ -19,8 +19,9 @@ import (
 // public CloseSession makes the session terminal. Between turns it must release
 // the worktree lease and stay alive in waiting_input.
 func testFollowModeNode(t *testing.T, f *e2eFixture) {
-	taskID, sessionID := f.newSession(t, "Follow-mode node task", "real node runs consecutive turns")
-	pushUserPrompt(t, f.clients.hub, sessionID)
+	// The task description is the first user instruction; the node reads it from
+	// the persisted branch, so no prompt is injected test-side.
+	taskID, sessionID := f.newSession(t, "Follow-mode node task", realE2EPrompt)
 
 	args := f.nodeArgs(sessionID, "follow")
 	args.follow = true

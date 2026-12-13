@@ -283,6 +283,12 @@ message StartTaskSessionResponse {
   bool queued = 5;
   string queued_session_id = 6;
   string queue_reason = 7;
+  // Reuse: the task already had a non-terminal session (queued, active,
+  // waiting_approval, paused or waiting_input). The Hub returned that session
+  // instead of creating a second one. A new idempotency key therefore never
+  // leaves two open sessions for one task.
+  bool reused = 8;
+  string existing_session_id = 9;
 }
 
 message ListTaskEventsRequest {

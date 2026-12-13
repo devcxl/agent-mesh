@@ -1064,25 +1064,6 @@ func (q *Queries) DepsListUnfinishedDependencies(ctx context.Context, arg DepsLi
 	return items, nil
 }
 
-const depsMarkQueuedSessionActive = `-- name: DepsMarkQueuedSessionActive :execrows
-UPDATE sessions
-SET status = 'active'
-WHERE id = $1 AND workspace_id = $2 AND status = 'queued'
-`
-
-type DepsMarkQueuedSessionActiveParams struct {
-	ID          pgtype.UUID `json:"id"`
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-}
-
-func (q *Queries) DepsMarkQueuedSessionActive(ctx context.Context, arg DepsMarkQueuedSessionActiveParams) (int64, error) {
-	result, err := q.db.Exec(ctx, depsMarkQueuedSessionActive, arg.ID, arg.WorkspaceID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const depsTaskAncestorDepth = `-- name: DepsTaskAncestorDepth :one
 WITH RECURSIVE chain AS (
     SELECT t.id, t.parent_task_id, 0 AS depth

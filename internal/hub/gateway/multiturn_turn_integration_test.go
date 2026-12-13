@@ -12,6 +12,56 @@ import (
 	"github.com/devcxl/agent-mesh/internal/db"
 )
 
+// TestAcquireWorktreeLeaseHonoursWorkspaceCapacity proves the waiting_input +
+// pending_turn -> active promotion cannot bypass max_concurrent_sessions.
+func TestAcquireWorktreeLeaseHonoursWorkspaceCapacity(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedMultiTurnFixture(t, sysPool)
+	ctx := context.Background()
+
+	// The fixture already has one active and one waiting_approval session.
+	if _, err := sysPool.Exec(ctx,
+		`UPDATE workspaces SET max_concurrent_sessions = 1 WHERE id = $1`, f.workspace); err != nil {
+		t.Fatalf("set workspace limit: %v", err)
+	}
+
+	scope := db.Scope{UserID: &f.userID, DeviceID: &f.deviceID, WorkspaceID: &f.workspace}
+	client, _ := startMultiTurnServer(t, appPool, scope, nil)
+
+	appended, err := client.AppendUserMessage(ctx, appendRequest(
+		f.workspace.String(), f.acquireSession.String(), "capacity-append-"+uuid.NewString(),
+		appendTextBlock("do another turn"),
+	))
+	if err != nil {
+		t.Fatalf("append for acquire session: %v", err)
+	}
+	if appended.Msg.GetMessageId() == "" {
+		t.Fatal("append returned no message id")
+	}
+
+	acquired, err := client.AcquireWorktreeLease(ctx, connect.NewRequest(&hubv1.AcquireWorktreeLeaseRequest{
+		WorktreeId:              f.freeWTID.String(),
+		SessionId:               f.acquireSession.String(),
+		LeaseSeconds:            60,
+		ExecutionTimeoutSeconds: 120,
+		IdempotencyKey:          "capacity-acquire-" + uuid.NewString(),
+	}))
+	if err != nil {
+		t.Fatalf("AcquireWorktreeLease over capacity: %v", err)
+	}
+	if acquired.Msg.GetAcquired() || acquired.Msg.GetReason() != "workspace_concurrency_reached" {
+		t.Fatalf("acquire over capacity = %+v, want workspace_concurrency_reached", acquired.Msg)
+	}
+
+	var status string
+	if err := sysPool.QueryRow(ctx, `SELECT status FROM sessions WHERE id = $1`, f.acquireSession).Scan(&status); err != nil {
+		t.Fatalf("read session status: %v", err)
+	}
+	if status != "waiting_input" {
+		t.Fatalf("session status = %s, want waiting_input (promotion must be refused)", status)
+	}
+}
+
 // TestTurnEndAndReacquireIntegration proves the follow-mode node contract: an
 // appended turn is promoted by lease acquire, TurnEnd releases the epoch and
 // parks the session, a replay is a no-op, and the next append can be acquired
