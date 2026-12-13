@@ -397,10 +397,6 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("init auth service: %w", err)
 	}
-	adminSvc, err := admin.NewService(pool, admin.WithMemoryRetriever(memory.NewRetriever(0)))
-	if err != nil {
-		return fmt.Errorf("init admin service: %w", err)
-	}
 	// Idle workspaces never hit settlement/preflight rollover, so a bounded
 	// background sweep captures their closed budget period before history can
 	// be lost. A zero interval disables it entirely.
@@ -443,6 +439,18 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		return fmt.Errorf("init vault service: %w", err)
 	}
 	vaultHandler := vault.NewVaultServiceHandler(vaultSvc, catalogSvc)
+
+	// The embedding pipeline is shared by admin search, the memory_search
+	// builtin, and the extraction worker. Construction is lazy: an unavailable
+	// provider or empty catalog never blocks startup.
+	memoryEmbedder := buildMemoryEmbedder(cfg, catalogSvc, vaultSvc, logger)
+	adminSvc, err := admin.NewService(pool,
+		admin.WithMemoryRetriever(memory.NewRetriever(0)),
+		admin.WithEmbedder(memoryEmbedder),
+	)
+	if err != nil {
+		return fmt.Errorf("init admin service: %w", err)
+	}
 
 	// 4. Initialize Object Storage backend & StorageService.
 	storageBackend, localHandler, err := buildStorageBackend(cfg)
@@ -604,11 +612,11 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	// the durable extraction worker. DeterministicExtractor is the safe,
 	// no-network default; AGENT_MESH_MEMORY_EXTRACTOR=llm opts into the catalog +
 	// Vault backed path with a fail-open deterministic fallback.
-	memory.Register(builtinExec)
+	memory.RegisterWithConfig(builtinExec, memory.ServiceConfig{Embedder: memoryEmbedder})
 	memoryWorker, err := memory.NewWorker(memory.WorkerConfig{
 		Pool:      pool,
 		Extractor: buildMemoryExtractor(ctx, cfg, catalogSvc, vaultSvc, logger),
-		Embedder:  buildMemoryEmbedder(cfg, catalogSvc, vaultSvc, logger),
+		Embedder:  memoryEmbedder,
 		Logger:    logger,
 	})
 	if err != nil {

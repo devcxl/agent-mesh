@@ -40,19 +40,22 @@ func projectMemory(m db.Memory, hasEmbedding bool) *adminv1.MemoryProjection {
 		embeddingModelCode = *m.EmbeddingModelCode
 	}
 	return &adminv1.MemoryProjection{
-		Id:                 pgUUIDString(m.ID),
-		WorkspaceId:        pgUUIDString(m.WorkspaceID),
-		MemoryType:         memoryTypeToProto(m.MemoryType),
-		Content:            m.Content,
-		Importance:         int32(m.Importance),
-		Confidence:         float64(m.Confidence),
-		TrustLevel:         trustLevelToProto(m.TrustLevel),
-		EmbeddingModelCode: embeddingModelCode,
-		HasEmbedding:       hasEmbedding,
-		SupersededBy:       pgUUIDString(m.SupersededByID),
-		CreatedAt:          timestampOrNil(m.CreatedAt),
-		UpdatedAt:          timestampOrNil(m.UpdatedAt),
-		ExpiresAt:          timestampOrNil(m.ExpiresAt),
+		Id:                     pgUUIDString(m.ID),
+		WorkspaceId:            pgUUIDString(m.WorkspaceID),
+		MemoryType:             memoryTypeToProto(m.MemoryType),
+		Content:                m.Content,
+		Importance:             int32(m.Importance),
+		Confidence:             float64(m.Confidence),
+		TrustLevel:             trustLevelToProto(m.TrustLevel),
+		EmbeddingModelCode:     embeddingModelCode,
+		HasEmbedding:           hasEmbedding,
+		EmbeddingStatus:        m.EmbeddingStatus,
+		EmbeddingErrorRedacted: m.EmbeddingErrorRedacted,
+		EmbeddingAttemptedAt:   timestampOrNil(m.EmbeddingAttemptedAt),
+		SupersededBy:           pgUUIDString(m.SupersededByID),
+		CreatedAt:              timestampOrNil(m.CreatedAt),
+		UpdatedAt:              timestampOrNil(m.UpdatedAt),
+		ExpiresAt:              timestampOrNil(m.ExpiresAt),
 	}
 }
 

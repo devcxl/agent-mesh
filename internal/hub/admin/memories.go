@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/pgvector/pgvector-go"
 
 	adminv1 "github.com/devcxl/agent-mesh/gen/proto/admin/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
@@ -145,11 +147,11 @@ func (s *Service) ListMemories(
 	return connect.NewResponse(resp), nil
 }
 
-// SearchMemories runs the shared hybrid retriever for one workspace. Only the
-// text modality is exercised (the request carries no embedding), but the
-// retriever still fuses both candidate sources and returns RRF scores. Workspace
-// scoping is enforced by RLS and the explicit workspace predicate in every
-// candidate query.
+// SearchMemories runs the shared hybrid retriever for one workspace. When an
+// embedder is configured the query text is embedded server-side and the vector
+// modality participates in RRF fusion; on embedder failure the request degrades
+// to text-only with a redacted reason instead of failing. Workspace scoping is
+// enforced by RLS and the explicit workspace predicate in every candidate query.
 func (s *Service) SearchMemories(
 	ctx context.Context,
 	req *connect.Request[adminv1.SearchMemoriesRequest],
@@ -192,15 +194,35 @@ func (s *Service) SearchMemories(
 		trustLevels = []string{*trustLevel}
 	}
 
-	resp := &adminv1.SearchMemoriesResponse{}
+	searchReq := memory.SearchRequest{
+		WorkspaceID:   wsID,
+		QueryText:     query,
+		Limit:         int(limit),
+		TrustLevels:   trustLevels,
+		ExcludeGlobal: !includeGlobal,
+	}
+	searchMode := adminv1.MemorySearchMode_MEMORY_SEARCH_MODE_TEXT
+	degradedReason := ""
+	if s.embedder != nil {
+		embedCtx, cancel := context.WithTimeout(ctx, memory.DefaultQueryEmbeddingTimeout)
+		queryEmbedding, embedErr := memory.EmbedQuery(embedCtx, s.embedder, query)
+		cancel()
+		if embedErr != nil {
+			degradedReason = "query embedding unavailable: " + memory.RedactEmbeddingError(embedErr)
+		} else {
+			searchReq.QueryEmbedding = queryEmbedding.Vector
+			searchReq.EmbeddingModelID = queryEmbedding.ModelID
+			searchReq.EmbeddingModelCode = queryEmbedding.ModelCode
+			searchMode = adminv1.MemorySearchMode_MEMORY_SEARCH_MODE_HYBRID
+		}
+	}
+
+	resp := &adminv1.SearchMemoriesResponse{
+		SearchMode:     searchMode,
+		DegradedReason: degradedReason,
+	}
 	txErr := s.withWorkspaceRead(ctx, *p.UserID, wsID, func(ctx context.Context, tx pgx.Tx) error {
-		result, err := s.retriever.SearchTx(ctx, tx, memory.SearchRequest{
-			WorkspaceID:   wsID,
-			QueryText:     query,
-			Limit:         int(limit),
-			TrustLevels:   trustLevels,
-			ExcludeGlobal: !includeGlobal,
-		})
+		result, err := s.retriever.SearchTx(ctx, tx, searchReq)
 		if err != nil {
 			switch {
 			case errors.Is(err, memory.ErrEmptyQuery),
@@ -457,6 +479,176 @@ func (s *Service) VerifyMemory(
 			return nil, connect.NewError(connect.CodeAlreadyExists, txErr)
 		}
 		return nil, adminTxError(txErr, "verify memory failed")
+	}
+	return connect.NewResponse(resp), nil
+}
+
+const (
+	defaultReembedLimit = 50
+	maxReembedLimit     = 100
+	reembedBatchSize    = 16
+	// Reembed batches may contain up to 16 texts; allow more than the short
+	// interactive query timeout while still bounding the network call.
+	reembedEmbeddingTimeout = 30 * time.Second
+)
+
+// ReembedMemories re-embeds a bounded batch of active workspace memories whose
+// vector is missing, failed/stale, or bound to an older embedding model code.
+// It is idempotent: successful rows leave the selection set immediately and
+// failed rows keep their failed status so a later batch retries them. Rows are
+// never read or written across the workspace boundary and superseded/expired
+// rows are excluded by the query.
+func (s *Service) ReembedMemories(
+	ctx context.Context,
+	req *connect.Request[adminv1.ReembedMemoriesRequest],
+) (*connect.Response[adminv1.ReembedMemoriesResponse], error) {
+	p, err := requireUserPrincipal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	wsID, err := resolveWorkspaceID(p, req.Msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
+	}
+	if wsID == uuid.Nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("workspace_id is required"))
+	}
+	limit := req.Msg.GetLimit()
+	if limit <= 0 {
+		limit = defaultReembedLimit
+	}
+	if limit > maxReembedLimit {
+		limit = maxReembedLimit
+	}
+	if s.embedder == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, memory.ErrEmbeddingDisabled)
+	}
+
+	// Best-effort current model binding: when the catalog cannot resolve it (yet)
+	// we still process missing/failed rows; we just cannot detect model rotation.
+	var currentCode *string
+	if binder, ok := s.embedder.(interface {
+		Binding(context.Context) (uuid.UUID, string, error)
+	}); ok {
+		if _, code, bindErr := binder.Binding(ctx); bindErr == nil && strings.TrimSpace(code) != "" {
+			trimmed := strings.TrimSpace(code)
+			currentCode = &trimmed
+		}
+	}
+
+	resp := &adminv1.ReembedMemoriesResponse{}
+	txErr := s.withWorkspaceWrite(ctx, *p.UserID, wsID, func(ctx context.Context, tx pgx.Tx) error {
+		q := db.New(tx)
+		rows, err := q.AdminListMemoriesForReembed(ctx, db.AdminListMemoriesForReembedParams{
+			WorkspaceID:      pgUUID(wsID),
+			CurrentModelCode: currentCode,
+			LimitCount:       limit,
+		})
+		if err != nil {
+			return fmt.Errorf("list memories for reembed: %w", err)
+		}
+		resp.Processed = int32(len(rows))
+
+		markFailed := func(row db.AdminListMemoriesForReembedRow, reason string) error {
+			now := time.Now().UTC()
+			if _, err := q.MemorySetEmbeddingStatus(ctx, db.MemorySetEmbeddingStatusParams{
+				ID:                     row.ID,
+				EmbeddingStatus:        memory.EmbeddingStatusFailed,
+				EmbeddingErrorRedacted: reason,
+				EmbeddingAttemptedAt:   pgtype.Timestamptz{Time: now, Valid: true},
+			}); err != nil {
+				return err
+			}
+			resp.Failed++
+			return nil
+		}
+
+		for start := 0; start < len(rows); start += reembedBatchSize {
+			end := start + reembedBatchSize
+			if end > len(rows) {
+				end = len(rows)
+			}
+			chunk := rows[start:end]
+			texts := make([]string, 0, len(chunk))
+			eligible := make([]db.AdminListMemoriesForReembedRow, 0, len(chunk))
+			for _, row := range chunk {
+				if strings.TrimSpace(row.Content) == "" {
+					now := time.Now().UTC()
+					if _, err := q.MemorySetEmbeddingStatus(ctx, db.MemorySetEmbeddingStatusParams{
+						ID:                   row.ID,
+						EmbeddingStatus:      memory.EmbeddingStatusSkipped,
+						EmbeddingAttemptedAt: pgtype.Timestamptz{Time: now, Valid: true},
+					}); err != nil {
+						return err
+					}
+					resp.Skipped++
+					continue
+				}
+				texts = append(texts, row.Content)
+				eligible = append(eligible, row)
+			}
+			if len(texts) == 0 {
+				continue
+			}
+			embedCtx, cancel := context.WithTimeout(ctx, reembedEmbeddingTimeout)
+			result, embedErr := s.embedder.Embed(embedCtx, texts)
+			cancel()
+			if embedErr != nil {
+				reason := "embedding provider failed: " + memory.RedactEmbeddingError(embedErr)
+				for _, row := range eligible {
+					if err := markFailed(row, reason); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if len(result.Vectors) != len(texts) {
+				reason := fmt.Sprintf("embedding provider returned %d vectors for %d inputs", len(result.Vectors), len(texts))
+				for _, row := range eligible {
+					if err := markFailed(row, reason); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if result.ModelID == uuid.Nil || strings.TrimSpace(result.ModelCode) == "" {
+				for _, row := range eligible {
+					if err := markFailed(row, "embedding result is missing a model binding"); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			for offset, row := range eligible {
+				vector := result.Vectors[offset]
+				if len(vector) != memory.EmbeddingDimensions {
+					if err := markFailed(row, fmt.Sprintf(
+						"embedding dimension mismatch: got %d, want %d", len(vector), memory.EmbeddingDimensions)); err != nil {
+						return err
+					}
+					continue
+				}
+				updated, err := q.AdminUpdateMemoryEmbedding(ctx, db.AdminUpdateMemoryEmbeddingParams{
+					Embedding:          pgvector.NewVector(vector),
+					EmbeddingModelID:   pgUUID(result.ModelID),
+					EmbeddingModelCode: result.ModelCode,
+					MemoryID:           row.ID,
+					WorkspaceID:        pgUUID(wsID),
+				})
+				if err != nil {
+					return fmt.Errorf("update memory embedding: %w", err)
+				}
+				if updated == 0 {
+					resp.Skipped++
+					continue
+				}
+				resp.Ready++
+			}
+		}
+		return nil
+	})
+	if txErr != nil {
+		return nil, adminTxError(txErr, "reembed memories failed")
 	}
 	return connect.NewResponse(resp), nil
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/devcxl/agent-mesh/internal/hub/admin"
 	"github.com/devcxl/agent-mesh/internal/hub/auth/oidcprovider"
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
@@ -213,6 +215,15 @@ func (c Config) ValidateServe() error {
 	case "", "deterministic", "llm":
 	default:
 		return fmt.Errorf("unsupported AGENT_MESH_MEMORY_EXTRACTOR %q (want deterministic|llm)", c.MemoryExtractor)
+	}
+	if c.MemoryEmbeddingModelID != "" {
+		if _, err := uuid.Parse(strings.TrimSpace(c.MemoryEmbeddingModelID)); err != nil {
+			return fmt.Errorf("AGENT_MESH_MEMORY_EMBEDDING_MODEL_ID is not a UUID: %w", err)
+		}
+	}
+	if c.MemoryEmbeddingProvider != "" &&
+		c.MemoryEmbeddingModelID == "" && c.MemoryEmbeddingModelCode == "" {
+		return errors.New("AGENT_MESH_MEMORY_EMBEDDING_PROVIDER requires AGENT_MESH_MEMORY_EMBEDDING_MODEL_ID or AGENT_MESH_MEMORY_EMBEDDING_MODEL_CODE")
 	}
 	if c.oidcConfigErr != nil {
 		return fmt.Errorf("invalid OIDC configuration: %w", c.oidcConfigErr)

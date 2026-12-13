@@ -10,6 +10,7 @@ import (
 	"net/netip"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	pgvector_go "github.com/pgvector/pgvector-go"
 )
 
 const adminCaptureUsageSnapshot = `-- name: AdminCaptureUsageSnapshot :one
@@ -594,7 +595,7 @@ func (q *Queries) AdminExpireMemory(ctx context.Context, arg AdminExpireMemoryPa
 
 const adminGetMemoriesByIDs = `-- name: AdminGetMemoriesByIDs :many
 SELECT
-    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level,
+    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level, m.embedding_status, m.embedding_error_redacted, m.embedding_attempted_at,
     (m.embedding IS NOT NULL)::boolean AS has_embedding
 FROM memories m
 WHERE m.id = ANY($1::uuid[])
@@ -640,6 +641,9 @@ func (q *Queries) AdminGetMemoriesByIDs(ctx context.Context, arg AdminGetMemorie
 			&i.Memory.EmbeddingModelID,
 			&i.Memory.EmbeddingModelCode,
 			&i.Memory.TrustLevel,
+			&i.Memory.EmbeddingStatus,
+			&i.Memory.EmbeddingErrorRedacted,
+			&i.Memory.EmbeddingAttemptedAt,
 			&i.HasEmbedding,
 		); err != nil {
 			return nil, err
@@ -654,7 +658,7 @@ func (q *Queries) AdminGetMemoriesByIDs(ctx context.Context, arg AdminGetMemorie
 
 const adminGetMemoryForUpdate = `-- name: AdminGetMemoryForUpdate :one
 SELECT
-    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level,
+    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level, m.embedding_status, m.embedding_error_redacted, m.embedding_attempted_at,
     (m.embedding IS NOT NULL)::boolean AS has_embedding
 FROM memories m
 WHERE m.id = $1::uuid
@@ -695,6 +699,9 @@ func (q *Queries) AdminGetMemoryForUpdate(ctx context.Context, arg AdminGetMemor
 		&i.Memory.EmbeddingModelID,
 		&i.Memory.EmbeddingModelCode,
 		&i.Memory.TrustLevel,
+		&i.Memory.EmbeddingStatus,
+		&i.Memory.EmbeddingErrorRedacted,
+		&i.Memory.EmbeddingAttemptedAt,
 		&i.HasEmbedding,
 	)
 	return i, err
@@ -1414,7 +1421,7 @@ func (q *Queries) AdminListDevicesByWorkspace(ctx context.Context, arg AdminList
 
 const adminListGlobalMemories = `-- name: AdminListGlobalMemories :many
 SELECT
-    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level,
+    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level, m.embedding_status, m.embedding_error_redacted, m.embedding_attempted_at,
     (m.embedding IS NOT NULL)::boolean AS has_embedding
 FROM memories m
 WHERE m.workspace_id IS NULL
@@ -1476,6 +1483,9 @@ func (q *Queries) AdminListGlobalMemories(ctx context.Context, arg AdminListGlob
 			&i.Memory.EmbeddingModelID,
 			&i.Memory.EmbeddingModelCode,
 			&i.Memory.TrustLevel,
+			&i.Memory.EmbeddingStatus,
+			&i.Memory.EmbeddingErrorRedacted,
+			&i.Memory.EmbeddingAttemptedAt,
 			&i.HasEmbedding,
 		); err != nil {
 			return nil, err
@@ -1490,7 +1500,7 @@ func (q *Queries) AdminListGlobalMemories(ctx context.Context, arg AdminListGlob
 
 const adminListGlobalMemoriesAll = `-- name: AdminListGlobalMemoriesAll :many
 SELECT
-    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level,
+    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level, m.embedding_status, m.embedding_error_redacted, m.embedding_attempted_at,
     (m.embedding IS NOT NULL)::boolean AS has_embedding
 FROM memories m
 WHERE m.workspace_id IS NULL
@@ -1550,8 +1560,68 @@ func (q *Queries) AdminListGlobalMemoriesAll(ctx context.Context, arg AdminListG
 			&i.Memory.EmbeddingModelID,
 			&i.Memory.EmbeddingModelCode,
 			&i.Memory.TrustLevel,
+			&i.Memory.EmbeddingStatus,
+			&i.Memory.EmbeddingErrorRedacted,
+			&i.Memory.EmbeddingAttemptedAt,
 			&i.HasEmbedding,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const adminListMemoriesForReembed = `-- name: AdminListMemoriesForReembed :many
+SELECT
+    m.id,
+    m.content,
+    m.embedding_model_code
+FROM memories m
+WHERE m.workspace_id = $1::uuid
+  AND m.superseded_by_id IS NULL
+  AND (m.expires_at IS NULL OR m.expires_at > clock_timestamp())
+  AND (
+      m.embedding IS NULL
+      OR m.embedding_status IN ('failed', 'stale')
+      OR (
+          $2::text IS NOT NULL
+          AND m.embedding_model_code IS DISTINCT FROM $2::text
+      )
+  )
+ORDER BY m.created_at ASC, m.id ASC
+LIMIT $3::integer
+`
+
+type AdminListMemoriesForReembedParams struct {
+	WorkspaceID      pgtype.UUID `json:"workspace_id"`
+	CurrentModelCode *string     `json:"current_model_code"`
+	LimitCount       int32       `json:"limit_count"`
+}
+
+type AdminListMemoriesForReembedRow struct {
+	ID                 pgtype.UUID `json:"id"`
+	Content            string      `json:"content"`
+	EmbeddingModelCode *string     `json:"embedding_model_code"`
+}
+
+// Re-embed backfill input: active workspace rows missing a vector, marked
+// failed/stale, or bound to a different (older) embedding model code. The
+// current_model_code guard means a Hub with no resolvable binding only picks
+// up missing/failed rows instead of rewriting every ready vector.
+func (q *Queries) AdminListMemoriesForReembed(ctx context.Context, arg AdminListMemoriesForReembedParams) ([]AdminListMemoriesForReembedRow, error) {
+	rows, err := q.db.Query(ctx, adminListMemoriesForReembed, arg.WorkspaceID, arg.CurrentModelCode, arg.LimitCount)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminListMemoriesForReembedRow
+	for rows.Next() {
+		var i AdminListMemoriesForReembedRow
+		if err := rows.Scan(&i.ID, &i.Content, &i.EmbeddingModelCode); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2098,7 +2168,7 @@ func (q *Queries) AdminListWorkspaceMembers(ctx context.Context, arg AdminListWo
 const adminListWorkspaceMemories = `-- name: AdminListWorkspaceMemories :many
 
 SELECT
-    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level,
+    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level, m.embedding_status, m.embedding_error_redacted, m.embedding_attempted_at,
     (m.embedding IS NOT NULL)::boolean AS has_embedding
 FROM memories m
 WHERE (m.workspace_id = $1::uuid OR ($2::boolean AND m.workspace_id IS NULL))
@@ -2172,6 +2242,9 @@ func (q *Queries) AdminListWorkspaceMemories(ctx context.Context, arg AdminListW
 			&i.Memory.EmbeddingModelID,
 			&i.Memory.EmbeddingModelCode,
 			&i.Memory.TrustLevel,
+			&i.Memory.EmbeddingStatus,
+			&i.Memory.EmbeddingErrorRedacted,
+			&i.Memory.EmbeddingAttemptedAt,
 			&i.HasEmbedding,
 		); err != nil {
 			return nil, err
@@ -2186,7 +2259,7 @@ func (q *Queries) AdminListWorkspaceMemories(ctx context.Context, arg AdminListW
 
 const adminListWorkspaceMemoriesAll = `-- name: AdminListWorkspaceMemoriesAll :many
 SELECT
-    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level,
+    m.id, m.workspace_id, m.agent_id, m.source_session_id, m.source_message_id, m.superseded_by_id, m.memory_type, m.content, m.embedding, m.importance, m.confidence, m.metadata, m.last_accessed_at, m.expires_at, m.created_at, m.updated_at, m.embedding_model_id, m.embedding_model_code, m.trust_level, m.embedding_status, m.embedding_error_redacted, m.embedding_attempted_at,
     (m.embedding IS NOT NULL)::boolean AS has_embedding
 FROM memories m
 WHERE (m.workspace_id = $1::uuid OR ($2::boolean AND m.workspace_id IS NULL))
@@ -2250,6 +2323,9 @@ func (q *Queries) AdminListWorkspaceMemoriesAll(ctx context.Context, arg AdminLi
 			&i.Memory.EmbeddingModelID,
 			&i.Memory.EmbeddingModelCode,
 			&i.Memory.TrustLevel,
+			&i.Memory.EmbeddingStatus,
+			&i.Memory.EmbeddingErrorRedacted,
+			&i.Memory.EmbeddingAttemptedAt,
 			&i.HasEmbedding,
 		); err != nil {
 			return nil, err
@@ -2303,6 +2379,41 @@ func (q *Queries) AdminSetWorkspaceStatus(ctx context.Context, arg AdminSetWorks
 		&i.MaxConcurrentSessions,
 	)
 	return i, err
+}
+
+const adminUpdateMemoryEmbedding = `-- name: AdminUpdateMemoryEmbedding :execrows
+UPDATE memories
+SET embedding = $1::vector,
+    embedding_model_id = $2::uuid,
+    embedding_model_code = $3::text,
+    embedding_status = 'ready',
+    embedding_error_redacted = '',
+    embedding_attempted_at = clock_timestamp(),
+    updated_at = now()
+WHERE id = $4::uuid
+  AND workspace_id = $5::uuid
+`
+
+type AdminUpdateMemoryEmbeddingParams struct {
+	Embedding          pgvector_go.Vector `json:"embedding"`
+	EmbeddingModelID   pgtype.UUID        `json:"embedding_model_id"`
+	EmbeddingModelCode string             `json:"embedding_model_code"`
+	MemoryID           pgtype.UUID        `json:"memory_id"`
+	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
+}
+
+func (q *Queries) AdminUpdateMemoryEmbedding(ctx context.Context, arg AdminUpdateMemoryEmbeddingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, adminUpdateMemoryEmbedding,
+		arg.Embedding,
+		arg.EmbeddingModelID,
+		arg.EmbeddingModelCode,
+		arg.MemoryID,
+		arg.WorkspaceID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const adminUpdateWorkspace = `-- name: AdminUpdateWorkspace :one

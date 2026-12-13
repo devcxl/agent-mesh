@@ -216,6 +216,20 @@ func (w *Writer) Write(ctx context.Context, tx pgx.Tx, req WriteRequest) (WriteR
 	}
 	newID := pgToUUID(inserted.ID)
 
+	// Externally supplied vectors are durable immediately; rows without a vector
+	// stay 'pending' (the default) so a re-embed backfill can fill them.
+	if len(req.Embedding) > 0 {
+		attempted := time.Now().UTC()
+		if _, err := q.MemorySetEmbeddingStatus(ctx, db.MemorySetEmbeddingStatusParams{
+			ID:                     uuidToPG(newID),
+			EmbeddingStatus:        EmbeddingStatusReady,
+			EmbeddingErrorRedacted: "",
+			EmbeddingAttemptedAt:   timePtrToPG(&attempted),
+		}); err != nil {
+			return WriteResult{}, err
+		}
+	}
+
 	superseded := make([]uuid.UUID, 0, len(req.SupersedeIDs))
 	for _, oldID := range req.SupersedeIDs {
 		if err := validateSupersede(oldID, newID, true); err != nil {

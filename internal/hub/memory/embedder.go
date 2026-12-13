@@ -12,12 +12,22 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
 const (
 	defaultEmbeddingEndpoint = "https://api.openai.com/v1"
 	defaultEmbeddingTimeout  = 20 * time.Second
 	maxEmbeddingResponseSize = 8 * 1024 * 1024
+	// DefaultQueryEmbeddingTimeout bounds the extra latency a search pays for
+	// query embedding; callers may pass a shorter deadline.
+	DefaultQueryEmbeddingTimeout = 5 * time.Second
+	// MaxEmbeddingErrorRunes bounds the redacted provider error stored on a row.
+	MaxEmbeddingErrorRunes = 200
 )
 
 // OpenAIEmbedder calls an OpenAI-compatible POST /embeddings endpoint.
@@ -205,6 +215,77 @@ func (l *LazyEmbedder) current(ctx context.Context) (Embedder, *ModelBinding, er
 			"model_id", binding.ModelID.String(), "model_code", binding.ModelCode, "provider", binding.ProviderName)
 	}
 	return embedder, binding, nil
+}
+
+// QueryEmbedding is a query vector bound to the model that produced it.
+type QueryEmbedding struct {
+	Vector    []float32
+	ModelID   uuid.UUID
+	ModelCode string
+}
+
+// EmbedQuery embeds one retrieval query. It validates the response shape and
+// model binding so callers can either use it for hybrid retrieval or fall back
+// to text-only without ever persisting an unbindable vector.
+func EmbedQuery(ctx context.Context, embedder Embedder, text string) (QueryEmbedding, error) {
+	if embedder == nil {
+		return QueryEmbedding{}, ErrEmbeddingDisabled
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return QueryEmbedding{}, fmt.Errorf("%w: query text is required", ErrInvalidInput)
+	}
+	if utf8.RuneCountInString(trimmed) > MaxQueryRunes {
+		return QueryEmbedding{}, fmt.Errorf("%w: query text exceeds %d characters", ErrInvalidInput, MaxQueryRunes)
+	}
+	result, err := embedder.Embed(ctx, []string{trimmed})
+	if err != nil {
+		return QueryEmbedding{}, err
+	}
+	if len(result.Vectors) != 1 {
+		return QueryEmbedding{}, fmt.Errorf("memory: embedding provider returned %d vectors for one query", len(result.Vectors))
+	}
+	vector := result.Vectors[0]
+	if len(vector) != EmbeddingDimensions {
+		return QueryEmbedding{}, fmt.Errorf("memory: embedding provider returned %d dimensions (want %d)", len(vector), EmbeddingDimensions)
+	}
+	if result.ModelID == uuid.Nil || strings.TrimSpace(result.ModelCode) == "" {
+		return QueryEmbedding{}, errors.New("memory: embedding result is missing a model binding")
+	}
+	return QueryEmbedding{
+		Vector:    vector,
+		ModelID:   result.ModelID,
+		ModelCode: result.ModelCode,
+	}, nil
+}
+
+// RedactEmbeddingError returns a bounded, redacted reason string suitable for
+// embedding_error_redacted and degraded_reason. It never includes a provider
+// credential and is safe to persist or log.
+func RedactEmbeddingError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if redacted, findings := protocol.DefaultRedactor.RedactText(msg); len(findings) > 0 {
+		msg = redacted
+	}
+	msg = strings.Join(strings.Fields(msg), " ")
+	if utf8.RuneCountInString(msg) > MaxEmbeddingErrorRunes {
+		runes := []rune(msg)
+		msg = string(runes[:MaxEmbeddingErrorRunes]) + "…"
+	}
+	return msg
+}
+
+// Binding resolves and returns the currently configured embedding model. It is
+// optional for callers: re-embed selection uses it to detect model rotation.
+func (l *LazyEmbedder) Binding(ctx context.Context) (uuid.UUID, string, error) {
+	_, binding, err := l.current(ctx)
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	return binding.ModelID, binding.ModelCode, nil
 }
 
 var _ Embedder = (*OpenAIEmbedder)(nil)

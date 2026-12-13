@@ -59,6 +59,24 @@ AGENT_MESH_MEMORY_MODEL_CODE=deepseek-v4.1-flash
 
 启动时若 `llm` 配置无法解析（模型缺失、provider 禁用、密钥无法解密等），Hub **不会启动失败**，而是记录 warning 并回退到 `deterministic`。运行期供应商失败同样回退，并记录脱敏后的原因。
 
+### 3.1 向量嵌入（可选）
+
+```bash
+# 至少提供 model_id 或 model_code 之一；provider 可选
+AGENT_MESH_MEMORY_EMBEDDING_MODEL_CODE=text-embedding-3-small
+# AGENT_MESH_MEMORY_EMBEDDING_MODEL_ID=0190f2a1-1111-7222-8333-444455556666
+# AGENT_MESH_MEMORY_EMBEDDING_PROVIDER=opencode
+```
+
+嵌入与提取共用同一套模型目录 + Vault 解析逻辑，通过 OpenAI 兼容的 `POST /embeddings` 调用；绑定在首次使用时惰性解析并短 TTL 缓存。启动时只校验显式配置（ID 是否为 UUID、provider 是否缺少 model 选择），**不会**探测供应商，因此供应商短暂不可用不会阻塞启动。
+
+- **提取**：worker 为候选生成向量；供应商失败、超时、返回数量/维度不符时只记录状态并继续落库，绝不因嵌入失败而回滚整次提取；
+- **检索**：`AdminService.SearchMemories` 和内置 `memory_search` 在调用方未提供向量时，用同一 embedder 在服务端嵌入查询文本，再走混合检索；嵌入失败/超时/未配置时自动降级为纯文本，并在响应中返回 `search_mode=TEXT` 与脱敏的 `degraded_reason`；
+- **状态**：`memories.embedding_status` 取值为 `pending / ready / failed / skipped / stale`，`embedding_error_redacted` 保存截断后的脱敏原因，`embedding_attempted_at` 记录最后一次尝试时间；
+- **回填**：`AdminService.ReembedMemories({workspace_id, limit})` 按 workspace 分批（≤100，单批内每 16 条一次请求）重嵌入缺失、`failed/stale` 或绑定旧模型代码的有效记忆，幂等、租户隔离，已失效/被取代的行不会被处理；
+- **费用**：本阶段不记账嵌入调用费用，`memory_extraction_runs.cost_usd` 只覆盖提取模型；
+- **真实调用**：需要供应商真实 API Key。CI 与单元/集成测试使用 `httptest`/fake embedder，不访问外部供应商。
+
 ## 4. 结构化输出契约
 
 系统提示要求模型只返回 JSON（一种结构化文本格式），版本为 `memory_candidates.v1`：
@@ -117,4 +135,6 @@ Hub 侧校验：
 
 - 不支持 `model_providers.device_endpoint_id` 的设备端点解析：记忆提取只使用 `base_url` 或供应商默认地址；
 - 单次 run 内不做重试：失败由队列退避与 `max_attempts` 负责；
-- 模型输出严格按 schema 校验，带解释性前后缀的响应会回退到确定性提取。
+- 模型输出严格按 schema 校验，带解释性前后缀的响应会回退到确定性提取；
+- 嵌入回填当前由显式 `ReembedMemories` RPC 触发，尚未内置后台周期 worker；
+- 嵌入调用没有独立费用记账；真实供应商调用需要真实 Key，测试只使用 fake/httptest。

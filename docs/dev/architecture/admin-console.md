@@ -196,9 +196,21 @@ one row per channel attempt.
   are naturally idempotent and skip that table (no workspace scope).
 * **Search.** `SearchMemories` reuses `internal/hub/memory.Retriever` on the
   same transaction, so the workspace and global predicates are pushed into the
-  HNSW/`pg_trgm` candidate queries before ranking. The admin request carries no
-  embedding, so the text modality drives fusion; an optional trust-level filter
-  is pushed into SQL. Results keep RRF scores and are tenant-scoped.
+  HNSW/`pg_trgm` candidate queries before ranking. When an embedder is
+  configured (`AGENT_MESH_MEMORY_EMBEDDING_*`), the Hub embeds the query text
+  server-side and fuses the vector modality with text; an embedder failure or
+  timeout degrades to text-only. The response carries `search_mode`
+  (`HYBRID|TEXT`) and a redacted `degraded_reason`; an optional trust-level
+  filter is pushed into SQL. Results keep RRF scores and are tenant-scoped.
+* **Embedding status and repair.** `MemoryProjection` exposes
+  `has_embedding`, `embedding_model_code`, `embedding_status`
+  (`pending|ready|failed|skipped|stale`), `embedding_error_redacted`, and
+  `embedding_attempted_at`. `ReembedMemories` (workspace owner/admin or system
+  owner/admin) selects active workspace rows with a missing vector,
+  `failed/stale` status, or an older `embedding_model_code`, and re-embeds them
+  in bounded batches (`limit` ≤100, chunks of 16). It is idempotent and never
+  touches superseded/expired or cross-tenant rows. No background backfill
+  worker runs yet; a client/admin action must call the RPC.
 
 ## Web console surfaces (Phase B)
 
@@ -243,7 +255,10 @@ projections. #141 adds `idx_audit_events_ws_occurred`
 (`workspace_id, occurred_at DESC, id DESC`), `idx_audit_events_source_source_id`,
 and the partial unique dedupe index on `(source, source_id, event_type)`;
 `00018` adds `(workspace_id, created_at DESC)`, `(channel_id, created_at DESC)`,
-and `(status, next_retry_at)` on `notification_deliveries`. If usage volume ever
+and `(status, next_retry_at)` on `notification_deliveries`. `00021` adds partial
+`idx_memories_embedding_backfill (workspace_id, embedding_status)` and
+`idx_memories_embedding_model_status (embedding_model_code, embedding_status)`
+on active memories for re-embed selection. If usage volume ever
 makes the message→session join the bottleneck, a covering
 `messages (session_id, created_at)` index already exists, so the next step is a
 query-plan review rather than a schema change.

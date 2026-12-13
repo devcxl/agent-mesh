@@ -42,6 +42,15 @@ const (
 // EmbeddingDimensions is the pgvector(1536) column width declared in 00001.
 const EmbeddingDimensions = 1536
 
+// Durable embedding status values (00021 chk_memories_embedding_status).
+const (
+	EmbeddingStatusPending = "pending"
+	EmbeddingStatusReady   = "ready"
+	EmbeddingStatusFailed  = "failed"
+	EmbeddingStatusSkipped = "skipped"
+	EmbeddingStatusStale   = "stale"
+)
+
 // MaxQueryRunes bounds retrieval query text to keep trigram/ILIKE scans cheap.
 const MaxQueryRunes = 2048
 
@@ -89,6 +98,9 @@ var (
 	ErrEmptyQuery = errors.New("memory: query text or embedding is required")
 	// ErrNilTx indicates a retrieval/write call without a transaction.
 	ErrNilTx = errors.New("memory: database transaction must not be nil")
+	// ErrEmbeddingDisabled indicates query embedding was requested without a
+	// configured embedding provider.
+	ErrEmbeddingDisabled = errors.New("memory: embedding provider is not configured")
 )
 
 // ValidTrustLevel reports whether level is one of the three persisted trust levels.
@@ -161,8 +173,13 @@ type Candidate struct {
 	Embedding          []float32
 	EmbeddingModelID   *uuid.UUID
 	EmbeddingModelCode string
-	SourceMessageID    *uuid.UUID
-	ExpiresAt          *time.Time
+	// EmbeddingStatus/EmbeddingErrorRedacted/EmbeddingAttemptedAt carry the
+	// durable outcome of this candidate's embedding attempt (00021).
+	EmbeddingStatus        string
+	EmbeddingErrorRedacted string
+	EmbeddingAttemptedAt   *time.Time
+	SourceMessageID        *uuid.UUID
+	ExpiresAt              *time.Time
 }
 
 // ExtractionResult carries candidates plus optional billing/telemetry fields.

@@ -265,6 +265,14 @@ FROM models
 WHERE id = sqlc.arg(id)::uuid
   AND model_code = sqlc.arg(model_code)::text;
 
+-- name: MemorySetEmbeddingStatus :execrows
+UPDATE memories
+SET embedding_status = sqlc.arg(embedding_status)::text,
+    embedding_error_redacted = sqlc.arg(embedding_error_redacted)::text,
+    embedding_attempted_at = sqlc.narg(embedding_attempted_at)::timestamptz,
+    updated_at = now()
+WHERE id = sqlc.arg(id)::uuid;
+
 -- ============================================================================
 -- Hybrid retrieval candidates (HNSW cosine + pg_trgm, superseded filtered)
 -- ============================================================================

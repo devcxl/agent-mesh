@@ -235,25 +235,28 @@ type HubIdempotencyKey struct {
 }
 
 type Memory struct {
-	ID                 pgtype.UUID        `json:"id"`
-	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
-	AgentID            pgtype.UUID        `json:"agent_id"`
-	SourceSessionID    pgtype.UUID        `json:"source_session_id"`
-	SourceMessageID    pgtype.UUID        `json:"source_message_id"`
-	SupersededByID     pgtype.UUID        `json:"superseded_by_id"`
-	MemoryType         string             `json:"memory_type"`
-	Content            string             `json:"content"`
-	Embedding          *pgvector.Vector   `json:"embedding"`
-	Importance         int16              `json:"importance"`
-	Confidence         float32            `json:"confidence"`
-	Metadata           []byte             `json:"metadata"`
-	LastAccessedAt     pgtype.Timestamptz `json:"last_accessed_at"`
-	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
-	CreatedAt          pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
-	EmbeddingModelID   pgtype.UUID        `json:"embedding_model_id"`
-	EmbeddingModelCode *string            `json:"embedding_model_code"`
-	TrustLevel         string             `json:"trust_level"`
+	ID                     pgtype.UUID        `json:"id"`
+	WorkspaceID            pgtype.UUID        `json:"workspace_id"`
+	AgentID                pgtype.UUID        `json:"agent_id"`
+	SourceSessionID        pgtype.UUID        `json:"source_session_id"`
+	SourceMessageID        pgtype.UUID        `json:"source_message_id"`
+	SupersededByID         pgtype.UUID        `json:"superseded_by_id"`
+	MemoryType             string             `json:"memory_type"`
+	Content                string             `json:"content"`
+	Embedding              *pgvector.Vector   `json:"embedding"`
+	Importance             int16              `json:"importance"`
+	Confidence             float32            `json:"confidence"`
+	Metadata               []byte             `json:"metadata"`
+	LastAccessedAt         pgtype.Timestamptz `json:"last_accessed_at"`
+	ExpiresAt              pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	EmbeddingModelID       pgtype.UUID        `json:"embedding_model_id"`
+	EmbeddingModelCode     *string            `json:"embedding_model_code"`
+	TrustLevel             string             `json:"trust_level"`
+	EmbeddingStatus        string             `json:"embedding_status"`
+	EmbeddingErrorRedacted string             `json:"embedding_error_redacted"`
+	EmbeddingAttemptedAt   pgtype.Timestamptz `json:"embedding_attempted_at"`
 }
 
 type MemoryExtractionRun struct {

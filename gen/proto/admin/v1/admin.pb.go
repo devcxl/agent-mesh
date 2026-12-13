@@ -343,6 +343,55 @@ func (MemoryTrustLevel) EnumDescriptor() ([]byte, []int) {
 	return file_admin_v1_admin_proto_rawDescGZIP(), []int{5}
 }
 
+type MemorySearchMode int32
+
+const (
+	MemorySearchMode_MEMORY_SEARCH_MODE_UNSPECIFIED MemorySearchMode = 0
+	MemorySearchMode_MEMORY_SEARCH_MODE_HYBRID      MemorySearchMode = 1
+	MemorySearchMode_MEMORY_SEARCH_MODE_TEXT        MemorySearchMode = 2
+)
+
+// Enum value maps for MemorySearchMode.
+var (
+	MemorySearchMode_name = map[int32]string{
+		0: "MEMORY_SEARCH_MODE_UNSPECIFIED",
+		1: "MEMORY_SEARCH_MODE_HYBRID",
+		2: "MEMORY_SEARCH_MODE_TEXT",
+	}
+	MemorySearchMode_value = map[string]int32{
+		"MEMORY_SEARCH_MODE_UNSPECIFIED": 0,
+		"MEMORY_SEARCH_MODE_HYBRID":      1,
+		"MEMORY_SEARCH_MODE_TEXT":        2,
+	}
+)
+
+func (x MemorySearchMode) Enum() *MemorySearchMode {
+	p := new(MemorySearchMode)
+	*p = x
+	return p
+}
+
+func (x MemorySearchMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (MemorySearchMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_admin_v1_admin_proto_enumTypes[6].Descriptor()
+}
+
+func (MemorySearchMode) Type() protoreflect.EnumType {
+	return &file_admin_v1_admin_proto_enumTypes[6]
+}
+
+func (x MemorySearchMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use MemorySearchMode.Descriptor instead.
+func (MemorySearchMode) EnumDescriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{6}
+}
+
 type AuditEventSource int32
 
 const (
@@ -397,11 +446,11 @@ func (x AuditEventSource) String() string {
 }
 
 func (AuditEventSource) Descriptor() protoreflect.EnumDescriptor {
-	return file_admin_v1_admin_proto_enumTypes[6].Descriptor()
+	return file_admin_v1_admin_proto_enumTypes[7].Descriptor()
 }
 
 func (AuditEventSource) Type() protoreflect.EnumType {
-	return &file_admin_v1_admin_proto_enumTypes[6]
+	return &file_admin_v1_admin_proto_enumTypes[7]
 }
 
 func (x AuditEventSource) Number() protoreflect.EnumNumber {
@@ -410,7 +459,7 @@ func (x AuditEventSource) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AuditEventSource.Descriptor instead.
 func (AuditEventSource) EnumDescriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{6}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{7}
 }
 
 type NotificationDeliveryStatus int32
@@ -455,11 +504,11 @@ func (x NotificationDeliveryStatus) String() string {
 }
 
 func (NotificationDeliveryStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_admin_v1_admin_proto_enumTypes[7].Descriptor()
+	return file_admin_v1_admin_proto_enumTypes[8].Descriptor()
 }
 
 func (NotificationDeliveryStatus) Type() protoreflect.EnumType {
-	return &file_admin_v1_admin_proto_enumTypes[7]
+	return &file_admin_v1_admin_proto_enumTypes[8]
 }
 
 func (x NotificationDeliveryStatus) Number() protoreflect.EnumNumber {
@@ -468,7 +517,7 @@ func (x NotificationDeliveryStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use NotificationDeliveryStatus.Descriptor instead.
 func (NotificationDeliveryStatus) EnumDescriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{7}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{8}
 }
 
 type WorkspaceMemberSummary struct {
@@ -2835,12 +2884,18 @@ type MemoryProjection struct {
 	// True when an embedding vector is stored.
 	HasEmbedding bool `protobuf:"varint,9,opt,name=has_embedding,json=hasEmbedding,proto3" json:"has_embedding,omitempty"`
 	// Successor memory id when this row was superseded, empty otherwise.
-	SupersededBy  string                 `protobuf:"bytes,10,opt,name=superseded_by,json=supersededBy,proto3" json:"superseded_by,omitempty"`
-	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	SupersededBy string                 `protobuf:"bytes,10,opt,name=superseded_by,json=supersededBy,proto3" json:"superseded_by,omitempty"`
+	CreatedAt    *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt    *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	ExpiresAt    *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	// Durable embedding status: pending|ready|failed|skipped|stale.
+	EmbeddingStatus string `protobuf:"bytes,14,opt,name=embedding_status,json=embeddingStatus,proto3" json:"embedding_status,omitempty"`
+	// Redacted, bounded reason when embedding_status = failed.
+	EmbeddingErrorRedacted string `protobuf:"bytes,15,opt,name=embedding_error_redacted,json=embeddingErrorRedacted,proto3" json:"embedding_error_redacted,omitempty"`
+	// Last embedding attempt time (null when never attempted).
+	EmbeddingAttemptedAt *timestamppb.Timestamp `protobuf:"bytes,16,opt,name=embedding_attempted_at,json=embeddingAttemptedAt,proto3" json:"embedding_attempted_at,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *MemoryProjection) Reset() {
@@ -2960,6 +3015,27 @@ func (x *MemoryProjection) GetUpdatedAt() *timestamppb.Timestamp {
 func (x *MemoryProjection) GetExpiresAt() *timestamppb.Timestamp {
 	if x != nil {
 		return x.ExpiresAt
+	}
+	return nil
+}
+
+func (x *MemoryProjection) GetEmbeddingStatus() string {
+	if x != nil {
+		return x.EmbeddingStatus
+	}
+	return ""
+}
+
+func (x *MemoryProjection) GetEmbeddingErrorRedacted() string {
+	if x != nil {
+		return x.EmbeddingErrorRedacted
+	}
+	return ""
+}
+
+func (x *MemoryProjection) GetEmbeddingAttemptedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EmbeddingAttemptedAt
 	}
 	return nil
 }
@@ -3262,10 +3338,15 @@ func (x *ScoredMemory) GetScore() float64 {
 }
 
 type SearchMemoriesResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Memories      []*ScoredMemory        `protobuf:"bytes,1,rep,name=memories,proto3" json:"memories,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Memories []*ScoredMemory        `protobuf:"bytes,1,rep,name=memories,proto3" json:"memories,omitempty"`
+	// HYBRID when a query vector was used, TEXT when the request fell back.
+	SearchMode MemorySearchMode `protobuf:"varint,2,opt,name=search_mode,json=searchMode,proto3,enum=admin.v1.MemorySearchMode" json:"search_mode,omitempty"`
+	// Present only when a configured embedder failed and search fell back to
+	// text. Redacted and bounded; never contains query text or vectors.
+	DegradedReason string `protobuf:"bytes,3,opt,name=degraded_reason,json=degradedReason,proto3" json:"degraded_reason,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SearchMemoriesResponse) Reset() {
@@ -3305,6 +3386,146 @@ func (x *SearchMemoriesResponse) GetMemories() []*ScoredMemory {
 	return nil
 }
 
+func (x *SearchMemoriesResponse) GetSearchMode() MemorySearchMode {
+	if x != nil {
+		return x.SearchMode
+	}
+	return MemorySearchMode_MEMORY_SEARCH_MODE_UNSPECIFIED
+}
+
+func (x *SearchMemoriesResponse) GetDegradedReason() string {
+	if x != nil {
+		return x.DegradedReason
+	}
+	return ""
+}
+
+type ReembedMemoriesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required. Must match the authenticated X-Workspace-Id header when present.
+	WorkspaceId string `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	// Maximum rows to process in this bounded batch. Defaults to 50, max 100.
+	Limit         int32 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReembedMemoriesRequest) Reset() {
+	*x = ReembedMemoriesRequest{}
+	mi := &file_admin_v1_admin_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReembedMemoriesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReembedMemoriesRequest) ProtoMessage() {}
+
+func (x *ReembedMemoriesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReembedMemoriesRequest.ProtoReflect.Descriptor instead.
+func (*ReembedMemoriesRequest) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *ReembedMemoriesRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *ReembedMemoriesRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type ReembedMemoriesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Rows selected and attempted in this batch.
+	Processed int32 `protobuf:"varint,1,opt,name=processed,proto3" json:"processed,omitempty"`
+	// Rows whose vector/status was updated to ready.
+	Ready int32 `protobuf:"varint,2,opt,name=ready,proto3" json:"ready,omitempty"`
+	// Rows whose embed failed; status=error is recorded and they stay eligible.
+	Failed int32 `protobuf:"varint,3,opt,name=failed,proto3" json:"failed,omitempty"`
+	// Rows intentionally skipped (empty content or invalid binding).
+	Skipped       int32 `protobuf:"varint,4,opt,name=skipped,proto3" json:"skipped,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReembedMemoriesResponse) Reset() {
+	*x = ReembedMemoriesResponse{}
+	mi := &file_admin_v1_admin_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReembedMemoriesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReembedMemoriesResponse) ProtoMessage() {}
+
+func (x *ReembedMemoriesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReembedMemoriesResponse.ProtoReflect.Descriptor instead.
+func (*ReembedMemoriesResponse) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *ReembedMemoriesResponse) GetProcessed() int32 {
+	if x != nil {
+		return x.Processed
+	}
+	return 0
+}
+
+func (x *ReembedMemoriesResponse) GetReady() int32 {
+	if x != nil {
+		return x.Ready
+	}
+	return 0
+}
+
+func (x *ReembedMemoriesResponse) GetFailed() int32 {
+	if x != nil {
+		return x.Failed
+	}
+	return 0
+}
+
+func (x *ReembedMemoriesResponse) GetSkipped() int32 {
+	if x != nil {
+		return x.Skipped
+	}
+	return 0
+}
+
 type DeleteMemoryRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Optional. Empty operates on a global memory (system owner/admin only).
@@ -3319,7 +3540,7 @@ type DeleteMemoryRequest struct {
 
 func (x *DeleteMemoryRequest) Reset() {
 	*x = DeleteMemoryRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[32]
+	mi := &file_admin_v1_admin_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3331,7 +3552,7 @@ func (x *DeleteMemoryRequest) String() string {
 func (*DeleteMemoryRequest) ProtoMessage() {}
 
 func (x *DeleteMemoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[32]
+	mi := &file_admin_v1_admin_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3344,7 +3565,7 @@ func (x *DeleteMemoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteMemoryRequest.ProtoReflect.Descriptor instead.
 func (*DeleteMemoryRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{32}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *DeleteMemoryRequest) GetWorkspaceId() string {
@@ -3379,7 +3600,7 @@ type DeleteMemoryResponse struct {
 
 func (x *DeleteMemoryResponse) Reset() {
 	*x = DeleteMemoryResponse{}
-	mi := &file_admin_v1_admin_proto_msgTypes[33]
+	mi := &file_admin_v1_admin_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3391,7 +3612,7 @@ func (x *DeleteMemoryResponse) String() string {
 func (*DeleteMemoryResponse) ProtoMessage() {}
 
 func (x *DeleteMemoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[33]
+	mi := &file_admin_v1_admin_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3404,7 +3625,7 @@ func (x *DeleteMemoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteMemoryResponse.ProtoReflect.Descriptor instead.
 func (*DeleteMemoryResponse) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{33}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *DeleteMemoryResponse) GetDeleted() bool {
@@ -3430,7 +3651,7 @@ type VerifyMemoryRequest struct {
 
 func (x *VerifyMemoryRequest) Reset() {
 	*x = VerifyMemoryRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[34]
+	mi := &file_admin_v1_admin_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3442,7 +3663,7 @@ func (x *VerifyMemoryRequest) String() string {
 func (*VerifyMemoryRequest) ProtoMessage() {}
 
 func (x *VerifyMemoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[34]
+	mi := &file_admin_v1_admin_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3455,7 +3676,7 @@ func (x *VerifyMemoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyMemoryRequest.ProtoReflect.Descriptor instead.
 func (*VerifyMemoryRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{34}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *VerifyMemoryRequest) GetWorkspaceId() string {
@@ -3495,7 +3716,7 @@ type VerifyMemoryResponse struct {
 
 func (x *VerifyMemoryResponse) Reset() {
 	*x = VerifyMemoryResponse{}
-	mi := &file_admin_v1_admin_proto_msgTypes[35]
+	mi := &file_admin_v1_admin_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3507,7 +3728,7 @@ func (x *VerifyMemoryResponse) String() string {
 func (*VerifyMemoryResponse) ProtoMessage() {}
 
 func (x *VerifyMemoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[35]
+	mi := &file_admin_v1_admin_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3520,7 +3741,7 @@ func (x *VerifyMemoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyMemoryResponse.ProtoReflect.Descriptor instead.
 func (*VerifyMemoryResponse) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{35}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *VerifyMemoryResponse) GetMemory() *MemoryProjection {
@@ -3571,7 +3792,7 @@ type AuditEvent struct {
 
 func (x *AuditEvent) Reset() {
 	*x = AuditEvent{}
-	mi := &file_admin_v1_admin_proto_msgTypes[36]
+	mi := &file_admin_v1_admin_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3583,7 +3804,7 @@ func (x *AuditEvent) String() string {
 func (*AuditEvent) ProtoMessage() {}
 
 func (x *AuditEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[36]
+	mi := &file_admin_v1_admin_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3596,7 +3817,7 @@ func (x *AuditEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditEvent.ProtoReflect.Descriptor instead.
 func (*AuditEvent) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{36}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *AuditEvent) GetId() string {
@@ -3732,7 +3953,7 @@ type ListAuditEventsRequest struct {
 
 func (x *ListAuditEventsRequest) Reset() {
 	*x = ListAuditEventsRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[37]
+	mi := &file_admin_v1_admin_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3744,7 +3965,7 @@ func (x *ListAuditEventsRequest) String() string {
 func (*ListAuditEventsRequest) ProtoMessage() {}
 
 func (x *ListAuditEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[37]
+	mi := &file_admin_v1_admin_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3757,7 +3978,7 @@ func (x *ListAuditEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAuditEventsRequest.ProtoReflect.Descriptor instead.
 func (*ListAuditEventsRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{37}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *ListAuditEventsRequest) GetWorkspaceId() string {
@@ -3834,7 +4055,7 @@ type ListAuditEventsResponse struct {
 
 func (x *ListAuditEventsResponse) Reset() {
 	*x = ListAuditEventsResponse{}
-	mi := &file_admin_v1_admin_proto_msgTypes[38]
+	mi := &file_admin_v1_admin_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3846,7 +4067,7 @@ func (x *ListAuditEventsResponse) String() string {
 func (*ListAuditEventsResponse) ProtoMessage() {}
 
 func (x *ListAuditEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[38]
+	mi := &file_admin_v1_admin_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3859,7 +4080,7 @@ func (x *ListAuditEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAuditEventsResponse.ProtoReflect.Descriptor instead.
 func (*ListAuditEventsResponse) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{38}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *ListAuditEventsResponse) GetEvents() []*AuditEvent {
@@ -3909,7 +4130,7 @@ type NotificationDelivery struct {
 
 func (x *NotificationDelivery) Reset() {
 	*x = NotificationDelivery{}
-	mi := &file_admin_v1_admin_proto_msgTypes[39]
+	mi := &file_admin_v1_admin_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3921,7 +4142,7 @@ func (x *NotificationDelivery) String() string {
 func (*NotificationDelivery) ProtoMessage() {}
 
 func (x *NotificationDelivery) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[39]
+	mi := &file_admin_v1_admin_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3934,7 +4155,7 @@ func (x *NotificationDelivery) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NotificationDelivery.ProtoReflect.Descriptor instead.
 func (*NotificationDelivery) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{39}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *NotificationDelivery) GetId() string {
@@ -4070,7 +4291,7 @@ type ListNotificationDeliveriesRequest struct {
 
 func (x *ListNotificationDeliveriesRequest) Reset() {
 	*x = ListNotificationDeliveriesRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[40]
+	mi := &file_admin_v1_admin_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4082,7 +4303,7 @@ func (x *ListNotificationDeliveriesRequest) String() string {
 func (*ListNotificationDeliveriesRequest) ProtoMessage() {}
 
 func (x *ListNotificationDeliveriesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[40]
+	mi := &file_admin_v1_admin_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4095,7 +4316,7 @@ func (x *ListNotificationDeliveriesRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use ListNotificationDeliveriesRequest.ProtoReflect.Descriptor instead.
 func (*ListNotificationDeliveriesRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{40}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ListNotificationDeliveriesRequest) GetWorkspaceId() string {
@@ -4158,7 +4379,7 @@ type ListNotificationDeliveriesResponse struct {
 
 func (x *ListNotificationDeliveriesResponse) Reset() {
 	*x = ListNotificationDeliveriesResponse{}
-	mi := &file_admin_v1_admin_proto_msgTypes[41]
+	mi := &file_admin_v1_admin_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4170,7 +4391,7 @@ func (x *ListNotificationDeliveriesResponse) String() string {
 func (*ListNotificationDeliveriesResponse) ProtoMessage() {}
 
 func (x *ListNotificationDeliveriesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[41]
+	mi := &file_admin_v1_admin_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4183,7 +4404,7 @@ func (x *ListNotificationDeliveriesResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use ListNotificationDeliveriesResponse.ProtoReflect.Descriptor instead.
 func (*ListNotificationDeliveriesResponse) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{41}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ListNotificationDeliveriesResponse) GetDeliveries() []*NotificationDelivery {
@@ -4435,7 +4656,7 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\x18ListUsageRecordsResponse\x12/\n" +
 	"\arecords\x18\x01 \x03(\v2\x15.admin.v1.UsageRecordR\arecords\x12\x1f\n" +
 	"\vtotal_count\x18\x02 \x01(\x03R\n" +
-	"totalCount\"\xc0\x04\n" +
+	"totalCount\"\xf7\x05\n" +
 	"\x10MemoryProjection\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x125\n" +
@@ -4459,7 +4680,10 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n" +
 	"\n" +
-	"expires_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\xde\x02\n" +
+	"expires_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12)\n" +
+	"\x10embedding_status\x18\x0e \x01(\tR\x0fembeddingStatus\x128\n" +
+	"\x18embedding_error_redacted\x18\x0f \x01(\tR\x16embeddingErrorRedacted\x12P\n" +
+	"\x16embedding_attempted_at\x18\x10 \x01(\v2\x1a.google.protobuf.TimestampR\x14embeddingAttemptedAt\"\xde\x02\n" +
 	"\x13ListMemoriesRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12*\n" +
 	"\x0einclude_global\x18\x02 \x01(\bH\x00R\rincludeGlobal\x88\x01\x01\x125\n" +
@@ -4486,9 +4710,20 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\x0f_include_global\"X\n" +
 	"\fScoredMemory\x122\n" +
 	"\x06memory\x18\x01 \x01(\v2\x1a.admin.v1.MemoryProjectionR\x06memory\x12\x14\n" +
-	"\x05score\x18\x02 \x01(\x01R\x05score\"L\n" +
+	"\x05score\x18\x02 \x01(\x01R\x05score\"\xb2\x01\n" +
 	"\x16SearchMemoriesResponse\x122\n" +
-	"\bmemories\x18\x01 \x03(\v2\x16.admin.v1.ScoredMemoryR\bmemories\"~\n" +
+	"\bmemories\x18\x01 \x03(\v2\x16.admin.v1.ScoredMemoryR\bmemories\x12;\n" +
+	"\vsearch_mode\x18\x02 \x01(\x0e2\x1a.admin.v1.MemorySearchModeR\n" +
+	"searchMode\x12'\n" +
+	"\x0fdegraded_reason\x18\x03 \x01(\tR\x0edegradedReason\"Q\n" +
+	"\x16ReembedMemoriesRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x14\n" +
+	"\x05limit\x18\x02 \x01(\x05R\x05limit\"\x7f\n" +
+	"\x17ReembedMemoriesResponse\x12\x1c\n" +
+	"\tprocessed\x18\x01 \x01(\x05R\tprocessed\x12\x14\n" +
+	"\x05ready\x18\x02 \x01(\x05R\x05ready\x12\x16\n" +
+	"\x06failed\x18\x03 \x01(\x05R\x06failed\x12\x18\n" +
+	"\askipped\x18\x04 \x01(\x05R\askipped\"~\n" +
 	"\x13DeleteMemoryRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x1b\n" +
 	"\tmemory_id\x18\x02 \x01(\tR\bmemoryId\x12'\n" +
@@ -4615,7 +4850,11 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\x1eMEMORY_TRUST_LEVEL_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bMEMORY_TRUST_LEVEL_VERIFIED\x10\x01\x12%\n" +
 	"!MEMORY_TRUST_LEVEL_AGENT_INFERRED\x10\x02\x12!\n" +
-	"\x1dMEMORY_TRUST_LEVEL_UNVERIFIED\x10\x03*\xd7\x02\n" +
+	"\x1dMEMORY_TRUST_LEVEL_UNVERIFIED\x10\x03*r\n" +
+	"\x10MemorySearchMode\x12\"\n" +
+	"\x1eMEMORY_SEARCH_MODE_UNSPECIFIED\x10\x00\x12\x1d\n" +
+	"\x19MEMORY_SEARCH_MODE_HYBRID\x10\x01\x12\x1b\n" +
+	"\x17MEMORY_SEARCH_MODE_TEXT\x10\x02*\xd7\x02\n" +
 	"\x10AuditEventSource\x12\"\n" +
 	"\x1eAUDIT_EVENT_SOURCE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17AUDIT_EVENT_SOURCE_TASK\x10\x01\x12\x1f\n" +
@@ -4633,7 +4872,7 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"$NOTIFICATION_DELIVERY_STATUS_SENDING\x10\x02\x12*\n" +
 	"&NOTIFICATION_DELIVERY_STATUS_DELIVERED\x10\x03\x12'\n" +
 	"#NOTIFICATION_DELIVERY_STATUS_FAILED\x10\x04\x12,\n" +
-	"(NOTIFICATION_DELIVERY_STATUS_DEAD_LETTER\x10\x052\xf7\b\n" +
+	"(NOTIFICATION_DELIVERY_STATUS_DEAD_LETTER\x10\x052\xcf\t\n" +
 	"\fAdminService\x12e\n" +
 	"\x14ListWorkspaceMembers\x12%.admin.v1.ListWorkspaceMembersRequest\x1a&.admin.v1.ListWorkspaceMembersResponse\x12D\n" +
 	"\tListUsers\x12\x1a.admin.v1.ListUsersRequest\x1a\x1b.admin.v1.ListUsersResponse\x12J\n" +
@@ -4647,6 +4886,7 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\x0eSearchMemories\x12\x1f.admin.v1.SearchMemoriesRequest\x1a .admin.v1.SearchMemoriesResponse\x12M\n" +
 	"\fDeleteMemory\x12\x1d.admin.v1.DeleteMemoryRequest\x1a\x1e.admin.v1.DeleteMemoryResponse\x12M\n" +
 	"\fVerifyMemory\x12\x1d.admin.v1.VerifyMemoryRequest\x1a\x1e.admin.v1.VerifyMemoryResponse\x12V\n" +
+	"\x0fReembedMemories\x12 .admin.v1.ReembedMemoriesRequest\x1a!.admin.v1.ReembedMemoriesResponse\x12V\n" +
 	"\x0fListAuditEvents\x12 .admin.v1.ListAuditEventsRequest\x1a!.admin.v1.ListAuditEventsResponse\x12w\n" +
 	"\x1aListNotificationDeliveries\x12+.admin.v1.ListNotificationDeliveriesRequest\x1a,.admin.v1.ListNotificationDeliveriesResponseB\x94\x01\n" +
 	"\fcom.admin.v1B\n" +
@@ -4664,8 +4904,8 @@ func file_admin_v1_admin_proto_rawDescGZIP() []byte {
 	return file_admin_v1_admin_proto_rawDescData
 }
 
-var file_admin_v1_admin_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
-var file_admin_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 42)
+var file_admin_v1_admin_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
+var file_admin_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
 var file_admin_v1_admin_proto_goTypes = []any{
 	(DeviceStatus)(0),                          // 0: admin.v1.DeviceStatus
 	(UsageGroupBy)(0),                          // 1: admin.v1.UsageGroupBy
@@ -4673,169 +4913,176 @@ var file_admin_v1_admin_proto_goTypes = []any{
 	(UsagePeriodKind)(0),                       // 3: admin.v1.UsagePeriodKind
 	(MemoryType)(0),                            // 4: admin.v1.MemoryType
 	(MemoryTrustLevel)(0),                      // 5: admin.v1.MemoryTrustLevel
-	(AuditEventSource)(0),                      // 6: admin.v1.AuditEventSource
-	(NotificationDeliveryStatus)(0),            // 7: admin.v1.NotificationDeliveryStatus
-	(*WorkspaceMemberSummary)(nil),             // 8: admin.v1.WorkspaceMemberSummary
-	(*ListWorkspaceMembersRequest)(nil),        // 9: admin.v1.ListWorkspaceMembersRequest
-	(*ListWorkspaceMembersResponse)(nil),       // 10: admin.v1.ListWorkspaceMembersResponse
-	(*SystemUserSummary)(nil),                  // 11: admin.v1.SystemUserSummary
-	(*ListUsersRequest)(nil),                   // 12: admin.v1.ListUsersRequest
-	(*ListUsersResponse)(nil),                  // 13: admin.v1.ListUsersResponse
-	(*DeviceSummary)(nil),                      // 14: admin.v1.DeviceSummary
-	(*DeviceWorkspaceGrant)(nil),               // 15: admin.v1.DeviceWorkspaceGrant
-	(*DeviceEndpointSummary)(nil),              // 16: admin.v1.DeviceEndpointSummary
-	(*ListDevicesRequest)(nil),                 // 17: admin.v1.ListDevicesRequest
-	(*ListDevicesResponse)(nil),                // 18: admin.v1.ListDevicesResponse
-	(*AgentSummary)(nil),                       // 19: admin.v1.AgentSummary
-	(*ListAgentsRequest)(nil),                  // 20: admin.v1.ListAgentsRequest
-	(*ListAgentsResponse)(nil),                 // 21: admin.v1.ListAgentsResponse
-	(*UsageSeriesPoint)(nil),                   // 22: admin.v1.UsageSeriesPoint
-	(*GetUsageSummaryRequest)(nil),             // 23: admin.v1.GetUsageSummaryRequest
-	(*GetUsageSummaryResponse)(nil),            // 24: admin.v1.GetUsageSummaryResponse
-	(*UsageSnapshot)(nil),                      // 25: admin.v1.UsageSnapshot
-	(*ListUsageSnapshotsRequest)(nil),          // 26: admin.v1.ListUsageSnapshotsRequest
-	(*ListUsageSnapshotsResponse)(nil),         // 27: admin.v1.ListUsageSnapshotsResponse
-	(*SessionUsageRecord)(nil),                 // 28: admin.v1.SessionUsageRecord
-	(*MessageUsageRecord)(nil),                 // 29: admin.v1.MessageUsageRecord
-	(*DelegationUsageRecord)(nil),              // 30: admin.v1.DelegationUsageRecord
-	(*UsageRecord)(nil),                        // 31: admin.v1.UsageRecord
-	(*ListUsageRecordsRequest)(nil),            // 32: admin.v1.ListUsageRecordsRequest
-	(*ListUsageRecordsResponse)(nil),           // 33: admin.v1.ListUsageRecordsResponse
-	(*MemoryProjection)(nil),                   // 34: admin.v1.MemoryProjection
-	(*ListMemoriesRequest)(nil),                // 35: admin.v1.ListMemoriesRequest
-	(*ListMemoriesResponse)(nil),               // 36: admin.v1.ListMemoriesResponse
-	(*SearchMemoriesRequest)(nil),              // 37: admin.v1.SearchMemoriesRequest
-	(*ScoredMemory)(nil),                       // 38: admin.v1.ScoredMemory
-	(*SearchMemoriesResponse)(nil),             // 39: admin.v1.SearchMemoriesResponse
-	(*DeleteMemoryRequest)(nil),                // 40: admin.v1.DeleteMemoryRequest
-	(*DeleteMemoryResponse)(nil),               // 41: admin.v1.DeleteMemoryResponse
-	(*VerifyMemoryRequest)(nil),                // 42: admin.v1.VerifyMemoryRequest
-	(*VerifyMemoryResponse)(nil),               // 43: admin.v1.VerifyMemoryResponse
-	(*AuditEvent)(nil),                         // 44: admin.v1.AuditEvent
-	(*ListAuditEventsRequest)(nil),             // 45: admin.v1.ListAuditEventsRequest
-	(*ListAuditEventsResponse)(nil),            // 46: admin.v1.ListAuditEventsResponse
-	(*NotificationDelivery)(nil),               // 47: admin.v1.NotificationDelivery
-	(*ListNotificationDeliveriesRequest)(nil),  // 48: admin.v1.ListNotificationDeliveriesRequest
-	(*ListNotificationDeliveriesResponse)(nil), // 49: admin.v1.ListNotificationDeliveriesResponse
-	(v1.WorkspaceRole)(0),                      // 50: auth.v1.WorkspaceRole
-	(*timestamppb.Timestamp)(nil),              // 51: google.protobuf.Timestamp
-	(v1.SystemRole)(0),                         // 52: auth.v1.SystemRole
-	(v1.UserStatus)(0),                         // 53: auth.v1.UserStatus
-	(v1.AuthProvider)(0),                       // 54: auth.v1.AuthProvider
-	(v1.DeviceAccessMode)(0),                   // 55: auth.v1.DeviceAccessMode
-	(v1.NotificationChannelType)(0),            // 56: auth.v1.NotificationChannelType
+	(MemorySearchMode)(0),                      // 6: admin.v1.MemorySearchMode
+	(AuditEventSource)(0),                      // 7: admin.v1.AuditEventSource
+	(NotificationDeliveryStatus)(0),            // 8: admin.v1.NotificationDeliveryStatus
+	(*WorkspaceMemberSummary)(nil),             // 9: admin.v1.WorkspaceMemberSummary
+	(*ListWorkspaceMembersRequest)(nil),        // 10: admin.v1.ListWorkspaceMembersRequest
+	(*ListWorkspaceMembersResponse)(nil),       // 11: admin.v1.ListWorkspaceMembersResponse
+	(*SystemUserSummary)(nil),                  // 12: admin.v1.SystemUserSummary
+	(*ListUsersRequest)(nil),                   // 13: admin.v1.ListUsersRequest
+	(*ListUsersResponse)(nil),                  // 14: admin.v1.ListUsersResponse
+	(*DeviceSummary)(nil),                      // 15: admin.v1.DeviceSummary
+	(*DeviceWorkspaceGrant)(nil),               // 16: admin.v1.DeviceWorkspaceGrant
+	(*DeviceEndpointSummary)(nil),              // 17: admin.v1.DeviceEndpointSummary
+	(*ListDevicesRequest)(nil),                 // 18: admin.v1.ListDevicesRequest
+	(*ListDevicesResponse)(nil),                // 19: admin.v1.ListDevicesResponse
+	(*AgentSummary)(nil),                       // 20: admin.v1.AgentSummary
+	(*ListAgentsRequest)(nil),                  // 21: admin.v1.ListAgentsRequest
+	(*ListAgentsResponse)(nil),                 // 22: admin.v1.ListAgentsResponse
+	(*UsageSeriesPoint)(nil),                   // 23: admin.v1.UsageSeriesPoint
+	(*GetUsageSummaryRequest)(nil),             // 24: admin.v1.GetUsageSummaryRequest
+	(*GetUsageSummaryResponse)(nil),            // 25: admin.v1.GetUsageSummaryResponse
+	(*UsageSnapshot)(nil),                      // 26: admin.v1.UsageSnapshot
+	(*ListUsageSnapshotsRequest)(nil),          // 27: admin.v1.ListUsageSnapshotsRequest
+	(*ListUsageSnapshotsResponse)(nil),         // 28: admin.v1.ListUsageSnapshotsResponse
+	(*SessionUsageRecord)(nil),                 // 29: admin.v1.SessionUsageRecord
+	(*MessageUsageRecord)(nil),                 // 30: admin.v1.MessageUsageRecord
+	(*DelegationUsageRecord)(nil),              // 31: admin.v1.DelegationUsageRecord
+	(*UsageRecord)(nil),                        // 32: admin.v1.UsageRecord
+	(*ListUsageRecordsRequest)(nil),            // 33: admin.v1.ListUsageRecordsRequest
+	(*ListUsageRecordsResponse)(nil),           // 34: admin.v1.ListUsageRecordsResponse
+	(*MemoryProjection)(nil),                   // 35: admin.v1.MemoryProjection
+	(*ListMemoriesRequest)(nil),                // 36: admin.v1.ListMemoriesRequest
+	(*ListMemoriesResponse)(nil),               // 37: admin.v1.ListMemoriesResponse
+	(*SearchMemoriesRequest)(nil),              // 38: admin.v1.SearchMemoriesRequest
+	(*ScoredMemory)(nil),                       // 39: admin.v1.ScoredMemory
+	(*SearchMemoriesResponse)(nil),             // 40: admin.v1.SearchMemoriesResponse
+	(*ReembedMemoriesRequest)(nil),             // 41: admin.v1.ReembedMemoriesRequest
+	(*ReembedMemoriesResponse)(nil),            // 42: admin.v1.ReembedMemoriesResponse
+	(*DeleteMemoryRequest)(nil),                // 43: admin.v1.DeleteMemoryRequest
+	(*DeleteMemoryResponse)(nil),               // 44: admin.v1.DeleteMemoryResponse
+	(*VerifyMemoryRequest)(nil),                // 45: admin.v1.VerifyMemoryRequest
+	(*VerifyMemoryResponse)(nil),               // 46: admin.v1.VerifyMemoryResponse
+	(*AuditEvent)(nil),                         // 47: admin.v1.AuditEvent
+	(*ListAuditEventsRequest)(nil),             // 48: admin.v1.ListAuditEventsRequest
+	(*ListAuditEventsResponse)(nil),            // 49: admin.v1.ListAuditEventsResponse
+	(*NotificationDelivery)(nil),               // 50: admin.v1.NotificationDelivery
+	(*ListNotificationDeliveriesRequest)(nil),  // 51: admin.v1.ListNotificationDeliveriesRequest
+	(*ListNotificationDeliveriesResponse)(nil), // 52: admin.v1.ListNotificationDeliveriesResponse
+	(v1.WorkspaceRole)(0),                      // 53: auth.v1.WorkspaceRole
+	(*timestamppb.Timestamp)(nil),              // 54: google.protobuf.Timestamp
+	(v1.SystemRole)(0),                         // 55: auth.v1.SystemRole
+	(v1.UserStatus)(0),                         // 56: auth.v1.UserStatus
+	(v1.AuthProvider)(0),                       // 57: auth.v1.AuthProvider
+	(v1.DeviceAccessMode)(0),                   // 58: auth.v1.DeviceAccessMode
+	(v1.NotificationChannelType)(0),            // 59: auth.v1.NotificationChannelType
 }
 var file_admin_v1_admin_proto_depIdxs = []int32{
-	50, // 0: admin.v1.WorkspaceMemberSummary.role:type_name -> auth.v1.WorkspaceRole
-	51, // 1: admin.v1.WorkspaceMemberSummary.created_at:type_name -> google.protobuf.Timestamp
-	8,  // 2: admin.v1.ListWorkspaceMembersResponse.members:type_name -> admin.v1.WorkspaceMemberSummary
-	52, // 3: admin.v1.SystemUserSummary.system_role:type_name -> auth.v1.SystemRole
-	53, // 4: admin.v1.SystemUserSummary.status:type_name -> auth.v1.UserStatus
-	54, // 5: admin.v1.SystemUserSummary.auth_provider:type_name -> auth.v1.AuthProvider
-	51, // 6: admin.v1.SystemUserSummary.created_at:type_name -> google.protobuf.Timestamp
-	52, // 7: admin.v1.ListUsersRequest.system_role:type_name -> auth.v1.SystemRole
-	53, // 8: admin.v1.ListUsersRequest.status:type_name -> auth.v1.UserStatus
-	11, // 9: admin.v1.ListUsersResponse.users:type_name -> admin.v1.SystemUserSummary
-	51, // 10: admin.v1.DeviceSummary.last_seen_at:type_name -> google.protobuf.Timestamp
-	51, // 11: admin.v1.DeviceSummary.wg_last_handshake_at:type_name -> google.protobuf.Timestamp
-	15, // 12: admin.v1.DeviceSummary.workspace_grants:type_name -> admin.v1.DeviceWorkspaceGrant
-	16, // 13: admin.v1.DeviceSummary.endpoints:type_name -> admin.v1.DeviceEndpointSummary
-	51, // 14: admin.v1.DeviceSummary.created_at:type_name -> google.protobuf.Timestamp
-	51, // 15: admin.v1.DeviceSummary.updated_at:type_name -> google.protobuf.Timestamp
-	55, // 16: admin.v1.DeviceWorkspaceGrant.access_mode:type_name -> auth.v1.DeviceAccessMode
-	51, // 17: admin.v1.DeviceEndpointSummary.last_health_check_at:type_name -> google.protobuf.Timestamp
+	53, // 0: admin.v1.WorkspaceMemberSummary.role:type_name -> auth.v1.WorkspaceRole
+	54, // 1: admin.v1.WorkspaceMemberSummary.created_at:type_name -> google.protobuf.Timestamp
+	9,  // 2: admin.v1.ListWorkspaceMembersResponse.members:type_name -> admin.v1.WorkspaceMemberSummary
+	55, // 3: admin.v1.SystemUserSummary.system_role:type_name -> auth.v1.SystemRole
+	56, // 4: admin.v1.SystemUserSummary.status:type_name -> auth.v1.UserStatus
+	57, // 5: admin.v1.SystemUserSummary.auth_provider:type_name -> auth.v1.AuthProvider
+	54, // 6: admin.v1.SystemUserSummary.created_at:type_name -> google.protobuf.Timestamp
+	55, // 7: admin.v1.ListUsersRequest.system_role:type_name -> auth.v1.SystemRole
+	56, // 8: admin.v1.ListUsersRequest.status:type_name -> auth.v1.UserStatus
+	12, // 9: admin.v1.ListUsersResponse.users:type_name -> admin.v1.SystemUserSummary
+	54, // 10: admin.v1.DeviceSummary.last_seen_at:type_name -> google.protobuf.Timestamp
+	54, // 11: admin.v1.DeviceSummary.wg_last_handshake_at:type_name -> google.protobuf.Timestamp
+	16, // 12: admin.v1.DeviceSummary.workspace_grants:type_name -> admin.v1.DeviceWorkspaceGrant
+	17, // 13: admin.v1.DeviceSummary.endpoints:type_name -> admin.v1.DeviceEndpointSummary
+	54, // 14: admin.v1.DeviceSummary.created_at:type_name -> google.protobuf.Timestamp
+	54, // 15: admin.v1.DeviceSummary.updated_at:type_name -> google.protobuf.Timestamp
+	58, // 16: admin.v1.DeviceWorkspaceGrant.access_mode:type_name -> auth.v1.DeviceAccessMode
+	54, // 17: admin.v1.DeviceEndpointSummary.last_health_check_at:type_name -> google.protobuf.Timestamp
 	0,  // 18: admin.v1.ListDevicesRequest.status:type_name -> admin.v1.DeviceStatus
-	14, // 19: admin.v1.ListDevicesResponse.devices:type_name -> admin.v1.DeviceSummary
-	51, // 20: admin.v1.AgentSummary.created_at:type_name -> google.protobuf.Timestamp
-	51, // 21: admin.v1.AgentSummary.updated_at:type_name -> google.protobuf.Timestamp
-	19, // 22: admin.v1.ListAgentsResponse.agents:type_name -> admin.v1.AgentSummary
-	51, // 23: admin.v1.GetUsageSummaryRequest.period_start:type_name -> google.protobuf.Timestamp
-	51, // 24: admin.v1.GetUsageSummaryRequest.period_end:type_name -> google.protobuf.Timestamp
+	15, // 19: admin.v1.ListDevicesResponse.devices:type_name -> admin.v1.DeviceSummary
+	54, // 20: admin.v1.AgentSummary.created_at:type_name -> google.protobuf.Timestamp
+	54, // 21: admin.v1.AgentSummary.updated_at:type_name -> google.protobuf.Timestamp
+	20, // 22: admin.v1.ListAgentsResponse.agents:type_name -> admin.v1.AgentSummary
+	54, // 23: admin.v1.GetUsageSummaryRequest.period_start:type_name -> google.protobuf.Timestamp
+	54, // 24: admin.v1.GetUsageSummaryRequest.period_end:type_name -> google.protobuf.Timestamp
 	1,  // 25: admin.v1.GetUsageSummaryRequest.group_by:type_name -> admin.v1.UsageGroupBy
-	51, // 26: admin.v1.GetUsageSummaryResponse.budget_period_start:type_name -> google.protobuf.Timestamp
-	22, // 27: admin.v1.GetUsageSummaryResponse.series:type_name -> admin.v1.UsageSeriesPoint
-	51, // 28: admin.v1.GetUsageSummaryResponse.generated_at:type_name -> google.protobuf.Timestamp
-	51, // 29: admin.v1.GetUsageSummaryResponse.period_start:type_name -> google.protobuf.Timestamp
-	51, // 30: admin.v1.GetUsageSummaryResponse.period_end:type_name -> google.protobuf.Timestamp
+	54, // 26: admin.v1.GetUsageSummaryResponse.budget_period_start:type_name -> google.protobuf.Timestamp
+	23, // 27: admin.v1.GetUsageSummaryResponse.series:type_name -> admin.v1.UsageSeriesPoint
+	54, // 28: admin.v1.GetUsageSummaryResponse.generated_at:type_name -> google.protobuf.Timestamp
+	54, // 29: admin.v1.GetUsageSummaryResponse.period_start:type_name -> google.protobuf.Timestamp
+	54, // 30: admin.v1.GetUsageSummaryResponse.period_end:type_name -> google.protobuf.Timestamp
 	3,  // 31: admin.v1.UsageSnapshot.period_kind:type_name -> admin.v1.UsagePeriodKind
-	51, // 32: admin.v1.UsageSnapshot.period_start:type_name -> google.protobuf.Timestamp
-	51, // 33: admin.v1.UsageSnapshot.period_end:type_name -> google.protobuf.Timestamp
-	51, // 34: admin.v1.UsageSnapshot.generated_at:type_name -> google.protobuf.Timestamp
-	51, // 35: admin.v1.UsageSnapshot.created_at:type_name -> google.protobuf.Timestamp
-	51, // 36: admin.v1.ListUsageSnapshotsRequest.period_start:type_name -> google.protobuf.Timestamp
-	51, // 37: admin.v1.ListUsageSnapshotsRequest.period_end:type_name -> google.protobuf.Timestamp
-	25, // 38: admin.v1.ListUsageSnapshotsResponse.snapshots:type_name -> admin.v1.UsageSnapshot
-	51, // 39: admin.v1.SessionUsageRecord.created_at:type_name -> google.protobuf.Timestamp
-	51, // 40: admin.v1.SessionUsageRecord.updated_at:type_name -> google.protobuf.Timestamp
-	51, // 41: admin.v1.MessageUsageRecord.created_at:type_name -> google.protobuf.Timestamp
-	51, // 42: admin.v1.MessageUsageRecord.settled_at:type_name -> google.protobuf.Timestamp
-	51, // 43: admin.v1.DelegationUsageRecord.created_at:type_name -> google.protobuf.Timestamp
-	51, // 44: admin.v1.DelegationUsageRecord.completed_at:type_name -> google.protobuf.Timestamp
-	28, // 45: admin.v1.UsageRecord.session:type_name -> admin.v1.SessionUsageRecord
-	29, // 46: admin.v1.UsageRecord.message:type_name -> admin.v1.MessageUsageRecord
-	30, // 47: admin.v1.UsageRecord.delegation:type_name -> admin.v1.DelegationUsageRecord
+	54, // 32: admin.v1.UsageSnapshot.period_start:type_name -> google.protobuf.Timestamp
+	54, // 33: admin.v1.UsageSnapshot.period_end:type_name -> google.protobuf.Timestamp
+	54, // 34: admin.v1.UsageSnapshot.generated_at:type_name -> google.protobuf.Timestamp
+	54, // 35: admin.v1.UsageSnapshot.created_at:type_name -> google.protobuf.Timestamp
+	54, // 36: admin.v1.ListUsageSnapshotsRequest.period_start:type_name -> google.protobuf.Timestamp
+	54, // 37: admin.v1.ListUsageSnapshotsRequest.period_end:type_name -> google.protobuf.Timestamp
+	26, // 38: admin.v1.ListUsageSnapshotsResponse.snapshots:type_name -> admin.v1.UsageSnapshot
+	54, // 39: admin.v1.SessionUsageRecord.created_at:type_name -> google.protobuf.Timestamp
+	54, // 40: admin.v1.SessionUsageRecord.updated_at:type_name -> google.protobuf.Timestamp
+	54, // 41: admin.v1.MessageUsageRecord.created_at:type_name -> google.protobuf.Timestamp
+	54, // 42: admin.v1.MessageUsageRecord.settled_at:type_name -> google.protobuf.Timestamp
+	54, // 43: admin.v1.DelegationUsageRecord.created_at:type_name -> google.protobuf.Timestamp
+	54, // 44: admin.v1.DelegationUsageRecord.completed_at:type_name -> google.protobuf.Timestamp
+	29, // 45: admin.v1.UsageRecord.session:type_name -> admin.v1.SessionUsageRecord
+	30, // 46: admin.v1.UsageRecord.message:type_name -> admin.v1.MessageUsageRecord
+	31, // 47: admin.v1.UsageRecord.delegation:type_name -> admin.v1.DelegationUsageRecord
 	2,  // 48: admin.v1.ListUsageRecordsRequest.kind:type_name -> admin.v1.UsageRecordKind
-	51, // 49: admin.v1.ListUsageRecordsRequest.from:type_name -> google.protobuf.Timestamp
-	51, // 50: admin.v1.ListUsageRecordsRequest.to:type_name -> google.protobuf.Timestamp
-	31, // 51: admin.v1.ListUsageRecordsResponse.records:type_name -> admin.v1.UsageRecord
+	54, // 49: admin.v1.ListUsageRecordsRequest.from:type_name -> google.protobuf.Timestamp
+	54, // 50: admin.v1.ListUsageRecordsRequest.to:type_name -> google.protobuf.Timestamp
+	32, // 51: admin.v1.ListUsageRecordsResponse.records:type_name -> admin.v1.UsageRecord
 	4,  // 52: admin.v1.MemoryProjection.memory_type:type_name -> admin.v1.MemoryType
 	5,  // 53: admin.v1.MemoryProjection.trust_level:type_name -> admin.v1.MemoryTrustLevel
-	51, // 54: admin.v1.MemoryProjection.created_at:type_name -> google.protobuf.Timestamp
-	51, // 55: admin.v1.MemoryProjection.updated_at:type_name -> google.protobuf.Timestamp
-	51, // 56: admin.v1.MemoryProjection.expires_at:type_name -> google.protobuf.Timestamp
-	4,  // 57: admin.v1.ListMemoriesRequest.memory_type:type_name -> admin.v1.MemoryType
-	5,  // 58: admin.v1.ListMemoriesRequest.trust_level:type_name -> admin.v1.MemoryTrustLevel
-	34, // 59: admin.v1.ListMemoriesResponse.memories:type_name -> admin.v1.MemoryProjection
-	5,  // 60: admin.v1.SearchMemoriesRequest.trust_level:type_name -> admin.v1.MemoryTrustLevel
-	34, // 61: admin.v1.ScoredMemory.memory:type_name -> admin.v1.MemoryProjection
-	38, // 62: admin.v1.SearchMemoriesResponse.memories:type_name -> admin.v1.ScoredMemory
-	5,  // 63: admin.v1.VerifyMemoryRequest.trust_level:type_name -> admin.v1.MemoryTrustLevel
-	34, // 64: admin.v1.VerifyMemoryResponse.memory:type_name -> admin.v1.MemoryProjection
-	6,  // 65: admin.v1.AuditEvent.source:type_name -> admin.v1.AuditEventSource
-	51, // 66: admin.v1.AuditEvent.created_at:type_name -> google.protobuf.Timestamp
-	6,  // 67: admin.v1.ListAuditEventsRequest.source:type_name -> admin.v1.AuditEventSource
-	51, // 68: admin.v1.ListAuditEventsRequest.from:type_name -> google.protobuf.Timestamp
-	51, // 69: admin.v1.ListAuditEventsRequest.to:type_name -> google.protobuf.Timestamp
-	44, // 70: admin.v1.ListAuditEventsResponse.events:type_name -> admin.v1.AuditEvent
-	56, // 71: admin.v1.NotificationDelivery.channel_type:type_name -> auth.v1.NotificationChannelType
-	7,  // 72: admin.v1.NotificationDelivery.status:type_name -> admin.v1.NotificationDeliveryStatus
-	51, // 73: admin.v1.NotificationDelivery.created_at:type_name -> google.protobuf.Timestamp
-	51, // 74: admin.v1.NotificationDelivery.finished_at:type_name -> google.protobuf.Timestamp
-	7,  // 75: admin.v1.ListNotificationDeliveriesRequest.status:type_name -> admin.v1.NotificationDeliveryStatus
-	51, // 76: admin.v1.ListNotificationDeliveriesRequest.from:type_name -> google.protobuf.Timestamp
-	51, // 77: admin.v1.ListNotificationDeliveriesRequest.to:type_name -> google.protobuf.Timestamp
-	47, // 78: admin.v1.ListNotificationDeliveriesResponse.deliveries:type_name -> admin.v1.NotificationDelivery
-	9,  // 79: admin.v1.AdminService.ListWorkspaceMembers:input_type -> admin.v1.ListWorkspaceMembersRequest
-	12, // 80: admin.v1.AdminService.ListUsers:input_type -> admin.v1.ListUsersRequest
-	17, // 81: admin.v1.AdminService.ListDevices:input_type -> admin.v1.ListDevicesRequest
-	20, // 82: admin.v1.AdminService.ListAgents:input_type -> admin.v1.ListAgentsRequest
-	23, // 83: admin.v1.AdminService.GetUsageSummary:input_type -> admin.v1.GetUsageSummaryRequest
-	26, // 84: admin.v1.AdminService.ListUsageSnapshots:input_type -> admin.v1.ListUsageSnapshotsRequest
-	32, // 85: admin.v1.AdminService.ListUsageRecords:input_type -> admin.v1.ListUsageRecordsRequest
-	35, // 86: admin.v1.AdminService.ListMemories:input_type -> admin.v1.ListMemoriesRequest
-	37, // 87: admin.v1.AdminService.SearchMemories:input_type -> admin.v1.SearchMemoriesRequest
-	40, // 88: admin.v1.AdminService.DeleteMemory:input_type -> admin.v1.DeleteMemoryRequest
-	42, // 89: admin.v1.AdminService.VerifyMemory:input_type -> admin.v1.VerifyMemoryRequest
-	45, // 90: admin.v1.AdminService.ListAuditEvents:input_type -> admin.v1.ListAuditEventsRequest
-	48, // 91: admin.v1.AdminService.ListNotificationDeliveries:input_type -> admin.v1.ListNotificationDeliveriesRequest
-	10, // 92: admin.v1.AdminService.ListWorkspaceMembers:output_type -> admin.v1.ListWorkspaceMembersResponse
-	13, // 93: admin.v1.AdminService.ListUsers:output_type -> admin.v1.ListUsersResponse
-	18, // 94: admin.v1.AdminService.ListDevices:output_type -> admin.v1.ListDevicesResponse
-	21, // 95: admin.v1.AdminService.ListAgents:output_type -> admin.v1.ListAgentsResponse
-	24, // 96: admin.v1.AdminService.GetUsageSummary:output_type -> admin.v1.GetUsageSummaryResponse
-	27, // 97: admin.v1.AdminService.ListUsageSnapshots:output_type -> admin.v1.ListUsageSnapshotsResponse
-	33, // 98: admin.v1.AdminService.ListUsageRecords:output_type -> admin.v1.ListUsageRecordsResponse
-	36, // 99: admin.v1.AdminService.ListMemories:output_type -> admin.v1.ListMemoriesResponse
-	39, // 100: admin.v1.AdminService.SearchMemories:output_type -> admin.v1.SearchMemoriesResponse
-	41, // 101: admin.v1.AdminService.DeleteMemory:output_type -> admin.v1.DeleteMemoryResponse
-	43, // 102: admin.v1.AdminService.VerifyMemory:output_type -> admin.v1.VerifyMemoryResponse
-	46, // 103: admin.v1.AdminService.ListAuditEvents:output_type -> admin.v1.ListAuditEventsResponse
-	49, // 104: admin.v1.AdminService.ListNotificationDeliveries:output_type -> admin.v1.ListNotificationDeliveriesResponse
-	92, // [92:105] is the sub-list for method output_type
-	79, // [79:92] is the sub-list for method input_type
-	79, // [79:79] is the sub-list for extension type_name
-	79, // [79:79] is the sub-list for extension extendee
-	0,  // [0:79] is the sub-list for field type_name
+	54, // 54: admin.v1.MemoryProjection.created_at:type_name -> google.protobuf.Timestamp
+	54, // 55: admin.v1.MemoryProjection.updated_at:type_name -> google.protobuf.Timestamp
+	54, // 56: admin.v1.MemoryProjection.expires_at:type_name -> google.protobuf.Timestamp
+	54, // 57: admin.v1.MemoryProjection.embedding_attempted_at:type_name -> google.protobuf.Timestamp
+	4,  // 58: admin.v1.ListMemoriesRequest.memory_type:type_name -> admin.v1.MemoryType
+	5,  // 59: admin.v1.ListMemoriesRequest.trust_level:type_name -> admin.v1.MemoryTrustLevel
+	35, // 60: admin.v1.ListMemoriesResponse.memories:type_name -> admin.v1.MemoryProjection
+	5,  // 61: admin.v1.SearchMemoriesRequest.trust_level:type_name -> admin.v1.MemoryTrustLevel
+	35, // 62: admin.v1.ScoredMemory.memory:type_name -> admin.v1.MemoryProjection
+	39, // 63: admin.v1.SearchMemoriesResponse.memories:type_name -> admin.v1.ScoredMemory
+	6,  // 64: admin.v1.SearchMemoriesResponse.search_mode:type_name -> admin.v1.MemorySearchMode
+	5,  // 65: admin.v1.VerifyMemoryRequest.trust_level:type_name -> admin.v1.MemoryTrustLevel
+	35, // 66: admin.v1.VerifyMemoryResponse.memory:type_name -> admin.v1.MemoryProjection
+	7,  // 67: admin.v1.AuditEvent.source:type_name -> admin.v1.AuditEventSource
+	54, // 68: admin.v1.AuditEvent.created_at:type_name -> google.protobuf.Timestamp
+	7,  // 69: admin.v1.ListAuditEventsRequest.source:type_name -> admin.v1.AuditEventSource
+	54, // 70: admin.v1.ListAuditEventsRequest.from:type_name -> google.protobuf.Timestamp
+	54, // 71: admin.v1.ListAuditEventsRequest.to:type_name -> google.protobuf.Timestamp
+	47, // 72: admin.v1.ListAuditEventsResponse.events:type_name -> admin.v1.AuditEvent
+	59, // 73: admin.v1.NotificationDelivery.channel_type:type_name -> auth.v1.NotificationChannelType
+	8,  // 74: admin.v1.NotificationDelivery.status:type_name -> admin.v1.NotificationDeliveryStatus
+	54, // 75: admin.v1.NotificationDelivery.created_at:type_name -> google.protobuf.Timestamp
+	54, // 76: admin.v1.NotificationDelivery.finished_at:type_name -> google.protobuf.Timestamp
+	8,  // 77: admin.v1.ListNotificationDeliveriesRequest.status:type_name -> admin.v1.NotificationDeliveryStatus
+	54, // 78: admin.v1.ListNotificationDeliveriesRequest.from:type_name -> google.protobuf.Timestamp
+	54, // 79: admin.v1.ListNotificationDeliveriesRequest.to:type_name -> google.protobuf.Timestamp
+	50, // 80: admin.v1.ListNotificationDeliveriesResponse.deliveries:type_name -> admin.v1.NotificationDelivery
+	10, // 81: admin.v1.AdminService.ListWorkspaceMembers:input_type -> admin.v1.ListWorkspaceMembersRequest
+	13, // 82: admin.v1.AdminService.ListUsers:input_type -> admin.v1.ListUsersRequest
+	18, // 83: admin.v1.AdminService.ListDevices:input_type -> admin.v1.ListDevicesRequest
+	21, // 84: admin.v1.AdminService.ListAgents:input_type -> admin.v1.ListAgentsRequest
+	24, // 85: admin.v1.AdminService.GetUsageSummary:input_type -> admin.v1.GetUsageSummaryRequest
+	27, // 86: admin.v1.AdminService.ListUsageSnapshots:input_type -> admin.v1.ListUsageSnapshotsRequest
+	33, // 87: admin.v1.AdminService.ListUsageRecords:input_type -> admin.v1.ListUsageRecordsRequest
+	36, // 88: admin.v1.AdminService.ListMemories:input_type -> admin.v1.ListMemoriesRequest
+	38, // 89: admin.v1.AdminService.SearchMemories:input_type -> admin.v1.SearchMemoriesRequest
+	43, // 90: admin.v1.AdminService.DeleteMemory:input_type -> admin.v1.DeleteMemoryRequest
+	45, // 91: admin.v1.AdminService.VerifyMemory:input_type -> admin.v1.VerifyMemoryRequest
+	41, // 92: admin.v1.AdminService.ReembedMemories:input_type -> admin.v1.ReembedMemoriesRequest
+	48, // 93: admin.v1.AdminService.ListAuditEvents:input_type -> admin.v1.ListAuditEventsRequest
+	51, // 94: admin.v1.AdminService.ListNotificationDeliveries:input_type -> admin.v1.ListNotificationDeliveriesRequest
+	11, // 95: admin.v1.AdminService.ListWorkspaceMembers:output_type -> admin.v1.ListWorkspaceMembersResponse
+	14, // 96: admin.v1.AdminService.ListUsers:output_type -> admin.v1.ListUsersResponse
+	19, // 97: admin.v1.AdminService.ListDevices:output_type -> admin.v1.ListDevicesResponse
+	22, // 98: admin.v1.AdminService.ListAgents:output_type -> admin.v1.ListAgentsResponse
+	25, // 99: admin.v1.AdminService.GetUsageSummary:output_type -> admin.v1.GetUsageSummaryResponse
+	28, // 100: admin.v1.AdminService.ListUsageSnapshots:output_type -> admin.v1.ListUsageSnapshotsResponse
+	34, // 101: admin.v1.AdminService.ListUsageRecords:output_type -> admin.v1.ListUsageRecordsResponse
+	37, // 102: admin.v1.AdminService.ListMemories:output_type -> admin.v1.ListMemoriesResponse
+	40, // 103: admin.v1.AdminService.SearchMemories:output_type -> admin.v1.SearchMemoriesResponse
+	44, // 104: admin.v1.AdminService.DeleteMemory:output_type -> admin.v1.DeleteMemoryResponse
+	46, // 105: admin.v1.AdminService.VerifyMemory:output_type -> admin.v1.VerifyMemoryResponse
+	42, // 106: admin.v1.AdminService.ReembedMemories:output_type -> admin.v1.ReembedMemoriesResponse
+	49, // 107: admin.v1.AdminService.ListAuditEvents:output_type -> admin.v1.ListAuditEventsResponse
+	52, // 108: admin.v1.AdminService.ListNotificationDeliveries:output_type -> admin.v1.ListNotificationDeliveriesResponse
+	95, // [95:109] is the sub-list for method output_type
+	81, // [81:95] is the sub-list for method input_type
+	81, // [81:81] is the sub-list for extension type_name
+	81, // [81:81] is the sub-list for extension extendee
+	0,  // [0:81] is the sub-list for field type_name
 }
 
 func init() { file_admin_v1_admin_proto_init() }
@@ -4856,8 +5103,8 @@ func file_admin_v1_admin_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_admin_v1_admin_proto_rawDesc), len(file_admin_v1_admin_proto_rawDesc)),
-			NumEnums:      8,
-			NumMessages:   42,
+			NumEnums:      9,
+			NumMessages:   44,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

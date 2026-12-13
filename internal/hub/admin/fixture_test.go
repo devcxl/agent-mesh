@@ -375,18 +375,22 @@ func newFixture(t *testing.T) *fixture {
 			embedding := "NULL"
 			modelCode := "NULL"
 			modelIDParam := "NULL"
+			embeddingStatus := "'pending'"
+			attemptedAt := "NULL"
 			if m.embedded {
 				embedding = "array_fill(0.01::real, ARRAY[1536])::vector"
 				modelCode = "'" + "phase-a-model-" + modelID.String() + "'"
 				modelIDParam = "'" + modelID.String() + "'"
+				embeddingStatus = "'ready'"
+				attemptedAt = "now()"
 			}
 			if _, err := tx.Exec(ctx, fmt.Sprintf(`
 				INSERT INTO memories (
 					id, workspace_id, memory_type, content, embedding, importance,
 					confidence, superseded_by_id, embedding_model_id, embedding_model_code,
-					trust_level, created_at, updated_at
-				) VALUES ($1, $2, $3, $4, %s, $5, $6, $7, %s, %s, $8, %s, %s)`,
-				embedding, modelIDParam, modelCode, m.created, m.created),
+					trust_level, embedding_status, embedding_attempted_at, created_at, updated_at
+				) VALUES ($1, $2, $3, $4, %s, $5, $6, $7, %s, %s, $8, %s, %s, %s, %s)`,
+				embedding, modelIDParam, modelCode, embeddingStatus, attemptedAt, m.created, m.created),
 				m.id, m.ws, m.memoryType, m.content, m.importance, m.confidence, m.superseded, m.trust); err != nil {
 				return err
 			}

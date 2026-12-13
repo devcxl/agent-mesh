@@ -376,7 +376,7 @@ func (q *Queries) MemoryFailExtractionRun(ctx context.Context, arg MemoryFailExt
 }
 
 const memoryFindDuplicate = `-- name: MemoryFindDuplicate :one
-SELECT id, workspace_id, agent_id, source_session_id, source_message_id, superseded_by_id, memory_type, content, embedding, importance, confidence, metadata, last_accessed_at, expires_at, created_at, updated_at, embedding_model_id, embedding_model_code, trust_level
+SELECT id, workspace_id, agent_id, source_session_id, source_message_id, superseded_by_id, memory_type, content, embedding, importance, confidence, metadata, last_accessed_at, expires_at, created_at, updated_at, embedding_model_id, embedding_model_code, trust_level, embedding_status, embedding_error_redacted, embedding_attempted_at
 FROM memories
 WHERE workspace_id = $1::uuid
   AND memory_type = $2::varchar
@@ -415,6 +415,9 @@ func (q *Queries) MemoryFindDuplicate(ctx context.Context, arg MemoryFindDuplica
 		&i.EmbeddingModelID,
 		&i.EmbeddingModelCode,
 		&i.TrustLevel,
+		&i.EmbeddingStatus,
+		&i.EmbeddingErrorRedacted,
+		&i.EmbeddingAttemptedAt,
 	)
 	return i, err
 }
@@ -485,7 +488,7 @@ func (q *Queries) MemoryFindSupersedeCandidates(ctx context.Context, arg MemoryF
 }
 
 const memoryGetActive = `-- name: MemoryGetActive :one
-SELECT id, workspace_id, agent_id, source_session_id, source_message_id, superseded_by_id, memory_type, content, embedding, importance, confidence, metadata, last_accessed_at, expires_at, created_at, updated_at, embedding_model_id, embedding_model_code, trust_level
+SELECT id, workspace_id, agent_id, source_session_id, source_message_id, superseded_by_id, memory_type, content, embedding, importance, confidence, metadata, last_accessed_at, expires_at, created_at, updated_at, embedding_model_id, embedding_model_code, trust_level, embedding_status, embedding_error_redacted, embedding_attempted_at
 FROM memories
 WHERE id = $1::uuid
   AND workspace_id = $2::uuid
@@ -520,6 +523,9 @@ func (q *Queries) MemoryGetActive(ctx context.Context, arg MemoryGetActiveParams
 		&i.EmbeddingModelID,
 		&i.EmbeddingModelCode,
 		&i.TrustLevel,
+		&i.EmbeddingStatus,
+		&i.EmbeddingErrorRedacted,
+		&i.EmbeddingAttemptedAt,
 	)
 	return i, err
 }
@@ -641,7 +647,7 @@ INSERT INTO memories (
     $13::varchar,
     $14::timestamptz
 )
-RETURNING id, workspace_id, agent_id, source_session_id, source_message_id, superseded_by_id, memory_type, content, embedding, importance, confidence, metadata, last_accessed_at, expires_at, created_at, updated_at, embedding_model_id, embedding_model_code, trust_level
+RETURNING id, workspace_id, agent_id, source_session_id, source_message_id, superseded_by_id, memory_type, content, embedding, importance, confidence, metadata, last_accessed_at, expires_at, created_at, updated_at, embedding_model_id, embedding_model_code, trust_level, embedding_status, embedding_error_redacted, embedding_attempted_at
 `
 
 type MemoryInsertParams struct {
@@ -702,6 +708,9 @@ func (q *Queries) MemoryInsert(ctx context.Context, arg MemoryInsertParams) (Mem
 		&i.EmbeddingModelID,
 		&i.EmbeddingModelCode,
 		&i.TrustLevel,
+		&i.EmbeddingStatus,
+		&i.EmbeddingErrorRedacted,
+		&i.EmbeddingAttemptedAt,
 	)
 	return i, err
 }
@@ -730,7 +739,7 @@ func (q *Queries) MemoryLatestSessionMessage(ctx context.Context, sessionID pgty
 }
 
 const memoryListGlobal = `-- name: MemoryListGlobal :many
-SELECT id, workspace_id, agent_id, source_session_id, source_message_id, superseded_by_id, memory_type, content, embedding, importance, confidence, metadata, last_accessed_at, expires_at, created_at, updated_at, embedding_model_id, embedding_model_code, trust_level
+SELECT id, workspace_id, agent_id, source_session_id, source_message_id, superseded_by_id, memory_type, content, embedding, importance, confidence, metadata, last_accessed_at, expires_at, created_at, updated_at, embedding_model_id, embedding_model_code, trust_level, embedding_status, embedding_error_redacted, embedding_attempted_at
 FROM memories
 WHERE workspace_id IS NULL
   AND superseded_by_id IS NULL
@@ -768,6 +777,9 @@ func (q *Queries) MemoryListGlobal(ctx context.Context, limitCount int32) ([]Mem
 			&i.EmbeddingModelID,
 			&i.EmbeddingModelCode,
 			&i.TrustLevel,
+			&i.EmbeddingStatus,
+			&i.EmbeddingErrorRedacted,
+			&i.EmbeddingAttemptedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1023,6 +1035,35 @@ func (q *Queries) MemorySessionSnapshot(ctx context.Context, sessionID pgtype.UU
 	return i, err
 }
 
+const memorySetEmbeddingStatus = `-- name: MemorySetEmbeddingStatus :execrows
+UPDATE memories
+SET embedding_status = $1::text,
+    embedding_error_redacted = $2::text,
+    embedding_attempted_at = $3::timestamptz,
+    updated_at = now()
+WHERE id = $4::uuid
+`
+
+type MemorySetEmbeddingStatusParams struct {
+	EmbeddingStatus        string             `json:"embedding_status"`
+	EmbeddingErrorRedacted string             `json:"embedding_error_redacted"`
+	EmbeddingAttemptedAt   pgtype.Timestamptz `json:"embedding_attempted_at"`
+	ID                     pgtype.UUID        `json:"id"`
+}
+
+func (q *Queries) MemorySetEmbeddingStatus(ctx context.Context, arg MemorySetEmbeddingStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, memorySetEmbeddingStatus,
+		arg.EmbeddingStatus,
+		arg.EmbeddingErrorRedacted,
+		arg.EmbeddingAttemptedAt,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const memorySupersede = `-- name: MemorySupersede :one
 UPDATE memories
 SET superseded_by_id = $1::uuid
@@ -1030,7 +1071,7 @@ WHERE id = $2::uuid
   AND workspace_id = $3::uuid
   AND superseded_by_id IS NULL
   AND id <> $1::uuid
-RETURNING id, workspace_id, agent_id, source_session_id, source_message_id, superseded_by_id, memory_type, content, embedding, importance, confidence, metadata, last_accessed_at, expires_at, created_at, updated_at, embedding_model_id, embedding_model_code, trust_level
+RETURNING id, workspace_id, agent_id, source_session_id, source_message_id, superseded_by_id, memory_type, content, embedding, importance, confidence, metadata, last_accessed_at, expires_at, created_at, updated_at, embedding_model_id, embedding_model_code, trust_level, embedding_status, embedding_error_redacted, embedding_attempted_at
 `
 
 type MemorySupersedeParams struct {
@@ -1062,6 +1103,9 @@ func (q *Queries) MemorySupersede(ctx context.Context, arg MemorySupersedeParams
 		&i.EmbeddingModelID,
 		&i.EmbeddingModelCode,
 		&i.TrustLevel,
+		&i.EmbeddingStatus,
+		&i.EmbeddingErrorRedacted,
+		&i.EmbeddingAttemptedAt,
 	)
 	return i, err
 }

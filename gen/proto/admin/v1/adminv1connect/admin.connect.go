@@ -64,6 +64,9 @@ const (
 	// AdminServiceVerifyMemoryProcedure is the fully-qualified name of the AdminService's VerifyMemory
 	// RPC.
 	AdminServiceVerifyMemoryProcedure = "/admin.v1.AdminService/VerifyMemory"
+	// AdminServiceReembedMemoriesProcedure is the fully-qualified name of the AdminService's
+	// ReembedMemories RPC.
+	AdminServiceReembedMemoriesProcedure = "/admin.v1.AdminService/ReembedMemories"
 	// AdminServiceListAuditEventsProcedure is the fully-qualified name of the AdminService's
 	// ListAuditEvents RPC.
 	AdminServiceListAuditEventsProcedure = "/admin.v1.AdminService/ListAuditEvents"
@@ -124,6 +127,11 @@ type AdminServiceClient interface {
 	// or unverified. Same authorization as DeleteMemory. The updated projection
 	// is returned.
 	VerifyMemory(context.Context, *connect.Request[v1.VerifyMemoryRequest]) (*connect.Response[v1.VerifyMemoryResponse], error)
+	// ReembedMemories re-embeds a bounded batch of active workspace memories that
+	// are missing a vector, marked failed/stale, or bound to an older embedding
+	// model code. Workspace owner/admin or system owner/admin only; always
+	// workspace-scoped and idempotent. Superseded/expired rows are never touched.
+	ReembedMemories(context.Context, *connect.Request[v1.ReembedMemoriesRequest]) (*connect.Response[v1.ReembedMemoriesResponse], error)
 	// ListAuditEvents returns a read-only, tenant-scoped event feed. Durable
 	// audit_events rows (administrative mutations plus backfilled task/approval
 	// history) are the primary source; task lifecycle events and tool approvals
@@ -218,6 +226,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("VerifyMemory")),
 			connect.WithClientOptions(opts...),
 		),
+		reembedMemories: connect.NewClient[v1.ReembedMemoriesRequest, v1.ReembedMemoriesResponse](
+			httpClient,
+			baseURL+AdminServiceReembedMemoriesProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ReembedMemories")),
+			connect.WithClientOptions(opts...),
+		),
 		listAuditEvents: connect.NewClient[v1.ListAuditEventsRequest, v1.ListAuditEventsResponse](
 			httpClient,
 			baseURL+AdminServiceListAuditEventsProcedure,
@@ -246,6 +260,7 @@ type adminServiceClient struct {
 	searchMemories             *connect.Client[v1.SearchMemoriesRequest, v1.SearchMemoriesResponse]
 	deleteMemory               *connect.Client[v1.DeleteMemoryRequest, v1.DeleteMemoryResponse]
 	verifyMemory               *connect.Client[v1.VerifyMemoryRequest, v1.VerifyMemoryResponse]
+	reembedMemories            *connect.Client[v1.ReembedMemoriesRequest, v1.ReembedMemoriesResponse]
 	listAuditEvents            *connect.Client[v1.ListAuditEventsRequest, v1.ListAuditEventsResponse]
 	listNotificationDeliveries *connect.Client[v1.ListNotificationDeliveriesRequest, v1.ListNotificationDeliveriesResponse]
 }
@@ -303,6 +318,11 @@ func (c *adminServiceClient) DeleteMemory(ctx context.Context, req *connect.Requ
 // VerifyMemory calls admin.v1.AdminService.VerifyMemory.
 func (c *adminServiceClient) VerifyMemory(ctx context.Context, req *connect.Request[v1.VerifyMemoryRequest]) (*connect.Response[v1.VerifyMemoryResponse], error) {
 	return c.verifyMemory.CallUnary(ctx, req)
+}
+
+// ReembedMemories calls admin.v1.AdminService.ReembedMemories.
+func (c *adminServiceClient) ReembedMemories(ctx context.Context, req *connect.Request[v1.ReembedMemoriesRequest]) (*connect.Response[v1.ReembedMemoriesResponse], error) {
+	return c.reembedMemories.CallUnary(ctx, req)
 }
 
 // ListAuditEvents calls admin.v1.AdminService.ListAuditEvents.
@@ -367,6 +387,11 @@ type AdminServiceHandler interface {
 	// or unverified. Same authorization as DeleteMemory. The updated projection
 	// is returned.
 	VerifyMemory(context.Context, *connect.Request[v1.VerifyMemoryRequest]) (*connect.Response[v1.VerifyMemoryResponse], error)
+	// ReembedMemories re-embeds a bounded batch of active workspace memories that
+	// are missing a vector, marked failed/stale, or bound to an older embedding
+	// model code. Workspace owner/admin or system owner/admin only; always
+	// workspace-scoped and idempotent. Superseded/expired rows are never touched.
+	ReembedMemories(context.Context, *connect.Request[v1.ReembedMemoriesRequest]) (*connect.Response[v1.ReembedMemoriesResponse], error)
 	// ListAuditEvents returns a read-only, tenant-scoped event feed. Durable
 	// audit_events rows (administrative mutations plus backfilled task/approval
 	// history) are the primary source; task lifecycle events and tool approvals
@@ -457,6 +482,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("VerifyMemory")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceReembedMemoriesHandler := connect.NewUnaryHandler(
+		AdminServiceReembedMemoriesProcedure,
+		svc.ReembedMemories,
+		connect.WithSchema(adminServiceMethods.ByName("ReembedMemories")),
+		connect.WithHandlerOptions(opts...),
+	)
 	adminServiceListAuditEventsHandler := connect.NewUnaryHandler(
 		AdminServiceListAuditEventsProcedure,
 		svc.ListAuditEvents,
@@ -493,6 +524,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceDeleteMemoryHandler.ServeHTTP(w, r)
 		case AdminServiceVerifyMemoryProcedure:
 			adminServiceVerifyMemoryHandler.ServeHTTP(w, r)
+		case AdminServiceReembedMemoriesProcedure:
+			adminServiceReembedMemoriesHandler.ServeHTTP(w, r)
 		case AdminServiceListAuditEventsProcedure:
 			adminServiceListAuditEventsHandler.ServeHTTP(w, r)
 		case AdminServiceListNotificationDeliveriesProcedure:
@@ -548,6 +581,10 @@ func (UnimplementedAdminServiceHandler) DeleteMemory(context.Context, *connect.R
 
 func (UnimplementedAdminServiceHandler) VerifyMemory(context.Context, *connect.Request[v1.VerifyMemoryRequest]) (*connect.Response[v1.VerifyMemoryResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.VerifyMemory is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ReembedMemories(context.Context, *connect.Request[v1.ReembedMemoriesRequest]) (*connect.Response[v1.ReembedMemoriesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.ReembedMemories is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) ListAuditEvents(context.Context, *connect.Request[v1.ListAuditEventsRequest]) (*connect.Response[v1.ListAuditEventsResponse], error) {
