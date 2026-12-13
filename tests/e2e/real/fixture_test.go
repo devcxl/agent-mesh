@@ -33,6 +33,9 @@ type e2eFixture struct {
 	repoDir    string
 	baseSHA    string
 	worktree   string
+	repoDir2   string
+	baseSHA2   string
+	worktree2  string
 	hub        hubProcess
 	hubURL     string
 	publicURL  string
@@ -87,8 +90,10 @@ func newE2EFixture(t *testing.T) *e2eFixture {
 
 	enrollToken := h.createEnrollmentToken(cfgPath, hubURL, ownerCfg, boot.WorkspaceID)
 	device := h.joinDevice(cfgPath, hubURL, enrollToken)
-	repoDir, baseSHA := newGitRepo(t, h.tempDir)
+	repoDir, baseSHA := newGitRepo(t, h.tempDir, "repo")
 	worktreeID := h.registerWorktree(cfgPath, hubURL, boot, device, repoDir, baseSHA)
+	repoDir2, baseSHA2 := newGitRepo(t, h.tempDir, "repo2")
+	worktreeID2 := h.registerWorktreeNamed(cfgPath, hubURL, boot, device, repoDir2, baseSHA2, "real-e2e-worktree-2")
 
 	return &e2eFixture{
 		h:          h,
@@ -100,6 +105,9 @@ func newE2EFixture(t *testing.T) *e2eFixture {
 		repoDir:    repoDir,
 		baseSHA:    baseSHA,
 		worktree:   worktreeID,
+		repoDir2:   repoDir2,
+		baseSHA2:   baseSHA2,
+		worktree2:  worktreeID2,
 		hub:        hub,
 		hubURL:     hubURL,
 		publicURL:  publicURL,
@@ -119,13 +127,19 @@ func (f *e2eFixture) shutdown(t *testing.T) {
 // newTask creates a real task on the workspace's default board.
 func (f *e2eFixture) newTask(t *testing.T, title, description string) string {
 	t.Helper()
+	return f.newTaskOnWorktree(t, f.worktree, title, description)
+}
+
+// newTaskOnWorktree creates a real task bound to a specific worktree.
+func (f *e2eFixture) newTaskOnWorktree(t *testing.T, worktreeID, title, description string) string {
+	t.Helper()
 	resp, err := f.clients.board.CreateTask(context.Background(), connect.NewRequest(&taskv1.CreateTaskRequest{
 		WorkspaceId:       f.boot.WorkspaceID,
 		ColumnId:          firstColumnID(t, f.clients, f.boot.WorkspaceID),
 		Title:             title,
 		Description:       description,
 		AssigneeAgentId:   f.agentID,
-		WorktreeId:        f.worktree,
+		WorktreeId:        worktreeID,
 		PreferredDeviceId: f.device.DeviceID,
 		IdempotencyKey:    "real-e2e-task-" + uuid.NewString(),
 	}))
@@ -137,6 +151,52 @@ func (f *e2eFixture) newTask(t *testing.T, title, description string) string {
 		t.Fatalf("CreateTask returned invalid task id %q: %v", taskID, err)
 	}
 	return taskID
+}
+
+// queueTaskSession creates a task session while the device is offline so the Hub
+// records it as queued, then marks the device online again. The daemon must
+// discover and claim it without a manual node start.
+func (f *e2eFixture) queueTaskSession(t *testing.T, worktreeID, title, description string) (taskID, sessionID string) {
+	t.Helper()
+	taskID = f.newTaskOnWorktree(t, worktreeID, title, description)
+	deviceID := uuid.MustParse(f.device.DeviceID)
+	if _, err := f.h.adminPool.Exec(context.Background(),
+		`UPDATE devices SET status = 'offline' WHERE id = $1`, deviceID); err != nil {
+		t.Fatalf("mark device offline: %v", err)
+	}
+	resp, err := f.clients.board.StartTaskSession(context.Background(), connect.NewRequest(&taskv1.StartTaskSessionRequest{
+		WorkspaceId:       f.boot.WorkspaceID,
+		TaskId:            taskID,
+		AgentId:           f.agentID,
+		WorktreeId:        worktreeID,
+		PreferredDeviceId: f.device.DeviceID,
+		IdempotencyKey:    "real-e2e-start-queued-" + uuid.NewString(),
+	}))
+	if err != nil {
+		t.Fatalf("StartTaskSession (offline): %v", err)
+	}
+	if !resp.Msg.GetQueued() {
+		t.Fatalf("expected a queued session with the device offline, got %+v", resp.Msg)
+	}
+	if _, err := f.h.adminPool.Exec(context.Background(),
+		`UPDATE devices SET status = 'online' WHERE id = $1`, deviceID); err != nil {
+		t.Fatalf("mark device online: %v", err)
+	}
+	return taskID, resp.Msg.GetSessionId()
+}
+
+// daemonArgs builds the resident-daemon invocation: no session, worktree,
+// workspace or model arguments.
+func (f *e2eFixture) daemonArgs(suffix string, maxSessions int) nodeRunArgs {
+	return nodeRunArgs{
+		name:        "agent-node-daemon-" + suffix,
+		hubURL:      f.hubURL,
+		token:       f.device.SessionToken,
+		stateDir:    filepath.Join(f.h.tempDir, "node-daemon-state-"+suffix),
+		socket:      filepath.Join(f.h.tempDir, "node-daemon-"+suffix+".sock"),
+		daemon:      true,
+		maxSessions: maxSessions,
+	}
 }
 
 // startSession starts a real TaskBoard session for the task and asserts it was

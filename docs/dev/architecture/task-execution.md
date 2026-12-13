@@ -3,8 +3,11 @@
 Status: schema `00016` unifies online and offline task starts, queued dispatch
 and the `waiting_input` promotion gate. Headless work discovery landed as
 `HubControlService.WaitForWork` ([#140](https://github.com/devcxl/agent-mesh/issues/140)
-step 2); the resident node daemon that consumes it and automatic desktop node
-hand-off remain the next lane.
+step 2), and the resident multi-session `agent-node --daemon` (step 3) consumes
+it: it claims queued sessions and pending follow-ups, runs one turn, and parks
+each session back in `waiting_input`. Automatic desktop node hand-off /
+auto-follow for newly started sessions and the queued/reused-session UI remain
+the next lane.
 
 This note records the invariants behind `StartTaskSession` so future work does
 not reintroduce duplicate sessions or capacity overruns.
@@ -134,19 +137,57 @@ existing `SessionClaim` and `AcquireWorktreeLease` after receiving work; those
 calls own the capacity gate and resolve concurrent daemons (`FOR UPDATE SKIP
 LOCKED`/fencing), which is why discovery can stay a cheap read.
 
+### Daemon claim must promote `queued → active`
+
+`SessionClaim` runs `session_execution_claim_guarded`, the same admission gate
+as an online start: it enforces workspace/device `max_concurrent_sessions` and
+promotes a `queued` row to `active` in the statement that records the execution
+deadline. This is required for the daemon lane — `SessionTurnEnd` only accepts
+an `active` session, so an unguarded claim would leave the row `queued`,
+capacity-race two daemons, and make every turn end fail. `PENDING_TURN` skips the
+claim; `AcquireWorktreeLease` already promotes
+`waiting_input + pending_turn → active` behind the same admission gate.
+
 ```text
-WaitForWork → work item → SessionClaim(session, task) →
-AcquireWorktreeLease(session, worktree) → execute → SessionTurnEnd/SessionFinish
+WaitForWork → work item
+  QUEUED:        SessionClaim(task, session) → AcquireWorktreeLease
+  PENDING_TURN:  AcquireWorktreeLease
+→ RunTurn(TurnInput{}) → SessionTurnEnd (park waiting_input)
+                         └ failure: SessionFinish(failed|aborted)
 ```
+
+## Resident node daemon
+
+`agent-node --daemon` (`AGENT_MESH_DAEMON=1`) is device-scoped and needs no
+session/worktree/workspace arguments. It holds a device-global daemon lock,
+long-polls `WaitForWork` with one free local worker slot, and runs at most
+`--max-sessions` workers (`AGENT_MESH_MAX_SESSIONS`, default 4, 1–64). Per work
+item it:
+
+1. takes the same per-worktree local flock as a manual node, deferring a busy
+   worktree instead of failing the session;
+2. claims queued work (or skips the claim for a pending turn), retrying
+   capacity/busy/expired outcomes on a later poll without terminalizing;
+3. acquires the fenced Hub worktree lease with a per-worker owner id and runs
+   exactly one turn in per-worker tooling rooted at `worktree_path`;
+4. calls `SessionTurnEnd` on success (never `SessionFinish(completed)`), so the
+   session returns to `waiting_input` and remains available for follow-ups;
+5. calls `SessionFinish(failed|aborted)` on a turn failure, then always releases
+   the lease, local lock, worker slot, heartbeat and tooling.
+
+Approvals inside a turn keep working because the runtime releases the lease
+while waiting and re-acquires it with a fresh epoch; the daemon uses the
+post-approval fencing token for `SessionTurnEnd`. Graceful shutdown stops
+discovery, cancels workers, waits for leases/locks to release, and exits. The
+daemon exposes `/v1/status` with aggregate state and a `sessions[]` list (see
+`cmd/agent-node/README.md`).
 
 ## Next lane
 
 Still open in [#140](https://github.com/devcxl/agent-mesh/issues/140):
 
-- the resident node daemon loop that consumes `WaitForWork` and drives
-  claim → lease → execute → park;
-- desktop auto-follow for newly started sessions.
+- desktop supervisor auto-follow/autostart for newly created sessions;
+- the queued/reused-session UI surface.
 
-Until then `agent-node` is still started manually against the session returned by
-`StartTaskSession`; the difference is that the session already carries its task
-instruction and cannot exceed workspace/device capacity.
+The daemon does not create worktrees or sessions; the Hub still owns start,
+queueing, capacity and task/board automation.

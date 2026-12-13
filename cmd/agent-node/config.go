@@ -59,6 +59,13 @@ type Config struct {
 	Follow   bool
 	MaxTurns int
 
+	// Daemon runs the resident multi-session worker: it long-polls
+	// HubControlService.WaitForWork for queued sessions and pending follow-up
+	// turns on this device, then claims, executes one turn, and parks each
+	// session back in waiting_input. MaxSessions bounds concurrent workers.
+	Daemon      bool
+	MaxSessions int
+
 	WGEnabled       bool
 	WGPrivateKey    string
 	WGHubPublicKey  string
@@ -118,6 +125,8 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 		MCPConfigPath:           envOr("AGENT_MESH_MCP_CONFIG", ""),
 		Follow:                  envBool("AGENT_MESH_FOLLOW", false),
 		MaxTurns:                envInt("AGENT_MESH_MAX_TURNS", 0),
+		Daemon:                  envBool("AGENT_MESH_DAEMON", false),
+		MaxSessions:             envInt("AGENT_MESH_MAX_SESSIONS", defaultMaxSessions),
 		WGEnabled:               false,
 		WGPrivateKey:            envOr("AGENT_MESH_WG_PRIVATE_KEY", ""),
 		WGHubPublicKey:          envOr("AGENT_MESH_WG_HUB_PUBLIC_KEY", ""),
@@ -167,6 +176,8 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	fs.StringVar(&cfg.MCPConfigPath, "mcp-config", cfg.MCPConfigPath, "JSON file with MCP server definitions")
 	fs.BoolVar(&cfg.Follow, "follow", cfg.Follow, "Stay alive after a turn and run Hub-queued follow-up turns in the same session")
 	fs.IntVar(&cfg.MaxTurns, "max-turns", cfg.MaxTurns, "Maximum successful turns in follow mode (0 = unlimited)")
+	fs.BoolVar(&cfg.Daemon, "daemon", cfg.Daemon, "Run as a resident multi-session worker: discover queued sessions and pending follow-ups for this device")
+	fs.IntVar(&cfg.MaxSessions, "max-sessions", cfg.MaxSessions, "Maximum concurrent sessions a daemon may execute (1-64, default 4)")
 	fs.BoolVar(&cfg.WGEnabled, "wg-enabled", cfg.WGEnabled, "Route Hub RPCs through the userspace WireGuard dataplane")
 	fs.StringVar(&cfg.WGPrivateKey, "wg-private-key", cfg.WGPrivateKey, "WireGuard private key (base64)")
 	fs.StringVar(&cfg.WGHubPublicKey, "wg-hub-public-key", cfg.WGHubPublicKey, "Hub WireGuard public key (base64)")
@@ -204,11 +215,26 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	// the default UDS/Named Pipe and local token by worktree id so a second node
 	// cannot delete the first node's socket or overwrite its bearer token. An
 	// explicit --socket / AGENT_MESH_NODE_SOCKET is respected as-is.
+	//
+	// A daemon hosts many worktrees, so it gets its own daemon-scoped socket and
+	// token file instead of colliding with a manually started per-worktree node.
 	if cfg.SocketPath == defaultSocket {
-		cfg.SocketPath = worktreeScopedPath(defaultSocket, cfg.WorktreeID)
+		scope := cfg.WorktreeID
+		if cfg.Daemon {
+			scope = "daemon"
+		}
+		cfg.SocketPath = worktreeScopedPath(defaultSocket, scope)
 	}
 	cfg.HubURL = strings.TrimRight(strings.TrimSpace(cfg.HubURL), "/")
-	cfg.TokenPath = filepath.Join(cfg.StateDir, tokenFileName(cfg.WorktreeID))
+	if cfg.Daemon {
+		cfg.TokenPath = filepath.Join(cfg.StateDir, tokenFileName("daemon"))
+		if strings.TrimSpace(cfg.WorktreeID) != "" {
+			fmt.Fprintf(stderr, "warning: --worktree-id is ignored in daemon mode; each work item supplies its own worktree\n")
+			cfg.WorktreeID = ""
+		}
+	} else {
+		cfg.TokenPath = filepath.Join(cfg.StateDir, tokenFileName(cfg.WorktreeID))
+	}
 	if strings.TrimSpace(cfg.A2ARoot) == "" {
 		cfg.A2ARoot = filepath.Join(cfg.StateDir, "a2a")
 	}
@@ -222,6 +248,12 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	return cfg, nil
 }
 
+// defaultMaxSessions bounds local daemon workers when --max-sessions is absent.
+const defaultMaxSessions = 4
+
+// maxSessionsCeiling caps local workers so one daemon cannot exhaust a host.
+const maxSessionsCeiling = 64
+
 // Validate enforces the minimum identity and filesystem requirements.
 func (c *Config) Validate() error {
 	switch {
@@ -229,6 +261,11 @@ func (c *Config) Validate() error {
 		return errors.New("agent-node: --hub-url or AGENT_MESH_HUB_URL is required")
 	case c.Token == "":
 		return errors.New("agent-node: --token or AGENT_MESH_TOKEN is required")
+	}
+	if c.Daemon {
+		return c.validateDaemon()
+	}
+	switch {
 	case c.Workspace == "":
 		return errors.New("agent-node: --workspace-id or AGENT_MESH_WORKSPACE_ID is required")
 	case c.SessionID == "":
@@ -254,6 +291,52 @@ func (c *Config) Validate() error {
 	if !info.IsDir() {
 		return fmt.Errorf("agent-node: worktree dir %s is not a directory", c.WorktreeDir)
 	}
+	return c.validateLimits()
+}
+
+// validateDaemon enforces the resident-worker contract: the process is not
+// pinned to a session or worktree, so only device identity and the Hub URL are
+// required. The work item supplies workspace, worktree, model and system prompt.
+func (c *Config) validateDaemon() error {
+	if c.SessionID != "" {
+		return errors.New("agent-node: --daemon cannot be combined with --session-id; the daemon discovers its own sessions")
+	}
+	if c.Follow {
+		return errors.New("agent-node: --daemon cannot be combined with --follow; the daemon runs one turn per work item and leaves the session in waiting_input")
+	}
+	if c.MaxSessions < 1 || c.MaxSessions > maxSessionsCeiling {
+		return fmt.Errorf("agent-node: --max-sessions must be between 1 and %d", maxSessionsCeiling)
+	}
+	if c.Workspace != "" {
+		if _, err := uuid.Parse(c.Workspace); err != nil {
+			return fmt.Errorf("agent-node: invalid workspace id: %w", err)
+		}
+	}
+	if c.WorktreeDir != "" {
+		info, err := os.Stat(c.WorktreeDir)
+		if err != nil {
+			return fmt.Errorf("agent-node: worktree dir: %w", err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("agent-node: worktree dir %s is not a directory", c.WorktreeDir)
+		}
+	}
+	// Inbound A2A delegation needs a single-session process, so the daemon
+	// ignores --a2a-listen (it logs a warning at startup). Do not fail daemon
+	// validation on key material for a listener that will not start.
+	return c.validateRuntimeLimits()
+}
+
+// validateLimits covers the checks shared by one-shot/follow and daemon mode.
+func (c *Config) validateLimits() error {
+	if err := c.validateRuntimeLimits(); err != nil {
+		return err
+	}
+	return c.validateA2A()
+}
+
+// validateRuntimeLimits covers the lease/execution bounds and fallback setup.
+func (c *Config) validateRuntimeLimits() error {
 	if c.LeaseSeconds < 1 || c.LeaseSeconds > 3600 {
 		return errors.New("agent-node: lease seconds must be between 1 and 3600")
 	}
@@ -263,13 +346,7 @@ func (c *Config) Validate() error {
 	if c.MaxTurns < 0 {
 		return errors.New("agent-node: max turns must be >= 0")
 	}
-	if err := c.validateFallback(); err != nil {
-		return err
-	}
-	if err := c.validateA2A(); err != nil {
-		return err
-	}
-	return nil
+	return c.validateFallback()
 }
 
 // validateA2A enforces the opt-in contract: an empty listen address leaves the
@@ -450,7 +527,20 @@ func (c *Config) EnsureDirs() error {
 
 // LockPath returns the per-worktree local PID/flock file path.
 func (c *Config) LockPath() string {
-	return filepath.Join(c.StateDir, "locks", c.WorktreeID+".lock")
+	return c.LocalLockPath(c.WorktreeID)
+}
+
+// LocalLockPath returns the local PID/flock file for one worktree. A daemon
+// worker uses this per work item so two workers never run in the same worktree,
+// and a manually started node observes the same lock.
+func (c *Config) LocalLockPath(worktreeID string) string {
+	return filepath.Join(c.StateDir, "locks", worktreeID+".lock")
+}
+
+// DaemonLockPath returns the device-global daemon lock. It prevents two
+// resident daemons from sharing one state dir/device identity.
+func (c *Config) DaemonLockPath() string {
+	return filepath.Join(c.StateDir, "locks", "daemon.lock")
 }
 
 // worktreeScopedPath inserts a worktree id before the path's extension so

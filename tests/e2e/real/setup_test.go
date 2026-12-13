@@ -191,13 +191,18 @@ func (h *harness) joinDevice(cfgPath, hubURL, enrollToken string) deviceCredenti
 
 func (h *harness) registerWorktree(cfgPath, hubURL string, boot bootstrapOutput, device deviceCredentials, repoDir, baseSHA string) string {
 	h.t.Helper()
+	return h.registerWorktreeNamed(cfgPath, hubURL, boot, device, repoDir, baseSHA, "real-e2e-worktree")
+}
+
+func (h *harness) registerWorktreeNamed(cfgPath, hubURL string, boot bootstrapOutput, device deviceCredentials, repoDir, baseSHA, name string) string {
+	h.t.Helper()
 	out := h.mustCLI(cfgPath, hubURL,
 		"worktree", "register",
 		"--hub", hubURL,
 		"--config", cfgPath,
 		"--token", device.SessionToken,
 		"--workspace", boot.WorkspaceID,
-		"--name", "real-e2e-worktree",
+		"--name", name,
 		"--path", repoDir,
 		"--branch", "main",
 		"--base-branch", "main",

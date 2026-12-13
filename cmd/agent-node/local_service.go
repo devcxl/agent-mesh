@@ -131,13 +131,25 @@ func writeTokenFile(path, token string) error {
 type localService struct {
 	listener net.Listener
 	token    string
-	store    *statusStore
+	snapshot func() any
 	srv      *http.Server
 	once     sync.Once
 }
 
+// newLocalService serves the single-session status shape used by one-shot and
+// follow mode.
 func newLocalService(listener net.Listener, token string, store *statusStore) *localService {
-	s := &localService{listener: listener, token: token, store: store}
+	return newLocalServiceWithSnapshot(listener, token, func() any { return store.Snapshot() })
+}
+
+// newLocalServiceWithSnapshot serves an arbitrary status payload. The resident
+// daemon uses it to expose aggregate state plus a per-session list while keeping
+// /healthz and the bearer-token contract identical.
+func newLocalServiceWithSnapshot(listener net.Listener, token string, snapshot func() any) *localService {
+	if snapshot == nil {
+		snapshot = func() any { return map[string]string{"status": "ok"} }
+	}
+	s := &localService{listener: listener, token: token, snapshot: snapshot}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -155,7 +167,7 @@ func newLocalService(listener net.Listener, token string, store *statusStore) *l
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		writeJSON(w, http.StatusOK, store.Snapshot())
+		writeJSON(w, http.StatusOK, s.snapshot())
 	})
 	s.srv = &http.Server{
 		Handler:           mux,
@@ -186,8 +198,10 @@ func (s *localService) Close() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		err = s.srv.Shutdown(ctx)
-		if closeErr := s.listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
-			err = closeErr
+		if s.listener != nil {
+			if closeErr := s.listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+				err = closeErr
+			}
 		}
 	})
 	return err

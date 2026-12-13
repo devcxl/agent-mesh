@@ -118,7 +118,15 @@ func NewRegistry(env ExecEnv) (*Registry, error) {
 		ownedRoot: ownedRoot,
 		tools:     make(map[string]Tool, 7),
 	}
-	for _, t := range []Tool{
+	for _, t := range builtinTools() {
+		reg.tools[t.Name()] = t
+	}
+	return reg, nil
+}
+
+// builtinTools is the single definition of the local tool set.
+func builtinTools() []Tool {
+	return []Tool{
 		&readFileTool{},
 		&editFileTool{},
 		&writeFileTool{},
@@ -126,10 +134,19 @@ func NewRegistry(env ExecEnv) (*Registry, error) {
 		&grepTool{},
 		&bashTool{},
 		&fetchAttachmentTool{},
-	} {
-		reg.tools[t.Name()] = t
 	}
-	return reg, nil
+}
+
+// BuiltinToolNames returns the advertised builtin tool names. A resident daemon
+// reports them to the Hub at startup before it knows which worktree it will
+// execute in, so it must not open a worktree just to enumerate local tools.
+func BuiltinToolNames() []string {
+	tools := builtinTools()
+	names := make([]string, 0, len(tools))
+	for _, t := range tools {
+		names = append(names, t.Name())
+	}
+	return names
 }
 
 // Close releases resources owned by the Registry (such as an internally opened

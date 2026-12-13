@@ -20,6 +20,7 @@ Tracked by [#86](https://github.com/devcxl/agent-mesh/issues/86) and the
 | Checkpoint create / restore | `CheckpointService` + `HubControl` + `SessionFinish` RPC | Checkpoint message binding, list visibility, branch mutation to 4 messages (instruction + three pushes), restore head + active branch back to 2, safety snapshot, terminal restore rejected |
 | Approval flow | Real Node tool loop, `ApprovalService` RPC, real write into the worktree | Pending `write_file` approval with batch/task binding, approved decision, Node resumes and exits 0, approved file bytes on disk, `tool_use` + `tool_result` + final assistant text persisted, approval no longer pending |
 | Multi-turn follow mode (`agent-node --follow`) | One real Node process, public `AppendUserMessage` / `CloseSession`, internal `SessionTurnEnd` / `WaitForTurn`, TaskBoard + HubControl RPC | Three consecutive turns in one session (seeded prompt, appended text, appended verified PNG), `ListMessages` order with no duplicate user message, image part seen by the model stub, lease released/re-acquired between turns, node alive in `waiting_input`, unsupported-MIME and cross-workspace attachments rejected before dispatch, clean exit on close with task/board automation |
+| Resident node daemon (`agent-node --daemon`) | Built Node started with **no** session/worktree/workspace/model args, internal `WaitForWork` discovery, `SessionClaim` / `AcquireWorktreeLease` / `SessionTurnEnd`, public `AppendUserMessage`, TaskBoard RPC | Queued task discovered and claimed without a manual node start, persisted task instruction seen exactly once by the model stub, reply persisted, session parked in `waiting_input` with the lease released; a public follow-up discovered and run (no duplicate user message); two tasks on two worktrees run under a one-slot workspace capacity with isolated transcripts; a clean daemon restart in the idle gap runs a pending follow-up once after restart; an in-turn approval releases/re-acquires the lease, writes the approved file, and parks the session |
 
 Each subtest creates its own task/session (and Node processes where needed), so
 one slow or failing feature does not strand the shared Hub. The whole suite runs
@@ -45,7 +46,9 @@ in roughly 40 seconds locally, dominated by the tagging worker's 30-second poll.
    local object storage, and the app role; then uses the real CLI to bootstrap
    the owner/workspace, log in, issue an enrollment token, join a device, and
    register a temporary Git worktree.
-5. Runs the feature subtests against those real processes and one shared
+5. Registers a second temporary Git worktree on the same device so the daemon
+   multi-session subtest can prove two isolated worktrees.
+6. Runs the feature subtests against those real processes and one shared
    fixture.
 
 ## Run it
