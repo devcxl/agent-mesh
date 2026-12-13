@@ -32,7 +32,37 @@ func (q *Queries) AdminCountAgents(ctx context.Context, arg AdminCountAgentsPara
 }
 
 const adminCountAuditEvents = `-- name: AdminCountAuditEvents :one
-WITH audit_events AS (
+WITH feed AS (
+    SELECT
+        ae.id                        AS id,
+        ae.source                    AS source,
+        ae.event_type                AS event_type,
+        ae.actor_type                AS actor_type,
+        ae.actor_user_id             AS actor_user_id,
+        ae.actor_device_id           AS actor_device_id,
+        ae.actor_agent_id            AS actor_agent_id,
+        ae.task_id                   AS task_id,
+        ae.session_id                AS session_id,
+        ae.approval_id               AS approval_id,
+        NULL::text                   AS from_column_name,
+        NULL::text                   AS to_column_name,
+        NULL::text                   AS tool_name,
+        NULL::text                   AS risk_reason,
+        ae.payload                   AS payload,
+        ae.occurred_at               AS created_at,
+        ae.summary                   AS stored_summary,
+        ae.resource_type             AS resource_type,
+        ae.resource_id               AS resource_id
+    FROM audit_events ae
+    WHERE ae.workspace_id = $6::uuid
+      AND ae.source NOT IN ('task', 'approval')
+      AND (
+          $7::text[] IS NULL
+          OR ae.source = ANY($7::text[])
+      )
+
+    UNION ALL
+
     SELECT
         te.id                        AS id,
         'task'::text                 AS source,
@@ -53,14 +83,17 @@ WITH audit_events AS (
         NULL::text                   AS tool_name,
         NULL::text                   AS risk_reason,
         te.payload                   AS payload,
-        te.created_at                AS created_at
+        te.created_at                AS created_at,
+        ''::text                     AS stored_summary,
+        NULL::text                   AS resource_type,
+        NULL::uuid                   AS resource_id
     FROM task_events te
     LEFT JOIN task_columns from_col
         ON from_col.id = te.from_column_id AND from_col.workspace_id = te.workspace_id
     LEFT JOIN task_columns to_col
         ON to_col.id = te.to_column_id AND to_col.workspace_id = te.workspace_id
     WHERE te.workspace_id = $6::uuid
-      AND $7::boolean
+      AND $8::boolean
 
     UNION ALL
 
@@ -109,15 +142,18 @@ WITH audit_events AS (
         a.tool_name                  AS tool_name,
         a.risk_reason                AS risk_reason,
         NULL::jsonb                  AS payload,
-        COALESCE(a.decided_at, a.created_at) AS created_at
+        COALESCE(a.decided_at, a.created_at) AS created_at,
+        ''::text                     AS stored_summary,
+        NULL::text                   AS resource_type,
+        NULL::uuid                   AS resource_id
     FROM tool_approvals a
     LEFT JOIN sessions s
         ON s.id = a.session_id AND s.workspace_id = a.workspace_id
     WHERE a.workspace_id = $6::uuid
-      AND $8::boolean
+      AND $9::boolean
 )
 SELECT count(*)::bigint
-FROM audit_events
+FROM feed
 WHERE ($1::text[] IS NULL OR event_type = ANY($1::text[]))
   AND ($2::uuid IS NULL OR actor_user_id = $2::uuid)
   AND ($3::uuid IS NULL OR actor_device_id = $3::uuid)
@@ -132,6 +168,7 @@ type AdminCountAuditEventsParams struct {
 	FromTs          pgtype.Timestamptz `json:"from_ts"`
 	ToTs            pgtype.Timestamptz `json:"to_ts"`
 	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	Sources         []string           `json:"sources"`
 	IncludeTask     bool               `json:"include_task"`
 	IncludeApproval bool               `json:"include_approval"`
 }
@@ -144,6 +181,7 @@ func (q *Queries) AdminCountAuditEvents(ctx context.Context, arg AdminCountAudit
 		arg.FromTs,
 		arg.ToTs,
 		arg.WorkspaceID,
+		arg.Sources,
 		arg.IncludeTask,
 		arg.IncludeApproval,
 	)
@@ -230,6 +268,37 @@ WHERE workspace_id = $1
 
 func (q *Queries) AdminCountNonTerminalSessions(ctx context.Context, workspaceID pgtype.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, adminCountNonTerminalSessions, workspaceID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const adminCountNotificationDeliveries = `-- name: AdminCountNotificationDeliveries :one
+SELECT count(*)::bigint
+FROM notification_deliveries d
+WHERE d.workspace_id = $1::uuid
+  AND ($2::uuid IS NULL OR d.channel_id = $2::uuid)
+  AND ($3::text IS NULL OR d.status = $3::text)
+  AND d.created_at >= COALESCE($4::timestamptz, '-infinity'::timestamptz)
+  AND d.created_at < COALESCE($5::timestamptz, 'infinity'::timestamptz)
+`
+
+type AdminCountNotificationDeliveriesParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	ChannelID   pgtype.UUID        `json:"channel_id"`
+	Status      *string            `json:"status"`
+	FromTs      pgtype.Timestamptz `json:"from_ts"`
+	ToTs        pgtype.Timestamptz `json:"to_ts"`
+}
+
+func (q *Queries) AdminCountNotificationDeliveries(ctx context.Context, arg AdminCountNotificationDeliveriesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountNotificationDeliveries,
+		arg.WorkspaceID,
+		arg.ChannelID,
+		arg.Status,
+		arg.FromTs,
+		arg.ToTs,
+	)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -776,7 +845,40 @@ func (q *Queries) AdminListAgents(ctx context.Context, arg AdminListAgentsParams
 
 const adminListAuditEvents = `-- name: AdminListAuditEvents :many
 
-WITH audit_events AS (
+
+WITH feed AS (
+    SELECT
+        ae.id                        AS id,
+        ae.source                    AS source,
+        ae.event_type                AS event_type,
+        ae.actor_type                AS actor_type,
+        ae.actor_user_id             AS actor_user_id,
+        ae.actor_device_id           AS actor_device_id,
+        ae.actor_agent_id            AS actor_agent_id,
+        ae.task_id                   AS task_id,
+        ae.session_id                AS session_id,
+        ae.approval_id               AS approval_id,
+        NULL::text                   AS from_column_name,
+        NULL::text                   AS to_column_name,
+        NULL::text                   AS tool_name,
+        NULL::text                   AS risk_reason,
+        ae.payload                   AS payload,
+        ae.occurred_at               AS created_at,
+        ae.summary                   AS stored_summary,
+        ae.resource_type             AS resource_type,
+        ae.resource_id               AS resource_id
+    FROM audit_events ae
+    WHERE ae.workspace_id = $8::uuid
+      -- Backfilled task/approval rows are duplicated by the legacy projections
+      -- below; only the administrative sources are served from audit_events.
+      AND ae.source NOT IN ('task', 'approval')
+      AND (
+          $9::text[] IS NULL
+          OR ae.source = ANY($9::text[])
+      )
+
+    UNION ALL
+
     SELECT
         te.id                        AS id,
         'task'::text                 AS source,
@@ -797,14 +899,17 @@ WITH audit_events AS (
         NULL::text                   AS tool_name,
         NULL::text                   AS risk_reason,
         te.payload                   AS payload,
-        te.created_at                AS created_at
+        te.created_at                AS created_at,
+        ''::text                     AS stored_summary,
+        NULL::text                   AS resource_type,
+        NULL::uuid                   AS resource_id
     FROM task_events te
     LEFT JOIN task_columns from_col
         ON from_col.id = te.from_column_id AND from_col.workspace_id = te.workspace_id
     LEFT JOIN task_columns to_col
         ON to_col.id = te.to_column_id AND to_col.workspace_id = te.workspace_id
     WHERE te.workspace_id = $8::uuid
-      AND $9::boolean
+      AND $10::boolean
 
     UNION ALL
 
@@ -853,12 +958,15 @@ WITH audit_events AS (
         a.tool_name                  AS tool_name,
         a.risk_reason                AS risk_reason,
         NULL::jsonb                  AS payload,
-        COALESCE(a.decided_at, a.created_at) AS created_at
+        COALESCE(a.decided_at, a.created_at) AS created_at,
+        ''::text                     AS stored_summary,
+        NULL::text                   AS resource_type,
+        NULL::uuid                   AS resource_id
     FROM tool_approvals a
     LEFT JOIN sessions s
         ON s.id = a.session_id AND s.workspace_id = a.workspace_id
     WHERE a.workspace_id = $8::uuid
-      AND $10::boolean
+      AND $11::boolean
 )
 SELECT
     id,
@@ -876,8 +984,11 @@ SELECT
     tool_name,
     risk_reason,
     payload,
-    created_at
-FROM audit_events
+    created_at,
+    stored_summary,
+    resource_type,
+    resource_id
+FROM feed
 WHERE ($1::text[] IS NULL OR event_type = ANY($1::text[]))
   AND ($2::uuid IS NULL OR actor_user_id = $2::uuid)
   AND ($3::uuid IS NULL OR actor_device_id = $3::uuid)
@@ -897,6 +1008,7 @@ type AdminListAuditEventsParams struct {
 	PageOffset      int32              `json:"page_offset"`
 	PageLimit       int32              `json:"page_limit"`
 	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	Sources         []string           `json:"sources"`
 	IncludeTask     bool               `json:"include_task"`
 	IncludeApproval bool               `json:"include_approval"`
 }
@@ -918,6 +1030,9 @@ type AdminListAuditEventsRow struct {
 	RiskReason     *string            `json:"risk_reason"`
 	Payload        []byte             `json:"payload"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	StoredSummary  string             `json:"stored_summary"`
+	ResourceType   *string            `json:"resource_type"`
+	ResourceID     pgtype.UUID        `json:"resource_id"`
 }
 
 // ============================================================================
@@ -945,6 +1060,7 @@ func (q *Queries) AdminListAuditEvents(ctx context.Context, arg AdminListAuditEv
 		arg.PageOffset,
 		arg.PageLimit,
 		arg.WorkspaceID,
+		arg.Sources,
 		arg.IncludeTask,
 		arg.IncludeApproval,
 	)
@@ -972,6 +1088,9 @@ func (q *Queries) AdminListAuditEvents(ctx context.Context, arg AdminListAuditEv
 			&i.RiskReason,
 			&i.Payload,
 			&i.CreatedAt,
+			&i.StoredSummary,
+			&i.ResourceType,
+			&i.ResourceID,
 		); err != nil {
 			return nil, err
 		}
@@ -1315,6 +1434,113 @@ func (q *Queries) AdminListGlobalMemoriesAll(ctx context.Context, arg AdminListG
 			&i.Memory.EmbeddingModelCode,
 			&i.Memory.TrustLevel,
 			&i.HasEmbedding,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const adminListNotificationDeliveries = `-- name: AdminListNotificationDeliveries :many
+
+SELECT
+    d.id,
+    d.channel_id,
+    d.channel_type,
+    d.channel_name,
+    d.event_type,
+    d.approval_batch_id,
+    d.approval_id,
+    d.status,
+    d.attempt,
+    COALESCE(d.http_status, 0)::int     AS http_status,
+    COALESCE(d.error_code, '')::text    AS error_code,
+    COALESCE(d.error_redacted, '')::text AS error_redacted,
+    COALESCE(d.duration_ms, 0)::int     AS duration_ms,
+    d.recipient_hint,
+    d.created_at,
+    d.finished_at
+FROM notification_deliveries d
+WHERE d.workspace_id = $1::uuid
+  AND ($2::uuid IS NULL OR d.channel_id = $2::uuid)
+  AND ($3::text IS NULL OR d.status = $3::text)
+  AND d.created_at >= COALESCE($4::timestamptz, '-infinity'::timestamptz)
+  AND d.created_at < COALESCE($5::timestamptz, 'infinity'::timestamptz)
+ORDER BY d.created_at DESC, d.id DESC
+LIMIT $7
+OFFSET $6
+`
+
+type AdminListNotificationDeliveriesParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	ChannelID   pgtype.UUID        `json:"channel_id"`
+	Status      *string            `json:"status"`
+	FromTs      pgtype.Timestamptz `json:"from_ts"`
+	ToTs        pgtype.Timestamptz `json:"to_ts"`
+	PageOffset  int32              `json:"page_offset"`
+	PageLimit   int32              `json:"page_limit"`
+}
+
+type AdminListNotificationDeliveriesRow struct {
+	ID              pgtype.UUID        `json:"id"`
+	ChannelID       pgtype.UUID        `json:"channel_id"`
+	ChannelType     string             `json:"channel_type"`
+	ChannelName     string             `json:"channel_name"`
+	EventType       string             `json:"event_type"`
+	ApprovalBatchID pgtype.UUID        `json:"approval_batch_id"`
+	ApprovalID      pgtype.UUID        `json:"approval_id"`
+	Status          string             `json:"status"`
+	Attempt         int16              `json:"attempt"`
+	HttpStatus      int32              `json:"http_status"`
+	ErrorCode       string             `json:"error_code"`
+	ErrorRedacted   string             `json:"error_redacted"`
+	DurationMs      int32              `json:"duration_ms"`
+	RecipientHint   string             `json:"recipient_hint"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
+}
+
+// ============================================================================
+// Notification delivery history (issue #141)
+// ============================================================================
+func (q *Queries) AdminListNotificationDeliveries(ctx context.Context, arg AdminListNotificationDeliveriesParams) ([]AdminListNotificationDeliveriesRow, error) {
+	rows, err := q.db.Query(ctx, adminListNotificationDeliveries,
+		arg.WorkspaceID,
+		arg.ChannelID,
+		arg.Status,
+		arg.FromTs,
+		arg.ToTs,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminListNotificationDeliveriesRow
+	for rows.Next() {
+		var i AdminListNotificationDeliveriesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChannelID,
+			&i.ChannelType,
+			&i.ChannelName,
+			&i.EventType,
+			&i.ApprovalBatchID,
+			&i.ApprovalID,
+			&i.Status,
+			&i.Attempt,
+			&i.HttpStatus,
+			&i.ErrorCode,
+			&i.ErrorRedacted,
+			&i.DurationMs,
+			&i.RecipientHint,
+			&i.CreatedAt,
+			&i.FinishedAt,
 		); err != nil {
 			return nil, err
 		}

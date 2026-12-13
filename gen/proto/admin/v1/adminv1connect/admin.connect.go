@@ -64,6 +64,9 @@ const (
 	// AdminServiceListAuditEventsProcedure is the fully-qualified name of the AdminService's
 	// ListAuditEvents RPC.
 	AdminServiceListAuditEventsProcedure = "/admin.v1.AdminService/ListAuditEvents"
+	// AdminServiceListNotificationDeliveriesProcedure is the fully-qualified name of the AdminService's
+	// ListNotificationDeliveries RPC.
+	AdminServiceListNotificationDeliveriesProcedure = "/admin.v1.AdminService/ListNotificationDeliveries"
 )
 
 // AdminServiceClient is a client for the admin.v1.AdminService service.
@@ -112,12 +115,21 @@ type AdminServiceClient interface {
 	// or unverified. Same authorization as DeleteMemory. The updated projection
 	// is returned.
 	VerifyMemory(context.Context, *connect.Request[v1.VerifyMemoryRequest]) (*connect.Response[v1.VerifyMemoryResponse], error)
-	// ListAuditEvents returns a read-only, tenant-scoped union of existing task
-	// lifecycle events (task_events) and tool-approval events (tool_approvals).
-	// No audit table is introduced: rows are projected from the source tables on
-	// every call. Workspace membership is required; approval arguments, modified
-	// arguments, and decision notes are never returned.
+	// ListAuditEvents returns a read-only, tenant-scoped event feed. Durable
+	// audit_events rows (administrative mutations plus backfilled task/approval
+	// history) are the primary source; task lifecycle events and tool approvals
+	// keep being projected from their source tables as a fallback so live events
+	// appear without a second write path. Workspace membership is required;
+	// approval arguments, modified arguments, decision notes, and secret material
+	// are never returned.
 	ListAuditEvents(context.Context, *connect.Request[v1.ListAuditEventsRequest]) (*connect.Response[v1.ListAuditEventsResponse], error)
+	// ListNotificationDeliveries returns the durable delivery attempt history for
+	// one workspace. Each channel dispatch/test leaves one row with a final
+	// status, attempt number, duration, redacted error, and a masked recipient
+	// hint. Channel config, endpoints, chat ids, email addresses, secret material,
+	// and notification bodies are never returned. Workspace membership is
+	// required; cross-workspace rows never appear.
+	ListNotificationDeliveries(context.Context, *connect.Request[v1.ListNotificationDeliveriesRequest]) (*connect.Response[v1.ListNotificationDeliveriesResponse], error)
 }
 
 // NewAdminServiceClient constructs a client for the admin.v1.AdminService service. By default, it
@@ -197,22 +209,29 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("ListAuditEvents")),
 			connect.WithClientOptions(opts...),
 		),
+		listNotificationDeliveries: connect.NewClient[v1.ListNotificationDeliveriesRequest, v1.ListNotificationDeliveriesResponse](
+			httpClient,
+			baseURL+AdminServiceListNotificationDeliveriesProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListNotificationDeliveries")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // adminServiceClient implements AdminServiceClient.
 type adminServiceClient struct {
-	listWorkspaceMembers *connect.Client[v1.ListWorkspaceMembersRequest, v1.ListWorkspaceMembersResponse]
-	listUsers            *connect.Client[v1.ListUsersRequest, v1.ListUsersResponse]
-	listDevices          *connect.Client[v1.ListDevicesRequest, v1.ListDevicesResponse]
-	listAgents           *connect.Client[v1.ListAgentsRequest, v1.ListAgentsResponse]
-	getUsageSummary      *connect.Client[v1.GetUsageSummaryRequest, v1.GetUsageSummaryResponse]
-	listUsageRecords     *connect.Client[v1.ListUsageRecordsRequest, v1.ListUsageRecordsResponse]
-	listMemories         *connect.Client[v1.ListMemoriesRequest, v1.ListMemoriesResponse]
-	searchMemories       *connect.Client[v1.SearchMemoriesRequest, v1.SearchMemoriesResponse]
-	deleteMemory         *connect.Client[v1.DeleteMemoryRequest, v1.DeleteMemoryResponse]
-	verifyMemory         *connect.Client[v1.VerifyMemoryRequest, v1.VerifyMemoryResponse]
-	listAuditEvents      *connect.Client[v1.ListAuditEventsRequest, v1.ListAuditEventsResponse]
+	listWorkspaceMembers       *connect.Client[v1.ListWorkspaceMembersRequest, v1.ListWorkspaceMembersResponse]
+	listUsers                  *connect.Client[v1.ListUsersRequest, v1.ListUsersResponse]
+	listDevices                *connect.Client[v1.ListDevicesRequest, v1.ListDevicesResponse]
+	listAgents                 *connect.Client[v1.ListAgentsRequest, v1.ListAgentsResponse]
+	getUsageSummary            *connect.Client[v1.GetUsageSummaryRequest, v1.GetUsageSummaryResponse]
+	listUsageRecords           *connect.Client[v1.ListUsageRecordsRequest, v1.ListUsageRecordsResponse]
+	listMemories               *connect.Client[v1.ListMemoriesRequest, v1.ListMemoriesResponse]
+	searchMemories             *connect.Client[v1.SearchMemoriesRequest, v1.SearchMemoriesResponse]
+	deleteMemory               *connect.Client[v1.DeleteMemoryRequest, v1.DeleteMemoryResponse]
+	verifyMemory               *connect.Client[v1.VerifyMemoryRequest, v1.VerifyMemoryResponse]
+	listAuditEvents            *connect.Client[v1.ListAuditEventsRequest, v1.ListAuditEventsResponse]
+	listNotificationDeliveries *connect.Client[v1.ListNotificationDeliveriesRequest, v1.ListNotificationDeliveriesResponse]
 }
 
 // ListWorkspaceMembers calls admin.v1.AdminService.ListWorkspaceMembers.
@@ -270,6 +289,11 @@ func (c *adminServiceClient) ListAuditEvents(ctx context.Context, req *connect.R
 	return c.listAuditEvents.CallUnary(ctx, req)
 }
 
+// ListNotificationDeliveries calls admin.v1.AdminService.ListNotificationDeliveries.
+func (c *adminServiceClient) ListNotificationDeliveries(ctx context.Context, req *connect.Request[v1.ListNotificationDeliveriesRequest]) (*connect.Response[v1.ListNotificationDeliveriesResponse], error) {
+	return c.listNotificationDeliveries.CallUnary(ctx, req)
+}
+
 // AdminServiceHandler is an implementation of the admin.v1.AdminService service.
 type AdminServiceHandler interface {
 	// ListWorkspaceMembers returns the roster of a workspace. Callers must be
@@ -316,12 +340,21 @@ type AdminServiceHandler interface {
 	// or unverified. Same authorization as DeleteMemory. The updated projection
 	// is returned.
 	VerifyMemory(context.Context, *connect.Request[v1.VerifyMemoryRequest]) (*connect.Response[v1.VerifyMemoryResponse], error)
-	// ListAuditEvents returns a read-only, tenant-scoped union of existing task
-	// lifecycle events (task_events) and tool-approval events (tool_approvals).
-	// No audit table is introduced: rows are projected from the source tables on
-	// every call. Workspace membership is required; approval arguments, modified
-	// arguments, and decision notes are never returned.
+	// ListAuditEvents returns a read-only, tenant-scoped event feed. Durable
+	// audit_events rows (administrative mutations plus backfilled task/approval
+	// history) are the primary source; task lifecycle events and tool approvals
+	// keep being projected from their source tables as a fallback so live events
+	// appear without a second write path. Workspace membership is required;
+	// approval arguments, modified arguments, decision notes, and secret material
+	// are never returned.
 	ListAuditEvents(context.Context, *connect.Request[v1.ListAuditEventsRequest]) (*connect.Response[v1.ListAuditEventsResponse], error)
+	// ListNotificationDeliveries returns the durable delivery attempt history for
+	// one workspace. Each channel dispatch/test leaves one row with a final
+	// status, attempt number, duration, redacted error, and a masked recipient
+	// hint. Channel config, endpoints, chat ids, email addresses, secret material,
+	// and notification bodies are never returned. Workspace membership is
+	// required; cross-workspace rows never appear.
+	ListNotificationDeliveries(context.Context, *connect.Request[v1.ListNotificationDeliveriesRequest]) (*connect.Response[v1.ListNotificationDeliveriesResponse], error)
 }
 
 // NewAdminServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -397,6 +430,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("ListAuditEvents")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceListNotificationDeliveriesHandler := connect.NewUnaryHandler(
+		AdminServiceListNotificationDeliveriesProcedure,
+		svc.ListNotificationDeliveries,
+		connect.WithSchema(adminServiceMethods.ByName("ListNotificationDeliveries")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/admin.v1.AdminService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AdminServiceListWorkspaceMembersProcedure:
@@ -421,6 +460,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceVerifyMemoryHandler.ServeHTTP(w, r)
 		case AdminServiceListAuditEventsProcedure:
 			adminServiceListAuditEventsHandler.ServeHTTP(w, r)
+		case AdminServiceListNotificationDeliveriesProcedure:
+			adminServiceListNotificationDeliveriesHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -472,4 +513,8 @@ func (UnimplementedAdminServiceHandler) VerifyMemory(context.Context, *connect.R
 
 func (UnimplementedAdminServiceHandler) ListAuditEvents(context.Context, *connect.Request[v1.ListAuditEventsRequest]) (*connect.Response[v1.ListAuditEventsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.ListAuditEvents is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListNotificationDeliveries(context.Context, *connect.Request[v1.ListNotificationDeliveriesRequest]) (*connect.Response[v1.ListNotificationDeliveriesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.ListNotificationDeliveries is not implemented"))
 }

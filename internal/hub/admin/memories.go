@@ -14,9 +14,20 @@ import (
 
 	adminv1 "github.com/devcxl/agent-mesh/gen/proto/admin/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/audit"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/memory"
 )
+
+// memoryAuditWorkspace maps the sentinel uuid.Nil (global memory) to a NULL
+// workspace audit row.
+func memoryAuditWorkspace(workspaceID uuid.UUID) *uuid.UUID {
+	if workspaceID == uuid.Nil {
+		return nil
+	}
+	id := workspaceID
+	return &id
+}
 
 // ListMemories lists active workspace memories (plus global rows by default) or
 // global memories only. Workspace reads require membership; global-only reads
@@ -292,6 +303,21 @@ func (s *Service) DeleteMemory(
 		default:
 			return fmt.Errorf("expire memory: %w", err)
 		}
+		if resp.Deleted {
+			wsPtr := memoryAuditWorkspace(workspaceID)
+			memoryIDCopy := memoryID
+			if err := audit.RecordTx(ctx, tx, audit.Event{
+				WorkspaceID:  wsPtr,
+				Source:       audit.SourceMemory,
+				EventType:    "memory.deleted",
+				Actor:        audit.UserActor(*p.UserID),
+				ResourceType: "memory",
+				ResourceID:   &memoryIDCopy,
+				Summary:      "memory soft-deleted",
+			}); err != nil {
+				return err
+			}
+		}
 		if workspaceID != uuid.Nil && key != "" {
 			raw, err := json.Marshal(deleteMemoryPayload{Deleted: resp.Deleted})
 			if err != nil {
@@ -385,6 +411,24 @@ func (s *Service) VerifyMemory(
 		}
 		if len(rows) != 1 {
 			return connect.NewError(connect.CodeNotFound, errors.New("memory not found"))
+		}
+		eventType := "memory.unverified"
+		if trustLevel == "verified" {
+			eventType = "memory.verified"
+		}
+		wsPtr := memoryAuditWorkspace(workspaceID)
+		memoryIDCopy := memoryID
+		if err := audit.RecordTx(ctx, tx, audit.Event{
+			WorkspaceID:  wsPtr,
+			Source:       audit.SourceMemory,
+			EventType:    eventType,
+			Actor:        audit.UserActor(*p.UserID),
+			ResourceType: "memory",
+			ResourceID:   &memoryIDCopy,
+			Summary:      eventType,
+			Payload:      map[string]any{"trust_level": trustLevel},
+		}); err != nil {
+			return err
 		}
 		projection := projectMemory(rows[0].Memory, rows[0].HasEmbedding)
 		resp.Memory = projection

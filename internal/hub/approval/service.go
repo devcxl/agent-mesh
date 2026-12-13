@@ -32,6 +32,7 @@ import (
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/audit"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
@@ -1083,7 +1084,7 @@ func (s *Service) TestNotificationChannel(
 		Timestamp:   s.now().UTC(),
 	})
 
-	sendErr := s.notifier.SendToChannel(ctx, *rec, secretPlain, payload)
+	sendErr := s.notifier.SendTestToChannel(ctx, *rec, secretPlain, payload)
 	delivered := sendErr == nil
 	var errMsg string
 	if sendErr != nil {
@@ -1891,6 +1892,19 @@ func (s *pgxStore) CreateNotificationChannel(ctx context.Context, p CreateChanne
 				return err
 			}
 		}
+		if err := audit.RecordTx(ctx, tx, audit.Event{
+			WorkspaceID:  p.WorkspaceID,
+			Source:       audit.SourceNotification,
+			EventType:    "notification.channel_created",
+			Actor:        audit.UserActor(p.UserID),
+			ResourceType: "notification_channel",
+			ResourceID:   &rec.ID,
+			Summary:      "notification channel created: " + p.ChannelTypeDB,
+			Payload:      map[string]any{"channel_type": p.ChannelTypeDB, "is_enabled": p.IsEnabled},
+			SourceID:     p.ChannelID.String(),
+		}); err != nil {
+			return err
+		}
 		return nil
 	}
 
@@ -1994,9 +2008,24 @@ func (s *pgxStore) DeleteNotificationChannel(ctx context.Context, userID uuid.UU
 
 	var deleted bool
 	var secretID *uuid.UUID
+	var channelName, channelType string
+	auditDeleted := func(ctx context.Context, tx pgx.Tx) error {
+		wsPtr := targetWS
+		return audit.RecordTx(ctx, tx, audit.Event{
+			WorkspaceID:  wsPtr,
+			Source:       audit.SourceNotification,
+			EventType:    "notification.channel_deleted",
+			Actor:        audit.UserActor(userID),
+			ResourceType: "notification_channel",
+			ResourceID:   &channelID,
+			Summary:      "notification channel deleted: " + channelType,
+			Payload:      map[string]any{"channel_type": channelType, "name": channelName},
+			SourceID:     channelID.String(),
+		})
+	}
 	if targetWS != nil {
 		err = db.WithScopeTx(ctx, s.pool, db.Scope{UserID: &userID, WorkspaceID: targetWS}, func(ctx context.Context, tx pgx.Tx) error {
-			err := tx.QueryRow(ctx, `DELETE FROM notification_channels WHERE id = $1 RETURNING secret_id`, channelID).Scan(&secretID)
+			err := tx.QueryRow(ctx, `DELETE FROM notification_channels WHERE id = $1 RETURNING secret_id, name, channel_type`, channelID).Scan(&secretID, &channelName, &channelType)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return nil
@@ -2004,11 +2033,11 @@ func (s *pgxStore) DeleteNotificationChannel(ctx context.Context, userID uuid.UU
 				return err
 			}
 			deleted = true
-			return nil
+			return auditDeleted(ctx, tx)
 		})
 	} else {
 		err = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			err := tx.QueryRow(ctx, `DELETE FROM notification_channels WHERE id = $1 AND user_id = $2 AND workspace_id IS NULL RETURNING secret_id`, channelID, userID).Scan(&secretID)
+			err := tx.QueryRow(ctx, `DELETE FROM notification_channels WHERE id = $1 AND user_id = $2 AND workspace_id IS NULL RETURNING secret_id, name, channel_type`, channelID, userID).Scan(&secretID, &channelName, &channelType)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return nil
@@ -2016,7 +2045,7 @@ func (s *pgxStore) DeleteNotificationChannel(ctx context.Context, userID uuid.UU
 				return err
 			}
 			deleted = true
-			return nil
+			return auditDeleted(ctx, tx)
 		})
 	}
 	if err != nil {

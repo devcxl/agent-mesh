@@ -20,6 +20,7 @@ import (
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/audit"
 )
 
 const (
@@ -413,6 +414,24 @@ func (s *Service) DeleteSecretByID(ctx context.Context, scope db.Scope, secretID
 			return err
 		}
 		deleted = tag.RowsAffected() > 0
+		if deleted && workspaceID != nil {
+			actor := audit.SystemActor()
+			if scope.UserID != nil {
+				actor = audit.UserActor(*scope.UserID)
+			}
+			idCopy := secretID
+			if err := audit.RecordTx(ctx, tx, audit.Event{
+				WorkspaceID:  workspaceID,
+				Source:       audit.SourceSecret,
+				EventType:    "secret.deleted",
+				Actor:        actor,
+				ResourceType: "secret",
+				ResourceID:   &idCopy,
+				SourceID:     idCopy.String(),
+			}); err != nil {
+				return err
+			}
+		}
 
 		if idempotencyKey != "" && workspaceID != nil {
 			payload, err := json.Marshal(struct {
@@ -495,6 +514,23 @@ func (s *Service) DeleteGlobalSecretAsAdmin(ctx context.Context, scope db.Scope,
 			return err
 		}
 		deleted = tag.RowsAffected() > 0
+		if deleted {
+			actor := audit.SystemActor()
+			if scope.UserID != nil {
+				actor = audit.UserActor(*scope.UserID)
+			}
+			idCopy := secretID
+			if err := audit.RecordTx(ctx, tx, audit.Event{
+				Source:       audit.SourceSecret,
+				EventType:    "secret.deleted",
+				Actor:        actor,
+				ResourceType: "secret",
+				ResourceID:   &idCopy,
+				SourceID:     idCopy.String(),
+			}); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -866,6 +902,26 @@ func (s *Service) insertSecretTx(ctx context.Context, tx pgx.Tx, input CreateSec
 			return nil, err
 		}
 		if err := s.completeIdempotency(ctx, tx, *input.WorkspaceID, input.IdempotencyKey, rawMeta); err != nil {
+			return nil, err
+		}
+	}
+	if !strings.HasPrefix(input.Name, "notify-channel-") {
+		actor := audit.SystemActor()
+		if input.CreatedByUserID != nil {
+			actor = audit.UserActor(*input.CreatedByUserID)
+		}
+		secretID := meta.ID
+		if err := audit.RecordTx(ctx, tx, audit.Event{
+			WorkspaceID:  meta.WorkspaceID,
+			Source:       audit.SourceSecret,
+			EventType:    "secret.created",
+			Actor:        actor,
+			ResourceType: "secret",
+			ResourceID:   &secretID,
+			Summary:      "secret created: " + meta.Name,
+			Payload:      map[string]any{"name": meta.Name, "secret_type": meta.SecretType},
+			SourceID:     secretID.String(),
+		}); err != nil {
 			return nil, err
 		}
 	}

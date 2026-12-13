@@ -70,12 +70,23 @@ service AdminService {
   // is returned.
   rpc VerifyMemory(VerifyMemoryRequest) returns (VerifyMemoryResponse);
 
-  // ListAuditEvents returns a read-only, tenant-scoped union of existing task
-  // lifecycle events (task_events) and tool-approval events (tool_approvals).
-  // No audit table is introduced: rows are projected from the source tables on
-  // every call. Workspace membership is required; approval arguments, modified
-  // arguments, and decision notes are never returned.
+  // ListAuditEvents returns a read-only, tenant-scoped event feed. Durable
+  // audit_events rows (administrative mutations plus backfilled task/approval
+  // history) are the primary source; task lifecycle events and tool approvals
+  // keep being projected from their source tables as a fallback so live events
+  // appear without a second write path. Workspace membership is required;
+  // approval arguments, modified arguments, decision notes, and secret material
+  // are never returned.
   rpc ListAuditEvents(ListAuditEventsRequest) returns (ListAuditEventsResponse);
+
+  // ListNotificationDeliveries returns the durable delivery attempt history for
+  // one workspace. Each channel dispatch/test leaves one row with a final
+  // status, attempt number, duration, redacted error, and a masked recipient
+  // hint. Channel config, endpoints, chat ids, email addresses, secret material,
+  // and notification bodies are never returned. Workspace membership is
+  // required; cross-workspace rows never appear.
+  rpc ListNotificationDeliveries(ListNotificationDeliveriesRequest)
+      returns (ListNotificationDeliveriesResponse);
 }
 
 enum DeviceStatus {
@@ -504,6 +515,13 @@ enum AuditEventSource {
   AUDIT_EVENT_SOURCE_UNSPECIFIED = 0;
   AUDIT_EVENT_SOURCE_TASK = 1;
   AUDIT_EVENT_SOURCE_APPROVAL = 2;
+  AUDIT_EVENT_SOURCE_NOTIFICATION = 3;
+  AUDIT_EVENT_SOURCE_WORKSPACE = 4;
+  AUDIT_EVENT_SOURCE_MEMBER = 5;
+  AUDIT_EVENT_SOURCE_DEVICE = 6;
+  AUDIT_EVENT_SOURCE_CATALOG = 7;
+  AUDIT_EVENT_SOURCE_SECRET = 8;
+  AUDIT_EVENT_SOURCE_MEMORY = 9;
 }
 
 // AuditEvent is one row of the read-only feed. `source` says which existing
@@ -536,6 +554,10 @@ message AuditEvent {
   // events by design.
   string payload_json = 12;
   google.protobuf.Timestamp created_at = 13;
+  // Durable audit rows carry the mutated resource identity. Empty for legacy
+  // task/approval projections.
+  string resource_type = 14;
+  string resource_id = 15;
 }
 
 message ListAuditEventsRequest {
@@ -564,5 +586,68 @@ message ListAuditEventsRequest {
 message ListAuditEventsResponse {
   repeated AuditEvent events = 1;
   // Number of events matching the filters, independent of limit/offset.
+  int64 total_count = 2;
+}
+
+// ============================================================================
+// Notification delivery history
+// ============================================================================
+
+enum NotificationDeliveryStatus {
+  NOTIFICATION_DELIVERY_STATUS_UNSPECIFIED = 0;
+  NOTIFICATION_DELIVERY_STATUS_PENDING = 1;
+  NOTIFICATION_DELIVERY_STATUS_SENDING = 2;
+  NOTIFICATION_DELIVERY_STATUS_DELIVERED = 3;
+  NOTIFICATION_DELIVERY_STATUS_FAILED = 4;
+  NOTIFICATION_DELIVERY_STATUS_DEAD_LETTER = 5;
+}
+
+// NotificationDelivery is one durable channel attempt. It never contains the
+// channel config, endpoint, chat id, email address, secret, or notification body.
+message NotificationDelivery {
+  string id = 1;
+  // Channel id, empty when the channel has since been deleted (the delivery
+  // row is retained with a NULL channel_id).
+  string channel_id = 2;
+  auth.v1.NotificationChannelType channel_type = 3;
+  // Channel name at the time of projection; deleted channels show an empty name.
+  string channel_name = 4;
+  // "approval.required", "notification.test", or a future event type.
+  string event_type = 5;
+  string approval_batch_id = 6;
+  string approval_id = 7;
+  NotificationDeliveryStatus status = 8;
+  int32 attempt = 9;
+  // 0 when unknown (non-HTTP channel or transport error).
+  int32 http_status = 10;
+  string error_code = 11;
+  string error_redacted = 12;
+  // 0 when the attempt never reached the send stage.
+  int32 duration_ms = 13;
+  // Masked "channel type + channel name" label; never an endpoint or secret.
+  string recipient_hint = 14;
+  google.protobuf.Timestamp created_at = 15;
+  google.protobuf.Timestamp finished_at = 16;
+}
+
+message ListNotificationDeliveriesRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  // Optional exact channel filter.
+  string channel_id = 2;
+  // Optional exact status filter.
+  NotificationDeliveryStatus status = 3;
+  // Optional created_at bounds. `to` is exclusive.
+  google.protobuf.Timestamp from = 4;
+  google.protobuf.Timestamp to = 5;
+  // Page size. Defaults to 50, values above 200 are clamped to 200.
+  int32 limit = 6;
+  // Zero-based row offset. Ordered by created_at DESC, id DESC.
+  int32 offset = 7;
+}
+
+message ListNotificationDeliveriesResponse {
+  repeated NotificationDelivery deliveries = 1;
+  // Number of deliveries matching the filters, independent of limit/offset.
   int64 total_count = 2;
 }

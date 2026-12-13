@@ -693,8 +693,41 @@ RETURNING id;
 -- stays at its request instant.
 -- ============================================================================
 
+
 -- name: AdminListAuditEvents :many
-WITH audit_events AS (
+WITH feed AS (
+    SELECT
+        ae.id                        AS id,
+        ae.source                    AS source,
+        ae.event_type                AS event_type,
+        ae.actor_type                AS actor_type,
+        ae.actor_user_id             AS actor_user_id,
+        ae.actor_device_id           AS actor_device_id,
+        ae.actor_agent_id            AS actor_agent_id,
+        ae.task_id                   AS task_id,
+        ae.session_id                AS session_id,
+        ae.approval_id               AS approval_id,
+        NULL::text                   AS from_column_name,
+        NULL::text                   AS to_column_name,
+        NULL::text                   AS tool_name,
+        NULL::text                   AS risk_reason,
+        ae.payload                   AS payload,
+        ae.occurred_at               AS created_at,
+        ae.summary                   AS stored_summary,
+        ae.resource_type             AS resource_type,
+        ae.resource_id               AS resource_id
+    FROM audit_events ae
+    WHERE ae.workspace_id = sqlc.arg(workspace_id)::uuid
+      -- Backfilled task/approval rows are duplicated by the legacy projections
+      -- below; only the administrative sources are served from audit_events.
+      AND ae.source NOT IN ('task', 'approval')
+      AND (
+          sqlc.narg(sources)::text[] IS NULL
+          OR ae.source = ANY(sqlc.narg(sources)::text[])
+      )
+
+    UNION ALL
+
     SELECT
         te.id                        AS id,
         'task'::text                 AS source,
@@ -715,7 +748,10 @@ WITH audit_events AS (
         NULL::text                   AS tool_name,
         NULL::text                   AS risk_reason,
         te.payload                   AS payload,
-        te.created_at                AS created_at
+        te.created_at                AS created_at,
+        ''::text                     AS stored_summary,
+        NULL::text                   AS resource_type,
+        NULL::uuid                   AS resource_id
     FROM task_events te
     LEFT JOIN task_columns from_col
         ON from_col.id = te.from_column_id AND from_col.workspace_id = te.workspace_id
@@ -771,7 +807,10 @@ WITH audit_events AS (
         a.tool_name                  AS tool_name,
         a.risk_reason                AS risk_reason,
         NULL::jsonb                  AS payload,
-        COALESCE(a.decided_at, a.created_at) AS created_at
+        COALESCE(a.decided_at, a.created_at) AS created_at,
+        ''::text                     AS stored_summary,
+        NULL::text                   AS resource_type,
+        NULL::uuid                   AS resource_id
     FROM tool_approvals a
     LEFT JOIN sessions s
         ON s.id = a.session_id AND s.workspace_id = a.workspace_id
@@ -794,8 +833,11 @@ SELECT
     tool_name,
     risk_reason,
     payload,
-    created_at
-FROM audit_events
+    created_at,
+    stored_summary,
+    resource_type,
+    resource_id
+FROM feed
 WHERE (sqlc.narg(event_types)::text[] IS NULL OR event_type = ANY(sqlc.narg(event_types)::text[]))
   AND (sqlc.narg(actor_user_id)::uuid IS NULL OR actor_user_id = sqlc.narg(actor_user_id)::uuid)
   AND (sqlc.narg(actor_device_id)::uuid IS NULL OR actor_device_id = sqlc.narg(actor_device_id)::uuid)
@@ -806,7 +848,37 @@ LIMIT sqlc.arg(page_limit)
 OFFSET sqlc.arg(page_offset);
 
 -- name: AdminCountAuditEvents :one
-WITH audit_events AS (
+WITH feed AS (
+    SELECT
+        ae.id                        AS id,
+        ae.source                    AS source,
+        ae.event_type                AS event_type,
+        ae.actor_type                AS actor_type,
+        ae.actor_user_id             AS actor_user_id,
+        ae.actor_device_id           AS actor_device_id,
+        ae.actor_agent_id            AS actor_agent_id,
+        ae.task_id                   AS task_id,
+        ae.session_id                AS session_id,
+        ae.approval_id               AS approval_id,
+        NULL::text                   AS from_column_name,
+        NULL::text                   AS to_column_name,
+        NULL::text                   AS tool_name,
+        NULL::text                   AS risk_reason,
+        ae.payload                   AS payload,
+        ae.occurred_at               AS created_at,
+        ae.summary                   AS stored_summary,
+        ae.resource_type             AS resource_type,
+        ae.resource_id               AS resource_id
+    FROM audit_events ae
+    WHERE ae.workspace_id = sqlc.arg(workspace_id)::uuid
+      AND ae.source NOT IN ('task', 'approval')
+      AND (
+          sqlc.narg(sources)::text[] IS NULL
+          OR ae.source = ANY(sqlc.narg(sources)::text[])
+      )
+
+    UNION ALL
+
     SELECT
         te.id                        AS id,
         'task'::text                 AS source,
@@ -827,7 +899,10 @@ WITH audit_events AS (
         NULL::text                   AS tool_name,
         NULL::text                   AS risk_reason,
         te.payload                   AS payload,
-        te.created_at                AS created_at
+        te.created_at                AS created_at,
+        ''::text                     AS stored_summary,
+        NULL::text                   AS resource_type,
+        NULL::uuid                   AS resource_id
     FROM task_events te
     LEFT JOIN task_columns from_col
         ON from_col.id = te.from_column_id AND from_col.workspace_id = te.workspace_id
@@ -883,7 +958,10 @@ WITH audit_events AS (
         a.tool_name                  AS tool_name,
         a.risk_reason                AS risk_reason,
         NULL::jsonb                  AS payload,
-        COALESCE(a.decided_at, a.created_at) AS created_at
+        COALESCE(a.decided_at, a.created_at) AS created_at,
+        ''::text                     AS stored_summary,
+        NULL::text                   AS resource_type,
+        NULL::uuid                   AS resource_id
     FROM tool_approvals a
     LEFT JOIN sessions s
         ON s.id = a.session_id AND s.workspace_id = a.workspace_id
@@ -891,9 +969,50 @@ WITH audit_events AS (
       AND sqlc.arg(include_approval)::boolean
 )
 SELECT count(*)::bigint
-FROM audit_events
+FROM feed
 WHERE (sqlc.narg(event_types)::text[] IS NULL OR event_type = ANY(sqlc.narg(event_types)::text[]))
   AND (sqlc.narg(actor_user_id)::uuid IS NULL OR actor_user_id = sqlc.narg(actor_user_id)::uuid)
   AND (sqlc.narg(actor_device_id)::uuid IS NULL OR actor_device_id = sqlc.narg(actor_device_id)::uuid)
   AND created_at >= COALESCE(sqlc.narg(from_ts)::timestamptz, '-infinity'::timestamptz)
   AND created_at < COALESCE(sqlc.narg(to_ts)::timestamptz, 'infinity'::timestamptz);
+
+-- ============================================================================
+-- Notification delivery history (issue #141)
+-- ============================================================================
+
+-- name: AdminListNotificationDeliveries :many
+SELECT
+    d.id,
+    d.channel_id,
+    d.channel_type,
+    d.channel_name,
+    d.event_type,
+    d.approval_batch_id,
+    d.approval_id,
+    d.status,
+    d.attempt,
+    COALESCE(d.http_status, 0)::int     AS http_status,
+    COALESCE(d.error_code, '')::text    AS error_code,
+    COALESCE(d.error_redacted, '')::text AS error_redacted,
+    COALESCE(d.duration_ms, 0)::int     AS duration_ms,
+    d.recipient_hint,
+    d.created_at,
+    d.finished_at
+FROM notification_deliveries d
+WHERE d.workspace_id = sqlc.arg(workspace_id)::uuid
+  AND (sqlc.narg(channel_id)::uuid IS NULL OR d.channel_id = sqlc.narg(channel_id)::uuid)
+  AND (sqlc.narg(status)::text IS NULL OR d.status = sqlc.narg(status)::text)
+  AND d.created_at >= COALESCE(sqlc.narg(from_ts)::timestamptz, '-infinity'::timestamptz)
+  AND d.created_at < COALESCE(sqlc.narg(to_ts)::timestamptz, 'infinity'::timestamptz)
+ORDER BY d.created_at DESC, d.id DESC
+LIMIT sqlc.arg(page_limit)
+OFFSET sqlc.arg(page_offset);
+
+-- name: AdminCountNotificationDeliveries :one
+SELECT count(*)::bigint
+FROM notification_deliveries d
+WHERE d.workspace_id = sqlc.arg(workspace_id)::uuid
+  AND (sqlc.narg(channel_id)::uuid IS NULL OR d.channel_id = sqlc.narg(channel_id)::uuid)
+  AND (sqlc.narg(status)::text IS NULL OR d.status = sqlc.narg(status)::text)
+  AND d.created_at >= COALESCE(sqlc.narg(from_ts)::timestamptz, '-infinity'::timestamptz)
+  AND d.created_at < COALESCE(sqlc.narg(to_ts)::timestamptz, 'infinity'::timestamptz);

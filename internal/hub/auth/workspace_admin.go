@@ -15,6 +15,7 @@ import (
 
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/audit"
 	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
@@ -115,6 +116,19 @@ func (s *Service) UpdateWorkspace(
 		}
 		resp.Workspace, err = workspaceRecordToProto(updated)
 		if err != nil {
+			return err
+		}
+		if err := audit.RecordTx(ctx, tx, audit.Event{
+			WorkspaceID:  &wsID,
+			Source:       audit.SourceWorkspace,
+			EventType:    "workspace.updated",
+			Actor:        audit.UserActor(*p.UserID),
+			ResourceType: "workspace",
+			ResourceID:   &wsID,
+			Summary:      "workspace updated",
+			Payload:      map[string]any{"name": updated.Name, "status": updated.Status},
+			RequestID:    idemKey,
+		}); err != nil {
 			return err
 		}
 		if idemKey != "" {
@@ -219,6 +233,23 @@ func (s *Service) ArchiveWorkspace(
 				Status: targetStatus,
 			})
 			if err != nil {
+				return err
+			}
+			eventType := "workspace.archived"
+			if targetStatus == "active" {
+				eventType = "workspace.unarchived"
+			}
+			if err := audit.RecordTx(ctx, tx, audit.Event{
+				WorkspaceID:  &wsID,
+				Source:       audit.SourceWorkspace,
+				EventType:    eventType,
+				Actor:        audit.UserActor(*p.UserID),
+				ResourceType: "workspace",
+				ResourceID:   &wsID,
+				Summary:      eventType,
+				Payload:      map[string]any{"status": targetStatus},
+				RequestID:    idemKey,
+			}); err != nil {
 				return err
 			}
 		}

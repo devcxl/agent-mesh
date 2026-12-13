@@ -24,6 +24,7 @@ import (
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/audit"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -957,6 +958,21 @@ func (s *Service) ManageWorkspaceMember(
 				return err
 			}
 			resp.Removed = tag.RowsAffected() > 0
+			if resp.Removed {
+				targetID := targetUser.ID
+				if err := audit.RecordTx(ctx, tx, audit.Event{
+					WorkspaceID:  &wsID,
+					Source:       audit.SourceMember,
+					EventType:    "member.removed",
+					Actor:        audit.UserActor(*p.UserID),
+					ResourceType: "member",
+					ResourceID:   &targetID,
+					Summary:      "workspace member removed",
+					Payload:      map[string]any{"role": currentTargetRole},
+				}); err != nil {
+					return err
+				}
+			}
 			return nil
 		}
 
@@ -990,6 +1006,23 @@ func (s *Service) ManageWorkspaceMember(
 		var emailStr string
 		if targetUser.Email != nil {
 			emailStr = *targetUser.Email
+		}
+		eventType := "member.added"
+		if targetExists {
+			eventType = "member.updated"
+		}
+		targetID := targetUser.ID
+		if err := audit.RecordTx(ctx, tx, audit.Event{
+			WorkspaceID:  &wsID,
+			Source:       audit.SourceMember,
+			EventType:    eventType,
+			Actor:        audit.UserActor(*p.UserID),
+			ResourceType: "member",
+			ResourceID:   &targetID,
+			Summary:      "workspace member " + targetRole,
+			Payload:      map[string]any{"role": targetRole},
+		}); err != nil {
+			return err
 		}
 		resp.Membership = &authv1.WorkspaceMembership{
 			WorkspaceId:     wsID.String(),
@@ -1107,6 +1140,20 @@ func (s *Service) ManageDeviceWorkspace(
 				return err
 			}
 			resp.Removed = tag.RowsAffected() > 0
+			if resp.Removed {
+				devIDCopy := devID
+				if err := audit.RecordTx(ctx, tx, audit.Event{
+					WorkspaceID:  &wsID,
+					Source:       audit.SourceDevice,
+					EventType:    "device.grant_removed",
+					Actor:        audit.UserActor(*p.UserID),
+					ResourceType: "device",
+					ResourceID:   &devIDCopy,
+					Summary:      "device workspace access removed",
+				}); err != nil {
+					return err
+				}
+			}
 			return nil
 		}
 
@@ -1120,6 +1167,19 @@ func (s *Service) ManageDeviceWorkspace(
 			RETURNING created_at`,
 			devID, wsID, accessMode, *p.UserID,
 		).Scan(&createdAt); err != nil {
+			return err
+		}
+		devIDCopy := devID
+		if err := audit.RecordTx(ctx, tx, audit.Event{
+			WorkspaceID:  &wsID,
+			Source:       audit.SourceDevice,
+			EventType:    "device.grant_upserted",
+			Actor:        audit.UserActor(*p.UserID),
+			ResourceType: "device",
+			ResourceID:   &devIDCopy,
+			Summary:      "device workspace access " + accessMode,
+			Payload:      map[string]any{"access_mode": accessMode},
+		}); err != nil {
 			return err
 		}
 

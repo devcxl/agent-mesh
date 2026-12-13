@@ -27,6 +27,8 @@ type rpcClients struct {
 	hub         hubv1connect.HubControlServiceClient
 	storage     hubv1connect.StorageServiceClient
 	approvals   hubv1connect.ApprovalServiceClient
+	notify      authv1connect.NotificationChannelServiceClient
+	vault       hubv1connect.VaultServiceClient
 	checkpoints hubv1connect.CheckpointServiceClient
 	tagging     taggingv1connect.TaggingServiceClient
 }
@@ -68,6 +70,8 @@ func newClients(hubURL, token, workspaceID string) rpcClients {
 		hub:         hubv1connect.NewHubControlServiceClient(httpClient, hubURL, opts...),
 		storage:     hubv1connect.NewStorageServiceClient(httpClient, hubURL, opts...),
 		approvals:   hubv1connect.NewApprovalServiceClient(httpClient, hubURL, opts...),
+		notify:      authv1connect.NewNotificationChannelServiceClient(httpClient, hubURL, opts...),
+		vault:       hubv1connect.NewVaultServiceClient(httpClient, hubURL, opts...),
 		checkpoints: hubv1connect.NewCheckpointServiceClient(httpClient, hubURL, opts...),
 		tagging:     taggingv1connect.NewTaggingServiceClient(httpClient, hubURL, opts...),
 	}

@@ -28,6 +28,10 @@ const (
 	defaultDispatchTimeout   = 15 * time.Second
 	defaultMaxConcurrentSend = 16
 	maxResponseBodyBytes     = 64 * 1024
+	// defaultDeliveryRetryDelay seeds next_retry_at for failed attempts. No
+	// retry worker consumes it yet; it only makes the intent explicit and
+	// queryable.
+	defaultDeliveryRetryDelay = time.Minute
 )
 
 // ChannelRecord mirrors a row from notification_channels.
@@ -77,6 +81,7 @@ type ApprovalNotification struct {
 type NotificationDispatcher interface {
 	DispatchApprovalBatchAsync(ctx context.Context, note ApprovalNotification)
 	SendToChannel(ctx context.Context, ch ChannelRecord, secret []byte, payload NotificationPayload) error
+	SendTestToChannel(ctx context.Context, ch ChannelRecord, secret []byte, payload NotificationPayload) error
 }
 
 // ChannelSender delivers a sanitized NotificationPayload to a specific channel type.
@@ -96,6 +101,9 @@ type NotifierConfig struct {
 	HTTPClient     *http.Client
 	EmailTransport EmailTransport
 	Senders        map[authv1.NotificationChannelType]ChannelSender
+	// Recorder persists durable delivery attempt history. Defaults to a
+	// PostgreSQL recorder when Pool is set; a nil recorder disables history.
+	Recorder DeliveryRecorder
 	// WebPushVAPID is the Hub-managed key used when a web_push channel has no
 	// per-channel VAPID secret. Defaults to a disabled Web Push sender.
 	WebPushVAPID  *VAPIDKeyPair
@@ -106,14 +114,15 @@ type NotifierConfig struct {
 
 // Notifier dispatches redacted approval summaries and deep links across self-hosted notification channels.
 type Notifier struct {
-	pool    *pgxpool.Pool
-	vault   SecretDecryptor
-	client  *http.Client
-	senders map[authv1.NotificationChannelType]ChannelSender
-	now     func() time.Time
-	sem     chan struct{}
-	wg      sync.WaitGroup
-	onError func(channelID uuid.UUID, channelType authv1.NotificationChannelType, err error)
+	pool     *pgxpool.Pool
+	vault    SecretDecryptor
+	client   *http.Client
+	senders  map[authv1.NotificationChannelType]ChannelSender
+	recorder DeliveryRecorder
+	now      func() time.Time
+	sem      chan struct{}
+	wg       sync.WaitGroup
+	onError  func(channelID uuid.UUID, channelType authv1.NotificationChannelType, err error)
 }
 
 // NewNotifier constructs a Notifier wired with Web Push, Webhook, ntfy, Bark, Telegram, Slack, Feishu, WeCom, and Email senders.
@@ -148,14 +157,20 @@ func NewNotifier(cfg NotifierConfig) *Notifier {
 		}
 	}
 
+	recorder := cfg.Recorder
+	if recorder == nil {
+		recorder = NewDBDeliveryRecorder(cfg.Pool)
+	}
+
 	return &Notifier{
-		pool:    cfg.Pool,
-		vault:   cfg.Vault,
-		client:  client,
-		senders: senders,
-		now:     nowFn,
-		sem:     make(chan struct{}, maxConc),
-		onError: cfg.OnError,
+		pool:     cfg.Pool,
+		vault:    cfg.Vault,
+		client:   client,
+		senders:  senders,
+		recorder: recorder,
+		now:      nowFn,
+		sem:      make(chan struct{}, maxConc),
+		onError:  cfg.OnError,
 	}
 }
 
@@ -302,32 +317,110 @@ func (n *Notifier) DispatchApprovalBatch(ctx context.Context, note ApprovalNotif
 				return
 			}
 
-			var secretPlain []byte
-			if ch.SecretID != nil {
-				if n.vault == nil {
-					if n.onError != nil {
-						n.onError(ch.ID, ch.ChannelType, errors.New("vault is not configured for channel secret"))
-					}
-					return
-				}
-				dec, err := n.vault.DecryptSecretSystem(ctx, *ch.SecretID)
-				if err != nil {
-					if n.onError != nil {
-						n.onError(ch.ID, ch.ChannelType, err)
-					}
-					return
-				}
-				secretPlain = dec.Plaintext
-				defer clear(secretPlain)
+			attempt := DeliveryAttempt{
+				WorkspaceID:     &note.WorkspaceID,
+				Channel:         ch,
+				EventType:       payload.EventType,
+				ApprovalBatchID: &note.ApprovalBatchID,
 			}
+			if len(note.ApprovalIDs) > 0 {
+				firstApproval := note.ApprovalIDs[0]
+				attempt.ApprovalID = &firstApproval
+			}
+			attempt.DeliveryKey = fmt.Sprintf("approval-batch:%s:channel:%s:attempt:1", note.ApprovalBatchID, ch.ID)
+			attempt.Attempt = 1
 
-			if err := n.SendToChannel(ctx, ch, secretPlain, payload); err != nil && n.onError != nil {
+			if err := n.deliver(ctx, ch, payload, attempt, nil); err != nil && n.onError != nil {
 				n.onError(ch.ID, ch.ChannelType, err)
 			}
 		}()
 	}
 	dispatchWG.Wait()
 	return nil
+}
+
+// SendTestToChannel sends a synchronous test message through the recorder so a
+// channel test leaves the same durable, redacted delivery row as a real
+// dispatch. The caller owns secret decryption and clearing.
+func (n *Notifier) SendTestToChannel(
+	ctx context.Context,
+	ch ChannelRecord,
+	secret []byte,
+	payload NotificationPayload,
+) error {
+	if n == nil {
+		return errors.New("approval: notifier is nil")
+	}
+	attempt := DeliveryAttempt{
+		WorkspaceID:   ch.WorkspaceID,
+		Channel:       ch,
+		EventType:     payload.EventType,
+		DeliveryKey:   fmt.Sprintf("test:%s:%d", ch.ID, n.now().UTC().UnixNano()),
+		Attempt:       1,
+		RecipientHint: "",
+	}
+	return n.deliver(ctx, ch, payload, attempt, secret)
+}
+
+// deliver records a delivery attempt around one channel send. A nil secret is
+// resolved from the channel's secret_id; a non-nil secret is used as-is (the
+// caller already decrypted it). Recorder failures are logged, never returned.
+func (n *Notifier) deliver(
+	ctx context.Context,
+	ch ChannelRecord,
+	payload NotificationPayload,
+	attempt DeliveryAttempt,
+	predecrypted []byte,
+) error {
+	var recordID uuid.UUID
+	if n.recorder != nil {
+		id, err := n.recorder.Begin(ctx, attempt)
+		if err != nil {
+			warnRecorderFailure(ch.ID, "begin", err)
+		} else {
+			recordID = id
+		}
+	}
+
+	start := n.now()
+	secret := predecrypted
+	var sendErr error
+	if secret == nil && ch.SecretID != nil {
+		if n.vault == nil {
+			sendErr = errors.New("vault is not configured for channel secret")
+		} else {
+			dec, err := n.vault.DecryptSecretSystem(ctx, *ch.SecretID)
+			if err != nil {
+				sendErr = err
+			} else {
+				secret = dec.Plaintext
+				defer clear(secret)
+			}
+		}
+	}
+	if sendErr == nil {
+		// Best-effort "sending" transition just before the network call so a
+		// decryption failure is still recorded as a finished failure.
+		if recordID != uuid.Nil && n.recorder != nil {
+			if err := n.recorder.MarkSending(ctx, recordID); err != nil {
+				warnRecorderFailure(ch.ID, "sending", err)
+			}
+		}
+		sendErr = n.SendToChannel(ctx, ch, secret, payload)
+	}
+
+	outcome := deliveryErrorOutcome(sendErr)
+	outcome.DurationMS = durationMillis(start, n.now)
+	if sendErr != nil {
+		retryAt := n.now().UTC().Add(defaultDeliveryRetryDelay)
+		outcome.NextRetryAt = &retryAt
+	}
+	if recordID != uuid.Nil && n.recorder != nil {
+		if err := n.recorder.Finish(ctx, recordID, outcome); err != nil {
+			warnRecorderFailure(ch.ID, "finish", err)
+		}
+	}
+	return sendErr
 }
 
 func validateHTTPURL(raw string) (*url.URL, error) {

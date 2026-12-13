@@ -248,4 +248,121 @@ goose_up_to 7
 goose_up
 psql_db -f "$SCRIPT_DIR/00008_0010_assert.sql"
 
+# ---------------------------------------------------------------------------
+# Scenario 5: 00019 backfills task_events and tool_approvals into
+#             audit_events with redacted/bounded payloads, and a replay of the
+#             migration is idempotent (ON CONFLICT DO NOTHING).
+# ---------------------------------------------------------------------------
+echo "== scenario 5: 00019 audit backfill + redaction + dedupe =="
+create_db s5
+goose_up_to 18
+
+psql_db <<'SQL'
+INSERT INTO users (id, email, display_name, system_role, status)
+VALUES ('00000000-0000-4000-8000-000000000a01', 'audit-backfill@example.invalid', 'Audit Backfill', 'owner', 'active');
+INSERT INTO workspaces (id, name, owner_user_id)
+VALUES ('00000000-0000-4000-8000-000000000a02', 'audit-backfill-ws', '00000000-0000-4000-8000-000000000a01');
+INSERT INTO task_boards (id, workspace_id, name)
+VALUES ('00000000-0000-4000-8000-000000000a03', '00000000-0000-4000-8000-000000000a02', 'Audit Backfill Board');
+INSERT INTO task_columns (id, board_id, workspace_id, name, category, position)
+VALUES ('00000000-0000-4000-8000-000000000a04', '00000000-0000-4000-8000-000000000a03',
+        '00000000-0000-4000-8000-000000000a02', 'Backlog', 'backlog', 1);
+INSERT INTO tasks (id, workspace_id, board_id, column_id, title, position)
+VALUES ('00000000-0000-4000-8000-000000000a05', '00000000-0000-4000-8000-000000000a02',
+        '00000000-0000-4000-8000-000000000a03', '00000000-0000-4000-8000-000000000a04',
+        'Audit backfill task', 1);
+INSERT INTO task_events (id, workspace_id, task_id, actor_type, actor_user_id, event_type, payload, created_at)
+VALUES ('00000000-0000-4000-8000-000000000a06', '00000000-0000-4000-8000-000000000a02',
+        '00000000-0000-4000-8000-000000000a05', 'user', '00000000-0000-4000-8000-000000000a01',
+        'created', '{"title":"Audit backfill task","api_key":"sk-backfillsecret00000000000001","position":"1"}',
+        now() - interval '2 minutes');
+
+INSERT INTO model_providers (id, name, provider_type, base_url)
+VALUES ('00000000-0000-4000-8000-000000000b01', 'audit-backfill-provider', 'openai_compatible', 'https://example.invalid');
+INSERT INTO models (id, provider_id, model_code, display_name, context_window, max_output_tokens)
+VALUES ('00000000-0000-4000-8000-000000000b02', '00000000-0000-4000-8000-000000000b01',
+        'audit-backfill-model', 'Audit Backfill Model', 4096, 1024);
+INSERT INTO agents (id, workspace_id, name, model_id)
+VALUES ('00000000-0000-4000-8000-000000000b03', '00000000-0000-4000-8000-000000000a02',
+        'audit-backfill-agent', '00000000-0000-4000-8000-000000000b02');
+INSERT INTO sessions (id, workspace_id, agent_id, status, created_at, updated_at)
+VALUES ('00000000-0000-4000-8000-000000000b04', '00000000-0000-4000-8000-000000000a02',
+        '00000000-0000-4000-8000-000000000b03', 'completed', now() - interval '3 minutes', now() - interval '3 minutes');
+INSERT INTO messages (id, session_id, role, status, created_at)
+VALUES ('00000000-0000-4000-8000-000000000b05', '00000000-0000-4000-8000-000000000b04', 'assistant', 'completed', now() - interval '3 minutes');
+INSERT INTO message_blocks (id, message_id, seq_index, block_type, payload)
+VALUES ('00000000-0000-4000-8000-000000000b06', '00000000-0000-4000-8000-000000000b05', 0, 'tool_use', '{}'::jsonb);
+INSERT INTO tool_approvals (
+    id, workspace_id, session_id, message_block_id, requested_by_user_id,
+    tool_name, arguments_snapshot, risk_reason, status, modified_arguments,
+    decision_note, decided_by_user_id, decided_at, expires_at, created_at
+) VALUES (
+    '00000000-0000-4000-8000-000000000b07', '00000000-0000-4000-8000-000000000a02',
+    '00000000-0000-4000-8000-000000000b04', '00000000-0000-4000-8000-000000000b06',
+    '00000000-0000-4000-8000-000000000a01', 'shell',
+    '{"command":"echo sk-approvalargsecret00000000001"}', 'runs commands', 'approved',
+    '{"command":"echo safe"}', 'secret decision note', '00000000-0000-4000-8000-000000000a01',
+    now() - interval '1 minute', now() + interval '10 minutes', now() - interval '2 minutes'
+);
+SQL
+
+goose_up
+
+AUDIT_BACKFILL_ASSERT=$(mktemp)
+cat >"$AUDIT_BACKFILL_ASSERT" <<'SQL'
+DO $$
+DECLARE
+    task_count INT;
+    approval_count INT;
+    redacted_key TEXT;
+    approval_summary TEXT;
+BEGIN
+    SELECT count(*) INTO task_count FROM audit_events
+    WHERE source = 'task' AND source_id = '00000000-0000-4000-8000-000000000a06';
+    IF task_count <> 1 THEN
+        RAISE EXCEPTION '00019 backfill: task audit rows = %, want 1', task_count;
+    END IF;
+    SELECT payload->>'api_key' INTO redacted_key FROM audit_events
+    WHERE source = 'task' AND source_id = '00000000-0000-4000-8000-000000000a06';
+    IF redacted_key IS DISTINCT FROM '[redacted]' THEN
+        RAISE EXCEPTION '00019 backfill: api_key was not redacted (got %)', redacted_key;
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM audit_events
+        WHERE source = 'task' AND source_id = '00000000-0000-4000-8000-000000000a06'
+          AND payload::text LIKE '%sk-backfillsecret%'
+    ) THEN
+        RAISE EXCEPTION '00019 backfill: task payload leaked a secret';
+    END IF;
+
+    SELECT count(*), min(summary) INTO approval_count, approval_summary FROM audit_events
+    WHERE source = 'approval' AND source_id = '00000000-0000-4000-8000-000000000b07';
+    IF approval_count <> 1 THEN
+        RAISE EXCEPTION '00019 backfill: approval audit rows = %, want 1', approval_count;
+    END IF;
+    IF approval_summary NOT LIKE 'shell%runs commands%' THEN
+        RAISE EXCEPTION '00019 backfill: approval summary = %', approval_summary;
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM audit_events
+        WHERE source = 'approval'
+          AND (payload IS NOT NULL
+               OR summary LIKE '%sk-approvalargsecret%'
+               OR summary LIKE '%secret decision note%')
+    ) THEN
+        RAISE EXCEPTION '00019 backfill: approval arguments/notes leaked';
+    END IF;
+END $$;
+SQL
+psql_db -f "$AUDIT_BACKFILL_ASSERT"
+rm -f "$AUDIT_BACKFILL_ASSERT"
+
+# Re-running the migration path must not duplicate backfilled rows.
+goose_up
+row_count=$(psql_db -X -Atqc "SELECT count(*) FROM audit_events WHERE source IN ('task','approval');")
+if [[ "$row_count" != "2" ]]; then
+    echo "00019 backfill replay produced $row_count rows, want 2" >&2
+    exit 1
+fi
+
 echo "all migration upgrade tests passed"

@@ -33,6 +33,7 @@ import (
 	enrollmentv1 "github.com/devcxl/agent-mesh/gen/proto/enrollment/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/enrollment/v1/enrollmentv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/audit"
 )
 
 const (
@@ -295,11 +296,45 @@ func (c *Controller) CreateEnrollmentToken(
 				created_by_user_id, target_user_id, workspace_ids, expires_at
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			RETURNING id`
-		return tx.QueryRow(
+		if err := tx.QueryRow(
 			ctx, q,
 			tokenHash, aclRole, note, callerDeviceID,
 			callerUserID, targetUserID, wsIDs, expiresAt,
-		).Scan(&tokenID)
+		).Scan(&tokenID); err != nil {
+			return err
+		}
+		// Record the event (never the token or its hash). A token minted for
+		// several workspaces produces one row per workspace; a system-only
+		// token produces one global/system row.
+		actor := audit.Actor{Type: audit.ActorUser, UserID: &callerUserID, DeviceID: callerDeviceID}
+		payload := map[string]any{
+			"acl_role":   aclRole,
+			"expires_at": expiresAt.UTC().Format(time.RFC3339),
+		}
+		mint := func(workspaceID *uuid.UUID, sourceID string) error {
+			return audit.RecordTx(ctx, tx, audit.Event{
+				WorkspaceID:  workspaceID,
+				Source:       audit.SourceDevice,
+				EventType:    "device.enrollment_token_created",
+				Actor:        actor,
+				ResourceType: "enrollment_token",
+				ResourceID:   &tokenID,
+				Summary:      "enrollment token created",
+				Payload:      payload,
+				OccurredAt:   now,
+				SourceID:     sourceID,
+			})
+		}
+		if len(wsIDs) == 0 {
+			return mint(nil, tokenID.String())
+		}
+		for _, wsID := range wsIDs {
+			wsIDCopy := wsID
+			if err := mint(&wsIDCopy, tokenID.String()+":"+wsID.String()); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, mapDBError(err, "create enrollment token")
@@ -685,6 +720,35 @@ func (c *Controller) RevokeDevice(
 			if _, err := tx.Exec(ctx, qRevoke, deviceID); err != nil {
 				return mapDBError(err, "revoke device")
 			}
+			actor := audit.Actor{Type: audit.ActorUser, UserID: &callerUserID, DeviceID: callerDeviceID}
+			grantWS, err := deviceWorkspaceIDsTx(ctx, tx, deviceID)
+			if err != nil {
+				return err
+			}
+			record := func(workspaceID *uuid.UUID, sourceID string) error {
+				return audit.RecordTx(ctx, tx, audit.Event{
+					WorkspaceID:  workspaceID,
+					Source:       audit.SourceDevice,
+					EventType:    "device.revoked",
+					Actor:        actor,
+					ResourceType: "device",
+					ResourceID:   &deviceID,
+					Summary:      "device revoked",
+					OccurredAt:   now,
+					SourceID:     sourceID,
+				})
+			}
+			if len(grantWS) == 0 {
+				if err := record(nil, deviceID.String()); err != nil {
+					return err
+				}
+			}
+			for _, wsID := range grantWS {
+				wsIDCopy := wsID
+				if err := record(&wsIDCopy, deviceID.String()+":"+wsID.String()); err != nil {
+					return err
+				}
+			}
 		}
 
 		return nil
@@ -727,6 +791,24 @@ func (c *Controller) RevokeDevice(
 		DeviceId:  deviceID.String(),
 		RevokedAt: timestamppb.New(now),
 	}), nil
+}
+
+// deviceWorkspaceIDsTx returns the workspace ids currently granted to a device.
+func deviceWorkspaceIDsTx(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := tx.Query(ctx, `SELECT workspace_id FROM device_workspaces WHERE device_id = $1 ORDER BY workspace_id`, deviceID)
+	if err != nil {
+		return nil, mapDBError(err, "list device workspace grants")
+	}
+	defer rows.Close()
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, mapDBError(err, "scan device workspace grant")
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (c *Controller) requireHumanActor(ctx context.Context, action string) (uuid.UUID, *uuid.UUID, error) {
