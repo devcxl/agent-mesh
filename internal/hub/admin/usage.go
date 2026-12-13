@@ -61,64 +61,75 @@ func (s *Service) GetUsageSummary(
 		}
 		periodStart, periodEnd := resolveUsagePeriod(reqStart, reqEnd, budget.BudgetPeriodStart)
 
-		sessionTotals, err := q.AdminUsageSessionTotals(ctx, db.AdminUsageSessionTotalsParams{
-			WorkspaceID: pgUUID(wsID),
-			PeriodStart: pgtype.Timestamptz{Time: periodStart, Valid: true},
-			PeriodEnd:   pgtype.Timestamptz{Time: periodEnd, Valid: true},
-		})
-		if err != nil {
-			return fmt.Errorf("session usage totals: %w", err)
-		}
-		messageTotals, err := q.AdminUsageMessageTotals(ctx, db.AdminUsageMessageTotalsParams{
-			WorkspaceID: pgUUID(wsID),
-			PeriodStart: pgtype.Timestamptz{Time: periodStart, Valid: true},
-			PeriodEnd:   pgtype.Timestamptz{Time: periodEnd, Valid: true},
-		})
-		if err != nil {
-			return fmt.Errorf("message usage totals: %w", err)
-		}
-		delegationTotals, err := q.AdminUsageDelegationTotals(ctx, db.AdminUsageDelegationTotalsParams{
-			WorkspaceID: pgUUID(wsID),
-			PeriodStart: pgtype.Timestamptz{Time: periodStart, Valid: true},
-			PeriodEnd:   pgtype.Timestamptz{Time: periodEnd, Valid: true},
-		})
-		if err != nil {
-			return fmt.Errorf("delegation usage totals: %w", err)
-		}
+		// A closed period that exactly matches an immutable rollover snapshot is
+		// served from history. The current live budget period always stays live.
+		if snap, ok, err := closedUsageSnapshot(ctx, q, wsID, periodStart, periodEnd, budget); err != nil {
+			return err
+		} else if !ok {
+			sessionTotals, err := q.AdminUsageSessionTotals(ctx, db.AdminUsageSessionTotalsParams{
+				WorkspaceID: pgUUID(wsID),
+				PeriodStart: pgtype.Timestamptz{Time: periodStart, Valid: true},
+				PeriodEnd:   pgtype.Timestamptz{Time: periodEnd, Valid: true},
+			})
+			if err != nil {
+				return fmt.Errorf("session usage totals: %w", err)
+			}
+			messageTotals, err := q.AdminUsageMessageTotals(ctx, db.AdminUsageMessageTotalsParams{
+				WorkspaceID: pgUUID(wsID),
+				PeriodStart: pgtype.Timestamptz{Time: periodStart, Valid: true},
+				PeriodEnd:   pgtype.Timestamptz{Time: periodEnd, Valid: true},
+			})
+			if err != nil {
+				return fmt.Errorf("message usage totals: %w", err)
+			}
+			delegationTotals, err := q.AdminUsageDelegationTotals(ctx, db.AdminUsageDelegationTotalsParams{
+				WorkspaceID: pgUUID(wsID),
+				PeriodStart: pgtype.Timestamptz{Time: periodStart, Valid: true},
+				PeriodEnd:   pgtype.Timestamptz{Time: periodEnd, Valid: true},
+			})
+			if err != nil {
+				return fmt.Errorf("delegation usage totals: %w", err)
+			}
 
-		totalSpent, err := formatUSD(sessionTotals.SpentUsd)
-		if err != nil {
-			return fmt.Errorf("format total spent: %w", err)
-		}
-		reserved, err := formatUSD(sessionTotals.ReservedUsd)
-		if err != nil {
-			return fmt.Errorf("format reserved: %w", err)
-		}
-		budgetUSD, err := formatUSD(budget.MonthlyBudgetUsd)
-		if err != nil {
-			return fmt.Errorf("format workspace budget: %w", err)
-		}
-		delegationSpent, err := formatUSD(delegationTotals.SpentUsd)
-		if err != nil {
-			return fmt.Errorf("format delegation spent: %w", err)
-		}
-		delegationReserved, err := formatUSD(delegationTotals.ReservedUsd)
-		if err != nil {
-			return fmt.Errorf("format delegation reserved: %w", err)
-		}
+			totalSpent, err := formatUSD(sessionTotals.SpentUsd)
+			if err != nil {
+				return fmt.Errorf("format total spent: %w", err)
+			}
+			reserved, err := formatUSD(sessionTotals.ReservedUsd)
+			if err != nil {
+				return fmt.Errorf("format reserved: %w", err)
+			}
+			budgetUSD, err := formatUSD(budget.MonthlyBudgetUsd)
+			if err != nil {
+				return fmt.Errorf("format workspace budget: %w", err)
+			}
+			delegationSpent, err := formatUSD(delegationTotals.SpentUsd)
+			if err != nil {
+				return fmt.Errorf("format delegation spent: %w", err)
+			}
+			delegationReserved, err := formatUSD(delegationTotals.ReservedUsd)
+			if err != nil {
+				return fmt.Errorf("format delegation reserved: %w", err)
+			}
 
-		resp.TotalSpentUsd = totalSpent
-		resp.ReservedUsd = reserved
-		resp.BudgetUsd = budgetUSD
-		resp.SessionCount = sessionTotals.SessionCount
-		resp.MessageCount = messageTotals.MessageCount
-		resp.DelegationSpentUsd = delegationSpent
-		resp.DelegationReservedUsd = delegationReserved
-		resp.Utilization = utilization(sessionTotals.SpentUsd, budget.MonthlyBudgetUsd)
-		resp.PeriodStart = timestamppb.New(periodStart)
-		resp.PeriodEnd = timestamppb.New(periodEnd)
-		resp.BudgetPeriodStart = timestamppb.New(budget.BudgetPeriodStart.Time)
-		resp.GeneratedAt = timestamppb.Now()
+			resp.TotalSpentUsd = totalSpent
+			resp.ReservedUsd = reserved
+			resp.BudgetUsd = budgetUSD
+			resp.SessionCount = sessionTotals.SessionCount
+			resp.MessageCount = messageTotals.MessageCount
+			resp.DelegationSpentUsd = delegationSpent
+			resp.DelegationReservedUsd = delegationReserved
+			resp.Utilization = utilization(sessionTotals.SpentUsd, budget.MonthlyBudgetUsd)
+			resp.PeriodStart = timestamppb.New(periodStart)
+			resp.PeriodEnd = timestamppb.New(periodEnd)
+			resp.BudgetPeriodStart = timestamppb.New(budget.BudgetPeriodStart.Time)
+			resp.GeneratedAt = timestamppb.Now()
+			resp.Source = usageSourceLive
+		} else {
+			if err := applyUsageSnapshot(resp, snap, budget, periodStart, periodEnd); err != nil {
+				return err
+			}
+		}
 
 		if groupBy == "" || seriesLimit == 0 {
 			return nil

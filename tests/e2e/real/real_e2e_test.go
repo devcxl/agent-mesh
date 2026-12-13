@@ -28,6 +28,7 @@ func TestRealBinariesEndToEnd(t *testing.T) {
 	t.Run("admin_phase_a", func(t *testing.T) { testAdminPhaseA(t, f) })
 	t.Run("admin_a2a_list", func(t *testing.T) { testAdminA2AList(t, f) })
 	t.Run("admin_phase_b1", func(t *testing.T) { testAdminPhaseB1(t, f) })
+	t.Run("admin_usage_snapshots", func(t *testing.T) { testAdminUsageSnapshots(t, f) })
 	t.Run("admin_audit_events", func(t *testing.T) { testAdminAuditEvents(t, f) })
 	t.Run("admin_history", func(t *testing.T) { testAdminHistory(t, f) })
 

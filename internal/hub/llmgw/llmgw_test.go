@@ -979,6 +979,28 @@ func TestLLMGWPostgresRLSAndBillingIntegration(t *testing.T) {
 		if !periodMatchesCurrentMonth || periodSpent != "0.010500" {
 			t.Fatalf("unexpected post-rollover workspace state: currentMonth=%v spent=%q", periodMatchesCurrentMonth, periodSpent)
 		}
+
+		// Rollover captured the closed period before overwriting the accumulator.
+		var snapshotCount int
+		var snapshotTotal, legacySpent string
+		if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+				SELECT count(*),
+				       COALESCE(max(total_spent_usd), 0)::text,
+				       COALESCE(max(dimensions->>'legacy_budget_period_spent_usd'), '')
+				FROM usage_period_snapshots
+				WHERE workspace_id = $1
+				  AND period_kind = 'budget_period'
+				  AND period_start = date_trunc('month', now()) - interval '1 month'
+				  AND period_end = date_trunc('month', now())`, wsAID,
+			).Scan(&snapshotCount, &snapshotTotal, &legacySpent)
+		}); err != nil {
+			t.Fatalf("read preflight rollover snapshot: %v", err)
+		}
+		if snapshotCount != 1 || snapshotTotal != "0.000000" || legacySpent != "1.000000" {
+			t.Fatalf("preflight snapshot count=%d total=%q legacy=%q, want 1/0.000000/1.000000",
+				snapshotCount, snapshotTotal, legacySpent)
+		}
 	})
 
 	t.Run("session and workspace monthly budget circuit breakers block dispatch", func(t *testing.T) {

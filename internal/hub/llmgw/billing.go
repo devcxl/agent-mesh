@@ -292,20 +292,43 @@ func SettleMessage(
 
 		// ONLY when message_cost_settle returns applied == true do we increment workspaces.budget_period_spent_usd.
 		if applied {
+			// Lock the workspace row so the old accumulator is captured before it
+			// is overwritten, and so concurrent settlements serialize the reset.
+			var currentStart, oldStart time.Time
+			var oldSpent pgtype.Numeric
 			err = tx.QueryRow(ctx, `
-				UPDATE workspaces
-				SET budget_period_spent_usd = CASE
-				        WHEN date_trunc('month', now()) > budget_period_start THEN $2::numeric(18,6)
-				        ELSE budget_period_spent_usd + $2::numeric(18,6)
-				    END,
-				    budget_period_start = CASE
-				        WHEN date_trunc('month', now()) > budget_period_start THEN date_trunc('month', now())
-				        ELSE budget_period_start
-				    END
+				SELECT date_trunc('month', now()), budget_period_start, budget_period_spent_usd
+				FROM workspaces
 				WHERE id = $1
-				RETURNING monthly_budget_usd, budget_period_start, budget_period_spent_usd`,
-				msgWSID, settledCost.ToPGNumeric(),
-			).Scan(&wsMonthlyBudgetNum, &wsPeriodStart, &wsPeriodSpentNum)
+				FOR UPDATE`,
+				msgWSID,
+			).Scan(&currentStart, &oldStart, &oldSpent)
+			if err != nil {
+				return fmt.Errorf("llmgw: lock workspace budget period: %w", err)
+			}
+
+			if currentStart.After(oldStart) {
+				// The closed period is append-only history from here on.
+				if err := captureClosedBudgetPeriod(ctx, tx, msgWSID, oldStart, currentStart, oldSpent); err != nil {
+					return err
+				}
+				err = tx.QueryRow(ctx, `
+					UPDATE workspaces
+					SET budget_period_spent_usd = $2::numeric(18,6),
+					    budget_period_start     = $3
+					WHERE id = $1
+					RETURNING monthly_budget_usd, budget_period_start, budget_period_spent_usd`,
+					msgWSID, settledCost.ToPGNumeric(), currentStart,
+				).Scan(&wsMonthlyBudgetNum, &wsPeriodStart, &wsPeriodSpentNum)
+			} else {
+				err = tx.QueryRow(ctx, `
+					UPDATE workspaces
+					SET budget_period_spent_usd = budget_period_spent_usd + $2::numeric(18,6)
+					WHERE id = $1
+					RETURNING monthly_budget_usd, budget_period_start, budget_period_spent_usd`,
+					msgWSID, settledCost.ToPGNumeric(),
+				).Scan(&wsMonthlyBudgetNum, &wsPeriodStart, &wsPeriodSpentNum)
+			}
 			if err != nil {
 				return fmt.Errorf("llmgw: update workspace period spend: %w", err)
 			}

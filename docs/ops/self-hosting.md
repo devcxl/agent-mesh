@@ -650,10 +650,13 @@ journalctl -u agent-hub -n 50 --no-pager
 | `AGENT_MESH_REAPER_LIMIT` | `200` | 单轮扫描上限 |
 | `AGENT_MESH_REAPER_LEASE_GRACE_SECONDS` | `30` | 重启宽限，避免误杀存活会话 |
 | `AGENT_MESH_QUEUE_DISPATCH_INTERVAL` | `15s` | 离线排队会话派发；`0` 关闭 |
+| `AGENT_MESH_USAGE_SNAPSHOT_SWEEP_INTERVAL` | `1h` | 空闲工作区已结束预算周期的快照巡检；`0` 关闭；启用时启动先扫一次 |
 | `AGENT_MESH_BLOCK_FLUSH_INTERVAL` | `750ms` | 流式 Block 批量落盘间隔 |
 | `AGENT_MESH_RATE_LIMIT_RPS` / `_BURST` | `50` / `100` | 公网按 IP+Token 限流 |
 | `AGENT_MESH_MAX_BODY_BYTES` | `4194304` | 公网请求体上限（4 MiB） |
 | `AGENT_MESH_SHUTDOWN_TIMEOUT` | `30s` | SIGTERM 优雅停机上限 |
+
+**用量周期快照**：预算回滚（结算/流式 preflight）会在同一事务内先把旧周期写入只追加的 `usage_period_snapshots`，再覆盖 `budget_period_spent_usd`；空闲工作区由 `AGENT_MESH_USAGE_SNAPSHOT_SWEEP_INTERVAL` 巡检补齐。历史周期可通过 `ListUsageSnapshots` 或 `GetUsageSummary`（`source=snapshot`）读取。快照是聚合行，**不是逐笔账本**；除 `dimensions` 中的模型/设备/Agent/UTC 日聚合外没有逐日消息历史，也没有按日重算能力。
 
 **记忆 LLM**：默认 `AGENT_MESH_MEMORY_EXTRACTOR=deterministic`（无网络）。改为 `llm` 时需先通过 Vault/模型目录配置 provider，并用 `AGENT_MESH_MEMORY_MODEL_ID` / `_MODEL_CODE` / `_PROVIDER` 选择模型；配置失败会 fail-open 回退确定性提取，不会阻止启动。
 

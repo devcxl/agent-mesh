@@ -46,6 +46,9 @@ const (
 	// AdminServiceGetUsageSummaryProcedure is the fully-qualified name of the AdminService's
 	// GetUsageSummary RPC.
 	AdminServiceGetUsageSummaryProcedure = "/admin.v1.AdminService/GetUsageSummary"
+	// AdminServiceListUsageSnapshotsProcedure is the fully-qualified name of the AdminService's
+	// ListUsageSnapshots RPC.
+	AdminServiceListUsageSnapshotsProcedure = "/admin.v1.AdminService/ListUsageSnapshots"
 	// AdminServiceListUsageRecordsProcedure is the fully-qualified name of the AdminService's
 	// ListUsageRecords RPC.
 	AdminServiceListUsageRecordsProcedure = "/admin.v1.AdminService/ListUsageRecords"
@@ -93,6 +96,12 @@ type AdminServiceClient interface {
 	// reported separately and is never added to total_spent_usd, so a delegated
 	// child session is counted exactly once (through its own session row).
 	GetUsageSummary(context.Context, *connect.Request[v1.GetUsageSummaryRequest]) (*connect.Response[v1.GetUsageSummaryResponse], error)
+	// ListUsageSnapshots returns immutable closed-period snapshots for one
+	// workspace. Budget rollover captures the previous period before overwriting
+	// workspaces.budget_period_spent_usd, and an idle sweep captures periods that
+	// never rolled over. Snapshots are tenant-scoped and contain aggregate totals
+	// plus optional bounded dimensions; they never contain message content.
+	ListUsageSnapshots(context.Context, *connect.Request[v1.ListUsageSnapshotsRequest]) (*connect.Response[v1.ListUsageSnapshotsResponse], error)
 	// ListUsageRecords returns typed session/message/delegation projections for
 	// one workspace. Records carry cost/status/timestamps only; prompts and
 	// message content are never returned.
@@ -173,6 +182,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("GetUsageSummary")),
 			connect.WithClientOptions(opts...),
 		),
+		listUsageSnapshots: connect.NewClient[v1.ListUsageSnapshotsRequest, v1.ListUsageSnapshotsResponse](
+			httpClient,
+			baseURL+AdminServiceListUsageSnapshotsProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("ListUsageSnapshots")),
+			connect.WithClientOptions(opts...),
+		),
 		listUsageRecords: connect.NewClient[v1.ListUsageRecordsRequest, v1.ListUsageRecordsResponse](
 			httpClient,
 			baseURL+AdminServiceListUsageRecordsProcedure,
@@ -225,6 +240,7 @@ type adminServiceClient struct {
 	listDevices                *connect.Client[v1.ListDevicesRequest, v1.ListDevicesResponse]
 	listAgents                 *connect.Client[v1.ListAgentsRequest, v1.ListAgentsResponse]
 	getUsageSummary            *connect.Client[v1.GetUsageSummaryRequest, v1.GetUsageSummaryResponse]
+	listUsageSnapshots         *connect.Client[v1.ListUsageSnapshotsRequest, v1.ListUsageSnapshotsResponse]
 	listUsageRecords           *connect.Client[v1.ListUsageRecordsRequest, v1.ListUsageRecordsResponse]
 	listMemories               *connect.Client[v1.ListMemoriesRequest, v1.ListMemoriesResponse]
 	searchMemories             *connect.Client[v1.SearchMemoriesRequest, v1.SearchMemoriesResponse]
@@ -257,6 +273,11 @@ func (c *adminServiceClient) ListAgents(ctx context.Context, req *connect.Reques
 // GetUsageSummary calls admin.v1.AdminService.GetUsageSummary.
 func (c *adminServiceClient) GetUsageSummary(ctx context.Context, req *connect.Request[v1.GetUsageSummaryRequest]) (*connect.Response[v1.GetUsageSummaryResponse], error) {
 	return c.getUsageSummary.CallUnary(ctx, req)
+}
+
+// ListUsageSnapshots calls admin.v1.AdminService.ListUsageSnapshots.
+func (c *adminServiceClient) ListUsageSnapshots(ctx context.Context, req *connect.Request[v1.ListUsageSnapshotsRequest]) (*connect.Response[v1.ListUsageSnapshotsResponse], error) {
+	return c.listUsageSnapshots.CallUnary(ctx, req)
 }
 
 // ListUsageRecords calls admin.v1.AdminService.ListUsageRecords.
@@ -318,6 +339,12 @@ type AdminServiceHandler interface {
 	// reported separately and is never added to total_spent_usd, so a delegated
 	// child session is counted exactly once (through its own session row).
 	GetUsageSummary(context.Context, *connect.Request[v1.GetUsageSummaryRequest]) (*connect.Response[v1.GetUsageSummaryResponse], error)
+	// ListUsageSnapshots returns immutable closed-period snapshots for one
+	// workspace. Budget rollover captures the previous period before overwriting
+	// workspaces.budget_period_spent_usd, and an idle sweep captures periods that
+	// never rolled over. Snapshots are tenant-scoped and contain aggregate totals
+	// plus optional bounded dimensions; they never contain message content.
+	ListUsageSnapshots(context.Context, *connect.Request[v1.ListUsageSnapshotsRequest]) (*connect.Response[v1.ListUsageSnapshotsResponse], error)
 	// ListUsageRecords returns typed session/message/delegation projections for
 	// one workspace. Records carry cost/status/timestamps only; prompts and
 	// message content are never returned.
@@ -394,6 +421,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("GetUsageSummary")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceListUsageSnapshotsHandler := connect.NewUnaryHandler(
+		AdminServiceListUsageSnapshotsProcedure,
+		svc.ListUsageSnapshots,
+		connect.WithSchema(adminServiceMethods.ByName("ListUsageSnapshots")),
+		connect.WithHandlerOptions(opts...),
+	)
 	adminServiceListUsageRecordsHandler := connect.NewUnaryHandler(
 		AdminServiceListUsageRecordsProcedure,
 		svc.ListUsageRecords,
@@ -448,6 +481,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceListAgentsHandler.ServeHTTP(w, r)
 		case AdminServiceGetUsageSummaryProcedure:
 			adminServiceGetUsageSummaryHandler.ServeHTTP(w, r)
+		case AdminServiceListUsageSnapshotsProcedure:
+			adminServiceListUsageSnapshotsHandler.ServeHTTP(w, r)
 		case AdminServiceListUsageRecordsProcedure:
 			adminServiceListUsageRecordsHandler.ServeHTTP(w, r)
 		case AdminServiceListMemoriesProcedure:
@@ -489,6 +524,10 @@ func (UnimplementedAdminServiceHandler) ListAgents(context.Context, *connect.Req
 
 func (UnimplementedAdminServiceHandler) GetUsageSummary(context.Context, *connect.Request[v1.GetUsageSummaryRequest]) (*connect.Response[v1.GetUsageSummaryResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.GetUsageSummary is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) ListUsageSnapshots(context.Context, *connect.Request[v1.ListUsageSnapshotsRequest]) (*connect.Response[v1.ListUsageSnapshotsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.ListUsageSnapshots is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) ListUsageRecords(context.Context, *connect.Request[v1.ListUsageRecordsRequest]) (*connect.Response[v1.ListUsageRecordsResponse], error) {

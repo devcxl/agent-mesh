@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devcxl/agent-mesh/internal/hub/admin"
 	"github.com/devcxl/agent-mesh/internal/hub/auth/oidcprovider"
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
 	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
@@ -93,6 +94,9 @@ type Config struct {
 	QueueDispatchInterval time.Duration
 	// QueueMetricsInterval drives the DB queue-depth gauge collector. Zero disables it.
 	QueueMetricsInterval time.Duration
+	// UsageSnapshotSweepInterval drives the idle-workspace usage-period
+	// snapshot sweep. Zero disables it.
+	UsageSnapshotSweepInterval time.Duration
 
 	// Long-term memory extraction (Issue #46). Extractor is deterministic or llm;
 	// the llm path resolves a model catalog row and decrypts its provider secret.
@@ -164,6 +168,7 @@ func LoadConfigFromEnv() Config {
 		ReaperInterval:             envDuration("AGENT_MESH_REAPER_INTERVAL", reaper.DefaultInterval),
 		QueueDispatchInterval:      envDurationAllowZero("AGENT_MESH_QUEUE_DISPATCH_INTERVAL", orchestrator.DefaultQueueDispatchInterval),
 		QueueMetricsInterval:       envDurationAllowZero("AGENT_MESH_QUEUE_METRICS_INTERVAL", defaultQueueMetricsInterval),
+		UsageSnapshotSweepInterval: envDurationAllowZero("AGENT_MESH_USAGE_SNAPSHOT_SWEEP_INTERVAL", admin.DefaultUsageSnapshotSweepInterval),
 		ReaperLimit:                int32(envInt("AGENT_MESH_REAPER_LIMIT", int(reaper.DefaultLimit))),
 		ReaperLeaseGraceSeconds:    int32(envInt("AGENT_MESH_REAPER_LEASE_GRACE_SECONDS", int(reaper.DefaultLeaseGraceSeconds))),
 		BlockFlushInterval:         envDuration("AGENT_MESH_BLOCK_FLUSH_INTERVAL", 750*time.Millisecond),

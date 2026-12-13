@@ -291,6 +291,97 @@ WHERE d.workspace_id = sqlc.arg(workspace_id)::uuid
   AND d.created_at >= sqlc.arg(period_start)::timestamptz
   AND d.created_at < sqlc.arg(period_end)::timestamptz;
 
+-- ============================================================================
+-- Usage-period snapshots (#141)
+-- ============================================================================
+
+-- Exact closed-period snapshot lookup used by GetUsageSummary for historical
+-- reads. The caller still enforces workspace membership and system/admin scope.
+-- name: AdminGetUsageSnapshot :one
+SELECT
+    s.id,
+    s.workspace_id,
+    s.period_kind,
+    s.period_start,
+    s.period_end,
+    s.total_spent_usd,
+    s.reserved_usd,
+    s.settled_message_cost_usd,
+    s.delegation_spent_usd,
+    s.delegation_reserved_usd,
+    s.session_count,
+    s.message_count,
+    s.dimensions,
+    s.generated_at,
+    s.created_at
+FROM usage_period_snapshots s
+WHERE s.workspace_id = sqlc.arg(workspace_id)::uuid
+  AND s.period_kind = sqlc.arg(period_kind)::text
+  AND s.period_start = sqlc.arg(period_start)::timestamptz
+  AND s.period_end = sqlc.arg(period_end)::timestamptz;
+
+-- name: AdminListUsageSnapshots :many
+SELECT
+    s.id,
+    s.workspace_id,
+    s.period_kind,
+    s.period_start,
+    s.period_end,
+    s.total_spent_usd,
+    s.reserved_usd,
+    s.settled_message_cost_usd,
+    s.delegation_spent_usd,
+    s.delegation_reserved_usd,
+    s.session_count,
+    s.message_count,
+    s.dimensions,
+    s.generated_at,
+    s.created_at
+FROM usage_period_snapshots s
+WHERE s.workspace_id = sqlc.arg(workspace_id)::uuid
+  AND (sqlc.narg(from_ts)::timestamptz IS NULL OR s.period_start >= sqlc.narg(from_ts)::timestamptz)
+  AND (sqlc.narg(to_ts)::timestamptz IS NULL OR s.period_end <= sqlc.narg(to_ts)::timestamptz)
+ORDER BY s.period_start DESC, s.id DESC
+LIMIT sqlc.arg(page_limit)
+OFFSET sqlc.arg(page_offset);
+
+-- name: AdminCountUsageSnapshots :one
+SELECT count(*)::bigint
+FROM usage_period_snapshots s
+WHERE s.workspace_id = sqlc.arg(workspace_id)::uuid
+  AND (sqlc.narg(from_ts)::timestamptz IS NULL OR s.period_start >= sqlc.narg(from_ts)::timestamptz)
+  AND (sqlc.narg(to_ts)::timestamptz IS NULL OR s.period_end <= sqlc.narg(to_ts)::timestamptz);
+
+-- Idle workspaces whose budget period is behind the current calendar month and
+-- which have not been captured yet. The NOT EXISTS keeps every sweep pass
+-- bounded: a captured workspace never appears again for the same start.
+-- name: AdminWorkspacesNeedingUsageSnapshot :many
+SELECT
+    w.id,
+    w.budget_period_start,
+    w.budget_period_spent_usd
+FROM workspaces w
+WHERE w.status <> 'deleted'
+  AND w.budget_period_start < date_trunc('month', now())
+  AND NOT EXISTS (
+      SELECT 1
+      FROM usage_period_snapshots s
+      WHERE s.workspace_id = w.id
+        AND s.period_kind = 'budget_period'
+        AND s.period_start = w.budget_period_start
+  )
+ORDER BY w.budget_period_start ASC, w.id ASC
+LIMIT sqlc.arg(batch_size)::integer;
+
+-- name: AdminCaptureUsageSnapshot :one
+SELECT usage_period_snapshot_capture(
+    sqlc.arg(workspace_id)::uuid,
+    sqlc.arg(period_kind)::text,
+    sqlc.arg(period_start)::timestamptz,
+    sqlc.arg(period_end)::timestamptz,
+    sqlc.narg(budget_period_spent_usd)::numeric
+) AS id;
+
 -- Shared series projection for model/device/agent/day. The grouping column and
 -- ordering are supplied by each query; token counters tolerate non-numeric
 -- token_usage payloads by ignoring them.

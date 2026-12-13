@@ -12,6 +12,37 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const adminCaptureUsageSnapshot = `-- name: AdminCaptureUsageSnapshot :one
+SELECT usage_period_snapshot_capture(
+    $1::uuid,
+    $2::text,
+    $3::timestamptz,
+    $4::timestamptz,
+    $5::numeric
+) AS id
+`
+
+type AdminCaptureUsageSnapshotParams struct {
+	WorkspaceID          pgtype.UUID        `json:"workspace_id"`
+	PeriodKind           string             `json:"period_kind"`
+	PeriodStart          pgtype.Timestamptz `json:"period_start"`
+	PeriodEnd            pgtype.Timestamptz `json:"period_end"`
+	BudgetPeriodSpentUsd pgtype.Numeric     `json:"budget_period_spent_usd"`
+}
+
+func (q *Queries) AdminCaptureUsageSnapshot(ctx context.Context, arg AdminCaptureUsageSnapshotParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, adminCaptureUsageSnapshot,
+		arg.WorkspaceID,
+		arg.PeriodKind,
+		arg.PeriodStart,
+		arg.PeriodEnd,
+		arg.BudgetPeriodSpentUsd,
+	)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const adminCountAgents = `-- name: AdminCountAgents :one
 SELECT count(*)::bigint
 FROM agents a
@@ -406,6 +437,27 @@ func (q *Queries) AdminCountUsageSessionRecords(ctx context.Context, arg AdminCo
 	return column_1, err
 }
 
+const adminCountUsageSnapshots = `-- name: AdminCountUsageSnapshots :one
+SELECT count(*)::bigint
+FROM usage_period_snapshots s
+WHERE s.workspace_id = $1::uuid
+  AND ($2::timestamptz IS NULL OR s.period_start >= $2::timestamptz)
+  AND ($3::timestamptz IS NULL OR s.period_end <= $3::timestamptz)
+`
+
+type AdminCountUsageSnapshotsParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	FromTs      pgtype.Timestamptz `json:"from_ts"`
+	ToTs        pgtype.Timestamptz `json:"to_ts"`
+}
+
+func (q *Queries) AdminCountUsageSnapshots(ctx context.Context, arg AdminCountUsageSnapshotsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adminCountUsageSnapshots, arg.WorkspaceID, arg.FromTs, arg.ToTs)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const adminCountUsers = `-- name: AdminCountUsers :one
 SELECT count(*)::bigint
 FROM users
@@ -644,6 +696,71 @@ func (q *Queries) AdminGetMemoryForUpdate(ctx context.Context, arg AdminGetMemor
 		&i.Memory.EmbeddingModelCode,
 		&i.Memory.TrustLevel,
 		&i.HasEmbedding,
+	)
+	return i, err
+}
+
+const adminGetUsageSnapshot = `-- name: AdminGetUsageSnapshot :one
+
+SELECT
+    s.id,
+    s.workspace_id,
+    s.period_kind,
+    s.period_start,
+    s.period_end,
+    s.total_spent_usd,
+    s.reserved_usd,
+    s.settled_message_cost_usd,
+    s.delegation_spent_usd,
+    s.delegation_reserved_usd,
+    s.session_count,
+    s.message_count,
+    s.dimensions,
+    s.generated_at,
+    s.created_at
+FROM usage_period_snapshots s
+WHERE s.workspace_id = $1::uuid
+  AND s.period_kind = $2::text
+  AND s.period_start = $3::timestamptz
+  AND s.period_end = $4::timestamptz
+`
+
+type AdminGetUsageSnapshotParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	PeriodKind  string             `json:"period_kind"`
+	PeriodStart pgtype.Timestamptz `json:"period_start"`
+	PeriodEnd   pgtype.Timestamptz `json:"period_end"`
+}
+
+// ============================================================================
+// Usage-period snapshots (#141)
+// ============================================================================
+// Exact closed-period snapshot lookup used by GetUsageSummary for historical
+// reads. The caller still enforces workspace membership and system/admin scope.
+func (q *Queries) AdminGetUsageSnapshot(ctx context.Context, arg AdminGetUsageSnapshotParams) (UsagePeriodSnapshot, error) {
+	row := q.db.QueryRow(ctx, adminGetUsageSnapshot,
+		arg.WorkspaceID,
+		arg.PeriodKind,
+		arg.PeriodStart,
+		arg.PeriodEnd,
+	)
+	var i UsagePeriodSnapshot
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.PeriodKind,
+		&i.PeriodStart,
+		&i.PeriodEnd,
+		&i.TotalSpentUsd,
+		&i.ReservedUsd,
+		&i.SettledMessageCostUsd,
+		&i.DelegationSpentUsd,
+		&i.DelegationReservedUsd,
+		&i.SessionCount,
+		&i.MessageCount,
+		&i.Dimensions,
+		&i.GeneratedAt,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -1758,6 +1875,82 @@ func (q *Queries) AdminListUsageRecords(ctx context.Context, arg AdminListUsageR
 	return items, nil
 }
 
+const adminListUsageSnapshots = `-- name: AdminListUsageSnapshots :many
+SELECT
+    s.id,
+    s.workspace_id,
+    s.period_kind,
+    s.period_start,
+    s.period_end,
+    s.total_spent_usd,
+    s.reserved_usd,
+    s.settled_message_cost_usd,
+    s.delegation_spent_usd,
+    s.delegation_reserved_usd,
+    s.session_count,
+    s.message_count,
+    s.dimensions,
+    s.generated_at,
+    s.created_at
+FROM usage_period_snapshots s
+WHERE s.workspace_id = $1::uuid
+  AND ($2::timestamptz IS NULL OR s.period_start >= $2::timestamptz)
+  AND ($3::timestamptz IS NULL OR s.period_end <= $3::timestamptz)
+ORDER BY s.period_start DESC, s.id DESC
+LIMIT $5
+OFFSET $4
+`
+
+type AdminListUsageSnapshotsParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	FromTs      pgtype.Timestamptz `json:"from_ts"`
+	ToTs        pgtype.Timestamptz `json:"to_ts"`
+	PageOffset  int32              `json:"page_offset"`
+	PageLimit   int32              `json:"page_limit"`
+}
+
+func (q *Queries) AdminListUsageSnapshots(ctx context.Context, arg AdminListUsageSnapshotsParams) ([]UsagePeriodSnapshot, error) {
+	rows, err := q.db.Query(ctx, adminListUsageSnapshots,
+		arg.WorkspaceID,
+		arg.FromTs,
+		arg.ToTs,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UsagePeriodSnapshot
+	for rows.Next() {
+		var i UsagePeriodSnapshot
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.PeriodKind,
+			&i.PeriodStart,
+			&i.PeriodEnd,
+			&i.TotalSpentUsd,
+			&i.ReservedUsd,
+			&i.SettledMessageCostUsd,
+			&i.DelegationSpentUsd,
+			&i.DelegationReservedUsd,
+			&i.SessionCount,
+			&i.MessageCount,
+			&i.Dimensions,
+			&i.GeneratedAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const adminListUsers = `-- name: AdminListUsers :many
 
 SELECT
@@ -2622,4 +2815,52 @@ func (q *Queries) AdminVerifyMemory(ctx context.Context, arg AdminVerifyMemoryPa
 	var id pgtype.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const adminWorkspacesNeedingUsageSnapshot = `-- name: AdminWorkspacesNeedingUsageSnapshot :many
+SELECT
+    w.id,
+    w.budget_period_start,
+    w.budget_period_spent_usd
+FROM workspaces w
+WHERE w.status <> 'deleted'
+  AND w.budget_period_start < date_trunc('month', now())
+  AND NOT EXISTS (
+      SELECT 1
+      FROM usage_period_snapshots s
+      WHERE s.workspace_id = w.id
+        AND s.period_kind = 'budget_period'
+        AND s.period_start = w.budget_period_start
+  )
+ORDER BY w.budget_period_start ASC, w.id ASC
+LIMIT $1::integer
+`
+
+type AdminWorkspacesNeedingUsageSnapshotRow struct {
+	ID                   pgtype.UUID        `json:"id"`
+	BudgetPeriodStart    pgtype.Timestamptz `json:"budget_period_start"`
+	BudgetPeriodSpentUsd pgtype.Numeric     `json:"budget_period_spent_usd"`
+}
+
+// Idle workspaces whose budget period is behind the current calendar month and
+// which have not been captured yet. The NOT EXISTS keeps every sweep pass
+// bounded: a captured workspace never appears again for the same start.
+func (q *Queries) AdminWorkspacesNeedingUsageSnapshot(ctx context.Context, batchSize int32) ([]AdminWorkspacesNeedingUsageSnapshotRow, error) {
+	rows, err := q.db.Query(ctx, adminWorkspacesNeedingUsageSnapshot, batchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminWorkspacesNeedingUsageSnapshotRow
+	for rows.Next() {
+		var i AdminWorkspacesNeedingUsageSnapshotRow
+		if err := rows.Scan(&i.ID, &i.BudgetPeriodStart, &i.BudgetPeriodSpentUsd); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
