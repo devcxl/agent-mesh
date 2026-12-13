@@ -28,8 +28,10 @@ not by trust. A body `workspace_id` must match the authenticated
 
 ## Usage accounting (Phase B1)
 
-`GetUsageSummary` aggregates existing rows; no ledger table and no historical
-monthly snapshots are introduced.
+`GetUsageSummary` aggregates existing rows. Since #141 it can also serve a
+closed budget period from an immutable snapshot captured at rollover; there is
+still no per-spend ledger table and no per-day snapshot beyond the bounded
+`dimensions` aggregate.
 
 * **Total spend** = `SUM(sessions.spent_usd)` for sessions created inside the
   effective window. This is the single total. A delegated child session carries
@@ -55,9 +57,40 @@ monthly snapshots are introduced.
   over the union; `total_count` sums the matching kind counts. Records contain
   cost/status/timestamps only — never prompts or message content.
 
-Budget rollover still overwrites `workspaces.budget_period_spent_usd`; the
-console does not reconstruct prior periods from that column. Explicit
-`period_start`/`period_end` remain the way to look at older windows.
+### Usage-period snapshots (#141)
+
+Budget rollover still overwrites `workspaces.budget_period_spent_usd`, but since
+#141 it first captures the closed period into the append-only
+`usage_period_snapshots` table **inside the same transaction**:
+
+* **Capture points.** `SettleMessage` (settlement) and the streaming preflight
+  both call `usage_period_snapshot_capture` after locking the workspace row and
+  before replacing the accumulator. A bounded background sweeper
+  (`admin.UsageSnapshotSweeper`, `AGENT_MESH_USAGE_SNAPSHOT_SWEEP_INTERVAL`,
+  default `1h`, `0` disables) captures closed periods for idle workspaces that
+  never rolled over; it sweeps once at startup and then periodically. The
+  sweep only inserts a snapshot for the workspace's stored
+  `budget_period_start`; it does not advance or reset the live period. The
+  unique key `(workspace_id, period_kind, period_start, period_end)` plus
+  `ON CONFLICT DO NOTHING` makes concurrent settlement/preflight/sweep
+  captures idempotent.
+* **Accounting boundary.** Snapshots mirror the live summary: session totals
+  from `sessions.created_at` in the window, message cost from
+  `messages.cost_usd` with `settled_at IS NOT NULL` **and `messages.created_at`
+  in the window**, and delegation totals reported separately. A message created
+  in the closed period but settled afterwards is therefore attributed to the
+  created period, matching a live re-aggregation of the same window.
+  `dimensions.legacy_budget_period_spent_usd` preserves the exact accumulator
+  value that rollover overwrote.
+* **Reads.** `ListUsageSnapshots` returns tenant-scoped snapshots
+  (`period_start DESC, id DESC`, `limit`/`offset`, optional period filters).
+  `GetUsageSummary` serves a closed period from its snapshot when one exists
+  exactly and adds `source = "snapshot"`; the current budget period and closed
+  windows without a snapshot keep using live aggregation (`source = "live"`).
+* **No ledger.** Snapshots are aggregate rows, not a spend ledger. Per-day
+  history beyond `dimensions` (model/device/agent/day totals, top 50 each) is
+  not retained; audit/delivery tables are the only append-only event history.
+  There is no admin UI for snapshots yet.
 
 ## Audit / event feed (Phase B3 + #141)
 
@@ -180,6 +213,8 @@ there is no server-side aggregation or denormalized view.
   series as a table; date inputs switch the window and a "Budget period" button
   clears them. The record table is `ListUsageRecords` with kind/date filters and
   `limit`/`offset` paging. It never requests or displays prompts or content.
+  `ListUsageSnapshots` exists on the API but is not rendered by the PWA yet;
+  historical windows are read through `GetUsageSummary` (`source=snapshot`).
 * **Memory** filters by scope (workspace, or global for system admins), type,
   trust, and include-superseded; the search box calls `SearchMemories` and shows
   RRF scores until cleared. Verify/unverify and delete are confirmed, gated by

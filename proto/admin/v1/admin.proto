@@ -43,6 +43,13 @@ service AdminService {
   // child session is counted exactly once (through its own session row).
   rpc GetUsageSummary(GetUsageSummaryRequest) returns (GetUsageSummaryResponse);
 
+  // ListUsageSnapshots returns immutable closed-period snapshots for one
+  // workspace. Budget rollover captures the previous period before overwriting
+  // workspaces.budget_period_spent_usd, and an idle sweep captures periods that
+  // never rolled over. Snapshots are tenant-scoped and contain aggregate totals
+  // plus optional bounded dimensions; they never contain message content.
+  rpc ListUsageSnapshots(ListUsageSnapshotsRequest) returns (ListUsageSnapshotsResponse);
+
   // ListUsageRecords returns typed session/message/delegation projections for
   // one workspace. Records carry cost/status/timestamps only; prompts and
   // message content are never returned.
@@ -314,6 +321,56 @@ message GetUsageSummaryResponse {
   // Effective window used for the aggregation.
   google.protobuf.Timestamp period_start = 12;
   google.protobuf.Timestamp period_end = 13;
+  // "live" when computed from current rows, "snapshot" when the requested
+  // closed period exactly matches an immutable usage_period_snapshots row.
+  string source = 14;
+}
+
+enum UsagePeriodKind {
+  USAGE_PERIOD_KIND_UNSPECIFIED = 0;
+  // Calendar month boundary (reserved for future calendar-month snapshots).
+  USAGE_PERIOD_KIND_CALENDAR_MONTH = 1;
+  // The workspace budget period that was overwritten by rollover.
+  USAGE_PERIOD_KIND_BUDGET_PERIOD = 2;
+}
+
+message UsageSnapshot {
+  string id = 1;
+  string workspace_id = 2;
+  UsagePeriodKind period_kind = 3;
+  google.protobuf.Timestamp period_start = 4;
+  google.protobuf.Timestamp period_end = 5;
+  // Fixed-point USD strings with 6 decimals.
+  string total_spent_usd = 6;
+  string reserved_usd = 7;
+  string settled_message_cost_usd = 8;
+  string delegation_spent_usd = 9;
+  string delegation_reserved_usd = 10;
+  int64 session_count = 11;
+  int64 message_count = 12;
+  // Bounded JSON object with model/device/agent/day totals and
+  // legacy_budget_period_spent_usd. Empty when the period had no traffic.
+  string dimensions_json = 13;
+  google.protobuf.Timestamp generated_at = 14;
+  google.protobuf.Timestamp created_at = 15;
+}
+
+message ListUsageSnapshotsRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  // Optional filter: only snapshots whose period_start is >= this value.
+  google.protobuf.Timestamp period_start = 2;
+  // Optional filter: only snapshots whose period_end is <= this value.
+  google.protobuf.Timestamp period_end = 3;
+  // Page size. Defaults to 50, values above 200 are clamped to 200.
+  int32 limit = 4;
+  // Zero-based offset over the period_start DESC, id DESC ordering.
+  int32 offset = 5;
+}
+
+message ListUsageSnapshotsResponse {
+  repeated UsageSnapshot snapshots = 1;
+  int64 total_count = 2;
 }
 
 message SessionUsageRecord {

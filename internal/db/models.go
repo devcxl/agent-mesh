@@ -671,6 +671,24 @@ type ToolApproval struct {
 	ApprovalBatchID      pgtype.UUID        `json:"approval_batch_id"`
 }
 
+type UsagePeriodSnapshot struct {
+	ID                    pgtype.UUID        `json:"id"`
+	WorkspaceID           pgtype.UUID        `json:"workspace_id"`
+	PeriodKind            string             `json:"period_kind"`
+	PeriodStart           pgtype.Timestamptz `json:"period_start"`
+	PeriodEnd             pgtype.Timestamptz `json:"period_end"`
+	TotalSpentUsd         pgtype.Numeric     `json:"total_spent_usd"`
+	ReservedUsd           pgtype.Numeric     `json:"reserved_usd"`
+	SettledMessageCostUsd pgtype.Numeric     `json:"settled_message_cost_usd"`
+	DelegationSpentUsd    pgtype.Numeric     `json:"delegation_spent_usd"`
+	DelegationReservedUsd pgtype.Numeric     `json:"delegation_reserved_usd"`
+	SessionCount          int64              `json:"session_count"`
+	MessageCount          int64              `json:"message_count"`
+	Dimensions            []byte             `json:"dimensions"`
+	GeneratedAt           pgtype.Timestamptz `json:"generated_at"`
+	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+}
+
 type User struct {
 	ID              pgtype.UUID        `json:"id"`
 	Email           *string            `json:"email"`

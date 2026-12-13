@@ -1065,16 +1065,47 @@ func (p *pgStore) PreflightAndCreateMessage(
 
 		// Workspace monthly budget circuit breaker (handling month rollover).
 		if periodRolloverDue {
-			if err := tx.QueryRow(ctx, `
-				UPDATE workspaces
-				SET budget_period_spent_usd = 0.000000,
-				    budget_period_start     = date_trunc('month', now())
+			// Serialize rollover per workspace and capture the closed period before
+			// resetting the accumulator. A concurrent settlement may have already
+			// advanced the period, so re-check under the row lock.
+			var currentStart, oldStart time.Time
+			var oldSpent pgtype.Numeric
+			lockErr := tx.QueryRow(ctx, `
+				SELECT date_trunc('month', now()), budget_period_start, budget_period_spent_usd
+				FROM workspaces
 				WHERE id = $1
-				  AND date_trunc('month', now()) > budget_period_start
-				RETURNING budget_period_spent_usd`,
+				FOR UPDATE`,
 				wsID,
-			).Scan(&wsPeriodSpentNum); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
+			).Scan(&currentStart, &oldStart, &oldSpent)
+			if lockErr != nil && !errors.Is(lockErr, pgx.ErrNoRows) {
+				return lockErr
+			}
+			if lockErr == nil {
+				if currentStart.After(oldStart) {
+					if err := captureClosedBudgetPeriod(ctx, tx, wsID, oldStart, currentStart, oldSpent); err != nil {
+						return err
+					}
+					err := tx.QueryRow(ctx, `
+						UPDATE workspaces
+						SET budget_period_spent_usd = 0.000000,
+						    budget_period_start     = $2
+						WHERE id = $1
+						  AND budget_period_start = $3
+						RETURNING budget_period_spent_usd`,
+						wsID, currentStart, oldStart,
+					).Scan(&wsPeriodSpentNum)
+					if errors.Is(err, pgx.ErrNoRows) {
+						err = tx.QueryRow(ctx, `
+							SELECT budget_period_spent_usd FROM workspaces WHERE id = $1`,
+							wsID,
+						).Scan(&wsPeriodSpentNum)
+					}
+					if err != nil {
+						return err
+					}
+				} else {
+					wsPeriodSpentNum = oldSpent
+				}
 			}
 		}
 		if wsMonthlyBudgetNum.Valid {

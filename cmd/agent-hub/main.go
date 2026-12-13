@@ -311,6 +311,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	fs.BoolVar(&cfg.AllowInsecurePublicHTTP, "allow-insecure-http", cfg.AllowInsecurePublicHTTP, "Allow plain HTTP on public plane (dev/test only)")
 	fs.BoolVar(&cfg.WGEnabled, "wg-enabled", cfg.WGEnabled, "Enable kernel WireGuard peer replay and handshake polling")
 	fs.DurationVar(&cfg.QueueDispatchInterval, "queue-dispatch-interval", cfg.QueueDispatchInterval, "Offline queued-session dispatch interval (0 disables)")
+	fs.DurationVar(&cfg.UsageSnapshotSweepInterval, "usage-snapshot-sweep-interval", cfg.UsageSnapshotSweepInterval, "Idle-workspace usage-period snapshot sweep interval (0 disables)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -399,6 +400,19 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	adminSvc, err := admin.NewService(pool, admin.WithMemoryRetriever(memory.NewRetriever(0)))
 	if err != nil {
 		return fmt.Errorf("init admin service: %w", err)
+	}
+	// Idle workspaces never hit settlement/preflight rollover, so a bounded
+	// background sweep captures their closed budget period before history can
+	// be lost. A zero interval disables it entirely.
+	var usageSnapshotSweeper *admin.UsageSnapshotSweeper
+	if cfg.UsageSnapshotSweepInterval > 0 {
+		usageSnapshotSweeper, err = admin.NewUsageSnapshotSweeper(pool, admin.UsageSnapshotSweeperConfig{
+			Interval: cfg.UsageSnapshotSweepInterval,
+			Logger:   logger,
+		})
+		if err != nil {
+			return fmt.Errorf("init usage snapshot sweeper: %w", err)
+		}
 	}
 	if cfg.AllowLoopbackDeviceAuth {
 		logger.Warn("loopback device authentication enabled; this bypasses WireGuard peer-IP binding and must not be used on a reachable Hub")
@@ -853,6 +867,18 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 			defer bgWG.Done()
 			if err := queueDispatcher.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
 				logger.Error("queue dispatcher exited unexpectedly", slog.Any("error", err))
+			}
+		}()
+	}
+
+	// Usage snapshot sweep is fail-open: a capture failure is logged per
+	// workspace and the loop keeps running.
+	if usageSnapshotSweeper != nil {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			if err := usageSnapshotSweeper.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
+				logger.Error("usage snapshot sweeper exited unexpectedly", slog.Any("error", err))
 			}
 		}()
 	}
