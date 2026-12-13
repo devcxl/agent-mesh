@@ -1,6 +1,7 @@
 package app
 
 import (
+	"reflect"
 	"strings"
 	"time"
 
@@ -166,6 +167,11 @@ type BoardState struct {
 	Kanban      kanban.State
 	Events      TaskEventsState
 	Dialog      *BoardDialog
+	// Queued maps a task id to the session id the Hub queued for it because
+	// the routed device was offline. It is refreshed with the board (one
+	// ListSessions call, never per card) and cleared once the session becomes
+	// active or finishes.
+	Queued map[string]string
 }
 
 // TaskEventsState is the timeline of the task open in the detail drawer.
@@ -810,6 +816,17 @@ type ApprovalsState struct {
 	Err      string
 }
 
+// NodeSession is one worker entry of a resident daemon's /v1/status payload.
+type NodeSession struct {
+	SessionID   string
+	WorkspaceID string
+	WorktreeID  string
+	Kind        string
+	State       string
+	StartedAt   time.Time
+	LastError   string
+}
+
 // NodeState is the local agent-node supervisor state: what /v1/status reports
 // plus what the desktop supervisor did about it.
 type NodeState struct {
@@ -823,6 +840,15 @@ type NodeState struct {
 	LeaseSessionID string
 	FencingToken   int64
 	UptimeSeconds  int64
+	// Daemon reports that /v1/status came from a resident multi-session daemon
+	// (it reported max_sessions or a sessions list).
+	Daemon bool
+	// DaemonConfigured mirrors NodeLaunchConfig.Mode so the panel can explain
+	// that a daemon was requested even while it is offline.
+	DaemonConfigured bool
+	MaxSessions      int
+	ActiveSessions   int
+	Sessions         []NodeSession
 	// Supervised reports that the running node is the child process this
 	// desktop instance started (as opposed to an externally started node).
 	Supervised bool
@@ -970,6 +996,7 @@ func cloneState(s State) State {
 	out := s
 	out.Workspaces = append([]Workspace(nil), s.Workspaces...)
 	out.Account.Memberships = append([]Membership(nil), s.Account.Memberships...)
+	out.Node.Sessions = append([]NodeSession(nil), s.Node.Sessions...)
 	out.Passkeys.Items = append([]Passkey(nil), s.Passkeys.Items...)
 	out.Sessions.Items = append([]hubclient.SessionSummary(nil), s.Sessions.Items...)
 	out.Files.Items = append([]hubclient.Attachment(nil), s.Files.Items...)
@@ -984,6 +1011,13 @@ func cloneState(s State) State {
 	out.Board.Snapshot.Tags = append([]hubclient.TaskTag(nil), s.Board.Snapshot.Tags...)
 	out.Board.Kanban = s.Board.Kanban.Clone()
 	out.Board.Events.Items = append([]hubclient.TaskEvent(nil), s.Board.Events.Items...)
+	if s.Board.Queued != nil {
+		queued := make(map[string]string, len(s.Board.Queued))
+		for taskID, sessionID := range s.Board.Queued {
+			queued[taskID] = sessionID
+		}
+		out.Board.Queued = queued
+	}
 	if s.Board.Dialog != nil {
 		dialog := *s.Board.Dialog
 		out.Board.Dialog = &dialog
@@ -1065,7 +1099,7 @@ func cloneBlocks(blocks []sessions.Block) []sessions.Block {
 }
 
 func nodeStateFromStatus(st nodeclient.Status) NodeState {
-	return NodeState{
+	out := NodeState{
 		Reachable:      true,
 		State:          st.State,
 		Version:        st.Version,
@@ -1076,5 +1110,30 @@ func nodeStateFromStatus(st nodeclient.Status) NodeState {
 		LeaseSessionID: st.LeaseSessionID,
 		FencingToken:   st.FencingToken,
 		UptimeSeconds:  st.UptimeSeconds,
+		Daemon:         st.IsDaemon(),
+		MaxSessions:    st.MaxSessions,
+		ActiveSessions: st.ActiveSessions,
 	}
+	if len(st.Sessions) > 0 {
+		out.Sessions = make([]NodeSession, 0, len(st.Sessions))
+		for _, session := range st.Sessions {
+			out.Sessions = append(out.Sessions, NodeSession{
+				SessionID:   session.SessionID,
+				WorkspaceID: session.WorkspaceID,
+				WorktreeID:  session.WorktreeID,
+				Kind:        session.Kind,
+				State:       session.State,
+				StartedAt:   session.StartedAt,
+				LastError:   session.LastError,
+			})
+		}
+	}
+	return out
+}
+
+// nodeStatesEqual compares two node states including their session lists,
+// ignoring the CheckedAt timestamp that applyNode stamps on every publish.
+func nodeStatesEqual(a, b NodeState) bool {
+	a.CheckedAt, b.CheckedAt = time.Time{}, time.Time{}
+	return reflect.DeepEqual(a, b)
 }

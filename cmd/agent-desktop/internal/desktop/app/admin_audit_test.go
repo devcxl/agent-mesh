@@ -57,21 +57,25 @@ func TestAdminAuditFiltersAndPagination(t *testing.T) {
 		t.Fatalf("filter offset = %d, want 0", in.Offset)
 	}
 
-	a.SetAdminAuditPage(1)
+	// Capture the call baseline before each trigger: the refresh runs on its
+	// own goroutine, so on a multi-core runner it can finish before the test
+	// reads the count, and a post-trigger baseline would wait for a call that
+	// already happened.
 	calls := admin.inspect().auditCalls
+	a.SetAdminAuditPage(1)
 	waitFor(t, "audit next page", func() bool {
 		in := admin.inspect()
 		return in.auditCalls > calls && in.lastAuditInput.Offset == adminAuditPageSize
 	})
-	a.SetAdminAuditPage(-1)
 	calls = admin.inspect().auditCalls
+	a.SetAdminAuditPage(-1)
 	waitFor(t, "audit previous page", func() bool {
 		in := admin.inspect()
 		return in.auditCalls > calls && in.lastAuditInput.Offset == 0
 	})
 
-	a.ResetAdminAuditFilters()
 	calls = admin.inspect().auditCalls
+	a.ResetAdminAuditFilters()
 	waitFor(t, "audit reset", func() bool {
 		in := admin.inspect()
 		return in.auditCalls > calls && len(in.lastAuditInput.Sources) == 0 &&

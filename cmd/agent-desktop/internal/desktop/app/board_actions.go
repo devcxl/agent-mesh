@@ -229,16 +229,68 @@ func (a *App) startTaskSession(dialog BoardDialog) {
 			return
 		}
 		var snap hubclient.BoardSnapshot
-		a.update(func(s *State) {
-			s.Board.Kanban.ApplyTask(res.Task)
-			upsertSnapshotTask(&s.Board.Snapshot, res.Task)
-			s.TaskGraph.OverrideNote = ""
-			snap = s.Board.Snapshot
-			s.Banner = i18n.T("board.notice.started", res.SessionID)
-		})
+		sessionID := res.SessionID
+		switch {
+		case res.Reused:
+			if res.ExistingSessionID != "" {
+				sessionID = res.ExistingSessionID
+			}
+			a.update(func(s *State) {
+				s.Board.Kanban.ApplyTask(res.Task)
+				upsertSnapshotTask(&s.Board.Snapshot, res.Task)
+				s.TaskGraph.OverrideNote = ""
+				snap = s.Board.Snapshot
+				if res.Queued && dialog.TaskID != "" && sessionID != "" {
+					queued := make(map[string]string, len(s.Board.Queued)+1)
+					for taskID, queuedSessionID := range s.Board.Queued {
+						queued[taskID] = queuedSessionID
+					}
+					queued[dialog.TaskID] = sessionID
+					s.Board.Queued = queued
+				}
+				s.Banner = i18n.T("board.notice.reused", sessionID)
+			})
+		case res.Queued:
+			if res.QueuedSessionID != "" {
+				sessionID = res.QueuedSessionID
+			}
+			a.update(func(s *State) {
+				s.Board.Kanban.ApplyTask(res.Task)
+				upsertSnapshotTask(&s.Board.Snapshot, res.Task)
+				s.TaskGraph.OverrideNote = ""
+				snap = s.Board.Snapshot
+				queued := make(map[string]string, len(s.Board.Queued)+1)
+				for taskID, queuedSessionID := range s.Board.Queued {
+					queued[taskID] = queuedSessionID
+				}
+				if dialog.TaskID != "" && sessionID != "" {
+					queued[dialog.TaskID] = sessionID
+				}
+				s.Board.Queued = queued
+				if res.QueueReason != "" {
+					s.Banner = i18n.T("board.notice.queuedReason", res.QueueReason)
+				} else {
+					s.Banner = i18n.T("board.notice.queued")
+				}
+			})
+		default:
+			a.update(func(s *State) {
+				s.Board.Kanban.ApplyTask(res.Task)
+				upsertSnapshotTask(&s.Board.Snapshot, res.Task)
+				s.TaskGraph.OverrideNote = ""
+				snap = s.Board.Snapshot
+				s.Banner = i18n.T("board.notice.started", sessionID)
+			})
+		}
 		a.persistBoard(snap)
 		a.RefreshTaskGraphAsync(dialog.TaskID)
-		a.FocusSession(res.SessionID)
+		// A brand-new queued run has no live transcript yet; a reused session
+		// (including a reused queued one) exists and should be opened.
+		if !res.Queued || res.Reused {
+			if sessionID != "" {
+				a.FocusSession(sessionID)
+			}
+		}
 	}()
 }
 

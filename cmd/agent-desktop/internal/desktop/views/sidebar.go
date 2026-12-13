@@ -49,6 +49,23 @@ func (s *Shell) nodeStatus(c *ui.Context, node app.NodeState) {
 		if node.Reachable && node.UptimeSeconds > 0 {
 			ui.Text(c, i18n.T("node.uptime", formatUptime(node.UptimeSeconds))).FontSize(11).TextColor(t.TextMuted)
 		}
+		if node.DaemonConfigured || node.Daemon {
+			label := i18n.T("node.daemonConfigured", node.MaxSessions)
+			if node.Daemon {
+				label = i18n.T("node.daemon", node.ActiveSessions, node.MaxSessions)
+			}
+			ui.Text(c, label).FontSize(11).TextColor(t.TextMuted)
+		}
+		for _, session := range node.Sessions {
+			line := i18n.T("node.daemonSession", shortID(session.SessionID), session.State)
+			if session.Kind != "" {
+				line = i18n.T("node.daemonSessionKind", shortID(session.SessionID), session.Kind, session.State)
+			}
+			ui.Text(c, line).FontSize(10).TextColor(t.TextMuted).SingleLine()
+			if session.LastError != "" {
+				ui.Text(c, session.LastError).FontSize(9).TextColor(t.Danger).Wrap()
+			}
+		}
 		if node.AutostartEnabled || node.SupervisorPhase != "" {
 			ui.Text(c, i18n.T("node.autostart", supervisorLabel(node))).FontSize(11).TextColor(t.TextMuted)
 		}

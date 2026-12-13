@@ -52,7 +52,37 @@ func (a *App) refreshWorkspace(ctx context.Context, workspaceID string, epoch ui
 	// projection-only read, so a failure degrades those panels without
 	// marking the whole workspace offline.
 	a.refreshSessionsForWorkspace(ctx, workspaceID, epoch)
+	// Queued badges are a board projection of the same ListSessions API: one
+	// status=queued page maps every card, never one call per card.
+	a.refreshQueuedSessions(ctx, workspaceID, epoch)
 	return firstErr
+}
+
+// refreshQueuedSessions rebuilds Board.Queued from one ListSessions call with
+// status=queued. A task whose session is no longer queued (active, completed or
+// failed) disappears from the map, which clears its card badge.
+func (a *App) refreshQueuedSessions(ctx context.Context, workspaceID string, epoch uint64) {
+	if a.sessionLister == nil || !a.workspaceIsCurrent(workspaceID, epoch) {
+		return
+	}
+	page, err := a.sessionLister.ListSessions(ctx, workspaceID, hubclient.SessionFilter{
+		Status: hubclient.SessionFilterQueued,
+		Limit:  200,
+	})
+	if err != nil || !a.workspaceIsCurrent(workspaceID, epoch) {
+		// A queued-badge read failure must not mark the workspace offline; the
+		// cards simply keep no badge rather than lying about a queued run.
+		return
+	}
+	queued := make(map[string]string, len(page.Sessions))
+	for _, session := range page.Sessions {
+		if session.TaskID != "" && session.ID != "" {
+			queued[session.TaskID] = session.ID
+		}
+	}
+	a.update(func(s *State) {
+		s.Board.Queued = queued
+	})
 }
 
 func (a *App) loadCached(ctx context.Context, workspaceID string, epoch uint64) {

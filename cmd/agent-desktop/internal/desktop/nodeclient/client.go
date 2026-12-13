@@ -37,9 +37,25 @@ type Config struct {
 	HTTPClient *http.Client
 }
 
+// SessionStatus is one per-session worker entry of a resident daemon's
+// /v1/status payload. Single-session nodes leave Sessions nil.
+type SessionStatus struct {
+	SessionID   string    `json:"session_id"`
+	WorkspaceID string    `json:"workspace_id"`
+	WorktreeID  string    `json:"worktree_id"`
+	Kind        string    `json:"kind"`
+	State       string    `json:"state"`
+	StartedAt   time.Time `json:"started_at"`
+	LastError   string    `json:"last_error,omitempty"`
+}
+
 // Status mirrors cmd/agent-node's StatusSnapshot. Fields the node cannot
 // observe (for example a WireGuard handshake on a non-WireGuard node) stay
 // empty and are rendered as unknown rather than guessed.
+//
+// A resident daemon additionally reports MaxSessions/ActiveSessions/Sessions.
+// The daemon snapshot shares the identity fields with the single-session
+// snapshot, so one shape decodes both.
 type Status struct {
 	NodeID          string    `json:"node_id,omitempty"`
 	Version         string    `json:"version,omitempty"`
@@ -56,7 +72,17 @@ type Status struct {
 	UptimeSeconds   int64     `json:"uptime_seconds,omitempty"`
 	WGHandshakeAt   string    `json:"wg_handshake_at,omitempty"`
 	LastError       string    `json:"last_error,omitempty"`
+
+	// Daemon fields. MaxSessions is always present in a daemon snapshot and
+	// absent from a single-session node, so it is the reliable discriminator.
+	MaxSessions    int             `json:"max_sessions,omitempty"`
+	ActiveSessions int             `json:"active_sessions,omitempty"`
+	Sessions       []SessionStatus `json:"sessions,omitempty"`
 }
+
+// IsDaemon reports whether the status came from a resident daemon. A daemon
+// always reports max_sessions, even when it has no workers.
+func (s Status) IsDaemon() bool { return s.MaxSessions > 0 || s.Sessions != nil }
 
 // ProtocolVersionString returns the node protocol, preferring the canonical
 // "protocol" key and falling back to the legacy "protocol_version" key.

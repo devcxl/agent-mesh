@@ -30,6 +30,7 @@ type boardStub struct {
 	updateReq  *taskv1.UpdateTaskRequest
 	moveErr    error
 	startErr   error
+	startResp  *taskv1.StartTaskSessionResponse
 }
 
 func (b *boardStub) ListTasks(_ context.Context, req *connect.Request[taskv1.ListTasksRequest]) (*connect.Response[taskv1.ListTasksResponse], error) {
@@ -65,6 +66,9 @@ func (b *boardStub) StartTaskSession(_ context.Context, req *connect.Request[tas
 	b.startReq = req.Msg
 	if b.startErr != nil {
 		return nil, b.startErr
+	}
+	if b.startResp != nil {
+		return connect.NewResponse(b.startResp), nil
 	}
 	return connect.NewResponse(&taskv1.StartTaskSessionResponse{
 		SessionId:           "s-9",
@@ -264,6 +268,34 @@ func TestStartArchiveEventsAndCreateMapping(t *testing.T) {
 	}
 	if created.ID != "t-new" || created.Priority != "TASK_PRIORITY_P1" {
 		t.Fatalf("created task = %+v", created)
+	}
+}
+
+func TestStartTaskSessionMapsQueuedAndReused(t *testing.T) {
+	stub := &boardStub{startResp: &taskv1.StartTaskSessionResponse{
+		SessionId:         "s-queued",
+		SessionStatus:     "queued",
+		Task:              &taskv1.Task{Id: "t1"},
+		Queued:            true,
+		QueuedSessionId:   "s-queued",
+		QueueReason:       "device_offline",
+		Reused:            true,
+		ExistingSessionId: "s-queued",
+	}}
+	c := newBoardStubClient(t, stub)
+
+	res, err := c.StartTaskSession(context.Background(), "ws-1", "t1", "agent-1", "", "", "", "idem-q", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Queued || res.QueuedSessionID != "s-queued" || res.QueueReason != "device_offline" {
+		t.Fatalf("queued result = %+v", res)
+	}
+	if !res.Reused || res.ExistingSessionID != "s-queued" || res.SessionID != "s-queued" {
+		t.Fatalf("reused result = %+v", res)
+	}
+	if res.Task.ID != "t1" {
+		t.Fatalf("task = %+v", res.Task)
 	}
 }
 

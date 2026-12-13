@@ -21,6 +21,7 @@ type fakeBoardActions struct {
 	lastOverride    bool
 	startCalls      int
 	startErr        error
+	startResult     *hubclient.StartTaskSessionResult
 	overrideToken   string
 	overrideNote    string
 	archiveCalls    int
@@ -60,6 +61,9 @@ func (f *fakeBoardActions) StartTaskSession(_ context.Context, _, taskID, _, _, 
 	f.overrideToken, f.overrideNote = overrideToken, overrideNote
 	if f.startErr != nil {
 		return hubclient.StartTaskSessionResult{}, f.startErr
+	}
+	if f.startResult != nil {
+		return *f.startResult, nil
 	}
 	return hubclient.StartTaskSessionResult{
 		SessionID: "s-9",
@@ -183,7 +187,9 @@ func newBoardApp(actions *fakeBoardActions) *App {
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	// 10s is the CI-safe budget: these waits assert real async transitions,
+	// and -race on a loaded runner occasionally needs more than 2s.
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
@@ -275,6 +281,109 @@ func TestRunTaskConfirmationStartsSession(t *testing.T) {
 	waitFor(t, "focus session", func() bool { return a.State().Session.SessionID == "s-9" })
 	if a.State().Tab != TabSessions {
 		t.Fatal("starting a session should open the session tab")
+	}
+}
+
+func TestRunTaskQueuedDoesNotClaimStarted(t *testing.T) {
+	actions := &fakeBoardActions{startResult: &hubclient.StartTaskSessionResult{
+		SessionID:       "s-q",
+		SessionStatus:   "queued",
+		Queued:          true,
+		QueuedSessionID: "s-q",
+		QueueReason:     "device_offline",
+		Task:            hubclient.BoardTask{ID: "t1", ColumnID: "c1"},
+	}}
+	a := newBoardApp(actions)
+	a.RequestRunTask("t1")
+	a.ConfirmBoardDialog()
+	waitFor(t, "queued banner", func() bool {
+		return strings.Contains(a.State().Banner, "Queued for a worker")
+	})
+	st := a.State()
+	if strings.Contains(st.Banner, "Started") {
+		t.Fatalf("queued run must not claim a start: %q", st.Banner)
+	}
+	if got := st.Board.Queued["t1"]; got != "s-q" {
+		t.Fatalf("queued map = %v, want t1 -> s-q", st.Board.Queued)
+	}
+	if st.Session.SessionID == "s-q" {
+		t.Fatal("a queued run has no live session to open")
+	}
+}
+
+func TestRunTaskReusedOpensExistingSession(t *testing.T) {
+	actions := &fakeBoardActions{startResult: &hubclient.StartTaskSessionResult{
+		SessionID:         "s-keep",
+		Task:              hubclient.BoardTask{ID: "t1", ColumnID: "c1", ActiveSessionID: "s-keep"},
+		Reused:            true,
+		ExistingSessionID: "s-keep",
+	}}
+	a := newBoardApp(actions)
+	a.RequestRunTask("t1")
+	a.ConfirmBoardDialog()
+	waitFor(t, "reused session focused", func() bool { return a.State().Session.SessionID == "s-keep" })
+	if !strings.Contains(a.State().Banner, "Reusing existing session") {
+		t.Fatalf("banner = %q", a.State().Banner)
+	}
+}
+
+type fakeQueuedLister struct {
+	mu       sync.Mutex
+	sessions []hubclient.SessionSummary
+	filters  []hubclient.SessionFilter
+}
+
+func (f *fakeQueuedLister) ListSessions(_ context.Context, _ string, filter hubclient.SessionFilter) (hubclient.SessionPage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.filters = append(f.filters, filter)
+	if filter.Status != hubclient.SessionFilterQueued {
+		return hubclient.SessionPage{}, nil
+	}
+	return hubclient.SessionPage{Sessions: append([]hubclient.SessionSummary(nil), f.sessions...)}, nil
+}
+
+func TestBoardRefreshMapsQueuedSessionsAndClearsThem(t *testing.T) {
+	lister := &fakeQueuedLister{sessions: []hubclient.SessionSummary{
+		{ID: "s-q", TaskID: "t1", Status: "QUEUED"},
+		{ID: "s-unlinked", TaskID: "", Status: "QUEUED"},
+	}}
+	a := New(Options{
+		Auth:         &fakeAuth{workspaces: []hubclient.Workspace{{ID: "ws-1", Name: "One"}}},
+		Board:        &fakeBoard{snap: boardStateSnapshot()},
+		BoardActions: &fakeBoardActions{},
+		Approvals:    &fakeApprovals{},
+		Sessions:     lister,
+		Cache:        newFakeCache(),
+		Now:          func() time.Time { return time.Unix(1000, 0) },
+		Logger:       slog.New(slog.DiscardHandler),
+	})
+	if err := a.Login(context.Background(), "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.State().Board.Queued["t1"]; got != "s-q" {
+		t.Fatalf("queued map = %v, want t1 -> s-q", a.State().Board.Queued)
+	}
+	if _, ok := a.State().Board.Queued[""]; ok {
+		t.Fatal("sessions without a task id must not create a map entry")
+	}
+	lister.mu.Lock()
+	lister.sessions = nil
+	lister.mu.Unlock()
+	a.RefreshAsync()
+	waitFor(t, "queued badge cleared", func() bool {
+		return len(a.State().Board.Queued) == 0
+	})
+	lister.mu.Lock()
+	defer lister.mu.Unlock()
+	sawQueuedFilter := false
+	for _, filter := range lister.filters {
+		if filter.Status == hubclient.SessionFilterQueued {
+			sawQueuedFilter = true
+		}
+	}
+	if !sawQueuedFilter {
+		t.Fatalf("board refresh never requested queued sessions: %+v", lister.filters)
 	}
 }
 
@@ -439,4 +548,27 @@ func TestUpdateTaskRejectsBadDueDate(t *testing.T) {
 	if !strings.Contains(a.State().Banner, "YYYY-MM-DD") {
 		t.Fatalf("banner = %q", a.State().Banner)
 	}
+}
+
+func TestQueuedThenReusedBannerSequence(t *testing.T) {
+	actions := &fakeBoardActions{startResult: &hubclient.StartTaskSessionResult{
+		SessionID: "s-q", SessionStatus: "queued", Queued: true, QueuedSessionID: "s-q",
+		QueueReason: "device_offline", Task: hubclient.BoardTask{ID: "t1", ColumnID: "c1"},
+	}}
+	a := newBoardApp(actions)
+	a.RequestRunTask("t1")
+	a.ConfirmBoardDialog()
+	waitFor(t, "first queued", func() bool { return strings.Contains(a.State().Banner, "Queued for a worker") })
+	actions.mu.Lock()
+	actions.startResult = &hubclient.StartTaskSessionResult{
+		SessionID: "s-q", Reused: true, ExistingSessionID: "s-q",
+		Task: hubclient.BoardTask{ID: "t1", ColumnID: "c1"},
+	}
+	actions.mu.Unlock()
+	a.RequestRunTask("t1")
+	if a.State().Board.Dialog == nil {
+		t.Fatal("second dialog missing")
+	}
+	a.ConfirmBoardDialog()
+	waitFor(t, "reused", func() bool { return strings.Contains(a.State().Banner, "Reusing existing session") })
 }

@@ -78,6 +78,7 @@ func (a *App) pollNode(ctx context.Context) {
 // counters: a healthy node (ours or external) means the supervisor is idle.
 func (a *App) nodeHealthy(status nodeclient.Status) {
 	next := nodeStateFromStatus(status)
+	next.DaemonConfigured = a.nodeLaunch.Mode == NodeModeDaemon
 
 	a.mu.Lock()
 	a.nodeRun.attempts = 0
@@ -118,6 +119,8 @@ func (a *App) nodeDown(err error) {
 		Supervised:       a.nodeRun.proc != nil,
 		SupervisorPhase:  a.nodeRun.phase,
 		AutostartEnabled: a.nodeLaunch.Enabled,
+		DaemonConfigured: a.nodeLaunch.Mode == NodeModeDaemon,
+		MaxSessions:      daemonMaxFor(a.nodeLaunch),
 		Attempts:         a.nodeRun.attempts,
 	}
 	if a.nodeRun.lastError != "" {
@@ -148,6 +151,8 @@ func (a *App) nodeAuthFailed(err error) {
 	next.LastError = msg
 	next.SupervisorPhase = supervisorAuthFailed
 	next.AutostartEnabled = a.nodeLaunch.Enabled
+	next.DaemonConfigured = a.nodeLaunch.Mode == NodeModeDaemon
+	next.MaxSessions = daemonMaxFor(a.nodeLaunch)
 	if a.applyNode(next) {
 		a.logger.Error("node token rejected", "err", err)
 	}
@@ -193,8 +198,8 @@ func (a *App) maybeStartNode(ctx context.Context) {
 	a.nodeRun.nextRetry = time.Time{}
 	a.mu.Unlock()
 
-	a.logger.Info("starting agent-node", "path", launch.Path, "attempt", attempt, "max_attempts", launch.MaxAttempts)
-	child, err := runner.Start(ctx, launch.Path, append([]string(nil), launch.Args...), append([]string(nil), launch.Env...))
+	a.logger.Info("starting agent-node", "path", launch.Path, "mode", launch.Mode, "attempt", attempt, "max_attempts", launch.MaxAttempts)
+	child, err := runner.Start(ctx, launch.Path, launch.startArgs(), launch.startEnv())
 	if err != nil {
 		a.mu.Lock()
 		a.nodeRun.starting = false
@@ -221,6 +226,8 @@ func (a *App) maybeStartNode(ctx context.Context) {
 	next.Supervised = true
 	next.SupervisorPhase = supervisorStarting
 	next.AutostartEnabled = launch.Enabled
+	next.DaemonConfigured = launch.Mode == NodeModeDaemon
+	next.MaxSessions = daemonMaxFor(launch)
 	next.Attempts = attempt
 	a.applyNode(next)
 
@@ -375,6 +382,8 @@ func (a *App) applySupervisorNode(phase, msg string) {
 	next.Supervised = phase == supervisorStarting || phase == supervisorRunning
 	next.SupervisorPhase = phase
 	next.AutostartEnabled = a.nodeLaunch.Enabled
+	next.DaemonConfigured = a.nodeLaunch.Mode == NodeModeDaemon
+	next.MaxSessions = daemonMaxFor(a.nodeLaunch)
 	next.Attempts = a.nodeRun.attempts
 	if msg != "" {
 		next.LastError = msg
@@ -392,7 +401,7 @@ func (a *App) applyNode(next NodeState) bool {
 	prev.CheckedAt = time.Time{}
 	cmp := next
 	cmp.CheckedAt = time.Time{}
-	changed := prev != cmp
+	changed := !nodeStatesEqual(prev, cmp)
 	if changed {
 		a.state.Node = next
 		a.state.UpdatedAt = a.now()
@@ -402,6 +411,15 @@ func (a *App) applyNode(next NodeState) bool {
 		a.publish()
 	}
 	return changed
+}
+
+// daemonMaxFor returns the configured worker cap when daemon mode is requested,
+// or 0 for a single-session node.
+func daemonMaxFor(c NodeLaunchConfig) int {
+	if c.Mode == NodeModeDaemon {
+		return c.MaxSessions
+	}
+	return 0
 }
 
 // stopManagedNode shuts down the child this instance started (never an

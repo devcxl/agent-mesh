@@ -493,6 +493,41 @@ func TestNodePanelRendersReportedStatus(t *testing.T) {
 	}
 }
 
+func TestNodePanelRendersDaemonAndSessions(t *testing.T) {
+	st := readyState()
+	st.Node = app.NodeState{
+		Reachable:        true,
+		State:            "running",
+		Version:          "v9.9.9",
+		Protocol:         "v1",
+		Daemon:           true,
+		DaemonConfigured: true,
+		MaxSessions:      4,
+		ActiveSessions:   1,
+		Sessions: []app.NodeSession{{
+			SessionID: "abcdef123456", WorkspaceID: "ws-1", WorktreeID: "wt-1",
+			Kind: "task", State: "running",
+		}},
+		Supervised:       true,
+		SupervisorPhase:  "running",
+		AutostartEnabled: true,
+	}
+	st.Tab = app.TabSettings
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	for _, want := range []string{
+		"Daemon · 1/4 sessions active",
+		"abcdef12 · task · running",
+		"Local node mode",
+		"Resident daemon",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("missing daemon text %q; texts=%v", want, tt.Texts())
+		}
+	}
+}
+
 func TestNodePanelOfflineAndUnknownHandshake(t *testing.T) {
 	st := readyState()
 	st.Node = app.NodeState{
@@ -585,6 +620,17 @@ func TestBoardRendersCardsTagsAndWIP(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Errorf("missing board text %q; texts=%v", want, tt.Texts())
 		}
+	}
+}
+
+func TestBoardCardShowsQueuedBadge(t *testing.T) {
+	st := readyState()
+	st.Board.Queued = map[string]string{"t3": "s-queued"}
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	if !tt.HasText("● Queued") {
+		t.Fatalf("queued badge missing; texts=%v", tt.Texts())
 	}
 }
 
@@ -799,6 +845,7 @@ func TestSettingsRendersRealSections(t *testing.T) {
 	for _, want := range []string{
 		"Language", "Appearance", "Account", "ada@example.com", "Ada Lovelace",
 		"Role", "Owner", "Hub", "https://hub.example.com", "v1.2.3",
+		"Local node mode", "Single session",
 		"Notifications", "Passkeys", "Laptop", "Diagnostics",
 	} {
 		if !tt.HasText(want) {

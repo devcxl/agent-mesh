@@ -31,12 +31,20 @@ type MoveTaskResult struct {
 	StartedSessionID string
 }
 
-// StartTaskSessionResult is the outcome of StartTaskSession.
+// StartTaskSessionResult is the outcome of StartTaskSession. A start that the
+// Hub routed to an offline device comes back Queued (with QueueReason and
+// QueuedSessionID); a repeat start that matched an existing queued session
+// also sets Reused/ExistingSessionID.
 type StartTaskSessionResult struct {
 	SessionID           string
 	SessionStatus       string
 	Task                BoardTask
 	ExecutionDeadlineAt time.Time
+	Queued              bool
+	QueuedSessionID     string
+	QueueReason         string
+	Reused              bool
+	ExistingSessionID   string
 }
 
 // TaskEvent is one row of a task's audit timeline.
@@ -177,9 +185,14 @@ func (c *Client) StartTaskSession(ctx context.Context, workspaceID, taskID, agen
 		return StartTaskSessionResult{}, wrapStartError(err)
 	}
 	out := StartTaskSessionResult{
-		SessionID:     resp.GetSessionId(),
-		SessionStatus: resp.GetSessionStatus(),
-		Task:          BoardTaskFromProto(resp.GetTask()),
+		SessionID:         resp.GetSessionId(),
+		SessionStatus:     resp.GetSessionStatus(),
+		Task:              BoardTaskFromProto(resp.GetTask()),
+		Queued:            resp.GetQueued(),
+		QueuedSessionID:   resp.GetQueuedSessionId(),
+		QueueReason:       resp.GetQueueReason(),
+		Reused:            resp.GetReused(),
+		ExistingSessionID: resp.GetExistingSessionId(),
 	}
 	if ts := resp.GetExecutionDeadlineAt(); ts != nil {
 		out.ExecutionDeadlineAt = ts.AsTime()

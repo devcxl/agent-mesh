@@ -33,6 +33,8 @@ func (s *Shell) boardCard(c *ui.Context, board app.BoardState, col *kanban.Colum
 			ui.Text(c, card.Title).FontSize(12).Wrap().Grow(1)
 			if card.ActiveSessionID != "" {
 				ui.Text(c, i18n.T("board.card.activeSession")).FontSize(9).TextColor(t.Success)
+			} else if board.Queued[card.ID] != "" {
+				ui.Text(c, i18n.T("board.card.queued")).FontSize(9).TextColor(t.Warning)
 			}
 		})
 		if p := priorityText(card.Priority); p != "" {
