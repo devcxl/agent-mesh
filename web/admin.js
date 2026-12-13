@@ -123,6 +123,10 @@ export class AdminView {
     this.usageRecordFrom = "";
     this.usageRecordTo = "";
     this.usageRecordOffset = 0;
+    // usageRecordsOffset is the page the rows in usageRecords were loaded for.
+    // It trails usageRecordOffset while a page request is in flight so the
+    // pager never claims a page the table does not show yet.
+    this.usageRecordsOffset = 0;
     this.usageRecordTotal = 0;
     this.usagePageSize = 10;
 
@@ -359,7 +363,7 @@ export class AdminView {
       else if (this.section === "models") await loadCatalogSection(this);
       else if (this.section === "secrets") await loadSecretsSection(this);
       else if (this.section === "notifications") await loadNotificationsSection(this);
-      else if (this.section === "usage") await loadUsageSection(this);
+      else if (this.section === "usage") await loadUsageSection(this, seq);
       else if (this.section === "memory") await loadMemorySection(this);
       else if (this.section === "a2a") await loadDelegationsSection(this);
       else if (this.section === "audit") await loadAuditSection(this);

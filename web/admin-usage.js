@@ -197,6 +197,7 @@ export function setUsageRecordKind(view, kind) {
   if (!RECORD_KINDS.includes(kind) || view.usageRecordKind === kind) return;
   view.usageRecordKind = kind;
   view.usageRecordOffset = 0;
+  view.usageRecordsOffset = 0;
   view.load();
 }
 
@@ -204,6 +205,7 @@ export function setUsageRecordRange(view, { from, to }) {
   view.usageRecordFrom = text(from).trim();
   view.usageRecordTo = text(to).trim();
   view.usageRecordOffset = 0;
+  view.usageRecordsOffset = 0;
   view.load();
 }
 
@@ -216,25 +218,35 @@ export function setUsageRecordPage(view, delta) {
   view.load();
 }
 
-export async function loadUsageSection(view) {
+export async function loadUsageSection(view, seq = view.loadSeq) {
   const workspaceId = view.activeWorkspaceId();
+  // Capture the request parameters before the first await. A page or filter
+  // change while these reads are in flight supersedes this result, and applying
+  // it would render rows for a page other than the one the user asked for.
+  const offset = view.usageRecordOffset;
+  const kind = view.usageRecordKind;
+  const from = windowFromDate(view.usageRecordFrom);
+  const to = windowToDate(view.usageRecordTo);
+  const groupBy = view.usageGroupBy;
   const summary = await getUsageSummary(workspaceId, {
     periodStart: windowFromDate(view.usagePeriodStart),
     periodEnd: windowToDate(view.usagePeriodEnd),
-    groupBy: GROUP_BY_PROTO[view.usageGroupBy],
+    groupBy: GROUP_BY_PROTO[groupBy],
     limit: 100,
   });
-  view.usage = summary;
   const records = await listUsageRecords(workspaceId, {
-    kind: view.usageRecordKind,
-    from: windowFromDate(view.usageRecordFrom),
-    to: windowToDate(view.usageRecordTo),
+    kind,
+    from,
+    to,
     limit: view.usagePageSize,
-    offset: view.usageRecordOffset,
+    offset,
   });
+  if (seq !== view.loadSeq) return;
+  view.usage = summary;
   view.usageRecords = records.records;
+  view.usageRecordsOffset = offset;
   view.usageRecordTotal = records.totalCount;
-  if (records.records.length === 0 && view.usageRecordOffset > 0) {
+  if (records.records.length === 0 && offset > 0) {
     view.usageRecordOffset = 0;
   }
 }
@@ -568,9 +580,14 @@ function renderRecords(view, detail) {
     ]),
   );
 
-  const pageStart = view.usageRecordOffset + 1;
+  // The pager describes the page that is actually rendered. While a request is
+  // in flight the requested offset is already ahead of these rows.
+  const pageOffset = Number.isFinite(view.usageRecordsOffset)
+    ? view.usageRecordsOffset
+    : view.usageRecordOffset;
+  const pageStart = pageOffset + 1;
   const pageEnd = Math.min(
-    view.usageRecordOffset + records.length,
+    pageOffset + records.length,
     view.usageRecordTotal,
   );
   const prev = el("button", {
@@ -578,7 +595,7 @@ function renderRecords(view, detail) {
     type: "button",
     text: t("admin.page.prev"),
     attrs: { "data-testid": "usage-record-prev" },
-    disabled: view.usageRecordOffset <= 0,
+    disabled: pageOffset <= 0,
     onClick: () => setUsageRecordPage(view, -1),
   });
   const next = el("button", {

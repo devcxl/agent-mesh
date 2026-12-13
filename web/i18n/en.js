@@ -133,6 +133,7 @@ export default {
   "session.stream.retrying": "{message} Retrying automatically…",
   "session.toast.approvalRequired": "The agent is waiting for approval.",
   "session.summary": "Compacted conversation summary",
+  "session.compacted": "Earlier messages were compacted into the summary above.",
   "session.empty": "No messages in this session yet.",
   "session.meta.session": "Session",
   "session.meta.status": "Status",

@@ -472,28 +472,36 @@ export class SessionComposer {
     this.closing = true;
     this.errorLine = "";
     this.render();
+    let response;
     try {
-      const response = await closeSession({
+      response = await closeSession({
         workspaceId: transcript.workspaceId,
         sessionId,
         abort,
         reason: abort ? "aborted_by_user" : "closed_by_user",
       });
-      if (transcript.sessionId !== sessionId) return;
-      this.closing = false;
-      const status = normalizeSessionStatus(response?.status) || (abort ? "ABORTED" : "COMPLETED");
-      transcript.sessionStatus = status;
-      this.pendingTurn = false;
-      this.statusLine = t(abort ? "session.abort.done" : "session.close.closed");
-      this.render();
-      transcript.onSessionClosed(sessionId, status);
-      transcript.reloadTranscript();
     } catch (err) {
+      // Only the RPC can fail the close. Keeping the post-success UI work out
+      // of this block is what stopped a successful close from reporting a
+      // false "close failed" toast.
       if (transcript.sessionId !== sessionId) return;
       this.closing = false;
       this.errorLine = t("session.close.failed", { message: describeError(err) });
       this.render();
       this.showToast(this.errorLine, "error");
+      return;
     }
+    if (transcript.sessionId !== sessionId) return;
+    this.closing = false;
+    const status = normalizeSessionStatus(response?.status) || (abort ? "ABORTED" : "COMPLETED");
+    transcript.sessionStatus = status;
+    transcript.snapshotStatus = status;
+    this.pendingTurn = false;
+    this.statusLine = t(abort ? "session.abort.done" : "session.close.closed");
+    this.render();
+    transcript.onSessionClosed(sessionId, status);
+    // The Hub also publishes the terminal status; reloading now shows the final
+    // transcript immediately instead of waiting for the stream event.
+    transcript.reloadTranscript();
   }
 }

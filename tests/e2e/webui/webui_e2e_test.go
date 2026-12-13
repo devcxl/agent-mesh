@@ -94,6 +94,24 @@ func TestWebUIRealHub(t *testing.T) {
 	attachmentSession := seedMultiturnSession(t, hub.SysPool, workspaceID, hub.AgentID)
 	closeSession := seedMultiturnSession(t, hub.SysPool, workspaceID, hub.AgentID)
 	sseSession := seedMultiturnSession(t, hub.SysPool, workspaceID, hub.AgentID)
+	// Transcript recovery fixtures: two idle sessions prove A→B→A keeps each
+	// transcript, one idle session proves reconnect recovery, and two chained
+	// branches prove peer checkpoint restores and late pages cannot merge the
+	// old branch back in.
+	recovery := recoveryFixtures{
+		SwapA:     seedMultiturnSession(t, hub.SysPool, workspaceID, hub.AgentID),
+		SwapB:     seedMultiturnSession(t, hub.SysPool, workspaceID, hub.AgentID),
+		Reconnect: seedMultiturnSession(t, hub.SysPool, workspaceID, hub.AgentID),
+		Close:     seedMultiturnSession(t, hub.SysPool, workspaceID, hub.AgentID),
+		Peer:      seedTranscriptChain(t, hub.SysPool, workspaceID, hub.AgentID, 8, 3, "peer restore"),
+		LatePage:  seedTranscriptChain(t, hub.SysPool, workspaceID, hub.AgentID, 60, 5, "late page"),
+	}
+	// Keep the shared admin usage feed ordered as its fixtures expect: the
+	// recovery sessions are older than every other seeded row.
+	backdateSessionRows(t, hub.SysPool, recovery.SwapA.SessionID)
+	backdateSessionRows(t, hub.SysPool, recovery.SwapB.SessionID)
+	backdateSessionRows(t, hub.SysPool, recovery.Reconnect.SessionID)
+	backdateSessionRows(t, hub.SysPool, recovery.Close.SessionID)
 	// A viewer proves the admin console's read-only RBAC path end to end: the
 	// seeded second member is a plain member, and this viewer has a password so
 	// Playwright can sign in as a non-admin in a second browser context.
@@ -109,7 +127,39 @@ func TestWebUIRealHub(t *testing.T) {
 	// approval whose arguments and decision note must never reach the browser.
 	audit := seedAuditFeed(t, hub.SysPool, workspaceID, hub.Bootstrap.BoardID, hub.Bootstrap.UserID, hub.AgentID, suggestion.TaskID)
 
-	runPlaywright(t, root, hub, tagID, suggestion, checkpoint, viewer, workspaceAdmin, approval, multiturn, attachmentSession, closeSession, sseSession, xssMemoryID, audit)
+	runPlaywright(t, root, hub, tagID, suggestion, checkpoint, viewer, workspaceAdmin, approval, multiturn, attachmentSession, closeSession, sseSession, recovery, xssMemoryID, audit)
+}
+
+// recoveryFixtures groups the sessions the transcript recovery specs drive.
+type recoveryFixtures struct {
+	SwapA     multiturnFixture
+	SwapB     multiturnFixture
+	Reconnect multiturnFixture
+	Close     multiturnFixture
+	Peer      transcriptChainFixture
+	LatePage  transcriptChainFixture
+}
+
+// backdateSessionRows moves a seeded session and its messages before every other
+// fixture. The shared admin usage feed sorts by created_at and its assertions
+// assume the two-hour-old usage fixtures are the newest sessions.
+func backdateSessionRows(t *testing.T, pool *pgxpool.Pool, sessionID uuid.UUID) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := pool.Exec(ctx, `
+		UPDATE sessions
+		SET created_at = now() - interval '30 days', updated_at = now() - interval '30 days'
+		WHERE id = $1`, sessionID); err != nil {
+		t.Fatalf("backdate session %s: %v", sessionID, err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE messages SET created_at = now() - interval '30 days' WHERE session_id = $1`,
+		sessionID,
+	); err != nil {
+		t.Fatalf("backdate session %s messages: %v", sessionID, err)
+	}
 }
 
 // seedUsageBudget sets the seeded workspace budget and pins the current budget
@@ -624,6 +674,7 @@ func runPlaywright(
 	attachmentSession multiturnFixture,
 	closeSession multiturnFixture,
 	sseSession multiturnFixture,
+	recovery recoveryFixtures,
 	xssMemoryID uuid.UUID,
 	audit auditFixture,
 ) {
@@ -676,6 +727,33 @@ func runPlaywright(
 		"MULTITURN_CLOSE_SESSION_TITLE="+closeSession.Title,
 		"MULTITURN_SSE_SESSION_ID="+sseSession.SessionID.String(),
 		"MULTITURN_SSE_SESSION_TITLE="+sseSession.Title,
+		"RECOVERY_SWAP_A_ID="+recovery.SwapA.SessionID.String(),
+		"RECOVERY_SWAP_A_TITLE="+recovery.SwapA.Title,
+		"RECOVERY_SWAP_A_TEXT="+recovery.SwapA.UserText,
+		"RECOVERY_SWAP_B_ID="+recovery.SwapB.SessionID.String(),
+		"RECOVERY_SWAP_B_TITLE="+recovery.SwapB.Title,
+		"RECOVERY_SWAP_B_TEXT="+recovery.SwapB.UserText,
+		"RECOVERY_RECONNECT_ID="+recovery.Reconnect.SessionID.String(),
+		"RECOVERY_RECONNECT_TITLE="+recovery.Reconnect.Title,
+		"RECOVERY_RECONNECT_TEXT="+recovery.Reconnect.UserText,
+		"RECOVERY_CLOSE_ID="+recovery.Close.SessionID.String(),
+		"RECOVERY_CLOSE_TITLE="+recovery.Close.Title,
+		"RECOVERY_CLOSE_TEXT="+recovery.Close.UserText,
+		"PEER_RESTORE_SESSION_ID="+recovery.Peer.SessionID.String(),
+		"PEER_RESTORE_SESSION_TITLE="+recovery.Peer.Title,
+		"PEER_RESTORE_CHECKPOINT_ID="+recovery.Peer.CheckpointID.String(),
+		"PEER_RESTORE_CHECKPOINT_LABEL="+recovery.Peer.Label,
+		"PEER_RESTORE_KEPT_TEXT="+recovery.Peer.Texts[recovery.Peer.Keep-1],
+		"PEER_RESTORE_DROPPED_TEXT="+recovery.Peer.Texts[recovery.Peer.Keep],
+		"PEER_RESTORE_KEPT_COUNT="+strconv.Itoa(recovery.Peer.Keep),
+		"PEER_RESTORE_TOTAL_COUNT="+strconv.Itoa(len(recovery.Peer.Texts)),
+		"LATE_PAGE_SESSION_ID="+recovery.LatePage.SessionID.String(),
+		"LATE_PAGE_SESSION_TITLE="+recovery.LatePage.Title,
+		"LATE_PAGE_CHECKPOINT_ID="+recovery.LatePage.CheckpointID.String(),
+		"LATE_PAGE_KEPT_TEXT="+recovery.LatePage.Texts[recovery.LatePage.Keep-1],
+		"LATE_PAGE_DROPPED_TEXT="+recovery.LatePage.Texts[recovery.LatePage.Keep],
+		"LATE_PAGE_KEPT_COUNT="+strconv.Itoa(recovery.LatePage.Keep),
+		"LATE_PAGE_TOTAL_COUNT="+strconv.Itoa(len(recovery.LatePage.Texts)),
 		"AGENT_ID="+hub.AgentID.String(),
 		"DEVICE_ID="+hub.DeviceID.String(),
 		"USAGE_SESSION_ID="+hub.UsageSessionID.String(),
@@ -992,4 +1070,112 @@ func markSeedDeviceOffline(t *testing.T, pool *pgxpool.Pool, deviceID uuid.UUID)
 	if _, err := pool.Exec(ctx, `UPDATE devices SET status = 'offline' WHERE id = $1`, deviceID); err != nil {
 		t.Fatalf("mark seed device offline: %v", err)
 	}
+}
+
+// transcriptChainFixture is a linear message branch that a checkpoint can
+// truncate. The transcript recovery specs restore CheckpointID and assert that
+// every client drops Texts[Keep:] and keeps Texts[:Keep].
+type transcriptChainFixture struct {
+	SessionID    uuid.UUID
+	Title        string
+	CheckpointID uuid.UUID
+	Label        string
+	Texts        []string
+	Keep         int
+}
+
+// seedTranscriptChain inserts count chained messages and one checkpoint on the
+// keep-th message (1-based), so RestoreCheckpoint rewinds the branch head to
+// that message and every later message leaves the active branch.
+func seedTranscriptChain(
+	t *testing.T,
+	pool *pgxpool.Pool,
+	workspaceID, agentID uuid.UUID,
+	count, keep int,
+	prefix string,
+) transcriptChainFixture {
+	t.Helper()
+
+	suffix := uuid.NewString()[:8]
+	fixture := transcriptChainFixture{
+		SessionID:    uuid.New(),
+		CheckpointID: uuid.New(),
+		Title:        fmt.Sprintf("Web UI E2E %s %s", prefix, suffix),
+		Label:        fmt.Sprintf("%s checkpoint %s", prefix, suffix),
+		Texts:        make([]string, count),
+		Keep:         keep,
+	}
+	for i := 0; i < count; i += 1 {
+		fixture.Texts[i] = fmt.Sprintf("%s message %02d %s", prefix, i+1, suffix)
+	}
+	messageIDs := make([]uuid.UUID, count)
+	for i := range messageIDs {
+		messageIDs[i] = uuid.New()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin transcript chain seed tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// A null execution_fencing_token keeps the session user-only so the web
+	// client can restore without a device epoch it cannot obtain.
+	//
+	// The rows are backdated: the admin usage suite asserts that its two-hour-old
+	// fixtures stay on the first page of the shared usage feed, which sorts by
+	// created_at, so transcript fixtures must not crowd them out.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO sessions (id, workspace_id, agent_id, title, max_budget_usd, status, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, 5.000000, 'active', now() - interval '30 days', now() - interval '30 days')`,
+		fixture.SessionID, workspaceID, agentID, fixture.Title,
+	); err != nil {
+		t.Fatalf("seed transcript chain session: %v", err)
+	}
+	for i := 0; i < count; i += 1 {
+		role := "assistant"
+		if i%2 == 1 {
+			role = "user"
+		}
+		var parent any
+		if i > 0 {
+			parent = messageIDs[i-1]
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO messages (id, session_id, parent_id, role, status, created_at)
+			VALUES ($1, $2, $3, $4, 'completed', now() - interval '30 days' + ($5 * interval '1 second'))`,
+			messageIDs[i], fixture.SessionID, parent, role, i,
+		); err != nil {
+			t.Fatalf("seed transcript chain message %d: %v", i, err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (id, message_id, seq_index, block_type, content)
+			VALUES ($1, $2, 0, 'text', $3)`,
+			uuid.New(), messageIDs[i], fixture.Texts[i],
+		); err != nil {
+			t.Fatalf("seed transcript chain block %d: %v", i, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id = $2 WHERE id = $1`,
+		fixture.SessionID, messageIDs[count-1],
+	); err != nil {
+		t.Fatalf("seed transcript chain head: %v", err)
+	}
+	checkpointMessage := messageIDs[keep-1]
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO checkpoints (
+			id, workspace_id, session_id, message_id, label, git_branch_name, git_head_sha, git_tree_sha
+		) VALUES ($1, $2, $3, $4, $5, 'e2e/chain', $6, $7)`,
+		fixture.CheckpointID, workspaceID, fixture.SessionID, checkpointMessage, fixture.Label,
+		strings.Repeat("d", 40), strings.Repeat("e", 40),
+	); err != nil {
+		t.Fatalf("seed transcript chain checkpoint: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit transcript chain seed: %v", err)
+	}
+	return fixture
 }
