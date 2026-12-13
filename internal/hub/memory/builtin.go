@@ -28,6 +28,7 @@ type ServiceConfig struct {
 	Retriever *Retriever
 	Writer    *Writer
 	Redactor  *protocol.Redactor
+	Embedder  Embedder
 	Now       func() time.Time
 }
 
@@ -37,6 +38,7 @@ type Service struct {
 	retriever *Retriever
 	writer    *Writer
 	redactor  *protocol.Redactor
+	embedder  Embedder
 	now       func() time.Time
 }
 
@@ -58,7 +60,7 @@ func NewService(cfg ServiceConfig) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{retriever: retriever, writer: writer, redactor: redactor, now: now}
+	return &Service{retriever: retriever, writer: writer, redactor: redactor, embedder: cfg.Embedder, now: now}
 }
 
 // Register wires memory_search and memory_write into an existing builtin executor.
@@ -111,6 +113,11 @@ type searchResponse struct {
 	VectorCandidates   int             `json:"vector_candidates"`
 	TextCandidates     int             `json:"text_candidates"`
 	EmbeddingModelCode string          `json:"embedding_model_code,omitempty"`
+	// SearchMode is HYBRID when a query vector was used and TEXT otherwise.
+	SearchMode string `json:"search_mode"`
+	// DegradedReason is present only when a configured embedder failed and the
+	// search fell back to text. It is redacted and bounded.
+	DegradedReason string `json:"degraded_reason,omitempty"`
 }
 
 func (s *Service) handleSearch(ctx context.Context, hctx builtin.HandlerContext, argsJSON json.RawMessage) (builtin.HandlerResult, error) {
@@ -153,6 +160,8 @@ func (s *Service) handleSearch(ctx context.Context, hctx builtin.HandlerContext,
 		MinImportance: args.MinImportance,
 		ExcludeGlobal: args.ExcludeGlobal,
 	}
+	searchMode := "TEXT"
+	degradedReason := ""
 	if len(args.Embedding) > 0 {
 		modelID, err := uuid.Parse(strings.TrimSpace(args.EmbeddingModelID))
 		if err != nil || modelID == uuid.Nil {
@@ -174,6 +183,21 @@ func (s *Service) handleSearch(ctx context.Context, hctx builtin.HandlerContext,
 		req.QueryEmbedding = args.Embedding
 		req.EmbeddingModelID = modelID
 		req.EmbeddingModelCode = code
+		searchMode = "HYBRID"
+	} else if s.embedder != nil && queryText != "" {
+		// Server-side query embedding keeps callers from having to know the
+		// embedding model. A failure degrades to text-only and never fails search.
+		embedCtx, cancel := context.WithTimeout(ctx, DefaultQueryEmbeddingTimeout)
+		queryEmbedding, embedErr := EmbedQuery(embedCtx, s.embedder, queryText)
+		cancel()
+		if embedErr != nil {
+			degradedReason = "query embedding unavailable: " + RedactEmbeddingError(embedErr)
+		} else {
+			req.QueryEmbedding = queryEmbedding.Vector
+			req.EmbeddingModelID = queryEmbedding.ModelID
+			req.EmbeddingModelCode = queryEmbedding.ModelCode
+			searchMode = "HYBRID"
+		}
 	}
 
 	result, err := s.retriever.SearchTx(ctx, hctx.Tx, req)
@@ -196,6 +220,8 @@ func (s *Service) handleSearch(ctx context.Context, hctx builtin.HandlerContext,
 		VectorCandidates:   result.VectorCandidates,
 		TextCandidates:     result.TextCandidates,
 		EmbeddingModelCode: result.EmbeddingModelCode,
+		SearchMode:         searchMode,
+		DegradedReason:     degradedReason,
 	}
 	for _, hit := range result.Hits {
 		item := searchHitJSON{

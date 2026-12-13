@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,6 +115,70 @@ func TestMemoryExtractionQueueClaimReapAndDeadLetter(t *testing.T) {
 	}
 	if status := systemRunStatus(t, ctx, sysPool, runID); status != "dead_letter" {
 		t.Fatalf("expected dead_letter, got %s", status)
+	}
+}
+
+func TestMemoryBuiltinSearchQueryEmbeddingFallback(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedMemoryFixtures(t, sysPool)
+	ctx := context.Background()
+
+	modelID := f.modelID
+	embedding := make([]float32, EmbeddingDimensions)
+	embedding[0] = 0.01
+	if err := db.WithScopeTx(ctx, appPool, scopeFor(f.aliceID, f.wsAID), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := insertMemoryTx(ctx, tx, f.wsAID, "builtin vector memory memo", embedding, &modelID, f.modelCode, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("insert embedded memory: %v", err)
+	}
+
+	hybrid := NewService(ServiceConfig{Embedder: stubEmbedder{fn: func(_ context.Context, texts []string) (EmbeddingResult, error) {
+		vectors := make([][]float32, len(texts))
+		for i := range vectors {
+			vectors[i] = embedding
+		}
+		return EmbeddingResult{Vectors: vectors, ModelID: f.modelID, ModelCode: f.modelCode}, nil
+	}}})
+
+	var hybridResp searchResponse
+	if err := db.WithScopeTx(ctx, appPool, scopeFor(f.aliceID, f.wsAID), func(ctx context.Context, tx pgx.Tx) error {
+		res, err := hybrid.handleSearch(ctx, builtin.HandlerContext{
+			Tx: tx, Scope: scopeFor(f.aliceID, f.wsAID), SessionID: f.sessionAID,
+			WorkspaceID: f.wsAID, AgentID: f.agentAID,
+		}, json.RawMessage(`{"query":"builtin vector memory","limit":5}`))
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(res.ResultJSON, &hybridResp)
+	}); err != nil {
+		t.Fatalf("hybrid builtin search: %v", err)
+	}
+	if hybridResp.SearchMode != "HYBRID" || hybridResp.DegradedReason != "" || hybridResp.Count == 0 {
+		t.Fatalf("hybrid builtin response = %+v", hybridResp)
+	}
+
+	degraded := NewService(ServiceConfig{Embedder: stubEmbedder{fn: func(context.Context, []string) (EmbeddingResult, error) {
+		return EmbeddingResult{}, errors.New("provider down")
+	}}})
+	var fallbackResp searchResponse
+	if err := db.WithScopeTx(ctx, appPool, scopeFor(f.aliceID, f.wsAID), func(ctx context.Context, tx pgx.Tx) error {
+		res, err := degraded.handleSearch(ctx, builtin.HandlerContext{
+			Tx: tx, Scope: scopeFor(f.aliceID, f.wsAID), SessionID: f.sessionAID,
+			WorkspaceID: f.wsAID, AgentID: f.agentAID,
+		}, json.RawMessage(`{"query":"builtin vector memory","limit":5}`))
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(res.ResultJSON, &fallbackResp)
+	}); err != nil {
+		t.Fatalf("fallback builtin search: %v", err)
+	}
+	if fallbackResp.SearchMode != "TEXT" || !strings.Contains(fallbackResp.DegradedReason, "query embedding unavailable") {
+		t.Fatalf("fallback builtin response = %+v", fallbackResp)
+	}
+	if fallbackResp.Count == 0 {
+		t.Fatal("text fallback lost the matching memory")
 	}
 }
 

@@ -77,6 +77,12 @@ service AdminService {
   // is returned.
   rpc VerifyMemory(VerifyMemoryRequest) returns (VerifyMemoryResponse);
 
+  // ReembedMemories re-embeds a bounded batch of active workspace memories that
+  // are missing a vector, marked failed/stale, or bound to an older embedding
+  // model code. Workspace owner/admin or system owner/admin only; always
+  // workspace-scoped and idempotent. Superseded/expired rows are never touched.
+  rpc ReembedMemories(ReembedMemoriesRequest) returns (ReembedMemoriesResponse);
+
   // ListAuditEvents returns a read-only, tenant-scoped event feed. Durable
   // audit_events rows (administrative mutations plus backfilled task/approval
   // history) are the primary source; task lifecycle events and tool approvals
@@ -482,6 +488,12 @@ message MemoryProjection {
   google.protobuf.Timestamp created_at = 11;
   google.protobuf.Timestamp updated_at = 12;
   google.protobuf.Timestamp expires_at = 13;
+  // Durable embedding status: pending|ready|failed|skipped|stale.
+  string embedding_status = 14;
+  // Redacted, bounded reason when embedding_status = failed.
+  string embedding_error_redacted = 15;
+  // Last embedding attempt time (null when never attempted).
+  google.protobuf.Timestamp embedding_attempted_at = 16;
 }
 
 message ListMemoriesRequest {
@@ -532,6 +544,35 @@ message ScoredMemory {
 
 message SearchMemoriesResponse {
   repeated ScoredMemory memories = 1;
+  // HYBRID when a query vector was used, TEXT when the request fell back.
+  MemorySearchMode search_mode = 2;
+  // Present only when a configured embedder failed and search fell back to
+  // text. Redacted and bounded; never contains query text or vectors.
+  string degraded_reason = 3;
+}
+
+enum MemorySearchMode {
+  MEMORY_SEARCH_MODE_UNSPECIFIED = 0;
+  MEMORY_SEARCH_MODE_HYBRID = 1;
+  MEMORY_SEARCH_MODE_TEXT = 2;
+}
+
+message ReembedMemoriesRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  // Maximum rows to process in this bounded batch. Defaults to 50, max 100.
+  int32 limit = 2;
+}
+
+message ReembedMemoriesResponse {
+  // Rows selected and attempted in this batch.
+  int32 processed = 1;
+  // Rows whose vector/status was updated to ready.
+  int32 ready = 2;
+  // Rows whose embed failed; status=error is recorded and they stay eligible.
+  int32 failed = 3;
+  // Rows intentionally skipped (empty content or invalid binding).
+  int32 skipped = 4;
 }
 
 message DeleteMemoryRequest {

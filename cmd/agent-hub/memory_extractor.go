@@ -57,6 +57,7 @@ func buildMemoryEmbedder(
 	logger *slog.Logger,
 ) memory.Embedder {
 	if cfg.MemoryEmbeddingModelID == "" && cfg.MemoryEmbeddingModelCode == "" {
+		logger.Info("memory embedding pipeline disabled; memory search and extraction stay text-only")
 		return nil
 	}
 	if catalogSvc == nil || vaultSvc == nil {

@@ -518,6 +518,14 @@ func (w *Worker) finalizeCandidates(input ExtractionInput, raw []Candidate) []Ca
 				normalized.Embedding = nil
 			}
 		}
+		if len(normalized.Embedding) > 0 {
+			attempted := time.Now().UTC()
+			normalized.EmbeddingStatus = EmbeddingStatusReady
+			normalized.EmbeddingErrorRedacted = ""
+			normalized.EmbeddingAttemptedAt = &attempted
+		} else if normalized.EmbeddingStatus == "" {
+			normalized.EmbeddingStatus = EmbeddingStatusPending
+		}
 		out = append(out, normalized)
 	}
 	return out
@@ -526,21 +534,45 @@ func (w *Worker) finalizeCandidates(input ExtractionInput, raw []Candidate) []Ca
 // embeddingBatchSize bounds one provider request during extraction.
 const embeddingBatchSize = 16
 
-// attachEmbeddings generates vectors for candidates that do not carry one. It is
-// fail-open: an embedding provider outage leaves candidates unembedded rather
-// than failing extraction, and no vector is persisted without a model binding.
+// markEmbeddingFailed records a durable failed status without ever failing the
+// extraction run itself.
+func markEmbeddingFailed(candidate *Candidate, reason string, attempted time.Time) {
+	candidate.EmbeddingStatus = EmbeddingStatusFailed
+	candidate.EmbeddingErrorRedacted = reason
+	candidate.EmbeddingAttemptedAt = &attempted
+}
+
+// attachEmbeddings generates vectors for candidates that do not carry one and
+// records the durable outcome on every candidate. It is fail-open: an embedding
+// provider outage leaves candidates without vectors (status failed) rather than
+// failing extraction, and no vector is persisted without a model binding.
+// Provider errors are redacted and bounded before they reach the database.
 func (w *Worker) attachEmbeddings(ctx context.Context, candidates []Candidate) []Candidate {
-	if w.embedder == nil || len(candidates) == 0 {
-		return candidates
-	}
 	var pending []int
 	for i := range candidates {
-		if len(candidates[i].Embedding) == 0 {
-			pending = append(pending, i)
+		if len(candidates[i].Embedding) > 0 {
+			continue
+		}
+		pending = append(pending, i)
+		if w.embedder == nil {
+			// No embedding model is configured: text-only extraction is expected,
+			// so this is "skipped", not a failure or an unfulfilled promise.
+			candidates[i].EmbeddingStatus = EmbeddingStatusSkipped
+			candidates[i].EmbeddingErrorRedacted = ""
+			candidates[i].EmbeddingAttemptedAt = nil
 		}
 	}
+	if w.embedder == nil || len(pending) == 0 {
+		return candidates
+	}
+
 	for start := 0; start < len(pending); start += embeddingBatchSize {
+		attempted := time.Now().UTC()
 		if ctx.Err() != nil {
+			reason := "embedding provider unavailable: " + RedactEmbeddingError(ctx.Err())
+			for _, idx := range pending[start:] {
+				markEmbeddingFailed(&candidates[idx], reason, attempted)
+			}
 			return candidates
 		}
 		end := start + embeddingBatchSize
@@ -553,10 +585,19 @@ func (w *Worker) attachEmbeddings(ctx context.Context, candidates []Candidate) [
 		}
 		result, err := w.embedder.Embed(ctx, texts)
 		if err != nil {
-			w.logger.WarnContext(ctx, "memory embedding generation failed; persisting without vectors", "error", err)
+			reason := "embedding provider failed: " + RedactEmbeddingError(err)
+			for _, idx := range pending[start:] {
+				markEmbeddingFailed(&candidates[idx], reason, attempted)
+			}
+			w.logger.WarnContext(ctx, "memory embedding generation failed; persisting without vectors",
+				"error", reason, "candidate_count", len(pending[start:]))
 			return candidates
 		}
 		if len(result.Vectors) != len(texts) {
+			reason := fmt.Sprintf("embedding provider returned %d vectors for %d inputs", len(result.Vectors), len(texts))
+			for _, idx := range pending[start:] {
+				markEmbeddingFailed(&candidates[idx], reason, attempted)
+			}
 			w.logger.WarnContext(ctx, "memory embedding provider returned wrong result count; persisting without vectors",
 				"want", len(texts), "got", len(result.Vectors))
 			return candidates
@@ -570,12 +611,18 @@ func (w *Worker) attachEmbeddings(ctx context.Context, candidates []Candidate) [
 			modelCode = w.embeddingModelCode
 		}
 		if modelID == uuid.Nil || modelCode == "" {
+			reason := "embedding result is missing a model binding"
+			for _, idx := range pending[start:] {
+				markEmbeddingFailed(&candidates[idx], reason, attempted)
+			}
 			w.logger.WarnContext(ctx, "memory embedding result has no model binding; dropping vectors")
 			return candidates
 		}
 		for offset, idx := range pending[start:end] {
 			vector := result.Vectors[offset]
 			if len(vector) != EmbeddingDimensions {
+				markEmbeddingFailed(&candidates[idx],
+					fmt.Sprintf("embedding dimension mismatch: got %d, want %d", len(vector), EmbeddingDimensions), attempted)
 				w.logger.WarnContext(ctx, "memory embedding has unexpected dimensions; dropping vector",
 					"want", EmbeddingDimensions, "got", len(vector))
 				continue
@@ -584,6 +631,9 @@ func (w *Worker) attachEmbeddings(ctx context.Context, candidates []Candidate) [
 			candidates[idx].Embedding = vector
 			candidates[idx].EmbeddingModelID = &id
 			candidates[idx].EmbeddingModelCode = modelCode
+			candidates[idx].EmbeddingStatus = EmbeddingStatusReady
+			candidates[idx].EmbeddingErrorRedacted = ""
+			candidates[idx].EmbeddingAttemptedAt = &attempted
 		}
 	}
 	return candidates

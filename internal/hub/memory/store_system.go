@@ -351,6 +351,32 @@ func persistCandidate(
 		return uuid.Nil, nil
 	}
 
+	// Record the durable embedding outcome in the same transaction as the insert.
+	// Defaults keep legacy callers (and tests that insert directly) on 'pending'.
+	status := candidate.EmbeddingStatus
+	errorRedacted := candidate.EmbeddingErrorRedacted
+	attemptedAt := timePtrToPG(candidate.EmbeddingAttemptedAt)
+	if status == "" {
+		if embedding != nil {
+			status = EmbeddingStatusReady
+			now := time.Now().UTC()
+			attemptedAt = timePtrToPG(&now)
+		} else {
+			status = EmbeddingStatusPending
+		}
+	}
+	if status == EmbeddingStatusReady {
+		errorRedacted = ""
+	}
+	if _, err := q.MemorySetEmbeddingStatus(ctx, db.MemorySetEmbeddingStatusParams{
+		ID:                     uuidToPG(newID),
+		EmbeddingStatus:        status,
+		EmbeddingErrorRedacted: errorRedacted,
+		EmbeddingAttemptedAt:   attemptedAt,
+	}); err != nil {
+		return uuid.Nil, err
+	}
+
 	targets, err := q.MemoryFindSupersedeCandidates(ctx, db.MemoryFindSupersedeCandidatesParams{
 		Content:       candidate.Content,
 		WorkspaceID:   workspaceID,

@@ -768,6 +768,42 @@ WHERE id = sqlc.arg(memory_id)::uuid
   AND (expires_at IS NULL OR expires_at > clock_timestamp())
 RETURNING id;
 
+-- Re-embed backfill input: active workspace rows missing a vector, marked
+-- failed/stale, or bound to a different (older) embedding model code. The
+-- current_model_code guard means a Hub with no resolvable binding only picks
+-- up missing/failed rows instead of rewriting every ready vector.
+-- name: AdminListMemoriesForReembed :many
+SELECT
+    m.id,
+    m.content,
+    m.embedding_model_code
+FROM memories m
+WHERE m.workspace_id = sqlc.arg(workspace_id)::uuid
+  AND m.superseded_by_id IS NULL
+  AND (m.expires_at IS NULL OR m.expires_at > clock_timestamp())
+  AND (
+      m.embedding IS NULL
+      OR m.embedding_status IN ('failed', 'stale')
+      OR (
+          sqlc.narg(current_model_code)::text IS NOT NULL
+          AND m.embedding_model_code IS DISTINCT FROM sqlc.narg(current_model_code)::text
+      )
+  )
+ORDER BY m.created_at ASC, m.id ASC
+LIMIT sqlc.arg(limit_count)::integer;
+
+-- name: AdminUpdateMemoryEmbedding :execrows
+UPDATE memories
+SET embedding = sqlc.arg(embedding)::vector,
+    embedding_model_id = sqlc.arg(embedding_model_id)::uuid,
+    embedding_model_code = sqlc.arg(embedding_model_code)::text,
+    embedding_status = 'ready',
+    embedding_error_redacted = '',
+    embedding_attempted_at = clock_timestamp(),
+    updated_at = now()
+WHERE id = sqlc.arg(memory_id)::uuid
+  AND workspace_id = sqlc.arg(workspace_id)::uuid;
+
 -- ============================================================================
 -- Audit / event feed (Phase B3)
 --

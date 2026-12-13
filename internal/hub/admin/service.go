@@ -37,6 +37,7 @@ const (
 type Service struct {
 	pool      *pgxpool.Pool
 	retriever *memory.Retriever
+	embedder  memory.Embedder
 }
 
 var _ adminv1connect.AdminServiceHandler = (*Service)(nil)
@@ -50,6 +51,17 @@ func WithMemoryRetriever(retriever *memory.Retriever) Option {
 	return func(s *Service) {
 		if retriever != nil {
 			s.retriever = retriever
+		}
+	}
+}
+
+// WithEmbedder injects the shared lazy embedder used for server-side query
+// embedding (SearchMemories) and the re-embed backfill (ReembedMemories). A nil
+// embedder keeps search text-only and makes re-embed fail closed.
+func WithEmbedder(embedder memory.Embedder) Option {
+	return func(s *Service) {
+		if embedder != nil {
+			s.embedder = embedder
 		}
 	}
 }
