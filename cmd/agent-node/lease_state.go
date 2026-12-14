@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/devcxl/agent-mesh/internal/node/gitops"
 	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
 )
@@ -78,15 +80,20 @@ type leaseAwareSingleResolver struct {
 	sessionID   string
 	states      *leaseStateTracker
 	now         func() time.Time
+	identity    gitops.WorktreeIdentity
+	identityErr error
 }
 
 func newLeaseAwareSingleResolver(worktreeID, worktreeDir, sessionID string, states *leaseStateTracker) *leaseAwareSingleResolver {
+	identity, err := gitops.InspectWorktree(context.Background(), worktreeDir)
 	return &leaseAwareSingleResolver{
 		worktreeID:  strings.TrimSpace(worktreeID),
 		worktreeDir: worktreeDir,
 		sessionID:   strings.TrimSpace(sessionID),
 		states:      states,
 		now:         time.Now,
+		identity:    identity,
+		identityErr: err,
 	}
 }
 
@@ -109,13 +116,14 @@ func (r *leaseAwareSingleResolver) ResolveRestoreTarget(worktreeID, sessionID st
 		if fencingToken > 0 {
 			return "", fmt.Errorf("%w: no active lease for worktree %s (requested=%d)", worktreerestore.ErrFencingExpired, worktreeID, fencingToken)
 		}
-		if sessionID != r.sessionID {
-			return "", fmt.Errorf("%w: wrong session", worktreerestore.ErrWrongWorktree)
-		}
-		return r.worktreeDir, nil
-	}
-	if err := authorizeLeaseSnapshot(snapshot, sessionID, fencingToken, r.now().UTC()); err != nil {
+	} else if err := authorizeLeaseSnapshot(snapshot, sessionID, fencingToken, r.now().UTC()); err != nil {
 		return "", err
+	}
+	if r.identityErr != nil {
+		return "", fmt.Errorf("%w: %v", worktreerestore.ErrWrongWorktree, r.identityErr)
+	}
+	if err := gitops.CheckWorktreeIdentity(context.Background(), r.worktreeDir, r.identity); err != nil {
+		return "", fmt.Errorf("%w: %v", worktreerestore.ErrWrongWorktree, err)
 	}
 	return r.worktreeDir, nil
 }
@@ -132,31 +140,15 @@ func newDaemonLeaseResolver(registry *daemonWorktreeRegistry, states *leaseState
 	return &daemonLeaseResolver{registry: registry, states: states, now: time.Now}
 }
 
-// lookupPath exposes only the persisted worktree path, without the old
-// token-caching lease authorization.
-func (r *daemonWorktreeRegistry) lookupPath(worktreeID string) (string, bool) {
-	if r == nil {
-		return "", false
-	}
-	worktreeID = strings.TrimSpace(worktreeID)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	path, ok := r.paths[worktreeID]
-	if !ok || strings.TrimSpace(path) == "" {
-		return "", false
-	}
-	return path, true
-}
-
 func (r *daemonLeaseResolver) ResolveRestoreTarget(worktreeID, sessionID string, fencingToken int64) (string, error) {
 	worktreeID = strings.TrimSpace(worktreeID)
 	sessionID = strings.TrimSpace(sessionID)
 	if r == nil || r.registry == nil {
 		return "", fmt.Errorf("%w: daemon registry unavailable", worktreerestore.ErrWrongWorktree)
 	}
-	path, ok := r.registry.lookupPath(worktreeID)
-	if !ok {
-		return "", fmt.Errorf("%w: worktree_id=%s", worktreerestore.ErrWrongWorktree, worktreeID)
+	path, err := r.registry.trustedPath(context.Background(), worktreeID, sessionID)
+	if err != nil {
+		return "", err
 	}
 	snapshot, hasSnapshot := r.states.Snapshot(worktreeID)
 	if !hasSnapshot {

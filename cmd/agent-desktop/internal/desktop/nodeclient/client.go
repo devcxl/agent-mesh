@@ -38,6 +38,10 @@ var (
 	ErrIdempotencyConflict = errors.New("nodeclient: idempotency conflict")
 	ErrRestoreFailed       = errors.New("nodeclient: worktree restore failed")
 	ErrRestoreNotFound     = errors.New("nodeclient: restore record not found")
+	ErrWorktreeBusy        = errors.New("nodeclient: worktree busy with an active turn")
+	ErrStateDiverged       = errors.New("nodeclient: checkout diverged from restore target")
+	ErrProtectedCollision  = errors.New("nodeclient: restore would overwrite excluded local content")
+	ErrRecoveryRequired    = errors.New("nodeclient: interrupted restore requires recovery")
 )
 
 // RemoteError preserves the HTTP status and machine code from a local service
@@ -69,7 +73,15 @@ func (e *RemoteError) Unwrap() error {
 		return ErrIdempotencyConflict
 	case worktreerestore.CodeNotFound:
 		return ErrRestoreNotFound
-	case worktreerestore.CodeRestoreFailed, worktreerestore.CodeInvalidRequest:
+	case worktreerestore.CodeWorktreeBusy:
+		return ErrWorktreeBusy
+	case worktreerestore.CodeStateDiverged:
+		return ErrStateDiverged
+	case worktreerestore.CodeProtectedCollision:
+		return ErrProtectedCollision
+	case worktreerestore.CodeRecoveryRequired:
+		return ErrRecoveryRequired
+	case worktreerestore.CodeRestoreFailed, worktreerestore.CodeInvalidRequest, worktreerestore.CodePayloadTooLarge:
 		return ErrRestoreFailed
 	default:
 		return nil

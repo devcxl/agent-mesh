@@ -129,6 +129,21 @@ func (l *fakeWorkLease) StopHeartbeat() {
 
 func (l *fakeWorkLease) OwnerID() string { return l.owner }
 
+func (l *fakeWorkLease) Snapshot() lease.Snapshot {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	expires := time.Time{}
+	if l.token > 0 {
+		expires = time.Now().Add(time.Minute)
+	}
+	return lease.Snapshot{
+		OwnerID:        l.owner,
+		Held:           l.token > 0,
+		FencingToken:   l.token,
+		LeaseExpiresAt: expires,
+	}
+}
+
 type workerScriptedEngine struct {
 	mu          sync.Mutex
 	runFn       func(context.Context) (*runtime.TurnResult, error)

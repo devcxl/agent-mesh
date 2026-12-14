@@ -819,26 +819,32 @@ type CheckpointRef struct {
 	GitStageTreeSHA  string
 	IsSafetySnapshot bool
 	FromApproval     bool
+	// MetadataLoaded is true when this ref came from Hub checkpoint metadata
+	// (as opposed to a typed id awaiting resolution). It lets the dialog warn
+	// accurately when a checkpoint has no worktree snapshot.
+	MetadataLoaded bool
 }
 
 // CheckpointRestoreStatus is the per-session desktop view of a combined
 // worktree + conversation restore. Partial means disk restoration succeeded
 // while the Hub conversation branch is still pending and retryable.
 type CheckpointRestoreStatus struct {
-	CheckpointID   string
-	WorktreeID     string
-	IdempotencyKey string
-	Stage          string
-	InProgress     bool
-	DiskRestored   bool
-	Partial        bool
-	Complete       bool
-	Retryable      bool
-	Error          string
-	SafetyRef      string
-	Selected       CheckpointRef
-	FencingToken   int64
-	SafetySnapshot bool
+	CheckpointID      string
+	WorktreeID        string
+	IdempotencyKey    string
+	Stage             string
+	InProgress        bool
+	DiskRestored      bool
+	HubRestored       bool
+	CompletionPending bool
+	Partial           bool
+	Complete          bool
+	Retryable         bool
+	Error             string
+	SafetyRef         string
+	Selected          CheckpointRef
+	FencingToken      int64
+	SafetySnapshot    bool
 }
 
 // RestoreStep is how far the checkpoint restore dialog has been confirmed.

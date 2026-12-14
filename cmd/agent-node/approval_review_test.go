@@ -26,8 +26,8 @@ func TestLeaseAwareSingleResolverTracksReleaseReacquireAndSession(t *testing.T) 
 	const (
 		worktree = "11111111-1111-4111-8111-111111111111"
 		session  = "22222222-2222-4222-8222-222222222222"
-		dir      = "/tmp/worktree-dir"
 	)
+	dir := mustTrustedTestRepo(t)
 	tracker := newLeaseStateTracker()
 	resolver := newLeaseAwareSingleResolver(worktree, dir, session, tracker)
 	now := time.Now().UTC()
@@ -86,17 +86,18 @@ func TestLeaseAwareDaemonResolverTracksLiveTokenAndSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.RegisterPath(worktree, "/tmp/daemon-worktree"); err != nil {
+	repoDir := mustTrustedTestRepo(t)
+	now := time.Now().UTC()
+	if err := registry.AcquireLease(context.Background(), worktree, session, repoDir, 11, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	tracker := newLeaseStateTracker()
 	resolver := newDaemonLeaseResolver(registry, tracker)
-	now := time.Now().UTC()
 	tracker.Update(lease.Snapshot{
 		WorktreeID: worktree, SessionID: session, Held: true, FencingToken: 11,
 		LeaseExpiresAt: now.Add(time.Minute),
 	})
-	if got, err := resolver.ResolveRestoreTarget(worktree, session, 11); err != nil || got != "/tmp/daemon-worktree" {
+	if got, err := resolver.ResolveRestoreTarget(worktree, session, 11); err != nil || got != repoDir {
 		t.Fatalf("live daemon resolve = %q err=%v", got, err)
 	}
 	if _, err := resolver.ResolveRestoreTarget(worktree, "other", 11); !errors.Is(err, worktreerestore.ErrWrongWorktree) {
@@ -109,7 +110,7 @@ func TestLeaseAwareDaemonResolverTracksLiveTokenAndSession(t *testing.T) {
 	if _, err := resolver.ResolveRestoreTarget(worktree, session, 11); !errors.Is(err, worktreerestore.ErrStaleFencing) {
 		t.Fatalf("daemon stale token error = %v, want ErrStaleFencing", err)
 	}
-	if got, err := resolver.ResolveRestoreTarget(worktree, session, 12); err != nil || got != "/tmp/daemon-worktree" {
+	if got, err := resolver.ResolveRestoreTarget(worktree, session, 12); err != nil || got != repoDir {
 		t.Fatalf("daemon reacquired resolve = %q err=%v", got, err)
 	}
 }
@@ -125,7 +126,7 @@ func TestDaemonWorkerPropagatesApprovalLeaseChangesToRestoreRegistry(t *testing.
 	h.worker.worktrees = registry
 	h.worker.leaseStates = tracker
 	work := queuedWork()
-	work.WorktreePath = t.TempDir()
+	work.WorktreePath = mustTrustedTestRepo(t)
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -153,7 +154,8 @@ func TestDaemonWorkerPropagatesApprovalLeaseChangesToRestoreRegistry(t *testing.
 	cfg.OnLeaseChange(lease.Snapshot{
 		WorktreeID: work.WorktreeID, SessionID: work.SessionID, Held: false, FencingToken: 7,
 	})
-	if _, err := registry.ResolveRestoreTarget(work.WorktreeID, work.SessionID, 7); !errors.Is(err, worktreerestore.ErrFencingExpired) {
+	resolver := newDaemonLeaseResolver(registry, tracker)
+	if _, err := resolver.ResolveRestoreTarget(work.WorktreeID, work.SessionID, 7); !errors.Is(err, worktreerestore.ErrFencingExpired) {
 		t.Fatalf("registry accepted stale token during pause: %v", err)
 	}
 	cfg.OnLeaseChange(lease.Snapshot{
@@ -164,11 +166,11 @@ func TestDaemonWorkerPropagatesApprovalLeaseChangesToRestoreRegistry(t *testing.
 	if !ok || !snap.Held || snap.FencingToken != 9 || snap.SessionID != work.SessionID {
 		t.Fatalf("tracker snapshot = %+v ok=%v", snap, ok)
 	}
-	// The old registry must not keep accepting the pre-pause token.
-	if _, err := registry.ResolveRestoreTarget(work.WorktreeID, work.SessionID, 7); !errors.Is(err, worktreerestore.ErrStaleFencing) {
+	// The old resolver must not keep accepting the pre-pause token.
+	if _, err := resolver.ResolveRestoreTarget(work.WorktreeID, work.SessionID, 7); !errors.Is(err, worktreerestore.ErrStaleFencing) {
 		t.Fatalf("registry stale token after reacquire error = %v, want ErrStaleFencing", err)
 	}
-	if path, err := registry.ResolveRestoreTarget(work.WorktreeID, work.SessionID, 9); err != nil || path != work.WorktreePath {
+	if path, err := resolver.ResolveRestoreTarget(work.WorktreeID, work.SessionID, 9); err != nil || path != work.WorktreePath {
 		t.Fatalf("registry reacquired resolve = %q err=%v", path, err)
 	}
 	close(release)

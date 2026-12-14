@@ -12,15 +12,30 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/devcxl/agent-mesh/internal/node/gitops"
 )
 
 // ErrNotFound reports that no durable record exists for an idempotency key.
 var ErrNotFound = errors.New("worktree restore: record not found")
 
-// Record pairs the normalized request with its durable result.
+// Recovery holds everything needed to reconcile an interrupted restore after a
+// node restart: the trusted worktree identity, original Git state, target, and
+// protected-path manifest (its raw backups live in store artifacts).
+type Recovery struct {
+	WorktreeDir string                  `json:"worktree_dir"`
+	Identity    gitops.WorktreeIdentity `json:"identity"`
+	Original    gitops.GitOriginalState `json:"original"`
+	Target      gitops.RestoreTarget    `json:"target"`
+	Protected   []gitops.ProtectedPath  `json:"protected,omitempty"`
+}
+
+// Record pairs the normalized request with its durable result and optional
+// crash-recovery state captured before destructive mutation.
 type Record struct {
-	Request Request `json:"request"`
-	Result  Result  `json:"result"`
+	Request  Request   `json:"request"`
+	Result   Result    `json:"result"`
+	Recovery *Recovery `json:"recovery,omitempty"`
 }
 
 // Store persists restore records as individual JSON files keyed by the
@@ -168,6 +183,116 @@ func (s *Store) List(limit int) []Result {
 		out = out[:limit]
 	}
 	return out
+}
+
+// ListRecords returns every decodable durable record. Unlike List, it includes
+// recovery state so startup reconciliation can inspect interrupted restores.
+func (s *Store) ListRecords() ([]Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("worktree restore: list records: %w", err)
+	}
+	var out []Record
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(s.dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var rec Record
+		if json.Unmarshal(data, &rec) != nil {
+			continue
+		}
+		if rec.Result.IdempotencyKey == "" || rec.Request.IdempotencyKey == "" {
+			continue
+		}
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Result.UpdatedAt.Before(out[j].Result.UpdatedAt)
+	})
+	return out, nil
+}
+
+// artifactPath maps (key, kind) to a private file under the store directory.
+func (s *Store) artifactPath(key, kind string) string {
+	sum := sha256.Sum256([]byte(key))
+	keyHex := hex.EncodeToString(sum[:])
+	kind = strings.TrimSpace(kind)
+	if kind == "" || strings.ContainsAny(kind, "/\\") || strings.Contains(kind, "..") {
+		kind = "artifact"
+	}
+	return filepath.Join(s.dir, "artifacts", keyHex+"-"+kind)
+}
+
+// SaveArtifact atomically persists a private recovery artifact (original Git
+// index bytes or a protected tracked file backup).
+func (s *Store) SaveArtifact(key, kind string, data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dest := s.artifactPath(key, kind)
+	dir := filepath.Dir(dest)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".artifact-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, dest); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return nil
+}
+
+// ReadArtifact loads a previously saved recovery artifact.
+func (s *Store) ReadArtifact(key, kind string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := os.ReadFile(s.artifactPath(key, kind))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return data, nil
+}
+
+// DeleteArtifact removes one recovery artifact if present.
+func (s *Store) DeleteArtifact(key, kind string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = os.Remove(s.artifactPath(key, kind))
 }
 
 // NewRecord initializes a pending record for req at now.

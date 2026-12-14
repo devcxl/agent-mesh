@@ -21,6 +21,8 @@ func TestRealBinariesEndToEnd(t *testing.T) {
 	t.Run("manual_task_tags", func(t *testing.T) { testManualTaskTags(t, f) })
 	t.Run("checkpoints", func(t *testing.T) { testCheckpoints(t, f) })
 	t.Run("worktree_checkpoint_restore", func(t *testing.T) { testWorktreeCheckpointRestore(t, f) })
+	t.Run("worktree_restore_failure_injection", func(t *testing.T) { testWorktreeRestoreFailureInjection(t, f) })
+	t.Run("worktree_restore_safety_snapshot_gc", func(t *testing.T) { testWorktreeRestoreSafetySnapshotGC(t, f) })
 	t.Run("approval_flow", func(t *testing.T) { testApprovalFlow(t, f) })
 	t.Run("approval_restart", func(t *testing.T) { testApprovalRestartOneShot(t, f) })
 	t.Run("follow_approval_restart", func(t *testing.T) { testFollowApprovalRestart(t, f) })

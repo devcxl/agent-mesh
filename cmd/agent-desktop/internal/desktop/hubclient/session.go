@@ -439,6 +439,44 @@ type RestoreCheckpointResult struct {
 	SummaryRestored         bool
 }
 
+// RestorePreflightResult is the non-mutating Hub verdict for one restore.
+type RestorePreflightResult struct {
+	Checkpoint           Checkpoint
+	CurrentHeadMessageID string
+	SessionStatus        string
+	WorktreeID           string
+}
+
+// PreflightRestoreCheckpoint asks the Hub to validate authorization, session
+// state, checkpoint identity and fencing without mutating anything.
+func (c *Client) PreflightRestoreCheckpoint(ctx context.Context, workspaceID, sessionID, checkpointID, worktreeID string, fencingToken int64) (RestorePreflightResult, error) {
+	if strings.TrimSpace(workspaceID) == "" || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(checkpointID) == "" {
+		return RestorePreflightResult{}, errors.New("hubclient: workspace, session and checkpoint ids are required")
+	}
+	if err := c.ensureFresh(ctx, false); err != nil {
+		return RestorePreflightResult{}, err
+	}
+	req := &hubv1.PreflightRestoreCheckpointRequest{
+		WorkspaceId:  workspaceID,
+		SessionId:    sessionID,
+		CheckpointId: checkpointID,
+		WorktreeId:   strings.TrimSpace(worktreeID),
+		FencingToken: fencingToken,
+	}
+	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[hubv1.PreflightRestoreCheckpointResponse], error) {
+		return c.checkpoint.PreflightRestoreCheckpoint(ctx, c.withAuth(connect.NewRequest(req)))
+	})
+	if err != nil {
+		return RestorePreflightResult{}, err
+	}
+	return RestorePreflightResult{
+		Checkpoint:           checkpointFromProto(resp.GetCheckpoint()),
+		CurrentHeadMessageID: resp.GetCurrentHeadMessageId(),
+		SessionStatus:        resp.GetSessionStatus(),
+		WorktreeID:           resp.GetWorktreeId(),
+	}, nil
+}
+
 // ListCheckpoints returns one page of a session's checkpoints, newest first.
 // worktreeID and pageToken may be empty; includeSafety controls whether safety
 // snapshots are returned. pageSize <= 0 lets the Hub pick its default.

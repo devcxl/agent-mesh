@@ -86,6 +86,11 @@ service ApprovalService {
 service CheckpointService {
   rpc CreateCheckpoint(CreateCheckpointRequest) returns (CreateCheckpointResponse);
   rpc ListCheckpoints(ListCheckpointsRequest) returns (ListCheckpointsResponse);
+  // PreflightRestoreCheckpoint performs the non-mutating authorization,
+  // session-state, checkpoint-identity and fencing checks that
+  // RestoreCheckpoint will enforce. Desktop calls it before destructive local
+  // worktree restore so a Hub-rejected restore never changes disk first.
+  rpc PreflightRestoreCheckpoint(PreflightRestoreCheckpointRequest) returns (PreflightRestoreCheckpointResponse);
   rpc RestoreCheckpoint(RestoreCheckpointRequest) returns (RestoreCheckpointResponse);
 }
 
@@ -1358,6 +1363,22 @@ message ListCheckpointsRequest {
 message ListCheckpointsResponse {
   repeated Checkpoint checkpoints = 1;
   string next_page_token = 2;
+}
+
+message PreflightRestoreCheckpointRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  string checkpoint_id = 3;
+  int64 fencing_token = 4;
+  // Optional; when set must match the checkpoint/session worktree.
+  string worktree_id = 5;
+}
+
+message PreflightRestoreCheckpointResponse {
+  Checkpoint checkpoint = 1;
+  string current_head_message_id = 2;
+  string session_status = 3;
+  string worktree_id = 4;
 }
 
 message RestoreCheckpointRequest {

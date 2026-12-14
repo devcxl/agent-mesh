@@ -80,7 +80,16 @@ internal/node/
 
 **安全回滚（非破坏性）的设计目标**：先自动创建 `is_safety_snapshot = true` 的安全快照 → 中止 merge/rebase → 恢复 `git_branch_name`/`HEAD` → `git read-tree --reset -u <tree_sha>` → 仅清理相对目标树**新增的非 ignored 未跟踪文件** → Hub 切换 `sessions.head_message_id`（不物理删除 `messages`），早于压缩水位线时同步恢复 `session_summary_snapshot`。
 
-> **实现状态（#84）**：工作树恢复已通过本地服务接通。`POST /v1/worktree/restore`（Bearer token）接收 `worktree_id`、`session_id`、`checkpoint_id`、目标 tree/head/branch/detached、`fencing_token` 与 `idempotency_key`；节点校验宿主工作树与租约 fencing 后调用 `gitops.RestoreSnapshot`，创建 Git 安全快照并按阶段持久化记录（`pending → safety_snapshot → restoring_git → switching_branch → awaiting_hub → done|failed`，失败时可回滚到安全快照）。同一幂等键重复请求返回已存结果且不再次恢复；记录写入 state dir，节点重启后仍可通过 `GET /v1/worktree/restore?idempotency_key=...` 查询「磁盘已恢复，Hub 待确认」状态，并由 Desktop 在 Hub 成功后调用 `POST /v1/worktree/restore/complete` 收尾。单会话/`--follow` 模式校验 `/v1/status` 的当前 fencing token；daemon 模式按工作树维护活动 worker 的租约 token（并持久化工作树路径），不匹配或已过期分别返回可识别错误，拒绝请求不会写盘。
+> **实现状态（#84 复核加固）**：工作树恢复通过本地服务接通。`POST /v1/worktree/restore`（Bearer token，请求体上限 64 KiB、严格单 JSON 文档、服务端读/写/操作超时）接收 `worktree_id`、`session_id`、`checkpoint_id`、目标 tree/head/branch/detached、`fencing_token` 与 `idempotency_key`。
+>
+> - **预检与顺序**：Desktop 先调用 Hub `PreflightRestoreCheckpoint`（只读校验鉴权、会话非终态/归档、checkpoint 归属 session/worktree、fencing），通过后才调用节点本地服务执行破坏性 Git 操作；Hub 最终 `RestoreCheckpoint` 仍保留同样的校验与幂等。
+> - **安全快照与受保护路径**：任何变更前先持久化安全快照、原始 HEAD/refs、原始 index 字节（含 staged/冲突状态）与受保护路径清单（ignored、敏感文件名、超大文件）。清理未跟踪文件只允许删除安全快照可恢复且不在受保护清单中的路径；若目标树会删除/覆盖被排除的 tracked 内容，或与 ignored/受保护本地内容发生路径冲突，则在任何写盘前返回 `protected_path_collision` 拒绝。
+> - **阶段与崩溃恢复**：阶段 `pending → safety_snapshot → restoring_git → switching_branch → awaiting_hub → done|failed` 必须在进入下一破坏性步骤前成功落盘，落盘失败立即中止（已变更则回滚）。节点启动与重试时对 `safety_snapshot/restoring_git/switching_branch` 中断记录执行确定性回滚：恢复原始 refs、HEAD、index、工作树与受保护文件并校验后才标记 `failed/rolled_back`；回滚失败则 fail-closed（`recovery_required`）。
+> - **回滚精度**：回滚恢复原始 staged/index 树（或冲突 index 原始字节）与所有被修改 ref/HEAD，而不是仅恢复工作树内容；失败注入覆盖 reset 后与 ref 更新后。
+> - **fencing 与互斥**：单会话/`--follow` 用进程内执行/恢复互斥闸门（活跃 turn 含审批暂停期间拒绝恢复；turn 重新获取租约前等待恢复完成）与 `lease.Guard` 同步快照（session、held、epoch、expiry）；daemon 复用每工作树本地 `flock` 与 worker 互斥，活跃 turn 时返回 `worktree_busy`，恢复期间 worker 获取本地锁失败会延后重试。审批暂停释放/重获租约、续期、租约丢失都会实时更新授权状态；旧 token、未持有 token、过期租约及错误 session 均被拒绝。
+> - **daemon 路径信任**：只有成功 claim 并获取租约后才记录受信任工作树的规范化根目录与 git-dir/目录 inode 标识；重启后与每次恢复前重新校验，拒绝被替换的仓库/根目录、符号链接与旧格式仅路径记录。发现阶段的路径不会持久化。
+> - **幂等与偏离检测**：同 key 重复请求在返回已存 `awaiting_hub/done` 结果前重新校验当前租约、session 与 checkout 目标状态（HEAD、index、工作树）；若中间被其他操作改写则返回 `state_diverged` 冲突。`POST /v1/worktree/restore/complete` 同样校验 checkout 后才收尾；记录写入 state dir，节点重启后可通过 `GET /v1/worktree/restore?idempotency_key=...` 查询。
+> - **对象锚定**：节点 runtime 创建 checkpoint 后使用 Hub 返回的 checkpoint id/`git_ref_name` 在本地仓库创建 `refs/agent-checkpoints/<id>` 指向实际快照树（含未提交文件内容），使 `git gc --prune=now` 后仍可恢复；安全快照同样以 ref 锚定。保留/清理语义见 [ADR-0004](../adr/0004-checkpoint-git-ref-anchor.md)。
 
 **跨机双向 Git 同步**：
 

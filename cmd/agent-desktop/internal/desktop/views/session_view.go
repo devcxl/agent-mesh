@@ -218,12 +218,21 @@ func (s *Shell) restoreDialog(c *ui.Context, st app.State, session app.SessionSt
 		return
 	}
 	t := c.Theme()
+	conversationOnly := dialog.Selected.MetadataLoaded && strings.TrimSpace(dialog.Selected.GitTreeSHA) == ""
 	title := i18n.T("session.restore.warnTitle")
 	body := i18n.T("session.restore.warnBody", checkpointDisplayName(dialog))
+	if conversationOnly {
+		title = i18n.T("session.restore.warnTitleConversationOnly")
+		body = i18n.T("session.restore.warnBodyConversationOnly", checkpointDisplayName(dialog))
+	}
 	button := i18n.T("session.restore.continue")
 	if dialog.Step >= app.RestoreStepConfirm {
 		title = i18n.T("session.restore.confirmTitle")
 		body = i18n.T("session.restore.confirmBody", shortID(session.SessionID), checkpointDisplayName(dialog))
+		if conversationOnly {
+			title = i18n.T("session.restore.confirmTitleConversationOnly")
+			body = i18n.T("session.restore.confirmBodyConversationOnly", shortID(session.SessionID), checkpointDisplayName(dialog))
+		}
 		button = i18n.T("session.restore.confirm")
 	}
 	if meta := checkpointMetaLine(dialog.Selected); meta != "" {
@@ -232,7 +241,7 @@ func (s *Shell) restoreDialog(c *ui.Context, st app.State, session app.SessionSt
 	if dialog.FencingToken > 0 {
 		body += i18n.T("session.restore.fencing", dialog.FencingToken)
 	}
-	if dialog.SafetySnapshot {
+	if dialog.SafetySnapshot && !conversationOnly {
 		body += i18n.T("session.restore.safety")
 	}
 	ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(t.Surface).Border(1, t.Danger).Children(func() {
@@ -276,11 +285,18 @@ func (s *Shell) restoreStatus(c *ui.Context, st app.State, session app.SessionSt
 	switch {
 	case status.InProgress:
 		body = i18n.T("session.restore.statusProgress", checkpointDisplay(status.CheckpointID, status.Selected), status.Stage)
+	case status.CompletionPending:
+		body = i18n.T("session.restore.statusCompletionPending", status.Error)
+		accent = t.Warning
 	case status.Partial:
 		body = i18n.T("session.restore.statusPartial", checkpoint, status.Error)
 		accent = t.Warning
 	case status.Complete:
-		body = i18n.T("session.restore.statusDone", checkpoint)
+		if status.DiskRestored {
+			body = i18n.T("session.restore.statusDone", checkpoint)
+		} else {
+			body = i18n.T("session.restore.statusDoneConversationOnly", checkpoint)
+		}
 		accent = t.Success
 	case status.Error != "":
 		body = i18n.T("session.restore.statusFailed", status.Error)

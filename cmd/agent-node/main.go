@@ -189,6 +189,17 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		State:           string(runtime.StatePrepareContext),
 		StartedAt:       startedAt,
 	}, time.Now)
+	gate := newWorktreeGate()
+	initialRelease, err := gate.BeginExecution(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: acquire worktree execution gate: %v\n", err)
+		return 1
+	}
+	defer func() {
+		if initialRelease != nil {
+			initialRelease()
+		}
+	}()
 	guard, err := lease.NewGuard(lease.Config{
 		Client:                  &leaseAdapter{client: hubClient},
 		WorktreeID:              cfg.WorktreeID,
@@ -256,10 +267,14 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 	restoreService := newWorktreeRestoreService(worktreeRestoreConfig{
-		Store:    restoreStore,
-		Resolver: newLeaseAwareSingleResolver(cfg.WorktreeID, cfg.WorktreeDir, cfg.SessionID, leaseStates),
-		Logger:   logger,
+		Store:            restoreStore,
+		Resolver:         newLeaseAwareSingleResolver(cfg.WorktreeID, cfg.WorktreeDir, cfg.SessionID, leaseStates),
+		Logger:           logger,
+		AcquireExclusion: gate.RestoreExclusion(),
 	})
+	if err := restoreService.ReconcileInterrupted(ctx); err != nil {
+		logger.Warn("reconcile interrupted restores failed", "err", err)
+	}
 	listener, err := ListenLocal(cfg.SocketPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: local service listener: %v\n", err)
@@ -293,15 +308,19 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 
+	runnerRelease := initialRelease
+	initialRelease = nil
 	runner := newSessionRunner(sessionRunnerConfig{
-		Engine:    engine,
-		Control:   &hubTurnControl{client: hubClient, sessionID: cfg.SessionID},
-		Lease:     guard,
-		Heartbeat: heartbeat,
-		Store:     store,
-		Logger:    logger,
-		Follow:    cfg.Follow,
-		MaxTurns:  cfg.MaxTurns,
+		Engine:                  engine,
+		Control:                 &hubTurnControl{client: hubClient, sessionID: cfg.SessionID},
+		Lease:                   guard,
+		Heartbeat:               heartbeat,
+		Store:                   store,
+		Logger:                  logger,
+		Follow:                  cfg.Follow,
+		MaxTurns:                cfg.MaxTurns,
+		Gate:                    gate,
+		InitialExecutionRelease: runnerRelease,
 	})
 	if err := runner.Run(turnCtx); err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)

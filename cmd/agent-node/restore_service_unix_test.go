@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
 )
 
@@ -125,7 +126,7 @@ type restoreTestService struct {
 	store  *worktreerestore.Store
 }
 
-func startRestoreTestService(t *testing.T, status *statusStore, store *worktreerestore.Store, resolver restoreTargetResolver, token string, socket string) *restoreTestService {
+func startRestoreTestService(t *testing.T, status *statusStore, store *worktreerestore.Store, resolver worktreerestore.Resolver, token string, socket string) *restoreTestService {
 	t.Helper()
 	if socket == "" {
 		socket = filepath.Join(t.TempDir(), "node.sock")
@@ -227,7 +228,10 @@ func TestLocalServiceRestoreSuccessStagesDuplicateAndComplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolver := newSingleWorktreeResolver("wt-1", repo.dir, status)
+	resolver := mustSingleResolver(t, "wt-1", repo.dir, status)
+	if err != nil {
+		t.Fatal(err)
+	}
 	svc := startRestoreTestService(t, status, store, resolver, "test-token", "")
 
 	req := restoreReq(repo, "restore-key-1", 0)
@@ -351,7 +355,10 @@ func TestLocalServiceRestoreFencingAndWrongWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolver := newSingleWorktreeResolver("wt-1", repo.dir, status)
+	resolver := mustSingleResolver(t, "wt-1", repo.dir, status)
+	if err != nil {
+		t.Fatal(err)
+	}
 	svc := startRestoreTestService(t, status, store, resolver, "test-token", "")
 
 	assertRejected := func(name string, req worktreerestore.Request, wantStatus int, wantCode string) {
@@ -399,7 +406,7 @@ func TestLocalServiceRestorePartialStateSurvivesRestartAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := newRestoreStatusStore("wt-1", 0)
-	first := startRestoreTestService(t, status, store, newSingleWorktreeResolver("wt-1", repo.dir, status), "test-token", "")
+	first := startRestoreTestService(t, status, store, mustSingleResolver(t, "wt-1", repo.dir, status), "test-token", "")
 	req := restoreReq(repo, "partial-key", 0)
 	code, body := first.request(t, http.MethodPost, "/v1/worktree/restore", "test-token", req)
 	if code != http.StatusOK {
@@ -423,7 +430,7 @@ func TestLocalServiceRestorePartialStateSurvivesRestartAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	restartedStatus := newRestoreStatusStore("wt-1", 0)
-	second := startRestoreTestService(t, restartedStatus, restartedStore, newSingleWorktreeResolver("wt-1", repo.dir, restartedStatus), "test-token", filepath.Join(t.TempDir(), "restarted.sock"))
+	second := startRestoreTestService(t, restartedStatus, restartedStore, mustSingleResolver(t, "wt-1", repo.dir, restartedStatus), "test-token", filepath.Join(t.TempDir(), "restarted.sock"))
 	code, body = second.request(t, http.MethodGet, "/v1/worktree/restore?idempotency_key="+req.IdempotencyKey, "test-token", nil)
 	if code != http.StatusOK {
 		t.Fatalf("status after restart = %d body=%s", code, body)
@@ -456,18 +463,20 @@ func TestDaemonRestoreFencingRegistryAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := newRestoreRepo(t)
-	if err := registry.RegisterPath("wt-1", repo.dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := registry.AcquireLease("wt-1", "session-1", repo.dir, 11); err != nil {
+	if err := registry.AcquireLease(context.Background(), "wt-1", "session-1", repo.dir, 11, time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	store, err := worktreerestore.OpenStore(filepath.Join(stateDir, "restore-state"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	tracker := newLeaseStateTracker()
+	tracker.Update(lease.Snapshot{
+		WorktreeID: "wt-1", SessionID: "session-1", Held: true, FencingToken: 11,
+		LeaseExpiresAt: time.Now().Add(time.Minute),
+	})
 	status := newRestoreStatusStore("", 0)
-	svc := startRestoreTestService(t, status, store, registry, "test-token", "")
+	svc := startRestoreTestService(t, status, store, newDaemonLeaseResolver(registry, tracker), "test-token", "")
 
 	stale := restoreReq(repo, "daemon-stale", 10)
 	code, body := svc.request(t, http.MethodPost, "/v1/worktree/restore", "test-token", stale)
@@ -493,14 +502,9 @@ func TestDaemonRestoreFencingRegistryAndPersistence(t *testing.T) {
 	// A released lease must reject its old token as expired; after a daemon
 	// restart the persisted path is still known and a zero fence works.
 	repo2 := newRestoreRepo(t)
-	registry2 := registry
-	if err := registry2.RegisterPath("wt-2", repo2.dir); err != nil {
+	if err := registry.AcquireLease(context.Background(), "wt-2", "session-2", repo2.dir, 5, time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry2.AcquireLease("wt-2", "session-2", repo2.dir, 5); err != nil {
-		t.Fatal(err)
-	}
-	registry2.ReleaseLease("wt-2", 5)
 
 	restartedRegistry, err := newDaemonWorktreeRegistry(stateDir)
 	if err != nil {
@@ -511,7 +515,7 @@ func TestDaemonRestoreFencingRegistryAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	status2 := newRestoreStatusStore("", 0)
-	svc2 := startRestoreTestService(t, status2, restartedStore, restartedRegistry, "test-token", filepath.Join(t.TempDir(), "daemon2.sock"))
+	svc2 := startRestoreTestService(t, status2, restartedStore, newDaemonLeaseResolver(restartedRegistry, newLeaseStateTracker()), "test-token", filepath.Join(t.TempDir(), "daemon2.sock"))
 	expired := restoreReq(repo2, "daemon-expired", 5)
 	expired.WorktreeID = "wt-2"
 	expired.SessionID = "session-2"
@@ -529,4 +533,27 @@ func TestDaemonRestoreFencingRegistryAndPersistence(t *testing.T) {
 		t.Fatalf("daemon idle restore after restart status=%d body=%s", code, body)
 	}
 	assertRepoAtTarget(t, repo2)
+}
+
+func mustSingleResolver(t *testing.T, worktreeID, dir string, status *statusStore) worktreerestore.Resolver {
+	t.Helper()
+	snap := status.Snapshot()
+	sessionID := snap.SessionID
+	if sessionID == "" {
+		sessionID = snap.LeaseSessionID
+	}
+	if sessionID == "" {
+		sessionID = "session-1"
+	}
+	tracker := newLeaseStateTracker()
+	resolver := newLeaseAwareSingleResolver(worktreeID, dir, sessionID, tracker)
+	return worktreerestore.ResolverFunc(func(wt, sess string, token int64) (string, error) {
+		cur := status.Snapshot()
+		tracker.Update(lease.Snapshot{
+			WorktreeID: worktreeID, SessionID: sessionID,
+			Held: cur.FencingToken > 0, FencingToken: cur.FencingToken,
+			LeaseExpiresAt: time.Now().Add(time.Minute),
+		})
+		return resolver.ResolveRestoreTarget(wt, sess, token)
+	})
 }

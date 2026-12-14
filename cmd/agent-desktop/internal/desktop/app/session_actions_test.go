@@ -118,6 +118,27 @@ type fakeCheckpoints struct {
 	// while the initiator's RPC is still in flight.
 	gate    chan struct{}
 	started chan struct{}
+
+	preflightCalls  int
+	preflightResult hubclient.RestorePreflightResult
+	preflightErr    error
+	preflightArgs   struct {
+		workspace, session, checkpoint, worktree string
+		fencing                                  int64
+	}
+}
+
+func (f *fakeCheckpoints) PreflightRestoreCheckpoint(_ context.Context, workspaceID, sessionID, checkpointID, worktreeID string, fencingToken int64) (hubclient.RestorePreflightResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.preflightCalls++
+	f.preflightArgs.workspace, f.preflightArgs.session = workspaceID, sessionID
+	f.preflightArgs.checkpoint, f.preflightArgs.worktree = checkpointID, worktreeID
+	f.preflightArgs.fencing = fencingToken
+	if f.preflightErr != nil {
+		return hubclient.RestorePreflightResult{}, f.preflightErr
+	}
+	return f.preflightResult, nil
 }
 
 func (f *fakeCheckpoints) ListCheckpoints(_ context.Context, workspaceID, sessionID, _ string, _ bool, _ int32, _ string) (hubclient.ListCheckpointsResult, error) {
@@ -199,6 +220,9 @@ type fakeNodeRestore struct {
 	err           error
 	completeCalls []string
 	completeErr   error
+	statusCalls   []string
+	statusResult  worktreerestore.Result
+	statusErr     error
 }
 
 func (f *fakeNodeRestore) RestoreWorktree(_ context.Context, req worktreerestore.Request) (worktreerestore.Result, error) {
@@ -232,6 +256,16 @@ func (f *fakeNodeRestore) CompleteWorktreeRestore(_ context.Context, key string)
 		return worktreerestore.Result{}, f.completeErr
 	}
 	return worktreerestore.Result{IdempotencyKey: key, Stage: worktreerestore.StageDone, DiskRestored: true, HubCompleted: true}, nil
+}
+
+func (f *fakeNodeRestore) WorktreeRestoreStatus(_ context.Context, key string) (worktreerestore.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statusCalls = append(f.statusCalls, key)
+	if f.statusErr != nil {
+		return worktreerestore.Result{}, f.statusErr
+	}
+	return f.statusResult, nil
 }
 
 func (f *fakeNodeRestore) snapshot() ([]worktreerestore.Request, []string) {

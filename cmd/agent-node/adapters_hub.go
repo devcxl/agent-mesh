@@ -185,6 +185,7 @@ type checkpointAdapter struct {
 	workspaceID string
 	sessionID   string
 	worktreeID  string
+	repoDir     string
 	fencingFn   func() int64
 }
 
@@ -214,6 +215,16 @@ func (a *checkpointAdapter) CreateCheckpoint(ctx context.Context, req runtime.Ch
 		return runtime.CheckpointResult{}, err
 	}
 	cp := resp.Msg.GetCheckpoint()
+	if a.repoDir != "" && strings.TrimSpace(cp.GetGitTreeSha()) != "" {
+		refName := cp.GetGitRefName()
+		ref, err := gitops.AnchorCheckpointTree(ctx, a.repoDir, cp.GetId(), refName, cp.GetGitTreeSha())
+		if err != nil {
+			return runtime.CheckpointResult{}, fmt.Errorf("anchor checkpoint %s tree: %w", cp.GetId(), err)
+		}
+		if refName == "" {
+			refName = ref
+		}
+	}
 	return runtime.CheckpointResult{ID: cp.GetId(), TreeSHA: cp.GetGitTreeSha()}, nil
 }
 

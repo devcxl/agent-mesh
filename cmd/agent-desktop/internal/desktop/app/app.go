@@ -47,6 +47,7 @@ type ApprovalActionsAPI interface {
 // CheckpointAPI lists and restores conversation/code checkpoints.
 type CheckpointAPI interface {
 	ListCheckpoints(ctx context.Context, workspaceID, sessionID, worktreeID string, includeSafety bool, pageSize int32, pageToken string) (hubclient.ListCheckpointsResult, error)
+	PreflightRestoreCheckpoint(ctx context.Context, workspaceID, sessionID, checkpointID, worktreeID string, fencingToken int64) (hubclient.RestorePreflightResult, error)
 	RestoreCheckpoint(ctx context.Context, workspaceID, sessionID, checkpointID string, fencingToken int64, createSafetySnapshot bool, idempotencyKey string) (hubclient.RestoreCheckpointResult, error)
 	CreateCheckpoint(ctx context.Context, in hubclient.CreateCheckpointInput) (hubclient.Checkpoint, error)
 }
@@ -176,6 +177,7 @@ type NodeAPI interface {
 type NodeRestoreAPI interface {
 	RestoreWorktree(ctx context.Context, req worktreerestore.Request) (worktreerestore.Result, error)
 	CompleteWorktreeRestore(ctx context.Context, idempotencyKey string) (worktreerestore.Result, error)
+	WorktreeRestoreStatus(ctx context.Context, idempotencyKey string) (worktreerestore.Result, error)
 }
 
 // FilesAPI is the StorageService surface the Files view and attachment
@@ -370,6 +372,14 @@ type App struct {
 	// snapshot reload already covered. It makes the initiator's explicit reload
 	// idempotent with a peer checkpoint_restored event.
 	checkpointRestores map[string]*checkpointRestoreState
+	// restoreLocks maps session/worktree resource keys to the idempotency key
+	// of the single outstanding restore that owns them through completion or
+	// reconciliation. New restores for the same resource are rejected.
+	restoreLocks map[string]string
+	// restoreStatuses keeps the latest restore status per session so a
+	// background completion is preserved even after the user focuses another
+	// session.
+	restoreStatuses map[string]*CheckpointRestoreStatus
 	// tagSeq/tagOps order concurrent manual tag mutations per task+tag so a
 	// slow add reply cannot resurrect a tag the user already removed.
 	tagSeq uint64
@@ -383,6 +393,9 @@ type checkpointRestoreState struct {
 	// checkpoint_restored events are absorbed by the explicit reload instead
 	// of starting a second stream.
 	pending bool
+	// pendingKey scopes the pending marker to the operation that set it so a
+	// failed/early-exit operation clears only its own bookkeeping.
+	pendingKey string
 	// eventID/head identify the last checkpoint_restored delivery a reload
 	// already covered, so replayed or post-RPC duplicates do not reload again.
 	eventID string

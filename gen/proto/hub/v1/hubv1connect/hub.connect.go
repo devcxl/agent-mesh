@@ -163,6 +163,9 @@ const (
 	// CheckpointServiceListCheckpointsProcedure is the fully-qualified name of the CheckpointService's
 	// ListCheckpoints RPC.
 	CheckpointServiceListCheckpointsProcedure = "/hub.v1.CheckpointService/ListCheckpoints"
+	// CheckpointServicePreflightRestoreCheckpointProcedure is the fully-qualified name of the
+	// CheckpointService's PreflightRestoreCheckpoint RPC.
+	CheckpointServicePreflightRestoreCheckpointProcedure = "/hub.v1.CheckpointService/PreflightRestoreCheckpoint"
 	// CheckpointServiceRestoreCheckpointProcedure is the fully-qualified name of the
 	// CheckpointService's RestoreCheckpoint RPC.
 	CheckpointServiceRestoreCheckpointProcedure = "/hub.v1.CheckpointService/RestoreCheckpoint"
@@ -1414,6 +1417,11 @@ func (UnimplementedApprovalServiceHandler) ListSessionApprovals(context.Context,
 type CheckpointServiceClient interface {
 	CreateCheckpoint(context.Context, *connect.Request[v1.CreateCheckpointRequest]) (*connect.Response[v1.CreateCheckpointResponse], error)
 	ListCheckpoints(context.Context, *connect.Request[v1.ListCheckpointsRequest]) (*connect.Response[v1.ListCheckpointsResponse], error)
+	// PreflightRestoreCheckpoint performs the non-mutating authorization,
+	// session-state, checkpoint-identity and fencing checks that
+	// RestoreCheckpoint will enforce. Desktop calls it before destructive local
+	// worktree restore so a Hub-rejected restore never changes disk first.
+	PreflightRestoreCheckpoint(context.Context, *connect.Request[v1.PreflightRestoreCheckpointRequest]) (*connect.Response[v1.PreflightRestoreCheckpointResponse], error)
 	RestoreCheckpoint(context.Context, *connect.Request[v1.RestoreCheckpointRequest]) (*connect.Response[v1.RestoreCheckpointResponse], error)
 }
 
@@ -1440,6 +1448,12 @@ func NewCheckpointServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(checkpointServiceMethods.ByName("ListCheckpoints")),
 			connect.WithClientOptions(opts...),
 		),
+		preflightRestoreCheckpoint: connect.NewClient[v1.PreflightRestoreCheckpointRequest, v1.PreflightRestoreCheckpointResponse](
+			httpClient,
+			baseURL+CheckpointServicePreflightRestoreCheckpointProcedure,
+			connect.WithSchema(checkpointServiceMethods.ByName("PreflightRestoreCheckpoint")),
+			connect.WithClientOptions(opts...),
+		),
 		restoreCheckpoint: connect.NewClient[v1.RestoreCheckpointRequest, v1.RestoreCheckpointResponse](
 			httpClient,
 			baseURL+CheckpointServiceRestoreCheckpointProcedure,
@@ -1451,9 +1465,10 @@ func NewCheckpointServiceClient(httpClient connect.HTTPClient, baseURL string, o
 
 // checkpointServiceClient implements CheckpointServiceClient.
 type checkpointServiceClient struct {
-	createCheckpoint  *connect.Client[v1.CreateCheckpointRequest, v1.CreateCheckpointResponse]
-	listCheckpoints   *connect.Client[v1.ListCheckpointsRequest, v1.ListCheckpointsResponse]
-	restoreCheckpoint *connect.Client[v1.RestoreCheckpointRequest, v1.RestoreCheckpointResponse]
+	createCheckpoint           *connect.Client[v1.CreateCheckpointRequest, v1.CreateCheckpointResponse]
+	listCheckpoints            *connect.Client[v1.ListCheckpointsRequest, v1.ListCheckpointsResponse]
+	preflightRestoreCheckpoint *connect.Client[v1.PreflightRestoreCheckpointRequest, v1.PreflightRestoreCheckpointResponse]
+	restoreCheckpoint          *connect.Client[v1.RestoreCheckpointRequest, v1.RestoreCheckpointResponse]
 }
 
 // CreateCheckpoint calls hub.v1.CheckpointService.CreateCheckpoint.
@@ -1466,6 +1481,11 @@ func (c *checkpointServiceClient) ListCheckpoints(ctx context.Context, req *conn
 	return c.listCheckpoints.CallUnary(ctx, req)
 }
 
+// PreflightRestoreCheckpoint calls hub.v1.CheckpointService.PreflightRestoreCheckpoint.
+func (c *checkpointServiceClient) PreflightRestoreCheckpoint(ctx context.Context, req *connect.Request[v1.PreflightRestoreCheckpointRequest]) (*connect.Response[v1.PreflightRestoreCheckpointResponse], error) {
+	return c.preflightRestoreCheckpoint.CallUnary(ctx, req)
+}
+
 // RestoreCheckpoint calls hub.v1.CheckpointService.RestoreCheckpoint.
 func (c *checkpointServiceClient) RestoreCheckpoint(ctx context.Context, req *connect.Request[v1.RestoreCheckpointRequest]) (*connect.Response[v1.RestoreCheckpointResponse], error) {
 	return c.restoreCheckpoint.CallUnary(ctx, req)
@@ -1475,6 +1495,11 @@ func (c *checkpointServiceClient) RestoreCheckpoint(ctx context.Context, req *co
 type CheckpointServiceHandler interface {
 	CreateCheckpoint(context.Context, *connect.Request[v1.CreateCheckpointRequest]) (*connect.Response[v1.CreateCheckpointResponse], error)
 	ListCheckpoints(context.Context, *connect.Request[v1.ListCheckpointsRequest]) (*connect.Response[v1.ListCheckpointsResponse], error)
+	// PreflightRestoreCheckpoint performs the non-mutating authorization,
+	// session-state, checkpoint-identity and fencing checks that
+	// RestoreCheckpoint will enforce. Desktop calls it before destructive local
+	// worktree restore so a Hub-rejected restore never changes disk first.
+	PreflightRestoreCheckpoint(context.Context, *connect.Request[v1.PreflightRestoreCheckpointRequest]) (*connect.Response[v1.PreflightRestoreCheckpointResponse], error)
 	RestoreCheckpoint(context.Context, *connect.Request[v1.RestoreCheckpointRequest]) (*connect.Response[v1.RestoreCheckpointResponse], error)
 }
 
@@ -1497,6 +1522,12 @@ func NewCheckpointServiceHandler(svc CheckpointServiceHandler, opts ...connect.H
 		connect.WithSchema(checkpointServiceMethods.ByName("ListCheckpoints")),
 		connect.WithHandlerOptions(opts...),
 	)
+	checkpointServicePreflightRestoreCheckpointHandler := connect.NewUnaryHandler(
+		CheckpointServicePreflightRestoreCheckpointProcedure,
+		svc.PreflightRestoreCheckpoint,
+		connect.WithSchema(checkpointServiceMethods.ByName("PreflightRestoreCheckpoint")),
+		connect.WithHandlerOptions(opts...),
+	)
 	checkpointServiceRestoreCheckpointHandler := connect.NewUnaryHandler(
 		CheckpointServiceRestoreCheckpointProcedure,
 		svc.RestoreCheckpoint,
@@ -1509,6 +1540,8 @@ func NewCheckpointServiceHandler(svc CheckpointServiceHandler, opts ...connect.H
 			checkpointServiceCreateCheckpointHandler.ServeHTTP(w, r)
 		case CheckpointServiceListCheckpointsProcedure:
 			checkpointServiceListCheckpointsHandler.ServeHTTP(w, r)
+		case CheckpointServicePreflightRestoreCheckpointProcedure:
+			checkpointServicePreflightRestoreCheckpointHandler.ServeHTTP(w, r)
 		case CheckpointServiceRestoreCheckpointProcedure:
 			checkpointServiceRestoreCheckpointHandler.ServeHTTP(w, r)
 		default:
@@ -1526,6 +1559,10 @@ func (UnimplementedCheckpointServiceHandler) CreateCheckpoint(context.Context, *
 
 func (UnimplementedCheckpointServiceHandler) ListCheckpoints(context.Context, *connect.Request[v1.ListCheckpointsRequest]) (*connect.Response[v1.ListCheckpointsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.CheckpointService.ListCheckpoints is not implemented"))
+}
+
+func (UnimplementedCheckpointServiceHandler) PreflightRestoreCheckpoint(context.Context, *connect.Request[v1.PreflightRestoreCheckpointRequest]) (*connect.Response[v1.PreflightRestoreCheckpointResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.CheckpointService.PreflightRestoreCheckpoint is not implemented"))
 }
 
 func (UnimplementedCheckpointServiceHandler) RestoreCheckpoint(context.Context, *connect.Request[v1.RestoreCheckpointRequest]) (*connect.Response[v1.RestoreCheckpointResponse], error) {
