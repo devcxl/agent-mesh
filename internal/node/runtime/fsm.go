@@ -618,9 +618,14 @@ func (e *Engine) pushWithExpectedHead(ctx context.Context, blocks []OutboundBloc
 	}
 	pushFn := func() error {
 		if expectedHead != uuid.Nil {
-			if sink, ok := e.cfg.Sink.(ExpectedHeadSink); ok {
-				return sink.PushExpectedHead(ctx, blocks, expectedHead)
+			sink, ok := e.cfg.Sink.(ExpectedHeadSink)
+			if !ok {
+				// Never silently degrade a stale-head-guarded publish into an
+				// unguarded Push that could overwrite a newer branch head.
+				return connect.NewError(connect.CodeFailedPrecondition,
+					errors.New("block sink does not support expected-head CAS"))
 			}
+			return sink.PushExpectedHead(ctx, blocks, expectedHead)
 		}
 		return e.cfg.Sink.Push(ctx, blocks)
 	}

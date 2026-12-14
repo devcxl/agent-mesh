@@ -646,6 +646,43 @@ func TestPushWithExpectedHeadConflictDropsStaleBlocksWithoutReplay(t *testing.T)
 	}
 }
 
+// plainPushOnlySink implements BlockSink but deliberately not ExpectedHeadSink.
+type plainPushOnlySink struct {
+	pushes int
+}
+
+func (s *plainPushOnlySink) Push(_ context.Context, _ []OutboundBlock) error {
+	s.pushes++
+	return nil
+}
+
+func TestPushWithExpectedHeadFailsClosedWhenSinkLacksCAS(t *testing.T) {
+	sink := &plainPushOnlySink{}
+	eng, err := NewEngine(Config{
+		SessionID: uuid.New(), History: &fakeHistory{}, LLM: &fakeLLM{}, Sink: sink,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := uuid.New()
+	blocks := BlocksToOutbound(uuid.New(), RoleTool, expected, []Block{{
+		Type: protocol.BlockTypeToolResult, ToolCallID: "call_1", Content: "guarded",
+	}})
+	err = eng.pushWithExpectedHead(context.Background(), blocks, expected)
+	if err == nil || !strings.Contains(err.Error(), "expected-head CAS") {
+		t.Fatalf("pushWithExpectedHead error = %v, want explicit expected-head CAS rejection", err)
+	}
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("pushWithExpectedHead code = %v, want FailedPrecondition", connect.CodeOf(err))
+	}
+	if sink.pushes != 0 {
+		t.Fatalf("guarded push degraded to unguarded Push: %d calls", sink.pushes)
+	}
+	if eng.ring.Len() != 0 {
+		t.Fatalf("rejected guarded blocks remained in unacked ring: %d", eng.ring.Len())
+	}
+}
+
 func TestDetectDanglingToolUses_DuplicateExplicitIdentityDoesNotConsumeEarlierCall(t *testing.T) {
 	userID := uuid.MustParse("b4000000-0000-4000-8000-000000000001")
 	assistant1 := uuid.MustParse("b4000000-0000-4000-8000-000000000002")

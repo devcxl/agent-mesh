@@ -40,9 +40,18 @@ func (t *toolExecutorAdapter) Execute(ctx context.Context, call runtime.ToolCall
 				parts = append(parts, c.Text)
 			}
 		}
+		joined := strings.Join(parts, "\n")
+		content := joined
+		truncated := res.Truncated
+		if len(content) > protocol.ApprovalExecutionContentLimit {
+			content = truncateFieldUTF8(content, protocol.ApprovalExecutionContentLimit, approvalContentTruncationSuffix)
+			truncated = true
+		}
 		result := runtime.ToolResult{
-			Content: strings.Join(parts, "\n"),
-			IsError: res.IsError,
+			Content:    content,
+			FullOutput: joined,
+			Truncated:  truncated,
+			IsError:    res.IsError,
 		}
 		pauseAfterToolEffect(call)
 		return result, nil

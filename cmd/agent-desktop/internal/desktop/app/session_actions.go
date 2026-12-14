@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"connectrpc.com/connect"
+
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
@@ -543,6 +545,33 @@ func (a *App) RetryRestoreCheckpoint() {
 
 func fmtError(prefix string, err error) error {
 	return errors.New(prefix + ": " + err.Error())
+}
+
+// restorePreflightRetryable classifies Hub restore-preflight failures. Only
+// transport/server-side failures are retryable; deterministic state/epoch/
+// checkpoint rejections require the user to change the situation first.
+func restorePreflightRetryable(err error) bool {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeResourceExhausted,
+		connect.CodeInternal, connect.CodeUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// restoreActiveEpochError reports whether the Hub rejected a checkpoint
+// mutation because the session has a live execution epoch and the supplied
+// fencing token was missing or stale. The default build cannot obtain a live
+// node lease token, so this needs an explicit actionable message rather than a
+// raw "failed_precondition" string.
+func restoreActiveEpochError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "fencing_token is required for active epoch") ||
+		strings.Contains(msg, "stale_fencing_token")
 }
 
 // resolveCheckpointForRestore finds a checkpoint's Git metadata when the user

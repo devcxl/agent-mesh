@@ -12,11 +12,14 @@ import (
 )
 
 // restoreCheckpointWithKey executes the production conversation-only restore.
-// It never calls Node restore/complete/status endpoints and never calls the Hub
-// preflight-for-disk RPC. The Hub RestoreCheckpoint RPC switches only the
-// conversation branch (with a conversation safety snapshot when requested);
-// local files and the Git working tree are left untouched for checkpoints with
-// or without Git metadata.
+// It never calls Node restore/complete/status endpoints. It performs the
+// read-only Hub restore preflight (authorization, terminal state, checkpoint
+// identity and active-epoch fencing) before mutation so an active-epoch
+// session without a matching fencing token fails with an actionable error and
+// no changes instead of surfacing a generic RPC failure. The Hub
+// RestoreCheckpoint RPC switches only the conversation branch (with a
+// conversation safety snapshot when requested); local files and the Git
+// working tree are left untouched for checkpoints with or without Git metadata.
 func (a *App) restoreCheckpointWithKey(dialog RestoreDialog, existingKey string) {
 	a.mu.Lock()
 	workspaceID := a.state.CurrentWorkspace
@@ -126,6 +129,18 @@ func (a *App) restoreCheckpointWithKey(dialog RestoreDialog, existingKey string)
 			a.applyRestoreStatus(scope, true, func(st *CheckpointRestoreStatus) {
 				st.Selected = selected
 			})
+		}
+
+		// Read-only preflight before any mutation: active-epoch sessions reject a
+		// missing/stale fencing token here with a clear, actionable message.
+		preflightWorktree := strings.TrimSpace(selected.WorktreeID)
+		if preflightWorktree == "" {
+			preflightWorktree = strings.TrimSpace(scope.worktreeID)
+		}
+		if _, err := api.PreflightRestoreCheckpoint(ctx, workspaceID, sessionID, dialog.CheckpointID, preflightWorktree, fencing); err != nil {
+			a.finishRestoreFailureScope(scope, dialog.CheckpointID, selected, err, restorePreflightRetryable(err))
+			a.logger.Warn("hub restore preflight rejected", "session", sessionID, "checkpoint", dialog.CheckpointID, "err", err)
+			return
 		}
 
 		hubKey := "hub-restore-" + key

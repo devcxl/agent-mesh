@@ -46,6 +46,7 @@ fi
 
 created_dbs=()
 CURRENT_DB=
+created_app_role=false
 
 cleanup() {
     local db
@@ -57,11 +58,29 @@ cleanup() {
             echo "cleanup: WARNING could not drop $db; remove it manually (no FORCE/kill used)" >&2
         fi
     done
+    if [[ "$created_app_role" == true ]]; then
+        if psql -X -v ON_ERROR_STOP=1 -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" \
+            -d postgres -c "DROP ROLE \"agent_mesh_app\";" >/dev/null 2>&1; then
+            echo "cleanup: dropped role agent_mesh_app created by this run"
+        else
+            echo "cleanup: WARNING could not drop role agent_mesh_app; remove it manually" >&2
+        fi
+    fi
 }
 trap cleanup EXIT
 
 psql_admin() {
     psql -X -v ON_ERROR_STOP=1 -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d postgres "$@"
+}
+
+ensure_app_role() {
+    local exists
+    exists=$(psql_admin -Atqc "SELECT 1 FROM pg_roles WHERE rolname = 'agent_mesh_app'")
+    if [[ -z "$exists" ]]; then
+        psql_admin -c "CREATE ROLE agent_mesh_app LOGIN PASSWORD 'agent_mesh_app' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;" >/dev/null
+        created_app_role=true
+        echo "created cluster role agent_mesh_app for migration grant assertions"
+    fi
 }
 
 psql_db() {
@@ -364,5 +383,138 @@ if [[ "$row_count" != "2" ]]; then
     echo "00019 backfill replay produced $row_count rows, want 2" >&2
     exit 1
 fi
+
+# ---------------------------------------------------------------------------
+# Scenario 6: 00022/00023 conditional grants when agent_mesh_app exists before
+#             migrations, 00024 per-privilege assertions, and the 00024 down
+#             guard (authorized rows refuse downgrade; claimed/completed only
+#             downgrade and re-upgrade cleanly).
+# ---------------------------------------------------------------------------
+echo "== scenario 6: 00023/00024 app-role grants + 00024 down guard =="
+ensure_app_role
+create_db s6
+goose_up
+
+psql_db <<'SQL'
+DO $$
+DECLARE
+    priv TEXT;
+BEGIN
+    FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
+        IF NOT has_table_privilege('agent_mesh_app', 'approval_waiters', priv) THEN
+            RAISE EXCEPTION '00022: agent_mesh_app lacks % privilege on approval_waiters', priv;
+        END IF;
+        IF NOT has_table_privilege('agent_mesh_app', 'approval_execution_claims', priv) THEN
+            RAISE EXCEPTION '00023: agent_mesh_app lacks % privilege on approval_execution_claims', priv;
+        END IF;
+    END LOOP;
+END $$;
+
+INSERT INTO users (id, email, display_name, system_role)
+VALUES ('00000000-0000-4000-8000-00000000c001', 'claim-down@example.invalid', 'Claim Down', 'owner');
+INSERT INTO workspaces (id, name, owner_user_id)
+VALUES ('00000000-0000-4000-8000-00000000c002', 'claim-down-ws', '00000000-0000-4000-8000-00000000c001');
+INSERT INTO model_providers (id, name, provider_type, base_url)
+VALUES ('00000000-0000-4000-8000-00000000c003', 'claim-down-provider', 'openai_compatible', 'https://example.invalid');
+INSERT INTO models (id, provider_id, model_code, display_name, context_window, max_output_tokens)
+VALUES ('00000000-0000-4000-8000-00000000c004', '00000000-0000-4000-8000-00000000c003', 'claim-down-model', 'Claim Down Model', 4096, 1024);
+INSERT INTO agents (id, workspace_id, name, model_id)
+VALUES ('00000000-0000-4000-8000-00000000c005', '00000000-0000-4000-8000-00000000c002', 'claim-down-agent', '00000000-0000-4000-8000-00000000c004');
+INSERT INTO devices (id, device_fingerprint, name, device_type)
+VALUES ('00000000-0000-4000-8000-00000000c006', 'claim-down-device', 'claim-down-device', 'server_node');
+INSERT INTO device_workspaces (device_id, workspace_id, access_mode)
+VALUES ('00000000-0000-4000-8000-00000000c006', '00000000-0000-4000-8000-00000000c002', 'execute');
+INSERT INTO sessions (id, workspace_id, agent_id, device_id, status)
+VALUES ('00000000-0000-4000-8000-00000000c007', '00000000-0000-4000-8000-00000000c002',
+        '00000000-0000-4000-8000-00000000c005', '00000000-0000-4000-8000-00000000c006', 'waiting_approval');
+INSERT INTO messages (id, session_id, workspace_id, role)
+VALUES ('00000000-0000-4000-8000-00000000c008', '00000000-0000-4000-8000-00000000c007',
+        '00000000-0000-4000-8000-00000000c002', 'assistant');
+INSERT INTO message_blocks (id, message_id, session_id, workspace_id, seq_index, block_type, tool_call_id, payload)
+VALUES ('00000000-0000-4000-8000-00000000c009', '00000000-0000-4000-8000-00000000c008',
+        '00000000-0000-4000-8000-00000000c007', '00000000-0000-4000-8000-00000000c002',
+        0, 'tool_use', 'claim-down-call', '{"tool_name":"bash","arguments":{"command":"echo hi"}}'::jsonb);
+INSERT INTO tool_approvals (id, workspace_id, session_id, message_block_id, tool_name, arguments_snapshot, expires_at)
+VALUES ('00000000-0000-4000-8000-00000000c00a', '00000000-0000-4000-8000-00000000c002',
+        '00000000-0000-4000-8000-00000000c007', '00000000-0000-4000-8000-00000000c009',
+        'bash', '{"command":"echo hi"}'::jsonb, now() + interval '10 minutes');
+INSERT INTO approval_execution_claims (
+    approval_id, workspace_id, session_id, device_id, message_block_id,
+    tool_call_id, tool_name, arguments_fingerprint, status
+) VALUES (
+    '00000000-0000-4000-8000-00000000c00a', '00000000-0000-4000-8000-00000000c002',
+    '00000000-0000-4000-8000-00000000c007', '00000000-0000-4000-8000-00000000c006',
+    '00000000-0000-4000-8000-00000000c009', 'claim-down-call', 'bash', repeat('a', 64), 'authorized'
+);
+SQL
+
+DOWN_GUARD_LOG=$(mktemp)
+if goose_down_to 23 >"$DOWN_GUARD_LOG" 2>&1; then
+    echo "expected 00024 down to refuse authorized claims, but it succeeded" >&2
+    cat "$DOWN_GUARD_LOG" >&2
+    rm -f "$DOWN_GUARD_LOG"
+    exit 1
+fi
+if ! grep -q '00024 down refused' "$DOWN_GUARD_LOG"; then
+    echo "00024 down failed without the explicit authorized-rows guard message" >&2
+    cat "$DOWN_GUARD_LOG" >&2
+    rm -f "$DOWN_GUARD_LOG"
+    exit 1
+fi
+rm -f "$DOWN_GUARD_LOG"
+version_after_refusal=$(psql_db -Atqc "SELECT max(version_id) FROM goose_db_version;")
+if [[ "$version_after_refusal" != "24" ]]; then
+    echo "00024 down refusal left schema version $version_after_refusal, want 24" >&2
+    exit 1
+fi
+claim_status_after_refusal=$(psql_db -Atqc "SELECT status FROM approval_execution_claims WHERE approval_id='00000000-0000-4000-8000-00000000c00a';")
+if [[ "$claim_status_after_refusal" != "authorized" ]]; then
+    echo "00024 down refusal mutated claim status to $claim_status_after_refusal" >&2
+    exit 1
+fi
+echo "00024 down refused the authorized claim without mutating state"
+
+# Claimed and completed rows are representable in v23; add a completed row and
+# downgrade/re-upgrade successfully.
+psql_db <<'SQL'
+UPDATE approval_execution_claims
+SET status = 'claimed'
+WHERE approval_id = '00000000-0000-4000-8000-00000000c00a';
+
+INSERT INTO message_blocks (id, message_id, session_id, workspace_id, seq_index, block_type, tool_call_id, payload)
+VALUES ('00000000-0000-4000-8000-00000000c00b', '00000000-0000-4000-8000-00000000c008',
+        '00000000-0000-4000-8000-00000000c007', '00000000-0000-4000-8000-00000000c002',
+        1, 'tool_use', 'claim-down-complete-call', '{"tool_name":"bash","arguments":{"command":"echo done"}}'::jsonb);
+INSERT INTO tool_approvals (id, workspace_id, session_id, message_block_id, tool_name, arguments_snapshot, expires_at)
+VALUES ('00000000-0000-4000-8000-00000000c00c', '00000000-0000-4000-8000-00000000c002',
+        '00000000-0000-4000-8000-00000000c007', '00000000-0000-4000-8000-00000000c00b',
+        'bash', '{"command":"echo done"}'::jsonb, now() + interval '10 minutes');
+INSERT INTO approval_execution_claims (
+    approval_id, workspace_id, session_id, device_id, message_block_id,
+    tool_call_id, tool_name, arguments_fingerprint, status, result, completed_at
+) VALUES (
+    '00000000-0000-4000-8000-00000000c00c', '00000000-0000-4000-8000-00000000c002',
+    '00000000-0000-4000-8000-00000000c007', '00000000-0000-4000-8000-00000000c006',
+    '00000000-0000-4000-8000-00000000c00b', 'claim-down-complete-call', 'bash', repeat('b', 64),
+    'completed', '{"content":"done"}'::jsonb, now()
+);
+SQL
+
+goose_down_to 23
+if [[ "$(psql_db -Atqc 'SELECT max(version_id) FROM goose_db_version;')" != "23" ]]; then
+    echo "00024 down to 23 failed with claimed/completed-only rows" >&2
+    exit 1
+fi
+# Version 23 must reject reintroducing the cutover-only authorized state.
+if psql_db -c "UPDATE approval_execution_claims SET status='authorized' WHERE approval_id='00000000-0000-4000-8000-00000000c00a';" >/dev/null 2>&1; then
+    echo "v23 schema unexpectedly accepted an authorized claim row" >&2
+    exit 1
+fi
+goose_up
+if [[ "$(psql_db -Atqc 'SELECT max(version_id) FROM goose_db_version;')" != "24" ]]; then
+    echo "00024 up after down with claimed/completed rows did not reach 24" >&2
+    exit 1
+fi
+echo "00024 down/up with claimed/completed-only rows succeeded"
 
 echo "all migration upgrade tests passed"

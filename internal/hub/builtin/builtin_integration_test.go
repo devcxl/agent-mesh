@@ -12,8 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	toolv1 "github.com/devcxl/agent-mesh/gen/proto/tool/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	hubapproval "github.com/devcxl/agent-mesh/internal/hub/approval"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -369,21 +371,26 @@ func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
 		t.Fatalf("cross-tool approval error = %v, want PermissionDenied", err)
 	}
 
-	// modified_approved executes only the human-modified arguments.
+	// modified_approved executes only the human-modified arguments. Follow the
+	// real claim-protocol flow: batch-style authorized claim bound to the
+	// original args snapshot -> ResolveApproval(MODIFIED_APPROVED) rebinds it
+	// -> ClaimApprovalExecution claims the modified identity.
 	modifiedBlock, modifiedApprovalID := uuid.New(), uuid.New()
+	originalFP, _ := protocol.RedactedJSONFingerprint([]byte(`{"a":1,"b":2}`))
 	modifiedFP, _ := protocol.RedactedJSONFingerprint([]byte(`{"a":5}`))
 	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO message_blocks (id, message_id, seq_index, block_type, tool_id, tool_call_id)
-			VALUES ($1, $2, 2, 'tool_use', $3, 'call-3')`, modifiedBlock, msgID, f.toolID); err != nil {
+			INSERT INTO message_blocks (id, message_id, seq_index, block_type, tool_id, tool_call_id, payload)
+			VALUES ($1, $2, 2, 'tool_use', $3, 'call-3', '{"tool_name":"echo","arguments":{"a":1,"b":2}}'::jsonb)`,
+			modifiedBlock, msgID, f.toolID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO tool_approvals
 				(id, workspace_id, session_id, message_block_id, tool_id, tool_name, arguments_snapshot,
-				 modified_arguments, status, checkpoint_id, expected_git_tree_sha, expected_fencing_token, expires_at)
+				 status, checkpoint_id, expected_git_tree_sha, expected_fencing_token, expires_at)
 			VALUES ($1, $2, $3, $4, $5, 'echo', '{"a":1,"b":2}'::jsonb,
-				'{"a":5}'::jsonb, 'modified_approved', $6, $7, 5, now() + interval '10 minutes')`,
+				'pending', $6, $7, 5, now() + interval '10 minutes')`,
 			modifiedApprovalID, f.wsID, f.sessionID, modifiedBlock, f.toolID, checkpointID, treeSHA); err != nil {
 			return err
 		}
@@ -391,11 +398,33 @@ func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
 			INSERT INTO approval_execution_claims (
 				approval_id, workspace_id, session_id, device_id, message_block_id,
 				tool_call_id, tool_name, arguments_fingerprint, status
-			) VALUES ($1,$2,$3,$4,$5,'call-3','echo',$6,'claimed')`,
-			modifiedApprovalID, f.wsID, f.sessionID, devID, modifiedBlock, modifiedFP)
+			) VALUES ($1,$2,$3,$4,$5,'call-3','echo',$6,'authorized')`,
+			modifiedApprovalID, f.wsID, f.sessionID, devID, modifiedBlock, originalFP)
 		return err
 	}); err != nil {
 		t.Fatalf("seed modified approval: %v", err)
+	}
+	approvalSvc, err := hubapproval.NewService(hubapproval.ServiceConfig{Pool: appPool})
+	if err != nil {
+		t.Fatalf("new approval service: %v", err)
+	}
+	approvalScopeCtx := hubapproval.WithScope(context.Background(), db.Scope{
+		DeviceID: &devID, UserID: &user, WorkspaceID: &ws,
+	})
+	if _, err := approvalSvc.ResolveApproval(approvalScopeCtx, connect.NewRequest(&hubv1.ResolveApprovalRequest{
+		WorkspaceId: f.wsID.String(), ApprovalId: modifiedApprovalID.String(),
+		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
+		ModifiedArgumentsJson: `{"a":5}`,
+		IdempotencyKey:        "builtin-modified-" + modifiedApprovalID.String(),
+	})); err != nil {
+		t.Fatalf("resolve modified approval: %v", err)
+	}
+	if _, err := approvalSvc.ClaimApprovalExecution(approvalScopeCtx, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
+		WorkspaceId: f.wsID.String(), SessionId: f.sessionID.String(), ApprovalId: modifiedApprovalID.String(),
+		MessageBlockId: modifiedBlock.String(), ToolCallId: "call-3", ToolName: "echo",
+		ArgumentsFingerprint: modifiedFP, FencingToken: 7,
+	})); err != nil {
+		t.Fatalf("claim modified approval execution: %v", err)
 	}
 	modifiedReq := approvalReq(`{"a":5}`)
 	modifiedReq.Msg.MessageBlockId = modifiedBlock.String()
@@ -414,17 +443,21 @@ func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
 
 func TestExecuteBuiltinApprovalRequiresBindingsAndClaim(t *testing.T) {
 	cases := []struct {
-		name       string
-		unbound    bool
-		expected   int64
-		claim      string // "", authorized, claimed
-		wantCode   connect.Code
-		wantCalled int64
+		name         string
+		unbound      bool
+		expected     int64
+		claim        string // "", authorized, claimed
+		moveHead     bool
+		mismatchCall bool
+		wantCode     connect.Code
+		wantCalled   int64
 	}{
 		{name: "unbound legacy approval", unbound: true, expected: 0, claim: "claimed", wantCode: connect.CodeFailedPrecondition},
 		{name: "stale approval epoch", expected: 7, claim: "claimed", wantCode: connect.CodeFailedPrecondition},
 		{name: "missing claim row", expected: 5, claim: "", wantCode: connect.CodeFailedPrecondition},
 		{name: "authorized but unclaimed", expected: 5, claim: "authorized", wantCode: connect.CodeFailedPrecondition},
+		{name: "superseded branch head", expected: 5, claim: "claimed", moveHead: true, wantCode: connect.CodeFailedPrecondition},
+		{name: "mismatched claim tool call id", expected: 5, claim: "claimed", mismatchCall: true, wantCode: connect.CodeFailedPrecondition},
 		{name: "valid claimed approval", expected: 5, claim: "claimed", wantCalled: 1},
 	}
 	for _, tc := range cases {
@@ -487,13 +520,30 @@ func TestExecuteBuiltinApprovalRequiresBindingsAndClaim(t *testing.T) {
 					return err
 				}
 				if tc.claim != "" {
-					_, err := tx.Exec(ctx, `
+					if _, err := tx.Exec(ctx, `
 						INSERT INTO approval_execution_claims (
 							approval_id, workspace_id, session_id, device_id, message_block_id,
 							tool_call_id, tool_name, arguments_fingerprint, status
 						) VALUES ($1,$2,$3,$4,$5,'call-bind','echo',$6,$7)`,
-						approvalID, f.wsID, f.sessionID, devID, blockID, argsFP, tc.claim)
-					return err
+						approvalID, f.wsID, f.sessionID, devID, blockID, argsFP, tc.claim); err != nil {
+						return err
+					}
+					if tc.mismatchCall {
+						if _, err := tx.Exec(ctx, `
+							UPDATE approval_execution_claims SET tool_call_id='other-call'
+							WHERE approval_id=$1`, approvalID); err != nil {
+							return err
+						}
+					}
+				}
+				if tc.moveHead {
+					nextMsg := uuid.New()
+					if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, role) VALUES ($1,$2,'user')`, nextMsg, f.sessionID); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2 WHERE id=$1`, f.sessionID, nextMsg); err != nil {
+						return err
+					}
 				}
 				return nil
 			}); err != nil {

@@ -312,6 +312,7 @@ var catalogZhCN = map[string]string{
 	"session.checkpoint.tree":             "tree %s",
 	"session.checkpoint.useID":            "使用此 ID",
 
+	"session.restore.activeEpochNote":                " 如果该会话存在活动执行 epoch，Node 必须持有匹配的 fencing token，否则 Hub 会拒绝恢复，且不会修改任何消息或本地文件。",
 	"session.restore.confirm":                        "确认恢复",
 	"session.restore.confirmBody":                    "确认把会话 %s 恢复到检查点 %s？这会同时恢复对话分支和目标机器的工作树文件与 Git HEAD，恢复前会先创建 Git 安全快照。",
 	"session.restore.confirmBodyConversationOnly":    "确认把会话 %s 恢复到检查点 %s？这只会恢复对话历史，不会修改本地文件或 Git 工作树。",
@@ -356,6 +357,7 @@ var catalogZhCN = map[string]string{
 	"session.notice.refreshFailed":             "刷新检查点失败：%s",
 	"session.notice.protectedCollision":        "Node 拒绝恢复：目标树会覆盖或删除被排除的本地内容",
 	"session.notice.recoveryRequired":          "Node 拒绝恢复：上一次中断的恢复需要先完成恢复处理",
+	"session.notice.restoreActiveEpoch":        "该会话存在活动执行 epoch（active、待审批或已暂停）。恢复对话需要 Node 提供匹配的 fencing token；请为该会话启动或重连 Node，等待其持有租约后重试。消息和本地文件均未改变。",
 	"session.notice.restoreCompletionPending":  "工作树和对话分支已恢复到检查点 %s；等待 Node 完成确认：%s",
 	"session.notice.restoreFailed":             "恢复检查点失败：%s",
 	"session.notice.restoreInProgress":         "该会话/工作树已有恢复操作正在进行",

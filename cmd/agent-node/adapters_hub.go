@@ -25,6 +25,13 @@ import (
 
 // ---- block sink adapter ----------------------------------------------------
 
+// Compile-time contracts required by guarded approval publishing and tool_use
+// block resolution in production.
+var (
+	_ runtime.ExpectedHeadSink = (*blockSinkAdapter)(nil)
+	_ runtime.BlockIDSource    = (*blockSinkAdapter)(nil)
+)
+
 type blockSinkAdapter struct {
 	client    hubv1connect.HubControlServiceClient
 	sessionID string

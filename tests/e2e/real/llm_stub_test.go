@@ -38,6 +38,12 @@ const (
 	// resolved through the real ApprovalService.
 	realE2EApprovalPath    = "approval-marker.txt"
 	realE2EApprovalContent = "approved by real e2e\n"
+	// realE2EModifiedApprovalPrompt asks for a write_file call whose approval
+	// will be resolved MODIFIED_APPROVED with different path/content.
+	realE2EModifiedApprovalPrompt       = "REAL-E2E-MODIFIED-APPROVAL-PROMPT: request the write whose arguments the human will modify."
+	realE2EModifiedApprovalOriginalPath = "approval-modified-original.txt"
+	realE2EModifiedApprovalPath         = "approval-modified-result.txt"
+	realE2EModifiedApprovalContent      = "modified approved by real e2e\n"
 
 	// Built-in control-plane prompt prefixes. The task session description
 	// carries the task id after the prefix so the stub can emit a deterministic
@@ -58,16 +64,17 @@ func builtinUpdatedTitle(taskID string) string {
 }
 
 const (
-	stubKindText                    = "text"
-	stubKindToolCall                = "tool_call"
-	stubKindApprovalRestartToolCall = "approval_restart_tool_call"
-	stubKindPostToolText            = "post_tool_text"
-	stubKindClassifier              = "classifier"
-	stubKindImage                   = "image"
-	stubKindBuiltinToolCall         = "builtin_tool_call"
-	stubKindBuiltinDeniedToolCall   = "builtin_denied_tool_call"
-	stubKindBuiltinApprovalToolCall = "builtin_approval_tool_call"
-	stubKindBuiltinLocalToolCall    = "builtin_local_tool_call"
+	stubKindText                     = "text"
+	stubKindToolCall                 = "tool_call"
+	stubKindModifiedApprovalToolCall = "modified_approval_tool_call"
+	stubKindApprovalRestartToolCall  = "approval_restart_tool_call"
+	stubKindPostToolText             = "post_tool_text"
+	stubKindClassifier               = "classifier"
+	stubKindImage                    = "image"
+	stubKindBuiltinToolCall          = "builtin_tool_call"
+	stubKindBuiltinDeniedToolCall    = "builtin_denied_tool_call"
+	stubKindBuiltinApprovalToolCall  = "builtin_approval_tool_call"
+	stubKindBuiltinLocalToolCall     = "builtin_local_tool_call"
 )
 
 // stubMessageContent decodes an OpenAI message content field that may be a plain
@@ -285,6 +292,8 @@ func (s *modelStub) handleStreaming(w http.ResponseWriter, req stubRequest) {
 			prompt = realE2EFollowPrompt
 		case strings.Contains(text, realE2EApprovalRestartPrompt):
 			prompt = realE2EApprovalRestartPrompt
+		case strings.Contains(text, realE2EModifiedApprovalPrompt):
+			prompt = realE2EModifiedApprovalPrompt
 		case strings.Contains(text, realE2EApprovalPrompt):
 			prompt = realE2EApprovalPrompt
 		case strings.Contains(text, realE2EPrompt):
@@ -317,6 +326,12 @@ func (s *modelStub) handleStreaming(w http.ResponseWriter, req stubRequest) {
 			"path":       realE2EApprovalRestartPath,
 			"old_string": realE2EApprovalRestartBefore,
 			"new_string": realE2EApprovalRestartAfter,
+		})
+	case prompt == realE2EModifiedApprovalPrompt:
+		s.record(stubKindModifiedApprovalToolCall)
+		s.writeToolCallStreamFor(w, "write_file", map[string]string{
+			"path":    realE2EModifiedApprovalOriginalPath,
+			"content": "original unmodified content\n",
 		})
 	case prompt == realE2EApprovalPrompt:
 		s.record(stubKindToolCall)

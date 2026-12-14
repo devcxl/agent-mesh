@@ -245,6 +245,8 @@ func (s *Shell) restoreDialog(c *ui.Context, st app.State, session app.SessionSt
 	}
 	if dialog.FencingToken > 0 {
 		body += i18n.T("session.restore.fencing", dialog.FencingToken)
+	} else {
+		body += i18n.T("session.restore.activeEpochNote")
 	}
 	if dialog.SafetySnapshot && !conversationOnly {
 		body += i18n.T("session.restore.safety")

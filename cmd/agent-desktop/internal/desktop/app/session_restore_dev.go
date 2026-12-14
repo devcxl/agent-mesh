@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"connectrpc.com/connect"
-
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
@@ -404,16 +402,6 @@ func mergeRestorePreflight(selected CheckpointRef, pre hubclient.RestorePrefligh
 	return merged
 }
 
-func restorePreflightRetryable(err error) bool {
-	switch connect.CodeOf(err) {
-	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeResourceExhausted,
-		connect.CodeInternal, connect.CodeUnknown:
-		return true
-	default:
-		return false
-	}
-}
-
 func nodeRestoreRetryable(err error) bool {
 	switch {
 	case errors.Is(err, nodeclient.ErrStateDiverged),
@@ -453,6 +441,8 @@ func restoreErrorText(err error) string {
 		return i18n.T("session.notice.protectedCollision")
 	case errors.Is(err, nodeclient.ErrRecoveryRequired):
 		return i18n.T("session.notice.recoveryRequired")
+	case restoreActiveEpochError(err):
+		return i18n.T("session.notice.restoreActiveEpoch")
 	default:
 		return hubclient.DescribeError(err)
 	}

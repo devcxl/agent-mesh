@@ -19,6 +19,7 @@ import (
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	hubv1connect "github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/node/runtime"
+	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
 type heartbeatFailureHandler struct {
@@ -406,6 +407,108 @@ func (h *completionFailsLookupWorks) GetApprovalExecution(context.Context, *conn
 
 func (h *completionFailsLookupWorks) CompleteApprovalExecution(context.Context, *connect.Request[hubv1.CompleteApprovalExecutionRequest]) (*connect.Response[hubv1.CompleteApprovalExecutionResponse], error) {
 	return nil, connect.NewError(connect.CodeUnavailable, errors.New("hub unavailable"))
+}
+
+func TestBoundApprovalResultForHubClampsAllFields(t *testing.T) {
+	huge := strings.Repeat("x", protocol.ApprovalExecutionFullOutputLimit+8192)
+	bounded := boundApprovalResultForHub(runtime.ToolResult{
+		Content:    strings.Repeat("c", protocol.ApprovalExecutionContentLimit+1024),
+		FullOutput: huge,
+		IsError:    true,
+		Metadata: map[string]any{
+			"detail": strings.Repeat("m", protocol.ApprovalExecutionMetadataLimit+2048),
+		},
+	})
+	if !bounded.Truncated || !bounded.IsError {
+		t.Fatalf("bounded flags = truncated:%v is_error:%v, want true/true", bounded.Truncated, bounded.IsError)
+	}
+	if len(bounded.Content) > protocol.ApprovalExecutionContentLimit {
+		t.Fatalf("content len = %d, want <= %d", len(bounded.Content), protocol.ApprovalExecutionContentLimit)
+	}
+	if len(bounded.FullOutput) > protocol.ApprovalExecutionFullOutputLimit {
+		t.Fatalf("full output len = %d, want <= %d", len(bounded.FullOutput), protocol.ApprovalExecutionFullOutputLimit)
+	}
+	if len(bounded.MetadataJSON) > protocol.ApprovalExecutionMetadataLimit {
+		t.Fatalf("metadata len = %d, want <= %d", len(bounded.MetadataJSON), protocol.ApprovalExecutionMetadataLimit)
+	}
+	if len(bounded.Content)+len(bounded.FullOutput)+len(bounded.MetadataJSON) > protocol.ApprovalExecutionAggregateLimit {
+		t.Fatalf("aggregate len = %d, want <= %d",
+			len(bounded.Content)+len(bounded.FullOutput)+len(bounded.MetadataJSON),
+			protocol.ApprovalExecutionAggregateLimit)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(bounded.MetadataJSON), &meta); err != nil || meta == nil {
+		t.Fatalf("bounded metadata is not a JSON object: %q err=%v", bounded.MetadataJSON, err)
+	}
+	if meta["truncated"] != true {
+		t.Fatalf("bounded metadata marker = %+v", meta)
+	}
+	// Small results keep their exact fields and preserve an explicit truncated flag.
+	small := boundApprovalResultForHub(runtime.ToolResult{
+		Content: "ok", FullOutput: "full", Truncated: true,
+		Metadata: map[string]any{"k": "v"},
+	})
+	if small.Content != "ok" || small.FullOutput != "full" || !small.Truncated {
+		t.Fatalf("small result changed: %+v", small)
+	}
+}
+
+type deterministicRejectClient struct {
+	hubv1connect.UnimplementedApprovalServiceHandler
+	mu            sync.Mutex
+	completeCalls int
+	lastDone      *hubv1.CompleteApprovalExecutionRequest
+	lookupFound   bool
+	lookupExec    *hubv1.ApprovalExecution
+	err           error
+}
+
+func (h *deterministicRejectClient) CompleteApprovalExecution(_ context.Context, req *connect.Request[hubv1.CompleteApprovalExecutionRequest]) (*connect.Response[hubv1.CompleteApprovalExecutionResponse], error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.completeCalls++
+	h.lastDone = req.Msg
+	return nil, h.err
+}
+
+func (h *deterministicRejectClient) GetApprovalExecution(context.Context, *connect.Request[hubv1.GetApprovalExecutionRequest]) (*connect.Response[hubv1.GetApprovalExecutionResponse], error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return connect.NewResponse(&hubv1.GetApprovalExecutionResponse{Found: h.lookupFound, Execution: h.lookupExec}), nil
+}
+
+func TestHubExecutionJournalCompleteDeterministicErrorIsNonRetryable(t *testing.T) {
+	approvalID := uuid.NewString()
+	handler := &deterministicRejectClient{
+		err:         connect.NewError(connect.CodeInvalidArgument, errors.New("result_full_output exceeds 1048576 bytes")),
+		lookupFound: true,
+		lookupExec: &hubv1.ApprovalExecution{
+			ApprovalId: approvalID, WorkspaceId: "ws-1", SessionId: "sess-1",
+			Status: hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_CLAIMED,
+		},
+	}
+	adapter := newHubExecutionJournal(startApprovalClient(t, handler), "ws-1", "sess-1", func() int64 { return 9 })
+	_, err := adapter.CompleteExecution(context.Background(), approvalID, runtime.ToolResult{
+		Content: "ok", FullOutput: strings.Repeat("z", protocol.ApprovalExecutionFullOutputLimit+4096),
+	})
+	if err == nil {
+		t.Fatal("deterministic completion rejection unexpectedly succeeded")
+	}
+	if !strings.Contains(err.Error(), "non-retryable") || !strings.Contains(err.Error(), "manual reconciliation") {
+		t.Fatalf("deterministic rejection error is not actionable: %v", err)
+	}
+	if handler.completeCalls != 1 {
+		t.Fatalf("deterministic 4xx completion retried %d times, want 1", handler.completeCalls)
+	}
+	if handler.lastDone == nil {
+		t.Fatal("completion request was not observed")
+	}
+	if len(handler.lastDone.GetResultFullOutput()) > protocol.ApprovalExecutionFullOutputLimit {
+		t.Fatalf("node sent oversized full output %d > %d", len(handler.lastDone.GetResultFullOutput()), protocol.ApprovalExecutionFullOutputLimit)
+	}
+	if !handler.lastDone.GetResultTruncated() {
+		t.Fatal("node did not mark the clamped result truncated before completion")
+	}
 }
 
 func TestHubExecutionJournalFailsClosedOnUnimplementedHub(t *testing.T) {
