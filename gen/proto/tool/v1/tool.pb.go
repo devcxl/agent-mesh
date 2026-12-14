@@ -136,8 +136,11 @@ type BuiltinToolSpec struct {
 	InputSchemaJson     string                 `protobuf:"bytes,7,opt,name=input_schema_json,json=inputSchemaJson,proto3" json:"input_schema_json,omitempty"`
 	ExecutionConfigJson string                 `protobuf:"bytes,8,opt,name=execution_config_json,json=executionConfigJson,proto3" json:"execution_config_json,omitempty"`
 	IsEnabled           bool                   `protobuf:"varint,9,opt,name=is_enabled,json=isEnabled,proto3" json:"is_enabled,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Per-agent approval policy from agent_tools when the catalog is scoped to a
+	// session (auto | rule_based | require_approval). Empty for unscoped catalogs.
+	ApprovalPolicy string `protobuf:"bytes,10,opt,name=approval_policy,json=approvalPolicy,proto3" json:"approval_policy,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *BuiltinToolSpec) Reset() {
@@ -231,6 +234,13 @@ func (x *BuiltinToolSpec) GetIsEnabled() bool {
 		return x.IsEnabled
 	}
 	return false
+}
+
+func (x *BuiltinToolSpec) GetApprovalPolicy() string {
+	if x != nil {
+		return x.ApprovalPolicy
+	}
+	return ""
 }
 
 type ExecuteBuiltinRequest struct {
@@ -405,8 +415,13 @@ type ListBuiltinCatalogRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	WorkspaceId     string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
 	ExecutionTarget ExecutionTarget        `protobuf:"varint,2,opt,name=execution_target,json=executionTarget,proto3,enum=tool.v1.ExecutionTarget" json:"execution_target,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Optional session scope. When set, the Hub validates that the session is
+	// visible to the caller (and bound to the calling device for device callers)
+	// and returns only builtin tools granted to the session's agent, with
+	// approval_policy populated from agent_tools.
+	SessionId     string `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListBuiltinCatalogRequest) Reset() {
@@ -451,6 +466,13 @@ func (x *ListBuiltinCatalogRequest) GetExecutionTarget() ExecutionTarget {
 		return x.ExecutionTarget
 	}
 	return ExecutionTarget_EXECUTION_TARGET_UNSPECIFIED
+}
+
+func (x *ListBuiltinCatalogRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
 }
 
 type ListBuiltinCatalogResponse struct {
@@ -501,7 +523,7 @@ var File_tool_v1_tool_proto protoreflect.FileDescriptor
 
 const file_tool_v1_tool_proto_rawDesc = "" +
 	"\n" +
-	"\x12tool/v1/tool.proto\x12\atool.v1\"\xef\x02\n" +
+	"\x12tool/v1/tool.proto\x12\atool.v1\"\x98\x03\n" +
 	"\x0fBuiltinToolSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vbuiltin_key\x18\x02 \x01(\tR\n" +
@@ -514,7 +536,9 @@ const file_tool_v1_tool_proto_rawDesc = "" +
 	"\x11input_schema_json\x18\a \x01(\tR\x0finputSchemaJson\x122\n" +
 	"\x15execution_config_json\x18\b \x01(\tR\x13executionConfigJson\x12\x1d\n" +
 	"\n" +
-	"is_enabled\x18\t \x01(\bR\tisEnabled\"\xf6\x01\n" +
+	"is_enabled\x18\t \x01(\bR\tisEnabled\x12'\n" +
+	"\x0fapproval_policy\x18\n" +
+	" \x01(\tR\x0eapprovalPolicy\"\xf6\x01\n" +
 	"\x15ExecuteBuiltinRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12(\n" +
@@ -532,10 +556,12 @@ const file_tool_v1_tool_proto_rawDesc = "" +
 	"error_code\x18\x03 \x01(\tR\terrorCode\x12#\n" +
 	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\x12\"\n" +
 	"\fdeduplicated\x18\x05 \x01(\bR\fdeduplicated\x12#\n" +
-	"\rattachment_id\x18\x06 \x01(\tR\fattachmentId\"\x83\x01\n" +
+	"\rattachment_id\x18\x06 \x01(\tR\fattachmentId\"\xa2\x01\n" +
 	"\x19ListBuiltinCatalogRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12C\n" +
-	"\x10execution_target\x18\x02 \x01(\x0e2\x18.tool.v1.ExecutionTargetR\x0fexecutionTarget\"L\n" +
+	"\x10execution_target\x18\x02 \x01(\x0e2\x18.tool.v1.ExecutionTargetR\x0fexecutionTarget\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x03 \x01(\tR\tsessionId\"L\n" +
 	"\x1aListBuiltinCatalogResponse\x12.\n" +
 	"\x05tools\x18\x01 \x03(\v2\x18.tool.v1.BuiltinToolSpecR\x05tools*\x87\x01\n" +
 	"\x0fExecutionTarget\x12 \n" +

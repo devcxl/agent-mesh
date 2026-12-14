@@ -572,6 +572,13 @@ func (a *treeAdapter) CurrentTree(ctx context.Context) (runtime.TreeState, error
 type policyAdapter struct {
 	engine   *policy.Engine
 	security sandbox.HostSecurity
+	// toolScope, when non-nil, is the set of tools executable for this session
+	// (local + MCP + discovered control-plane). Calls outside it are denied
+	// deterministically instead of opening an approval for an unauthorized tool.
+	toolScope map[string]struct{}
+	// builtinPolicies maps discovered control-plane tool names to the agent's
+	// agent_tools.approval_policy (auto | rule_based | require_approval).
+	builtinPolicies map[string]string
 }
 
 // Evaluate composes the rule-based AST policy with the Windows launch posture. On
@@ -581,6 +588,45 @@ type policyAdapter struct {
 // blocked launch is a hard deny and never prompts: approving it could not make it
 // run. Deny verdicts are never weakened.
 func (a *policyAdapter) Evaluate(toolName string, args json.RawMessage) (runtime.PolicyDecision, error) {
+	if a != nil {
+		if approvalPolicy, ok := a.builtinPolicies[toolName]; ok {
+			switch approvalPolicy {
+			case "require_approval":
+				return runtime.PolicyDecision{
+					Kind:   runtime.PolicyRequireApproval,
+					Rule:   "hub_builtin_approval_policy",
+					Reason: "agent tool policy requires approval",
+				}, nil
+			case "auto", "rule_based":
+				return runtime.PolicyDecision{
+					Kind:   runtime.PolicyAllow,
+					Rule:   "hub_builtin_approval_policy",
+					Reason: "agent tool policy allows this control-plane tool",
+				}, nil
+			case "deny":
+				return runtime.PolicyDecision{
+					Kind:   runtime.PolicyDeny,
+					Rule:   "hub_builtin_approval_policy",
+					Reason: "agent tool policy denies this control-plane tool",
+				}, nil
+			default:
+				return runtime.PolicyDecision{
+					Kind:   runtime.PolicyRequireApproval,
+					Rule:   "hub_builtin_approval_policy",
+					Reason: "unknown agent tool approval policy; fail closed",
+				}, nil
+			}
+		}
+		if a.toolScope != nil {
+			if _, ok := a.toolScope[toolName]; !ok {
+				return runtime.PolicyDecision{
+					Kind:   runtime.PolicyDeny,
+					Rule:   "unavailable_tool",
+					Reason: fmt.Sprintf("tool %q is not available or authorized in this session", toolName),
+				}, nil
+			}
+		}
+	}
 	var base policy.Decision
 	if a == nil || a.engine == nil {
 		base = policy.Decision{Kind: policy.DecisionAllow}

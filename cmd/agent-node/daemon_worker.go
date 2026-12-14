@@ -567,7 +567,7 @@ func (w *daemonWorker) buildHubEngine(ctx context.Context, work sessionWork, gua
 		_ = tooling.CloseWorktree()
 		return nil, nil, fmt.Errorf("invalid worktree id: %w", err)
 	}
-	engine, err := newHubEngine(hubEngineConfig{
+	engine, err := newHubEngine(ctx, hubEngineConfig{
 		SessionID:        sessionID,
 		WorkspaceID:      workspaceID,
 		WorktreeID:       worktreeID,
@@ -577,6 +577,7 @@ func (w *daemonWorker) buildHubEngine(ctx context.Context, work sessionWork, gua
 		StreamHubClient:  clients.stream,
 		ApprovalClient:   clients.approval,
 		CheckpointClient: clients.checkpoint,
+		BuiltinClient:    clients.builtin,
 		Guard:            leaseGuard,
 		Security:         w.security,
 		Tooling:          tooling,

@@ -391,7 +391,17 @@ func (e *Executor) ListBuiltinCatalog(
 		targetFilter = &t
 	}
 
-	// Optional session header allows a user/hub caller to inspect catalog for a specific session's device.
+	// Optional session scope (body field preferred, legacy X-Session-Id header
+	// accepted) narrows the catalog to tools granted to that session's agent and
+	// verifies the session belongs to the caller's workspace/device.
+	var sessionScopeID *uuid.UUID
+	if rawSess := strings.TrimSpace(req.Msg.GetSessionId()); rawSess != "" {
+		parsed, err := uuid.Parse(rawSess)
+		if err != nil || parsed == uuid.Nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid session_id"))
+		}
+		sessionScopeID = &parsed
+	}
 	var sessionHeaderID *uuid.UUID
 	if rawSess := strings.TrimSpace(req.Header().Get("X-Session-Id")); rawSess != "" {
 		parsed, err := uuid.Parse(rawSess)
@@ -400,23 +410,78 @@ func (e *Executor) ListBuiltinCatalog(
 		}
 		sessionHeaderID = &parsed
 	}
+	if sessionScopeID != nil && sessionHeaderID != nil && *sessionScopeID != *sessionHeaderID {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("session_id does not match X-Session-Id header"))
+	}
+	if sessionScopeID == nil {
+		sessionScopeID = sessionHeaderID
+	}
+	if sessionScopeID != nil && reqWS == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("workspace_id is required when session_id is specified"))
+	}
 
 	var tools []*toolv1.BuiltinToolSpec
 	var deviceSupported []string
 	filterByDevice := false
 
 	readFn := func(ctx context.Context, tx pgx.Tx) error {
+		var sessionAgentID *uuid.UUID
+		var targetDeviceID *uuid.UUID
+		if sessionScopeID != nil {
+			var (
+				sessWSID  uuid.UUID
+				sessAgent uuid.UUID
+				sessDevID *uuid.UUID
+			)
+			err := tx.QueryRow(ctx, `
+				SELECT workspace_id, agent_id, device_id
+				FROM sessions
+				WHERE id = $1`,
+				*sessionScopeID,
+			).Scan(&sessWSID, &sessAgent, &sessDevID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return connect.NewError(connect.CodeNotFound, errors.New("session not found in workspace"))
+			}
+			if err != nil {
+				return err
+			}
+			if reqWS == nil || sessWSID != *reqWS {
+				return connect.NewError(connect.CodePermissionDenied, errors.New("session workspace mismatch"))
+			}
+			if scope.UserID == nil && scope.DeviceID != nil {
+				if sessDevID == nil || *sessDevID != *scope.DeviceID {
+					return connect.NewError(connect.CodePermissionDenied, errors.New("session is bound to another device"))
+				}
+			}
+			sessionAgentID = &sessAgent
+			targetDeviceID = sessDevID
+		} else if scope.DeviceID != nil {
+			targetDeviceID = scope.DeviceID
+		}
+
 		rows, err := tx.Query(ctx, `
 			SELECT
-				id, name, description, risk_level,
-				input_schema, execution_config, is_enabled, execution_target, builtin_key
-			FROM tools
-			WHERE builtin_key IS NOT NULL
-			  AND is_enabled = true
-			  AND (workspace_id IS NULL OR ($1::uuid IS NOT NULL AND workspace_id = $1::uuid))
-			  AND ($2::varchar IS NULL OR execution_target = $2::varchar)
-			ORDER BY builtin_key ASC, id ASC`,
-			reqWS, targetFilter,
+				t.id, t.name, t.description, t.risk_level,
+				t.input_schema, t.execution_config, t.is_enabled, t.execution_target, t.builtin_key,
+				COALESCE((
+					SELECT at.approval_policy
+					FROM agent_tools at
+					WHERE at.tool_id = t.id AND at.agent_id = $3::uuid
+					LIMIT 1
+				), '') AS approval_policy
+			FROM tools t
+			WHERE t.builtin_key IS NOT NULL
+			  AND t.is_enabled = true
+			  AND (t.workspace_id IS NULL OR ($1::uuid IS NOT NULL AND t.workspace_id = $1::uuid))
+			  AND ($2::varchar IS NULL OR t.execution_target = $2::varchar)
+			  AND ($3::uuid IS NULL OR EXISTS (
+					SELECT 1 FROM agent_tools at
+					WHERE at.tool_id = t.id
+					  AND at.agent_id = $3::uuid
+					  AND at.approval_policy <> 'deny'
+			  ))
+			ORDER BY t.builtin_key ASC, t.id ASC`,
+			reqWS, targetFilter, sessionAgentID,
 		)
 		if err != nil {
 			return err
@@ -427,10 +492,11 @@ func (e *Executor) ListBuiltinCatalog(
 			var (
 				id                             uuid.UUID
 				name, desc, risk, target, bkey string
+				approvalPolicy                 string
 				schemaBytes, cfgBytes          []byte
 				isEnabled                      bool
 			)
-			if err := rows.Scan(&id, &name, &desc, &risk, &schemaBytes, &cfgBytes, &isEnabled, &target, &bkey); err != nil {
+			if err := rows.Scan(&id, &name, &desc, &risk, &schemaBytes, &cfgBytes, &isEnabled, &target, &bkey, &approvalPolicy); err != nil {
 				return err
 			}
 			tools = append(tools, &toolv1.BuiltinToolSpec{
@@ -443,25 +509,11 @@ func (e *Executor) ListBuiltinCatalog(
 				InputSchemaJson:     string(schemaBytes),
 				ExecutionConfigJson: string(cfgBytes),
 				IsEnabled:           isEnabled,
+				ApprovalPolicy:      approvalPolicy,
 			})
 		}
 		if err := rows.Err(); err != nil {
 			return err
-		}
-
-		// Determine target device for node capability intersection.
-		var targetDeviceID *uuid.UUID
-		if sessionHeaderID != nil {
-			var sessDevID *uuid.UUID
-			err := tx.QueryRow(ctx, `SELECT device_id FROM sessions WHERE id = $1`, *sessionHeaderID).Scan(&sessDevID)
-			if err == nil && sessDevID != nil {
-				targetDeviceID = sessDevID
-			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-		}
-		if targetDeviceID == nil && scope.DeviceID != nil {
-			targetDeviceID = scope.DeviceID
 		}
 
 		if targetDeviceID != nil {

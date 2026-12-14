@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	hubv1connect "github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
+	toolv1connect "github.com/devcxl/agent-mesh/gen/proto/tool/v1/toolv1connect"
 	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/policy"
 	"github.com/devcxl/agent-mesh/internal/node/runtime"
@@ -138,28 +139,70 @@ type hubEngineConfig struct {
 	StreamHubClient  hubv1connect.HubControlServiceClient
 	ApprovalClient   hubv1connect.ApprovalServiceClient
 	CheckpointClient hubv1connect.CheckpointServiceClient
+	BuiltinClient    toolv1connect.BuiltinToolServiceClient
 
 	Guard    *lease.Guard
 	Security sandbox.HostSecurity
 	Tooling  *nodeTooling
 }
 
+// sessionToolSurface is the per-session model tool surface: local/MCP tooling
+// plus the Hub control-plane catalog authorized for this session/agent.
+type sessionToolSurface struct {
+	defs            []runtime.ToolDefinition
+	toolScope       map[string]struct{}
+	builtinPolicies map[string]string
+	builtinRefs     map[string]builtinToolRef
+}
+
+func buildSessionToolSurface(
+	ctx context.Context,
+	baseDefs []runtime.ToolDefinition,
+	client toolv1connect.BuiltinToolServiceClient,
+	workspaceID, sessionID uuid.UUID,
+) (sessionToolSurface, error) {
+	catalog, err := discoverBuiltinTools(ctx, client, workspaceID, sessionID, baseDefs)
+	if err != nil {
+		return sessionToolSurface{}, err
+	}
+	defs := mergeToolDefs(baseDefs, catalog.defs)
+	scope := make(map[string]struct{}, len(defs))
+	for _, def := range defs {
+		if name := strings.TrimSpace(def.Name); name != "" {
+			scope[name] = struct{}{}
+		}
+	}
+	return sessionToolSurface{
+		defs:            defs,
+		toolScope:       scope,
+		builtinPolicies: catalog.policies,
+		builtinRefs:     catalog.refs,
+	}, nil
+}
+
 // newHubEngine builds the runtime engine from the shared per-worktree tooling
-// and per-session Hub adapters.
-func newHubEngine(cfg hubEngineConfig) (*runtime.Engine, error) {
+// and per-session Hub adapters. Built-in control-plane tools are discovered per
+// engine/session so daemon workers never share another session's catalog.
+func newHubEngine(ctx context.Context, cfg hubEngineConfig) (*runtime.Engine, error) {
 	if cfg.Tooling == nil {
 		return nil, fmt.Errorf("agent-node: tooling is required")
 	}
 	sessionID := cfg.SessionID.String()
 	workspaceID := cfg.WorkspaceID.String()
 	worktreeID := cfg.WorktreeID.String()
+
+	surface, err := buildSessionToolSurface(ctx, cfg.Tooling.toolDefs, cfg.BuiltinClient, cfg.WorkspaceID, cfg.SessionID)
+	if err != nil {
+		return nil, err
+	}
+
 	return runtime.NewEngine(runtime.Config{
 		SessionID:    cfg.SessionID,
 		WorkspaceID:  cfg.WorkspaceID,
 		WorktreeID:   cfg.WorktreeID,
 		ModelID:      cfg.ModelID,
 		SystemPrompt: cfg.SystemPrompt,
-		ToolDefs:     cfg.Tooling.toolDefs,
+		ToolDefs:     surface.defs,
 		History:      &historyAdapter{client: cfg.StreamHubClient, sessionID: sessionID},
 		LLM:          &llmAdapter{client: cfg.StreamHubClient, modelID: cfg.ModelID},
 		Sink: &blockSinkAdapter{
@@ -168,9 +211,22 @@ func newHubEngine(cfg hubEngineConfig) (*runtime.Engine, error) {
 			prefix:    "node-" + sessionID + "-",
 			fencingFn: cfg.Guard.FencingToken,
 		},
-		Lease:       cfg.Guard,
-		Policy:      &policyAdapter{engine: cfg.Tooling.policyEngine, security: cfg.Security},
-		ToolExec:    &toolExecutorAdapter{local: cfg.Tooling.registry, mcpHost: cfg.Tooling.mcpHost, mcpTools: cfg.Tooling.mcpTools},
+		Lease: cfg.Guard,
+		Policy: &policyAdapter{
+			engine:          cfg.Tooling.policyEngine,
+			security:        cfg.Security,
+			toolScope:       surface.toolScope,
+			builtinPolicies: surface.builtinPolicies,
+		},
+		ToolExec: &toolExecutorAdapter{
+			local:         cfg.Tooling.registry,
+			mcpHost:       cfg.Tooling.mcpHost,
+			mcpTools:      cfg.Tooling.mcpTools,
+			builtins:      surface.builtinRefs,
+			builtinClient: cfg.BuiltinClient,
+			sessionID:     sessionID,
+			fencingFn:     cfg.Guard.FencingToken,
+		},
 		Trees:       &treeAdapter{dir: cfg.Tooling.root.RootDir()},
 		Checkpoints: &checkpointAdapter{client: cfg.CheckpointClient, workspaceID: workspaceID, sessionID: sessionID, worktreeID: worktreeID, fencingFn: cfg.Guard.FencingToken},
 		Approvals:   newApprovalAdapter(cfg.ApprovalClient, workspaceID, sessionID),

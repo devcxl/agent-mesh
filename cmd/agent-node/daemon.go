@@ -15,6 +15,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
+	toolv1connect "github.com/devcxl/agent-mesh/gen/proto/tool/v1/toolv1connect"
 	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/sandbox"
 	"github.com/devcxl/agent-mesh/internal/node/toolhost/local"
@@ -349,6 +350,7 @@ type hubClients struct {
 	stream     hubv1connect.HubControlServiceClient
 	approval   hubv1connect.ApprovalServiceClient
 	checkpoint hubv1connect.CheckpointServiceClient
+	builtin    toolv1connect.BuiltinToolServiceClient
 }
 
 func (f *hubClientFactory) For(workspaceID string) hubClients {
@@ -358,6 +360,7 @@ func (f *hubClientFactory) For(workspaceID string) hubClients {
 		stream:     hubv1connect.NewHubControlServiceClient(f.streamClient, f.hubURL, connect.WithInterceptors(interceptor)),
 		approval:   hubv1connect.NewApprovalServiceClient(f.httpClient, f.hubURL, connect.WithInterceptors(interceptor)),
 		checkpoint: hubv1connect.NewCheckpointServiceClient(f.httpClient, f.hubURL, connect.WithInterceptors(interceptor)),
+		builtin:    toolv1connect.NewBuiltinToolServiceClient(f.httpClient, f.hubURL, connect.WithInterceptors(interceptor)),
 	}
 }
 
