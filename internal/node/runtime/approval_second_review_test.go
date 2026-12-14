@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -46,7 +48,7 @@ func ordinaryApprovalConfig(t *testing.T, policyTool, args string) (
 }
 
 func TestRunTurn_OrdinaryApprovalAbortsWhenHeadMovesDuringWait(t *testing.T) {
-	hist, _, sink, tools, approvals, cfg := ordinaryApprovalConfig(t, "bash", `{"command":"rm -rf build"}`)
+	hist, llm, sink, tools, approvals, cfg := ordinaryApprovalConfig(t, "bash", `{"command":"rm -rf build"}`)
 	approvals.onWait = func() {
 		snap := hist.snap
 		newHead := uuid.New()
@@ -61,20 +63,23 @@ func TestRunTurn_OrdinaryApprovalAbortsWhenHeadMovesDuringWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := eng.RunTurn(context.Background(), TurnInput{Message: TextMessage(RoleUser, "go")}); err != nil {
-		t.Fatalf("RunTurn: %v", err)
+	_, err = eng.RunTurn(context.Background(), TurnInput{Message: TextMessage(RoleUser, "go")})
+	if err == nil || !strings.Contains(err.Error(), "conversation branch moved while waiting for approval") {
+		t.Fatalf("RunTurn error = %v, want turn-aborting branch movement", err)
 	}
 	if len(tools.calls) != 0 {
 		t.Fatalf("branch moved but tool executed: %+v", tools.calls)
 	}
-	if !sinkHasContent(sink, "conversation branch moved while waiting for approval") ||
-		!sinkHasContent(sink, "tool not executed") {
-		t.Fatalf("missing deterministic non-execution result: %+v", sink.all())
+	if sinkHasContent(sink, "conversation branch moved while waiting for approval") {
+		t.Fatalf("stale head-move result was published: %+v", sink.all())
+	}
+	if llm.calls != 1 {
+		t.Fatalf("model calls = %d, want 1 (no stale post-approval model request)", llm.calls)
 	}
 }
 
 func TestRunTurn_OrdinaryApprovalAbortsWhenSessionBecomesNonExecutable(t *testing.T) {
-	hist, _, sink, tools, approvals, cfg := ordinaryApprovalConfig(t, "bash", `{"command":"rm -rf build"}`)
+	hist, llm, sink, tools, approvals, cfg := ordinaryApprovalConfig(t, "bash", `{"command":"rm -rf build"}`)
 	approvals.onWait = func() {
 		next := *hist.snap
 		next.Status = "completed"
@@ -84,15 +89,18 @@ func TestRunTurn_OrdinaryApprovalAbortsWhenSessionBecomesNonExecutable(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := eng.RunTurn(context.Background(), TurnInput{Message: TextMessage(RoleUser, "go")}); err != nil {
-		t.Fatalf("RunTurn: %v", err)
+	_, err = eng.RunTurn(context.Background(), TurnInput{Message: TextMessage(RoleUser, "go")})
+	if err == nil || !strings.Contains(err.Error(), "not executable for approval resume") {
+		t.Fatalf("RunTurn error = %v, want turn-aborting non-executable status", err)
 	}
 	if len(tools.calls) != 0 {
 		t.Fatalf("non-executable session tool executed: %+v", tools.calls)
 	}
-	if !sinkHasContent(sink, "not executable for approval resume") ||
-		!sinkHasContent(sink, "tool not executed") {
-		t.Fatalf("missing deterministic non-execution result: %+v", sink.all())
+	if sinkHasContent(sink, "not executable for approval resume") {
+		t.Fatalf("stale non-executable result was published: %+v", sink.all())
+	}
+	if llm.calls != 1 {
+		t.Fatalf("model calls = %d, want 1 (no stale post-approval model request)", llm.calls)
 	}
 }
 
@@ -382,13 +390,14 @@ func TestDetectDanglingToolUses_PairsByResultParentAssistantMessage(t *testing.T
 }
 
 type fixedExecutionJournal struct {
-	lookupRec   ExecutionRecord
-	lookupFound bool
-	lookupErr   error
-	claimRec    ExecutionRecord
-	claimState  ClaimState
-	claimErr    error
-	completeErr error
+	lookupRec      ExecutionRecord
+	lookupFound    bool
+	lookupErr      error
+	claimRec       ExecutionRecord
+	claimState     ClaimState
+	claimErr       error
+	completeErr    error
+	completeResult *ToolResult
 }
 
 func (j *fixedExecutionJournal) LookupExecution(context.Context, string) (ExecutionRecord, bool, error) {
@@ -399,8 +408,11 @@ func (j *fixedExecutionJournal) ClaimExecution(context.Context, ExecutionClaim) 
 	return j.claimRec, j.claimState, j.claimErr
 }
 
-func (j *fixedExecutionJournal) CompleteExecution(context.Context, string, ToolResult) error {
-	return j.completeErr
+func (j *fixedExecutionJournal) CompleteExecution(_ context.Context, _ string, result ToolResult) (ToolResult, error) {
+	if j.completeResult != nil {
+		return *j.completeResult, j.completeErr
+	}
+	return result, j.completeErr
 }
 
 func TestExecuteApprovedTool_HubJournalCompletedReconcilesResultWithoutExecution(t *testing.T) {
@@ -480,5 +492,202 @@ func TestExecuteApprovedTool_HubJournalUnavailableFailsClosed(t *testing.T) {
 	}
 	if len(tools.calls) != 0 {
 		t.Fatalf("tool executed without Hub claim: %+v", tools.calls)
+	}
+}
+
+func TestRunTurn_RecoveryLegacyApprovalWithoutClaimFailsClosed(t *testing.T) {
+	now := time.Now().UTC()
+	finalID := uuid.MustParse("b2000000-0000-4000-8000-000000000010")
+	rec := approvalRecord("batch-1", "appr-1", "block-1", ApprovalStatusApproved, now)
+	res := []ApprovalResolution{{ApprovalID: "appr-1", MessageBlockID: "block-1", Approved: true}}
+	_, _, sink, tools, _, cfg := standardRecoveryConfig(t, []ApprovalRecord{rec}, res, finalID)
+	cfg.Journal = &fixedExecutionJournal{lookupFound: false}
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.RunTurn(context.Background(), TurnInput{}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if len(tools.calls) != 0 {
+		t.Fatalf("legacy approval executed a tool: %+v", tools.calls)
+	}
+	if !sinkHasContent(sink, "no Hub claim-protocol authority") || !sinkHasContent(sink, "legacy/pre-cutover") {
+		t.Fatalf("missing deterministic legacy cutover fail-closed result: %+v", sink.all())
+	}
+}
+
+func TestRunTurn_RecoveryAuthorizedClaimProceedsToExecute(t *testing.T) {
+	now := time.Now().UTC()
+	finalID := uuid.MustParse("b2000000-0000-4000-8000-000000000011")
+	rec := approvalRecord("batch-1", "appr-1", "block-1", ApprovalStatusApproved, now)
+	res := []ApprovalResolution{{ApprovalID: "appr-1", MessageBlockID: "block-1", Approved: true}}
+	_, _, sink, tools, _, cfg := standardRecoveryConfig(t, []ApprovalRecord{rec}, res, finalID)
+	fp, _ := protocol.RedactedJSONFingerprint([]byte(`{"path":"x.txt","content":"y"}`))
+	claim := ExecutionClaim{ApprovalID: "appr-1", ToolCallID: "call_1", BlockID: "block-1", ToolName: "write_file", ArgumentsFingerprint: fp}
+	stored := ToolResult{Content: "authorized-execution-result"}
+	cfg.Journal = &fixedExecutionJournal{
+		lookupRec:      ExecutionRecord{ExecutionClaim: claim, Status: "authorized"},
+		lookupFound:    true,
+		claimRec:       ExecutionRecord{ExecutionClaim: claim, Status: "claimed"},
+		claimState:     ClaimCreated,
+		completeResult: &stored,
+	}
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.RunTurn(context.Background(), TurnInput{}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if len(tools.calls) != 1 {
+		t.Fatalf("authorized claim tool calls = %d, want 1", len(tools.calls))
+	}
+	if !sinkHasContent(sink, "authorized-execution-result") {
+		t.Fatalf("authorized execution result not published: %+v", sink.all())
+	}
+}
+
+func TestExecuteApprovedToolPublishesAuthoritativeCompletionResult(t *testing.T) {
+	block := toolUseBlock("block-1", "call_1", "write_file", `{"path":"x.txt","content":"y"}`)
+	res := ApprovalResolution{ApprovalID: "appr-1", MessageBlockID: "block-1", Approved: true}
+	stored := ToolResult{Content: "authoritative-completed-record"}
+	tools := &fakeTools{}
+	eng, err := NewEngine(Config{
+		SessionID: uuid.New(), History: &fakeHistory{}, LLM: &fakeLLM{}, Sink: &fakeSink{},
+		ToolExec: tools,
+		Journal: &fixedExecutionJournal{
+			claimState:     ClaimCreated,
+			completeResult: &stored,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := eng.executeApprovedTool(context.Background(), block, res)
+	if out.IsError || !strings.Contains(out.Content, "authoritative-completed-record") {
+		t.Fatalf("completion result = %+v, want authoritative stored result", out)
+	}
+	if len(tools.calls) != 1 {
+		t.Fatalf("tool calls = %d, want 1 (no retry)", len(tools.calls))
+	}
+}
+
+func TestExecuteApprovedToolAmbiguousCompletionDoesNotRetry(t *testing.T) {
+	block := toolUseBlock("block-1", "call_1", "write_file", `{"path":"x.txt","content":"y"}`)
+	res := ApprovalResolution{ApprovalID: "appr-1", MessageBlockID: "block-1", Approved: true}
+	tools := &fakeTools{}
+	eng, err := NewEngine(Config{
+		SessionID: uuid.New(), History: &fakeHistory{}, LLM: &fakeLLM{}, Sink: &fakeSink{},
+		ToolExec: tools,
+		Journal: &fixedExecutionJournal{
+			claimState:  ClaimCreated,
+			completeErr: errors.New("completion response lost"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := eng.executeApprovedTool(context.Background(), block, res)
+	if !out.IsError || !strings.Contains(out.Content, "ambiguous") || !strings.Contains(out.Content, "will not be retried") {
+		t.Fatalf("ambiguous completion result = %+v", out)
+	}
+	if len(tools.calls) != 1 {
+		t.Fatalf("tool calls = %d, want 1 (ambiguous completion must not retry)", len(tools.calls))
+	}
+}
+
+type headCASConflictSink struct {
+	mu           sync.Mutex
+	expectedHead []uuid.UUID
+	plainPushes  int
+}
+
+func (s *headCASConflictSink) Push(_ context.Context, _ []OutboundBlock) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.plainPushes++
+	return nil
+}
+
+func (s *headCASConflictSink) PushExpectedHead(_ context.Context, _ []OutboundBlock, expectedHead uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expectedHead = append(s.expectedHead, expectedHead)
+	return connect.NewError(connect.CodeFailedPrecondition, errors.New("conversation_head_moved: stale head"))
+}
+
+func (s *headCASConflictSink) BlockIDForToolCall(string) (string, bool) { return "", false }
+
+func TestPushWithExpectedHeadConflictDropsStaleBlocksWithoutReplay(t *testing.T) {
+	sink := &headCASConflictSink{}
+	eng, err := NewEngine(Config{
+		SessionID: uuid.New(), History: &fakeHistory{}, LLM: &fakeLLM{}, Sink: sink,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := uuid.New()
+	msgID := uuid.New()
+	blocks := BlocksToOutbound(msgID, RoleTool, expected, []Block{{
+		Type: protocol.BlockTypeToolResult, ToolCallID: "call_1", Content: "stale",
+	}})
+	if err := eng.pushWithExpectedHead(context.Background(), blocks, expected); err == nil || !strings.Contains(err.Error(), "conversation_head_moved") {
+		t.Fatalf("pushWithExpectedHead error = %v, want head moved", err)
+	}
+	if sink.plainPushes != 0 {
+		t.Fatalf("CAS conflict replayed stale blocks without expected head: %d plain pushes", sink.plainPushes)
+	}
+	if len(sink.expectedHead) != 1 || sink.expectedHead[0] != expected {
+		t.Fatalf("expected head calls = %v, want [%s]", sink.expectedHead, expected)
+	}
+	if eng.ring.Len() != 0 {
+		t.Fatalf("stale CAS blocks remained in unacked ring: %d", eng.ring.Len())
+	}
+}
+
+func TestDetectDanglingToolUses_DuplicateExplicitIdentityDoesNotConsumeEarlierCall(t *testing.T) {
+	userID := uuid.MustParse("b4000000-0000-4000-8000-000000000001")
+	assistant1 := uuid.MustParse("b4000000-0000-4000-8000-000000000002")
+	assistant2 := uuid.MustParse("b4000000-0000-4000-8000-000000000003")
+	toolMsg1 := uuid.MustParse("b4000000-0000-4000-8000-000000000004")
+	toolMsg2 := uuid.MustParse("b4000000-0000-4000-8000-000000000005")
+	toolMsg3 := uuid.MustParse("b4000000-0000-4000-8000-000000000006")
+	toolMsg4 := uuid.MustParse("b4000000-0000-4000-8000-000000000007")
+
+	resultBlock := func(payload map[string]any) Block {
+		b := Block{Type: protocol.BlockTypeToolResult, ToolCallID: "call_1", Content: "done"}
+		if payload != nil {
+			raw, _ := json.Marshal(payload)
+			b.Payload = raw
+		}
+		return b
+	}
+	branch := []HistoryMessage{
+		userHistory(userID, uuid.Nil, "go"),
+		assistantHistory(assistant1, userID, toolUseBlock("block-1", "call_1", "write_file", `{"path":"a"}`)),
+		assistantHistory(assistant2, assistant1, toolUseBlock("block-2", "call_1", "write_file", `{"path":"b"}`)),
+		{ID: toolMsg1, ParentID: assistant2, Role: RoleTool, Status: MessageStatusCompleted, Blocks: []Block{resultBlock(nil)}},
+		// Duplicate result explicitly referencing assistant2 again: must not
+		// fall through to FIFO and consume assistant1's dangling call_1.
+		{ID: toolMsg2, ParentID: assistant2, Role: RoleTool, Status: MessageStatusCompleted, Blocks: []Block{resultBlock(nil)}},
+	}
+	dangling := DetectDanglingToolUses(branch)
+	if len(dangling) != 1 || dangling[0].AssistantMessageID != assistant1 || dangling[0].BlockID != "block-1" {
+		t.Fatalf("duplicate explicit parent dangling = %+v, want assistant1/block-1", dangling)
+	}
+
+	// Duplicate explicit block-id reference to block-2 (already consumed) must
+	// not fall through to FIFO and consume block-1.
+	explicitBranch := []HistoryMessage{
+		userHistory(userID, uuid.Nil, "go"),
+		assistantHistory(assistant1, userID, toolUseBlock("block-1", "call_1", "write_file", `{"path":"a"}`)),
+		assistantHistory(assistant2, assistant1, toolUseBlock("block-2", "call_1", "write_file", `{"path":"b"}`)),
+		{ID: toolMsg3, ParentID: assistant1, Role: RoleTool, Status: MessageStatusCompleted, Blocks: []Block{resultBlock(map[string]any{"tool_use_block_id": "block-2"})}},
+		{ID: toolMsg4, ParentID: assistant1, Role: RoleTool, Status: MessageStatusCompleted, Blocks: []Block{resultBlock(map[string]any{"tool_use_block_id": "block-2"})}},
+	}
+	dangling = DetectDanglingToolUses(explicitBranch)
+	if len(dangling) != 1 || dangling[0].AssistantMessageID != assistant1 || dangling[0].BlockID != "block-1" {
+		t.Fatalf("duplicate explicit block-id dangling = %+v, want assistant1/block-1", dangling)
 	}
 }

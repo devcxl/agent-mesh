@@ -143,13 +143,13 @@ func (j *recordingJournal) LookupExecution(_ context.Context, _ string) (Executi
 	return ExecutionRecord{}, false, nil
 }
 
-func (j *recordingJournal) CompleteExecution(_ context.Context, _ string, result ToolResult) error {
+func (j *recordingJournal) CompleteExecution(_ context.Context, _ string, result ToolResult) (ToolResult, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.events = append(j.events, "complete")
 	j.claim.Status = "completed"
 	j.claim.Result = &result
-	return nil
+	return result, nil
 }
 
 type orderedToolExecutor struct {
@@ -206,7 +206,7 @@ func TestRunTurn_RecoveryReconcilesCompletedJournalWithoutExecuting(t *testing.T
 	if _, state, err := journal.ClaimExecution(context.Background(), claim); err != nil || state != ClaimCreated {
 		t.Fatalf("seed claim state=%v err=%v", state, err)
 	}
-	if err := journal.CompleteExecution(context.Background(), "appr-1", ToolResult{Content: "prior-success-result"}); err != nil {
+	if _, err := journal.CompleteExecution(context.Background(), "appr-1", ToolResult{Content: "prior-success-result"}); err != nil {
 		t.Fatalf("CompleteExecution: %v", err)
 	}
 	cfg.Journal = journal

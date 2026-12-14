@@ -14,6 +14,7 @@ import (
 
 	toolv1 "github.com/devcxl/agent-mesh/gen/proto/tool/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
 type builtinFixture struct {
@@ -239,10 +240,32 @@ func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
 		t.Fatalf("uncatalogued builtin error = %v, want PermissionDenied", err)
 	}
 
-	// Seed a message block and an approved approval for the echo tool.
-	msgID, blockID := uuid.New(), uuid.New()
+	// Device-bound approval execution fixture: checkpoint/tree/epoch bindings
+	// plus a claimed Hub execution row owned by the executing device.
+	devID := uuid.New()
+	msgID, blockID, checkpointID := uuid.New(), uuid.New(), uuid.New()
+	const treeSHA = "builtin-tree-1"
+	approvalID := uuid.New()
+	argsFP, fpErr := protocol.RedactedJSONFingerprint([]byte(`{"a":1,"b":2}`))
+	if fpErr != nil {
+		t.Fatal(fpErr)
+	}
 	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO devices (id, device_fingerprint, name, device_type, status)
+			VALUES ($1, $2, 'builtin-approval-dev', 'server_node', 'online')`, devID, "builtin-approval-dev-"+devID.String()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO device_workspaces (device_id, workspace_id, access_mode) VALUES ($1,$2,'execute')`, devID, f.wsID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET device_id=$2 WHERE id=$1`, f.sessionID, devID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, role) VALUES ($1, $2, 'assistant')`, msgID, f.sessionID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2 WHERE id=$1`, f.sessionID, msgID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -250,27 +273,44 @@ func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
 			VALUES ($1, $2, 0, 'tool_use', $3, 'call-1')`, blockID, msgID, f.toolID); err != nil {
 			return err
 		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed message block: %v", err)
-	}
-	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE agent_tools SET approval_policy = 'require_approval' WHERE agent_id = $1 AND tool_id = $2`,
-			f.agentID, f.toolID)
-		return err
-	}); err != nil {
-		t.Fatalf("set approval policy: %v", err)
-	}
-	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `INSERT INTO checkpoints (id, session_id, message_id, git_tree_sha) VALUES ($1,$2,$3,$4)`,
+			checkpointID, f.sessionID, msgID, treeSHA); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE agent_tools SET approval_policy = 'require_approval' WHERE agent_id = $1 AND tool_id = $2`,
+			f.agentID, f.toolID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO tool_approvals
-				(id, workspace_id, session_id, message_block_id, tool_id, tool_name, arguments_snapshot, status, expires_at)
-			VALUES (gen_random_uuid(), $1, $2, $3, $4, 'echo', '{"a":1,"b":2}'::jsonb, 'approved', now() + interval '10 minutes')`,
-			f.wsID, f.sessionID, blockID, f.toolID)
+				(id, workspace_id, session_id, message_block_id, tool_id, tool_name, arguments_snapshot, status,
+				 checkpoint_id, expected_git_tree_sha, expected_fencing_token, expires_at)
+			VALUES ($1, $2, $3, $4, $5, 'echo', '{"a":1,"b":2}'::jsonb, 'approved', $6, $7, 5, now() + interval '10 minutes')`,
+			approvalID, f.wsID, f.sessionID, blockID, f.toolID, checkpointID, treeSHA); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO approval_execution_claims (
+				approval_id, workspace_id, session_id, device_id, message_block_id,
+				tool_call_id, tool_name, arguments_fingerprint, status
+			) VALUES ($1,$2,$3,$4,$5,'call-1','echo',$6,'claimed')`,
+			approvalID, f.wsID, f.sessionID, devID, blockID, argsFP)
 		return err
 	}); err != nil {
-		t.Fatalf("seed approval: %v", err)
+		t.Fatalf("seed approval execution fixture: %v", err)
 	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = db.WithSystemTx(cleanCtx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, _ = tx.Exec(ctx, `UPDATE sessions SET device_id=NULL WHERE id=$1`, f.sessionID)
+			_, _ = tx.Exec(ctx, `DELETE FROM devices WHERE id=$1`, devID)
+			return nil
+		})
+	})
+	user := f.userID
+	ws := f.wsID
+	approvalCtx := WithScope(context.Background(), db.Scope{DeviceID: &devID, UserID: &user, WorkspaceID: &ws})
 
 	approvalReq := func(args string) *connect.Request[toolv1.ExecuteBuiltinRequest] {
 		return connect.NewRequest(&toolv1.ExecuteBuiltinRequest{
@@ -283,7 +323,7 @@ func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
 	}
 
 	// Arguments that differ from the approved snapshot are rejected.
-	if _, err := e.ExecuteBuiltin(ctx, approvalReq(`{"a":9}`)); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err := e.ExecuteBuiltin(approvalCtx, approvalReq(`{"a":9}`)); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("argument mismatch error = %v, want PermissionDenied", err)
 	}
 	if calls.Load() != 0 {
@@ -291,14 +331,14 @@ func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
 	}
 
 	// The approved arguments execute exactly once.
-	if _, err := e.ExecuteBuiltin(ctx, approvalReq(`{ "b": 2, "a": 1 }`)); err != nil {
+	if _, err := e.ExecuteBuiltin(approvalCtx, approvalReq(`{ "b": 2, "a": 1 }`)); err != nil {
 		t.Fatalf("approved execute: %v", err)
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("handler calls = %d, want 1", calls.Load())
 	}
 	// Replaying the same approval is rejected.
-	if _, err := e.ExecuteBuiltin(ctx, approvalReq(`{"a":1,"b":2}`)); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err := e.ExecuteBuiltin(approvalCtx, approvalReq(`{"a":1,"b":2}`)); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("approval replay error = %v, want PermissionDenied", err)
 	}
 	if calls.Load() != 1 {
@@ -315,41 +355,51 @@ func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
 		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO tool_approvals
-				(id, workspace_id, session_id, message_block_id, tool_id, tool_name, arguments_snapshot, status, expires_at)
-			VALUES (gen_random_uuid(), $1, $2, $3, $4, 'other_tool', '{"a":1,"b":2}'::jsonb, 'approved', now() + interval '10 minutes')`,
-			f.wsID, f.sessionID, crossBlock, f.toolID)
+				(id, workspace_id, session_id, message_block_id, tool_id, tool_name, arguments_snapshot, status,
+				 checkpoint_id, expected_git_tree_sha, expected_fencing_token, expires_at)
+			VALUES (gen_random_uuid(), $1, $2, $3, $4, 'other_tool', '{"a":1,"b":2}'::jsonb, 'approved', $5, $6, 5, now() + interval '10 minutes')`,
+			f.wsID, f.sessionID, crossBlock, f.toolID, checkpointID, treeSHA)
 		return err
 	}); err != nil {
 		t.Fatalf("seed cross-tool approval: %v", err)
 	}
 	crossReq := approvalReq(`{"a":1,"b":2}`)
 	crossReq.Msg.MessageBlockId = crossBlock.String()
-	if _, err := e.ExecuteBuiltin(ctx, crossReq); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err := e.ExecuteBuiltin(approvalCtx, crossReq); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("cross-tool approval error = %v, want PermissionDenied", err)
 	}
 
 	// modified_approved executes only the human-modified arguments.
-	modifiedBlock := uuid.New()
+	modifiedBlock, modifiedApprovalID := uuid.New(), uuid.New()
+	modifiedFP, _ := protocol.RedactedJSONFingerprint([]byte(`{"a":5}`))
 	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO message_blocks (id, message_id, seq_index, block_type, tool_id, tool_call_id)
 			VALUES ($1, $2, 2, 'tool_use', $3, 'call-3')`, modifiedBlock, msgID, f.toolID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO tool_approvals
 				(id, workspace_id, session_id, message_block_id, tool_id, tool_name, arguments_snapshot,
-				 modified_arguments, status, expires_at)
-			VALUES (gen_random_uuid(), $1, $2, $3, $4, 'echo', '{"a":1,"b":2}'::jsonb,
-				'{"a":5}'::jsonb, 'modified_approved', now() + interval '10 minutes')`,
-			f.wsID, f.sessionID, modifiedBlock, f.toolID)
+				 modified_arguments, status, checkpoint_id, expected_git_tree_sha, expected_fencing_token, expires_at)
+			VALUES ($1, $2, $3, $4, $5, 'echo', '{"a":1,"b":2}'::jsonb,
+				'{"a":5}'::jsonb, 'modified_approved', $6, $7, 5, now() + interval '10 minutes')`,
+			modifiedApprovalID, f.wsID, f.sessionID, modifiedBlock, f.toolID, checkpointID, treeSHA); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO approval_execution_claims (
+				approval_id, workspace_id, session_id, device_id, message_block_id,
+				tool_call_id, tool_name, arguments_fingerprint, status
+			) VALUES ($1,$2,$3,$4,$5,'call-3','echo',$6,'claimed')`,
+			modifiedApprovalID, f.wsID, f.sessionID, devID, modifiedBlock, modifiedFP)
 		return err
 	}); err != nil {
 		t.Fatalf("seed modified approval: %v", err)
 	}
 	modifiedReq := approvalReq(`{"a":5}`)
 	modifiedReq.Msg.MessageBlockId = modifiedBlock.String()
-	if _, err := e.ExecuteBuiltin(ctx, modifiedReq); err != nil {
+	if _, err := e.ExecuteBuiltin(approvalCtx, modifiedReq); err != nil {
 		t.Fatalf("modified-approved execute: %v", err)
 	}
 	if calls.Load() != 2 {
@@ -357,8 +407,124 @@ func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
 	}
 	originalReq := approvalReq(`{"a":1,"b":2}`)
 	originalReq.Msg.MessageBlockId = modifiedBlock.String()
-	if _, err := e.ExecuteBuiltin(ctx, originalReq); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err := e.ExecuteBuiltin(approvalCtx, originalReq); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("original args against modified approval = %v, want PermissionDenied", err)
+	}
+}
+
+func TestExecuteBuiltinApprovalRequiresBindingsAndClaim(t *testing.T) {
+	cases := []struct {
+		name       string
+		unbound    bool
+		expected   int64
+		claim      string // "", authorized, claimed
+		wantCode   connect.Code
+		wantCalled int64
+	}{
+		{name: "unbound legacy approval", unbound: true, expected: 0, claim: "claimed", wantCode: connect.CodeFailedPrecondition},
+		{name: "stale approval epoch", expected: 7, claim: "claimed", wantCode: connect.CodeFailedPrecondition},
+		{name: "missing claim row", expected: 5, claim: "", wantCode: connect.CodeFailedPrecondition},
+		{name: "authorized but unclaimed", expected: 5, claim: "authorized", wantCode: connect.CodeFailedPrecondition},
+		{name: "valid claimed approval", expected: 5, claim: "claimed", wantCalled: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sysPool, appPool := db.OpenTestPools(t)
+			f := seedBuiltinFixture(t, sysPool)
+			e, err := NewExecutor(appPool, nil, WithSkipDefaultHandlers())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int64
+			e.RegisterHandlerFunc("echo", func(_ context.Context, _ HandlerContext, args json.RawMessage) (HandlerResult, error) {
+				calls.Add(1)
+				return HandlerResult{ResultJSON: args}, nil
+			})
+			devID := uuid.New()
+			msgID, blockID, checkpointID, approvalID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+			const treeSHA = "builtin-bind-tree"
+			argsFP, _ := protocol.RedactedJSONFingerprint([]byte(`{"a":1,"b":2}`))
+			if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO devices (id, device_fingerprint, name, device_type, status)
+					VALUES ($1, $2, 'builtin-bind-dev', 'server_node', 'online')`, devID, "builtin-bind-"+devID.String()); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO device_workspaces (device_id, workspace_id, access_mode) VALUES ($1,$2,'execute')`, devID, f.wsID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `UPDATE sessions SET device_id=$2 WHERE id=$1`, f.sessionID, devID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, role) VALUES ($1,$2,'assistant')`, msgID, f.sessionID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2 WHERE id=$1`, f.sessionID, msgID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO message_blocks (id, message_id, seq_index, block_type, tool_id, tool_call_id)
+					VALUES ($1,$2,0,'tool_use',$3,'call-bind')`, blockID, msgID, f.toolID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO checkpoints (id, session_id, message_id, git_tree_sha) VALUES ($1,$2,$3,$4)`,
+					checkpointID, f.sessionID, msgID, treeSHA); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `UPDATE agent_tools SET approval_policy='require_approval' WHERE agent_id=$1 AND tool_id=$2`, f.agentID, f.toolID); err != nil {
+					return err
+				}
+				var cp, tree, fence any
+				if !tc.unbound {
+					cp, tree, fence = checkpointID, treeSHA, tc.expected
+				}
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO tool_approvals (
+						id, workspace_id, session_id, message_block_id, tool_id, tool_name,
+						arguments_snapshot, status, checkpoint_id, expected_git_tree_sha, expected_fencing_token, expires_at
+					) VALUES ($1,$2,$3,$4,$5,'echo','{"a":1,"b":2}'::jsonb,'approved',$6,$7,$8, now()+interval '10 minutes')`,
+					approvalID, f.wsID, f.sessionID, blockID, f.toolID, cp, tree, fence); err != nil {
+					return err
+				}
+				if tc.claim != "" {
+					_, err := tx.Exec(ctx, `
+						INSERT INTO approval_execution_claims (
+							approval_id, workspace_id, session_id, device_id, message_block_id,
+							tool_call_id, tool_name, arguments_fingerprint, status
+						) VALUES ($1,$2,$3,$4,$5,'call-bind','echo',$6,$7)`,
+						approvalID, f.wsID, f.sessionID, devID, blockID, argsFP, tc.claim)
+					return err
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("seed case: %v", err)
+			}
+			t.Cleanup(func() {
+				cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				_ = db.WithSystemTx(cleanCtx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+					_, _ = tx.Exec(ctx, `UPDATE sessions SET device_id=NULL WHERE id=$1`, f.sessionID)
+					_, _ = tx.Exec(ctx, `DELETE FROM devices WHERE id=$1`, devID)
+					return nil
+				})
+			})
+			user, ws := f.userID, f.wsID
+			scopeCtx := WithScope(context.Background(), db.Scope{DeviceID: &devID, UserID: &user, WorkspaceID: &ws})
+			_, err = e.ExecuteBuiltin(scopeCtx, connect.NewRequest(&toolv1.ExecuteBuiltinRequest{
+				SessionId: f.sessionID.String(), BuiltinKey: "echo", ArgumentsJson: `{"a":1,"b":2}`,
+				MessageBlockId: blockID.String(), FencingToken: 7,
+			}))
+			if tc.wantCode != 0 {
+				if connect.CodeOf(err) != tc.wantCode {
+					t.Fatalf("ExecuteBuiltin error = %v, want %v", err, tc.wantCode)
+				}
+			} else if err != nil {
+				t.Fatalf("ExecuteBuiltin: %v", err)
+			}
+			if calls.Load() != tc.wantCalled {
+				t.Fatalf("handler calls = %d, want %d", calls.Load(), tc.wantCalled)
+			}
+		})
 	}
 }
 

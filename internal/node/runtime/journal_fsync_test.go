@@ -65,7 +65,7 @@ func TestFileJournalFsyncsDirectoriesOnCreateClaimAndComplete(t *testing.T) {
 	if len(claimSynced) == 0 || claimSynced[0] != journal.dir {
 		t.Fatalf("claim did not fsync journal directory %s: %v", journal.dir, claimSynced)
 	}
-	if err := journal.CompleteExecution(context.Background(), "appr-1", ToolResult{Content: "ok"}); err != nil {
+	if _, err := journal.CompleteExecution(context.Background(), "appr-1", ToolResult{Content: "ok"}); err != nil {
 		t.Fatalf("CompleteExecution: %v", err)
 	}
 	mu.Lock()
@@ -128,7 +128,7 @@ func TestFileJournalDirSyncFailureFailsClosedWithoutExecuting(t *testing.T) {
 		t.Fatalf("claim seed state=%v err=%v", state, err)
 	}
 	journal.syncDir = func(string) error { return errors.New("injected completion fsync failure") }
-	if err := journal.CompleteExecution(context.Background(), "appr-2", ToolResult{Content: "ok"}); err == nil ||
+	if _, err := journal.CompleteExecution(context.Background(), "appr-2", ToolResult{Content: "ok"}); err == nil ||
 		!strings.Contains(err.Error(), "injected completion fsync failure") {
 		t.Fatalf("CompleteExecution error = %v, want dir fsync failure", err)
 	}

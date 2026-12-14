@@ -16,6 +16,23 @@ import (
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
+// approvalTurnAbortError marks a post-wait verification failure that must
+// abort the whole turn instead of being published as an ordinary tool error
+// against the old assistant parent (which would overwrite a newer head and
+// trigger a stale model request).
+type approvalTurnAbortError struct{ msg string }
+
+func (e *approvalTurnAbortError) Error() string { return e.msg }
+
+func approvalAbort(format string, args ...any) error {
+	return &approvalTurnAbortError{msg: fmt.Sprintf(format, args...)}
+}
+
+func isApprovalTurnAbort(err error) bool {
+	var target *approvalTurnAbortError
+	return errors.As(err, &target)
+}
+
 // ApprovalBatchRecovery is the durable view of one approval batch tied to the
 // dangling tool_use blocks of the current branch head.
 type ApprovalBatchRecovery struct {
@@ -227,12 +244,12 @@ func (e *Engine) verifyApprovalAfterWait(ctx context.Context, exp approvalWaitEx
 		if fresh != nil {
 			got = fresh.HeadMessageID
 		}
-		return nil, fmt.Errorf("conversation branch moved while waiting for approval (head %s -> %s); tool not executed",
+		return nil, approvalAbort("conversation branch moved while waiting for approval (head %s -> %s); tool not executed",
 			exp.HeadMessageID, got)
 	}
 	freshBranch, err := ActiveBranch(fresh)
 	if err != nil {
-		return nil, fmt.Errorf("runtime: reload active branch after approval: %w", err)
+		return nil, approvalAbort("runtime: reload active branch after approval: %v", err)
 	}
 	var head *HistoryMessage
 	for i := range freshBranch {
@@ -242,11 +259,11 @@ func (e *Engine) verifyApprovalAfterWait(ctx context.Context, exp approvalWaitEx
 		}
 	}
 	if head == nil {
-		return nil, fmt.Errorf("runtime: approval branch head %s disappeared while waiting; tool not executed", fresh.HeadMessageID)
+		return nil, approvalAbort("runtime: approval branch head %s disappeared while waiting; tool not executed", fresh.HeadMessageID)
 	}
 	status := strings.ToLower(strings.TrimSpace(fresh.Status))
 	if status != "" && status != "waiting_approval" && status != "active" {
-		return nil, fmt.Errorf("runtime: session status %q is not executable for approval resume; tool not executed", fresh.Status)
+		return nil, approvalAbort("runtime: session status %q is not executable for approval resume; tool not executed", fresh.Status)
 	}
 	danglingHeadBlocks := make(map[string]struct{})
 	for _, dangling := range DetectDanglingToolUses(freshBranch) {
@@ -608,8 +625,10 @@ func (e *Engine) resumeApprovalBatch(
 		}
 		freshRes.ToolCallID = block.ToolCallID
 		// Journal state is authoritative before executing: a completed result is
-		// reconciled and an ambiguous in-flight claim fails closed even if the
-		// worktree tree moved because of that very side effect.
+		// reconciled, an ambiguous in-flight claim fails closed, and an
+		// approval with no claim-protocol authority (legacy/pre-cutover batch)
+		// deterministically fails closed without auto-execution. Only a durable
+		// `authorized` row proves the batch is eligible and proceeds to claim.
 		if e.cfg.Journal != nil && freshRes.Approved && !freshRes.Rejected {
 			toolName, _, fingerprint, _, rejectMsg := approvedToolExecution(block, freshRes)
 			if rejectMsg == "" {
@@ -623,11 +642,17 @@ func (e *Engine) resumeApprovalBatch(
 				record, exists, lookupErr := e.cfg.Journal.LookupExecution(ctx, freshRes.ApprovalID)
 				if lookupErr != nil {
 					results = append(results, errorResult(block,
-						"approval execution journal lookup failed closed: "+lookupErr.Error()+"; tool not executed"))
+						"approval execution journal lookup failed closed: "+redactedToolError(lookupErr)+"; tool not executed"))
 					continue
 				}
-				if exists {
-					results = append(results, journalPreflight(block, freshRes, record, claim))
+				if !exists {
+					results = append(results, errorResult(block,
+						"approval has no Hub claim-protocol authority (legacy/pre-cutover approval); refusing to auto-execute; manual reconciliation required"))
+					continue
+				}
+				preflightBlock, proceed := journalPreflight(block, freshRes, record, claim)
+				if !proceed {
+					results = append(results, preflightBlock)
 					continue
 				}
 			}
@@ -641,7 +666,7 @@ func (e *Engine) resumeApprovalBatch(
 
 	toolMsgID := uuid.New()
 	if len(results) > 0 {
-		if err := e.push(ctx, BlocksToOutbound(toolMsgID, RoleTool, head.ID, results)); err != nil {
+		if err := e.pushWithExpectedHead(ctx, BlocksToOutbound(toolMsgID, RoleTool, head.ID, results), head.ID); err != nil {
 			return nil, true, fmt.Errorf("push tool results: %w", err)
 		}
 		e.setHead(toolMsgID)

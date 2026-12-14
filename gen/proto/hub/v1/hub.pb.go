@@ -944,6 +944,7 @@ const (
 	ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_UNSPECIFIED ApprovalExecutionStatus = 0
 	ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_CLAIMED     ApprovalExecutionStatus = 1
 	ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED   ApprovalExecutionStatus = 2
+	ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_AUTHORIZED  ApprovalExecutionStatus = 3
 )
 
 // Enum value maps for ApprovalExecutionStatus.
@@ -952,11 +953,13 @@ var (
 		0: "APPROVAL_EXECUTION_STATUS_UNSPECIFIED",
 		1: "APPROVAL_EXECUTION_STATUS_CLAIMED",
 		2: "APPROVAL_EXECUTION_STATUS_COMPLETED",
+		3: "APPROVAL_EXECUTION_STATUS_AUTHORIZED",
 	}
 	ApprovalExecutionStatus_value = map[string]int32{
 		"APPROVAL_EXECUTION_STATUS_UNSPECIFIED": 0,
 		"APPROVAL_EXECUTION_STATUS_CLAIMED":     1,
 		"APPROVAL_EXECUTION_STATUS_COMPLETED":   2,
+		"APPROVAL_EXECUTION_STATUS_AUTHORIZED":  3,
 	}
 )
 
@@ -1161,8 +1164,13 @@ type AcquireWorktreeLeaseRequest struct {
 	ExecutionTimeoutSeconds int32                  `protobuf:"varint,5,opt,name=execution_timeout_seconds,json=executionTimeoutSeconds,proto3" json:"execution_timeout_seconds,omitempty"`
 	LeaseOwnerId            string                 `protobuf:"bytes,6,opt,name=lease_owner_id,json=leaseOwnerId,proto3" json:"lease_owner_id,omitempty"`
 	IdempotencyKey          string                 `protobuf:"bytes,7,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Node capability: 1 advertises the Hub approval-execution claim protocol.
+	// The Hub rejects acquiring a lease for a session that has claim-protocol
+	// approvals when this is 0 (old node), so a mixed-version old node cannot
+	// resume and execute a claim-protocol approval without updating its claim.
+	ExecutionClaimProtocolVersion int32 `protobuf:"varint,8,opt,name=execution_claim_protocol_version,json=executionClaimProtocolVersion,proto3" json:"execution_claim_protocol_version,omitempty"`
+	unknownFields                 protoimpl.UnknownFields
+	sizeCache                     protoimpl.SizeCache
 }
 
 func (x *AcquireWorktreeLeaseRequest) Reset() {
@@ -1242,6 +1250,13 @@ func (x *AcquireWorktreeLeaseRequest) GetIdempotencyKey() string {
 		return x.IdempotencyKey
 	}
 	return ""
+}
+
+func (x *AcquireWorktreeLeaseRequest) GetExecutionClaimProtocolVersion() int32 {
+	if x != nil {
+		return x.ExecutionClaimProtocolVersion
+	}
+	return 0
 }
 
 type AcquireWorktreeLeaseResponse struct {
@@ -3469,8 +3484,13 @@ type PushMessageBlocksRequest struct {
 	IdempotencyKey string                 `protobuf:"bytes,2,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	FencingToken   int64                  `protobuf:"varint,3,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
 	Blocks         []*MessageBlockInput   `protobuf:"bytes,4,rep,name=blocks,proto3" json:"blocks,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Optional compare-and-swap guard: when set, the Hub rejects the push with
+	// FailedPrecondition if the session's current head_message_id differs. Used
+	// when publishing approval/tool results so a stale branch cannot overwrite a
+	// newer head.
+	ExpectedHeadMessageId string `protobuf:"bytes,5,opt,name=expected_head_message_id,json=expectedHeadMessageId,proto3" json:"expected_head_message_id,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *PushMessageBlocksRequest) Reset() {
@@ -3529,6 +3549,13 @@ func (x *PushMessageBlocksRequest) GetBlocks() []*MessageBlockInput {
 		return x.Blocks
 	}
 	return nil
+}
+
+func (x *PushMessageBlocksRequest) GetExpectedHeadMessageId() string {
+	if x != nil {
+		return x.ExpectedHeadMessageId
+	}
+	return ""
 }
 
 type PushMessageBlocksResponse struct {
@@ -4194,8 +4221,11 @@ func (x *WaitForWorkRequest) GetExcludeWorktreeIds() []string {
 
 type WaitForWorkResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Eligible work ordered by kind priority (pending turns first) then the
-	// deterministic per-kind cursor. Empty when the timeout elapsed.
+	// Eligible work ordered by kind priority (approval resume, then pending
+	// turns, then queued tasks) and the deterministic per-kind cursor. Empty
+	// when the timeout elapsed. Permanently stale approval epochs are reconciled
+	// (device-authorized bounded mutation) or independently excluded from
+	// offering so they cannot starve runnable work.
 	Work          []*SessionWork `protobuf:"bytes,1,rep,name=work,proto3" json:"work,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4240,8 +4270,11 @@ func (x *WaitForWorkResponse) GetWork() []*SessionWork {
 
 // SessionWork is one unit of work for the authenticated device.
 //
-// The RPC never claims or leases: session_id/task_id are inputs to the existing
-// SessionClaim/AcquireWorktreeLease calls, which resolve concurrent daemons.
+// The RPC never claims or leases the offered work: session_id/task_id are
+// inputs to the existing SessionClaim/AcquireWorktreeLease calls, which resolve
+// concurrent daemons. Discovery may separately reconcile stale approval epochs
+// for the authenticated device (bounded session/approval/waiter mutations) as
+// documented on WaitForWork.
 type SessionWork struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
@@ -9050,8 +9083,15 @@ type CreateApprovalBatchRequest struct {
 	Items                []*ApprovalItemInput   `protobuf:"bytes,7,rep,name=items,proto3" json:"items,omitempty"`
 	TtlSeconds           int32                  `protobuf:"varint,8,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`
 	IdempotencyKey       string                 `protobuf:"bytes,9,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Claim protocol version advertised by the creating node. 0/omitted is the
+	// legacy batch (no execution claim rows; readable for drain/reconcile but
+	// fail-closed for new execution after cutover). 1 makes the Hub create
+	// `authorized` approval_execution_claims rows atomically with the batch so
+	// a later executing node has durable proof the batch is under the claim
+	// protocol. Existing legacy approvals are never backfilled.
+	ExecutionClaimProtocolVersion int32 `protobuf:"varint,10,opt,name=execution_claim_protocol_version,json=executionClaimProtocolVersion,proto3" json:"execution_claim_protocol_version,omitempty"`
+	unknownFields                 protoimpl.UnknownFields
+	sizeCache                     protoimpl.SizeCache
 }
 
 func (x *CreateApprovalBatchRequest) Reset() {
@@ -9145,6 +9185,13 @@ func (x *CreateApprovalBatchRequest) GetIdempotencyKey() string {
 		return x.IdempotencyKey
 	}
 	return ""
+}
+
+func (x *CreateApprovalBatchRequest) GetExecutionClaimProtocolVersion() int32 {
+	if x != nil {
+		return x.ExecutionClaimProtocolVersion
+	}
+	return 0
 }
 
 type CreateApprovalBatchResponse struct {
@@ -9742,7 +9789,10 @@ func (x *ResolveApprovalResponse) GetBatchWoken() bool {
 }
 
 // ApprovalExecution is the Hub-persisted at-most-once claim for one approved
-// tool execution. It is independent of any node state directory.
+// tool execution. It is independent of any node state directory. Status
+// starts at AUTHORIZED when the batch is created by a claim-protocol node,
+// transitions to CLAIMED before external side effects, and to COMPLETED with
+// the bounded redacted result.
 type ApprovalExecution struct {
 	state                protoimpl.MessageState  `protogen:"open.v1"`
 	ApprovalId           string                  `protobuf:"bytes,1,opt,name=approval_id,json=approvalId,proto3" json:"approval_id,omitempty"`
@@ -11232,7 +11282,7 @@ var File_hub_v1_hub_proto protoreflect.FileDescriptor
 
 const file_hub_v1_hub_proto_rawDesc = "" +
 	"\n" +
-	"\x10hub/v1/hub.proto\x12\x06hub.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xe3\x02\n" +
+	"\x10hub/v1/hub.proto\x12\x06hub.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xac\x03\n" +
 	"\x1bAcquireWorktreeLeaseRequest\x12\x1f\n" +
 	"\vworktree_id\x18\x01 \x01(\tR\n" +
 	"worktreeId\x12\x1d\n" +
@@ -11242,7 +11292,8 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\rlease_seconds\x18\x04 \x01(\x05R\fleaseSeconds\x12:\n" +
 	"\x19execution_timeout_seconds\x18\x05 \x01(\x05R\x17executionTimeoutSeconds\x12$\n" +
 	"\x0elease_owner_id\x18\x06 \x01(\tR\fleaseOwnerId\x12'\n" +
-	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKeyB\x19\n" +
+	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKey\x12G\n" +
+	" execution_claim_protocol_version\x18\b \x01(\x05R\x1dexecutionClaimProtocolVersionB\x19\n" +
 	"\x17_expected_fencing_token\"\x8d\x02\n" +
 	"\x1cAcquireWorktreeLeaseResponse\x12\x1a\n" +
 	"\bacquired\x18\x01 \x01(\bR\bacquired\x12#\n" +
@@ -11449,13 +11500,14 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\fmessage_role\x18\n" +
 	" \x01(\x0e2\x13.hub.v1.MessageRoleR\vmessageRole\x12*\n" +
 	"\x11parent_message_id\x18\v \x01(\tR\x0fparentMessageId\x12<\n" +
-	"\x0emessage_status\x18\f \x01(\x0e2\x15.hub.v1.MessageStatusR\rmessageStatus\"\xba\x01\n" +
+	"\x0emessage_status\x18\f \x01(\x0e2\x15.hub.v1.MessageStatusR\rmessageStatus\"\xf3\x01\n" +
 	"\x18PushMessageBlocksRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12'\n" +
 	"\x0fidempotency_key\x18\x02 \x01(\tR\x0eidempotencyKey\x12#\n" +
 	"\rfencing_token\x18\x03 \x01(\x03R\ffencingToken\x121\n" +
-	"\x06blocks\x18\x04 \x03(\v2\x19.hub.v1.MessageBlockInputR\x06blocks\"\xef\x01\n" +
+	"\x06blocks\x18\x04 \x03(\v2\x19.hub.v1.MessageBlockInputR\x06blocks\x127\n" +
+	"\x18expected_head_message_id\x18\x05 \x01(\tR\x15expectedHeadMessageId\"\xef\x01\n" +
 	"\x19PushMessageBlocksResponse\x12%\n" +
 	"\x0eaccepted_count\x18\x01 \x01(\x05R\racceptedCount\x12\"\n" +
 	"\fdeduplicated\x18\x02 \x01(\bR\fdeduplicated\x12=\n" +
@@ -11989,7 +12041,7 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\ttool_name\x18\x03 \x01(\tR\btoolName\x126\n" +
 	"\x17arguments_snapshot_json\x18\x04 \x01(\tR\x15argumentsSnapshotJson\x12\x1f\n" +
 	"\vrisk_reason\x18\x05 \x01(\tR\n" +
-	"riskReason\"\x93\x03\n" +
+	"riskReason\"\xdc\x03\n" +
 	"\x1aCreateApprovalBatchRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x1d\n" +
 	"\n" +
@@ -12001,7 +12053,9 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\x05items\x18\a \x03(\v2\x19.hub.v1.ApprovalItemInputR\x05items\x12\x1f\n" +
 	"\vttl_seconds\x18\b \x01(\x05R\n" +
 	"ttlSeconds\x12'\n" +
-	"\x0fidempotency_key\x18\t \x01(\tR\x0eidempotencyKey\"}\n" +
+	"\x0fidempotency_key\x18\t \x01(\tR\x0eidempotencyKey\x12G\n" +
+	" execution_claim_protocol_version\x18\n" +
+	" \x01(\x05R\x1dexecutionClaimProtocolVersion\"}\n" +
 	"\x1bCreateApprovalBatchResponse\x12*\n" +
 	"\x11approval_batch_id\x18\x01 \x01(\tR\x0fapprovalBatchId\x122\n" +
 	"\tapprovals\x18\x02 \x03(\v2\x14.hub.v1.ToolApprovalR\tapprovals\"\xc5\x01\n" +
@@ -12330,11 +12384,12 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\x1dAPPROVAL_DECISION_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aAPPROVAL_DECISION_APPROVED\x10\x01\x12'\n" +
 	"#APPROVAL_DECISION_MODIFIED_APPROVED\x10\x02\x12\x1e\n" +
-	"\x1aAPPROVAL_DECISION_REJECTED\x10\x03*\x94\x01\n" +
+	"\x1aAPPROVAL_DECISION_REJECTED\x10\x03*\xbe\x01\n" +
 	"\x17ApprovalExecutionStatus\x12)\n" +
 	"%APPROVAL_EXECUTION_STATUS_UNSPECIFIED\x10\x00\x12%\n" +
 	"!APPROVAL_EXECUTION_STATUS_CLAIMED\x10\x01\x12'\n" +
-	"#APPROVAL_EXECUTION_STATUS_COMPLETED\x10\x02*\x82\x02\n" +
+	"#APPROVAL_EXECUTION_STATUS_COMPLETED\x10\x02\x12(\n" +
+	"$APPROVAL_EXECUTION_STATUS_AUTHORIZED\x10\x03*\x82\x02\n" +
 	"\x1bApprovalExecutionClaimState\x12.\n" +
 	"*APPROVAL_EXECUTION_CLAIM_STATE_UNSPECIFIED\x10\x00\x12*\n" +
 	"&APPROVAL_EXECUTION_CLAIM_STATE_CREATED\x10\x01\x12,\n" +

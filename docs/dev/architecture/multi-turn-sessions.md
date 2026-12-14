@@ -203,12 +203,37 @@ following remain future work:
      ordinary waits and restart recovery;
    - deleting or rotating the node state dir no longer loses the execution
      authority (it lives on the Hub); a local file journal is only a runtime
-     library/fallback fixture, not the production authority;
+     library/fallback fixture (Unix directory fsync; Windows dir fsync no-op),
+     not the production authority;
+   - claim protocol cutover (schema 00024): a claim-capable node creates
+     `authorized` Hub execution-claim rows atomically with the approval batch;
+     legacy/pre-cutover batches (no row) are never backfilled and fail closed
+     with a deterministic non-executing tool_result (`legacy_cutover`) even
+     when the node state dir is intact. Claim requires the persisted tool_use on
+     the current authoritative head plus a live, unexpired matching worktree
+     lease/epoch; completion reconciliation is weaker (device/claim identity and
+     un-advanced epoch only, no live lease requirement), and publishes the
+     authoritative stored result once after ambiguous RPC errors with bounded
+     retry/readback;
    - `ListSessionApprovals` and the execution-claim RPCs are device-only,
      paginated where applicable, and ordinary non-approval turns work against
      an older Hub (`Unimplemented`); a dangling approval head or approved tool
-     execution fails closed on an older Hub. Roll out Hub before nodes; old
-     nodes keep their old local-journal behavior during the mixed window;
+     execution fails closed on an older Hub. Rollout is Hub first, then nodes:
+     old nodes may keep executing legacy batches (no claims; new nodes later
+     fail closed), but a session with claim-protocol rows rejects old-node
+     `AcquireWorktreeLease` with `approval_claim_protocol_required`. Drain
+     old-node sessions before upgrading nodes and do not mix old/new nodes on
+     the same approval-paused session. Operators manually reconcile legacy
+     approved dangling heads after inspecting external effects;
    - an old daemon skips the unknown approval-resume work kind until upgraded.
+   - discovery (`WaitForWork`) may run bounded, current-device-authorized stale
+     approval-epoch reconciliation (device online/busy + workspace execute grant
+     + worktree ownership): it fails the stranded session, cancels only
+     never-started current-head approvals, preserves completed/historical
+     decisions, annotates ambiguous claims, removes its waiter row, and
+     independently excludes stale epochs from offering. Rejected waiter
+     heartbeats validate device/waiting status/current batch before any session
+     mutation; expired waiter sweeps use a separate bounded `SKIP LOCKED`
+     maintenance transaction.
 4. Client rendering of `role` on deltas plus session-list labels for
    `WAITING_INPUT` (Web/Desktop lane).

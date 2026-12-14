@@ -71,7 +71,7 @@ SELECT pg_temp.assert_true(to_regclass('session_events') IS NULL AND to_regclass
  'schema: no extra event/ledger tables');
 SELECT pg_temp.assert_true((SELECT count(*) FROM pg_tables
  WHERE schemaname = current_schema() AND tablename NOT LIKE 'goose%') = 44,
- 'schema: core table count matches 00023 (44 tables)');
+ 'schema: core table count matches 00024 (44 tables)');
 
 -- 2. Lease CAS: acquire only free/expired, renew only live holder+token
 SELECT acquired AS ok, reason FROM worktree_lease_acquire(

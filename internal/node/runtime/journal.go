@@ -57,7 +57,10 @@ type ExecutionRecord struct {
 type ExecutionJournal interface {
 	LookupExecution(ctx context.Context, approvalID string) (ExecutionRecord, bool, error)
 	ClaimExecution(ctx context.Context, claim ExecutionClaim) (ExecutionRecord, ClaimState, error)
-	CompleteExecution(ctx context.Context, approvalID string, result ToolResult) error
+	// CompleteExecution persists completion and returns the authoritative
+	// completed result (which may come from a prior completion reconciled after
+	// an ambiguous RPC error).
+	CompleteExecution(ctx context.Context, approvalID string, result ToolResult) (ToolResult, error)
 }
 
 // syncDirForJournal is a test seam for fault-injecting directory fsync.
@@ -267,22 +270,25 @@ func (j *FileExecutionJournal) ClaimExecution(ctx context.Context, claim Executi
 	return record, ClaimCreated, nil
 }
 
-func (j *FileExecutionJournal) CompleteExecution(ctx context.Context, approvalID string, result ToolResult) error {
+func (j *FileExecutionJournal) CompleteExecution(ctx context.Context, approvalID string, result ToolResult) (ToolResult, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return ToolResult{}, err
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	path, err := j.pathFor(approvalID)
 	if err != nil {
-		return err
+		return ToolResult{}, err
 	}
 	record, exists, err := j.readRecord(path)
 	if err != nil {
-		return fmt.Errorf("runtime: read execution claim for completion: %w", err)
+		return ToolResult{}, fmt.Errorf("runtime: read execution claim for completion: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf("runtime: execution claim %s does not exist", approvalID)
+		return ToolResult{}, fmt.Errorf("runtime: execution claim %s does not exist", approvalID)
+	}
+	if record.Status == "completed" && record.Result != nil {
+		return *record.Result, nil
 	}
 	now := j.now().UTC()
 	record.Status = "completed"
@@ -290,11 +296,11 @@ func (j *FileExecutionJournal) CompleteExecution(ctx context.Context, approvalID
 	record.CompletedAt = &now
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
-		return err
+		return ToolResult{}, err
 	}
 	tmp, err := os.CreateTemp(j.dir, ".claim-*.tmp")
 	if err != nil {
-		return fmt.Errorf("runtime: create completion temp file: %w", err)
+		return ToolResult{}, fmt.Errorf("runtime: create completion temp file: %w", err)
 	}
 	tmpName := tmp.Name()
 	cleanup := func() {
@@ -303,28 +309,28 @@ func (j *FileExecutionJournal) CompleteExecution(ctx context.Context, approvalID
 	}
 	if err := tmp.Chmod(0o600); err != nil {
 		cleanup()
-		return err
+		return ToolResult{}, err
 	}
 	if _, err := tmp.Write(data); err != nil {
 		cleanup()
-		return fmt.Errorf("runtime: write execution completion: %w", err)
+		return ToolResult{}, fmt.Errorf("runtime: write execution completion: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		cleanup()
-		return err
+		return ToolResult{}, err
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
-		return err
+		return ToolResult{}, err
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("runtime: persist execution completion: %w", err)
+		return ToolResult{}, fmt.Errorf("runtime: persist execution completion: %w", err)
 	}
 	if err := j.syncDirectory(filepath.Dir(path)); err != nil {
-		return fmt.Errorf("runtime: sync execution completion directory: %w", err)
+		return ToolResult{}, fmt.Errorf("runtime: sync execution completion directory: %w", err)
 	}
-	return nil
+	return result, nil
 }
 
 func (j *FileExecutionJournal) readRecord(path string) (ExecutionRecord, bool, error) {

@@ -204,10 +204,13 @@ type HubControlServiceClient interface {
 	// returns as soon as a follow-up is appended, or when the session closes.
 	WaitForTurn(context.Context, *connect.Request[v1.WaitForTurnRequest]) (*connect.Response[v1.WaitForTurnResponse], error)
 	// WaitForWork is the internal, device-authenticated work-discovery
-	// long-poll for a resident node daemon. It returns queued task sessions this
-	// device may start and follow-up turns already bound to it. It never claims,
-	// leases or mutates anything: the daemon calls SessionClaim and
+	// long-poll for a resident node daemon. It returns approval-resume, queued
+	// task sessions and follow-up turns eligible for this device. It never
+	// claims or leases work: the daemon calls SessionClaim and
 	// AcquireWorktreeLease after receiving work, and those calls resolve races.
+	// Discovery may run bounded, device-authorized reconciliation of sessions
+	// whose approval execution epoch is permanently stale before projecting
+	// work (see WaitForWorkRequest).
 	WaitForWork(context.Context, *connect.Request[v1.WaitForWorkRequest]) (*connect.Response[v1.WaitForWorkResponse], error)
 	// CloseSession terminally closes an idle interactive session from the public
 	// plane (completed, or aborted on user abort).
@@ -494,10 +497,13 @@ type HubControlServiceHandler interface {
 	// returns as soon as a follow-up is appended, or when the session closes.
 	WaitForTurn(context.Context, *connect.Request[v1.WaitForTurnRequest]) (*connect.Response[v1.WaitForTurnResponse], error)
 	// WaitForWork is the internal, device-authenticated work-discovery
-	// long-poll for a resident node daemon. It returns queued task sessions this
-	// device may start and follow-up turns already bound to it. It never claims,
-	// leases or mutates anything: the daemon calls SessionClaim and
+	// long-poll for a resident node daemon. It returns approval-resume, queued
+	// task sessions and follow-up turns eligible for this device. It never
+	// claims or leases work: the daemon calls SessionClaim and
 	// AcquireWorktreeLease after receiving work, and those calls resolve races.
+	// Discovery may run bounded, device-authorized reconciliation of sessions
+	// whose approval execution epoch is permanently stale before projecting
+	// work (see WaitForWorkRequest).
 	WaitForWork(context.Context, *connect.Request[v1.WaitForWorkRequest]) (*connect.Response[v1.WaitForWorkResponse], error)
 	// CloseSession terminally closes an idle interactive session from the public
 	// plane (completed, or aborted on user abort).
@@ -1250,10 +1256,15 @@ type ApprovalServiceClient interface {
 	// projection: only the assigned executing device with an execute grant may
 	// read it. Arguments are redacted at read time.
 	ListSessionApprovals(context.Context, *connect.Request[v1.ListSessionApprovalsRequest]) (*connect.Response[v1.ListSessionApprovalsResponse], error)
-	// Hub-authoritative at-most-once execution claims for approved tools. The
-	// assigned executing device must durably claim an approval execution on the
-	// Hub before invoking the tool, and persist completion + result before the
+	// Hub-authoritative at-most-once execution claims for approved tools. A
+	// claim-protocol-capable node creates `authorized` claim rows atomically
+	// with the approval batch (protocol version 1); legacy batches without a
+	// claim row fail closed and are never executed. The assigned executing
+	// device must durably transition/claim an approval execution on the Hub
+	// before invoking the tool, and persist completion + result before the
 	// tool_result message is pushed. Claims survive node state-dir loss.
+	// Get/Complete are completion-reconciliation reads/writes and do not require
+	// an unexpired lease, but still require matching device/epoch ownership.
 	GetApprovalExecution(context.Context, *connect.Request[v1.GetApprovalExecutionRequest]) (*connect.Response[v1.GetApprovalExecutionResponse], error)
 	ClaimApprovalExecution(context.Context, *connect.Request[v1.ClaimApprovalExecutionRequest]) (*connect.Response[v1.ClaimApprovalExecutionResponse], error)
 	CompleteApprovalExecution(context.Context, *connect.Request[v1.CompleteApprovalExecutionRequest]) (*connect.Response[v1.CompleteApprovalExecutionResponse], error)
@@ -1385,10 +1396,15 @@ type ApprovalServiceHandler interface {
 	// projection: only the assigned executing device with an execute grant may
 	// read it. Arguments are redacted at read time.
 	ListSessionApprovals(context.Context, *connect.Request[v1.ListSessionApprovalsRequest]) (*connect.Response[v1.ListSessionApprovalsResponse], error)
-	// Hub-authoritative at-most-once execution claims for approved tools. The
-	// assigned executing device must durably claim an approval execution on the
-	// Hub before invoking the tool, and persist completion + result before the
+	// Hub-authoritative at-most-once execution claims for approved tools. A
+	// claim-protocol-capable node creates `authorized` claim rows atomically
+	// with the approval batch (protocol version 1); legacy batches without a
+	// claim row fail closed and are never executed. The assigned executing
+	// device must durably transition/claim an approval execution on the Hub
+	// before invoking the tool, and persist completion + result before the
 	// tool_result message is pushed. Claims survive node state-dir loss.
+	// Get/Complete are completion-reconciliation reads/writes and do not require
+	// an unexpired lease, but still require matching device/epoch ownership.
 	GetApprovalExecution(context.Context, *connect.Request[v1.GetApprovalExecutionRequest]) (*connect.Response[v1.GetApprovalExecutionResponse], error)
 	ClaimApprovalExecution(context.Context, *connect.Request[v1.ClaimApprovalExecutionRequest]) (*connect.Response[v1.ClaimApprovalExecutionResponse], error)
 	CompleteApprovalExecution(context.Context, *connect.Request[v1.CompleteApprovalExecutionRequest]) (*connect.Response[v1.CompleteApprovalExecutionResponse], error)

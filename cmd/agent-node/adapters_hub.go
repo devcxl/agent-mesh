@@ -65,6 +65,17 @@ func (a *blockSinkAdapter) rememberBlocks(blocks []*hubv1.PersistedMessageBlock)
 }
 
 func (a *blockSinkAdapter) Push(ctx context.Context, blocks []runtime.OutboundBlock) error {
+	return a.pushToHub(ctx, blocks, uuid.Nil)
+}
+
+// PushExpectedHead implements runtime.ExpectedHeadSink: the Hub rejects the
+// push if the session head is no longer expectedHead, preventing stale
+// approval/tool results from overwriting a newer branch head.
+func (a *blockSinkAdapter) PushExpectedHead(ctx context.Context, blocks []runtime.OutboundBlock, expectedHead uuid.UUID) error {
+	return a.pushToHub(ctx, blocks, expectedHead)
+}
+
+func (a *blockSinkAdapter) pushToHub(ctx context.Context, blocks []runtime.OutboundBlock, expectedHead uuid.UUID) error {
 	if len(blocks) == 0 {
 		return nil
 	}
@@ -87,11 +98,20 @@ func (a *blockSinkAdapter) Push(ctx context.Context, blocks []runtime.OutboundBl
 	if a.fencingFn != nil {
 		fence = a.fencingFn()
 	}
+	expected := ""
+	if expectedHead != uuid.Nil {
+		expected = expectedHead.String()
+	}
+	key := a.idempotencyKey(blocks)
+	if expected != "" {
+		key = a.prefix + "cas-" + expected + "-" + strings.TrimPrefix(key, a.prefix)
+	}
 	resp, err := a.client.PushMessageBlocks(ctx, connect.NewRequest(&hubv1.PushMessageBlocksRequest{
-		SessionId:      a.sessionID,
-		IdempotencyKey: a.idempotencyKey(blocks),
-		FencingToken:   fence,
-		Blocks:         inputs,
+		SessionId:             a.sessionID,
+		IdempotencyKey:        key,
+		FencingToken:          fence,
+		Blocks:                inputs,
+		ExpectedHeadMessageId: expected,
 	}))
 	if err != nil {
 		return err
@@ -324,14 +344,15 @@ func (a *approvalAdapter) CreateBatch(ctx context.Context, req runtime.ApprovalB
 		ttl = 900
 	}
 	resp, err := a.client.CreateApprovalBatch(ctx, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
-		WorkspaceId:          a.workspace,
-		SessionId:            a.session,
-		CheckpointId:         req.CheckpointID,
-		ExpectedGitTreeSha:   req.ExpectedTreeSHA,
-		ExpectedFencingToken: req.ExpectedFencingToken,
-		Items:                items,
-		TtlSeconds:           ttl,
-		IdempotencyKey:       req.IdempotencyKey,
+		WorkspaceId:                   a.workspace,
+		SessionId:                     a.session,
+		CheckpointId:                  req.CheckpointID,
+		ExpectedGitTreeSha:            req.ExpectedTreeSHA,
+		ExpectedFencingToken:          req.ExpectedFencingToken,
+		Items:                         items,
+		TtlSeconds:                    ttl,
+		IdempotencyKey:                req.IdempotencyKey,
+		ExecutionClaimProtocolVersion: 1,
 	}))
 	if err != nil {
 		return runtime.ApprovalBatchResult{}, err

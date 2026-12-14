@@ -19,6 +19,19 @@ import (
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
+const (
+	// ExecutionClaimProtocolVersion is the current approval execution claim
+	// protocol advertised by claim-capable nodes. Version 1 creates durable
+	// `authorized` claim rows atomically with the approval batch so legacy
+	// (pre-cutover) approvals without a claim row can never be auto-executed.
+	ExecutionClaimProtocolVersion int32 = 1
+
+	maxApprovalExecutionContentBytes    = 64 << 10
+	maxApprovalExecutionFullOutputBytes = 1 << 20
+	maxApprovalExecutionMetadataBytes   = 16 << 10
+	maxApprovalExecutionAggregateBytes  = 1 << 20
+)
+
 // ApprovalExecutionResult is the bounded result persisted with a completed
 // execution claim. It mirrors runtime.ToolResult so a restarted node can push
 // the original result without re-executing the tool.
@@ -241,9 +254,15 @@ func (s *Service) CompleteApprovalExecution(
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	meta := strings.TrimSpace(msg.GetResultMetadataJson())
-	if meta != "" && !json.Valid([]byte(meta)) {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("result_metadata_json must be valid JSON"))
+	result, err := sanitizeApprovalExecutionResult(ApprovalExecutionResult{
+		Content:      msg.GetResultContent(),
+		FullOutput:   msg.GetResultFullOutput(),
+		Truncated:    msg.GetResultTruncated(),
+		IsError:      msg.GetResultIsError(),
+		MetadataJSON: strings.TrimSpace(msg.GetResultMetadataJson()),
+	})
+	if err != nil {
+		return nil, err
 	}
 	store, err := s.executionStore()
 	if err != nil {
@@ -255,13 +274,7 @@ func (s *Service) CompleteApprovalExecution(
 		SessionID:    sessionID,
 		ApprovalID:   approvalID,
 		FencingToken: msg.GetFencingToken(),
-		Result: ApprovalExecutionResult{
-			Content:      msg.GetResultContent(),
-			FullOutput:   msg.GetResultFullOutput(),
-			Truncated:    msg.GetResultTruncated(),
-			IsError:      msg.GetResultIsError(),
-			MetadataJSON: meta,
-		},
+		Result:       result,
 	})
 	if err != nil {
 		return nil, mapPGToConnectError(err)
@@ -269,6 +282,93 @@ func (s *Service) CompleteApprovalExecution(
 	return connect.NewResponse(&hubv1.CompleteApprovalExecutionResponse{
 		Execution: approvalExecutionToProto(rec),
 	}), nil
+}
+
+// sanitizeApprovalExecutionResult applies the Hub persistence boundary:
+// metadata must be a JSON object, text/JSON are redacted with the shared
+// protocol redactor, and aggregate/in-field byte limits are enforced. The
+// claim stores only the bounded result fields needed to reconcile/publish the
+// original tool_result after a node restart.
+func sanitizeApprovalExecutionResult(in ApprovalExecutionResult) (ApprovalExecutionResult, error) {
+	meta := strings.TrimSpace(in.MetadataJSON)
+	if meta != "" {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(meta), &obj); err != nil || obj == nil {
+			return ApprovalExecutionResult{}, connect.NewError(connect.CodeInvalidArgument,
+				errors.New("result_metadata_json must be a JSON object"))
+		}
+	}
+	redactedContent, _ := protocol.RedactText(in.Content)
+	redactedFull, _ := protocol.RedactText(in.FullOutput)
+	redactedMeta := meta
+	if meta != "" {
+		raw, _ := protocol.RedactJSON([]byte(meta))
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+			return ApprovalExecutionResult{}, connect.NewError(connect.CodeInvalidArgument,
+				errors.New("result_metadata_json must be a JSON object"))
+		}
+		redactedMeta = string(raw)
+	}
+	if len(redactedContent) > maxApprovalExecutionContentBytes {
+		return ApprovalExecutionResult{}, connect.NewError(connect.CodeInvalidArgument,
+			fmt.Errorf("result_content exceeds %d bytes", maxApprovalExecutionContentBytes))
+	}
+	if len(redactedFull) > maxApprovalExecutionFullOutputBytes {
+		return ApprovalExecutionResult{}, connect.NewError(connect.CodeInvalidArgument,
+			fmt.Errorf("result_full_output exceeds %d bytes", maxApprovalExecutionFullOutputBytes))
+	}
+	if len(redactedMeta) > maxApprovalExecutionMetadataBytes {
+		return ApprovalExecutionResult{}, connect.NewError(connect.CodeInvalidArgument,
+			fmt.Errorf("result_metadata_json exceeds %d bytes", maxApprovalExecutionMetadataBytes))
+	}
+	if len(redactedContent)+len(redactedFull)+len(redactedMeta) > maxApprovalExecutionAggregateBytes {
+		return ApprovalExecutionResult{}, connect.NewError(connect.CodeInvalidArgument,
+			fmt.Errorf("approval execution result exceeds aggregate limit of %d bytes", maxApprovalExecutionAggregateBytes))
+	}
+	return ApprovalExecutionResult{
+		Content:      redactedContent,
+		FullOutput:   redactedFull,
+		Truncated:    in.Truncated,
+		IsError:      in.IsError,
+		MetadataJSON: redactedMeta,
+	}, nil
+}
+
+// ValidateApprovalExecutionBindings is the shared executable-approval
+// binding check used by Hub execution claims and direct builtin-tool
+// authorization: checkpoint/tree/positive epoch are required and the executing
+// fencing token must strictly advance past the approval epoch.
+func ValidateApprovalExecutionBindings(checkpointID *uuid.UUID, treeSHA *string, expectedFence *int64, fencingToken int64) error {
+	if checkpointID == nil || treeSHA == nil || strings.TrimSpace(*treeSHA) == "" ||
+		expectedFence == nil || *expectedFence <= 0 {
+		return connect.NewError(connect.CodeFailedPrecondition,
+			errors.New("approval is missing required checkpoint/tree/epoch bindings"))
+	}
+	if fencingToken <= 0 || fencingToken <= *expectedFence {
+		return connect.NewError(connect.CodeFailedPrecondition,
+			errors.New("stale_fencing_token: execution epoch must advance past the approval epoch"))
+	}
+	return nil
+}
+
+// EffectiveApprovedArguments resolves the redacted effective arguments for an
+// approved/modified_approved approval.
+func EffectiveApprovedArguments(status string, snapshot, modified []byte) ([]byte, error) {
+	switch status {
+	case "approved":
+		return snapshot, nil
+	case "modified_approved":
+		trimmed := bytes.TrimSpace(modified)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || !json.Valid(trimmed) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition,
+				errors.New("modified approval is missing valid modified arguments"))
+		}
+		return trimmed, nil
+	default:
+		return nil, connect.NewError(connect.CodeFailedPrecondition,
+			fmt.Errorf("approval status %q does not authorize tool execution", status))
+	}
 }
 
 func isLowerHex64(s string) bool {
@@ -286,6 +386,8 @@ func approvalExecutionToProto(rec *ApprovalExecutionRecord) *hubv1.ApprovalExecu
 	}
 	status := hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_UNSPECIFIED
 	switch rec.Status {
+	case "authorized":
+		status = hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_AUTHORIZED
 	case "claimed":
 		status = hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_CLAIMED
 	case "completed":
@@ -390,7 +492,7 @@ func (s *pgxStore) GetApprovalExecution(ctx context.Context, p GetApprovalExecut
 		found bool
 	)
 	err := db.WithScopeTx(ctx, s.pool, p.Scope, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := validateExecutionSessionTx(ctx, tx, p.Scope, p.WorkspaceID, p.SessionID, p.ApprovalID, p.FencingToken, false); err != nil {
+		if _, err := validateExecutionSessionTx(ctx, tx, p.Scope, p.WorkspaceID, p.SessionID, p.ApprovalID, p.FencingToken, false, false); err != nil {
 			return err
 		}
 		row, err := scanApprovalExecutionRow(tx.QueryRow(ctx, `
@@ -418,12 +520,14 @@ func (s *pgxStore) GetApprovalExecution(ctx context.Context, p GetApprovalExecut
 func (s *pgxStore) ClaimApprovalExecution(ctx context.Context, p ClaimApprovalExecutionParams) (*ClaimApprovalExecutionResult, error) {
 	var out *ClaimApprovalExecutionResult
 	err := db.WithScopeTx(ctx, s.pool, p.Scope, func(ctx context.Context, tx pgx.Tx) error {
-		approvedArgsFingerprint, err := validateExecutionSessionTx(ctx, tx, p.Scope, p.WorkspaceID, p.SessionID, p.ApprovalID, p.FencingToken, true)
+		approvedArgsFingerprint, err := validateExecutionSessionTx(ctx, tx, p.Scope, p.WorkspaceID, p.SessionID, p.ApprovalID, p.FencingToken, true, true)
 		if err != nil {
 			return err
 		}
 		// Bind the request to the authoritative approval + persisted tool_use
-		// block before creating a claim.
+		// block before mutating the durable claim. The approval row is already
+		// locked by validateExecutionSessionTx; re-reading keeps the binding
+		// checks explicit and race-free under the session/approval locks.
 		var (
 			blockID         uuid.UUID
 			approvalTool    string
@@ -446,21 +550,27 @@ func (s *pgxStore) ClaimApprovalExecution(ctx context.Context, p ClaimApprovalEx
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("approval belongs to a different message block"))
 		}
 		var (
-			blockType    string
-			blockPayload []byte
-			blockCallID  *string
+			blockType        string
+			blockPayload     []byte
+			blockCallID      *string
+			blockMessageID   uuid.UUID
+			blockWorkspaceID uuid.UUID
 		)
 		if err := tx.QueryRow(ctx, `
-			SELECT block_type, payload, tool_call_id
+			SELECT block_type, payload, tool_call_id, message_id, workspace_id
 			FROM message_blocks
 			WHERE id = $1 AND workspace_id = $2 AND session_id = $3`,
 			p.MessageBlockID, p.WorkspaceID, p.SessionID,
-		).Scan(&blockType, &blockPayload, &blockCallID); err != nil {
+		).Scan(&blockType, &blockPayload, &blockCallID, &blockMessageID, &blockWorkspaceID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return connect.NewError(connect.CodeNotFound, errors.New("approval message block not found"))
 			}
 			return err
 		}
+		if blockWorkspaceID != p.WorkspaceID {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("approval block workspace mismatch"))
+		}
+		_ = blockMessageID
 		if blockType != "tool_use" {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("approval block is not a tool_use block"))
 		}
@@ -489,31 +599,10 @@ func (s *pgxStore) ClaimApprovalExecution(ctx context.Context, p ClaimApprovalEx
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("arguments_fingerprint does not match the approved execution arguments"))
 		}
 
-		inserted, err := scanApprovalExecutionRow(tx.QueryRow(ctx, `
-			INSERT INTO approval_execution_claims (
-				approval_id, workspace_id, session_id, device_id, message_block_id,
-				tool_call_id, tool_name, arguments_fingerprint, status
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'claimed')
-			ON CONFLICT (approval_id) DO NOTHING
-			RETURNING `+approvalExecutionColumns,
-			p.ApprovalID, p.WorkspaceID, p.SessionID, *p.Scope.DeviceID, p.MessageBlockID,
-			p.ToolCallID, p.ToolName, p.ArgumentsFingerprint,
-		))
-		if err == nil {
-			rec, convErr := inserted.toRecord()
-			if convErr != nil {
-				return convErr
-			}
-			out = &ClaimApprovalExecutionResult{
-				State:     hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED,
-				Execution: rec,
-			}
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-
+		// No implicit claim creation: only a row created atomically with the
+		// approval batch (authorized) or an existing claim under this protocol
+		// proves the approval is eligible for execution. Legacy approvals have
+		// no row and fail closed deterministically.
 		existing, err := scanApprovalExecutionRow(tx.QueryRow(ctx, `
 			SELECT `+approvalExecutionColumns+`
 			FROM approval_execution_claims
@@ -523,7 +612,8 @@ func (s *pgxStore) ClaimApprovalExecution(ctx context.Context, p ClaimApprovalEx
 		))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return connect.NewError(connect.CodeInternal, errors.New("approval execution claim raced and disappeared"))
+				return connect.NewError(connect.CodeFailedPrecondition,
+					errors.New("approval_execution_legacy_cutover: approval has no claim-protocol authority; refusing to auto-execute; manual reconciliation required"))
 			}
 			return err
 		}
@@ -538,18 +628,50 @@ func (s *pgxStore) ClaimApprovalExecution(ctx context.Context, p ClaimApprovalEx
 			}
 			return nil
 		}
-		rec, convErr := existing.toRecord()
-		if convErr != nil {
-			return convErr
-		}
-		state := hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_IN_FLIGHT
-		if existing.status == "completed" {
-			state = hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_COMPLETED
-		} else if existing.status != "claimed" {
+		switch existing.status {
+		case "authorized":
+			claimed, updErr := scanApprovalExecutionRow(tx.QueryRow(ctx, `
+				UPDATE approval_execution_claims
+				SET status = 'claimed', updated_at = clock_timestamp()
+				WHERE approval_id = $1 AND workspace_id = $2 AND session_id = $3 AND status = 'authorized'
+				RETURNING `+approvalExecutionColumns,
+				p.ApprovalID, p.WorkspaceID, p.SessionID,
+			))
+			if updErr != nil {
+				return updErr
+			}
+			rec, convErr := claimed.toRecord()
+			if convErr != nil {
+				return convErr
+			}
+			out = &ClaimApprovalExecutionResult{
+				State:     hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED,
+				Execution: rec,
+			}
+			return nil
+		case "claimed":
+			rec, convErr := existing.toRecord()
+			if convErr != nil {
+				return convErr
+			}
+			out = &ClaimApprovalExecutionResult{
+				State:     hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_IN_FLIGHT,
+				Execution: rec,
+			}
+			return nil
+		case "completed":
+			rec, convErr := existing.toRecord()
+			if convErr != nil {
+				return convErr
+			}
+			out = &ClaimApprovalExecutionResult{
+				State:     hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_COMPLETED,
+				Execution: rec,
+			}
+			return nil
+		default:
 			return connect.NewError(connect.CodeInternal, fmt.Errorf("unknown approval execution claim status %q", existing.status))
 		}
-		out = &ClaimApprovalExecutionResult{State: state, Execution: rec}
-		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -560,7 +682,11 @@ func (s *pgxStore) ClaimApprovalExecution(ctx context.Context, p ClaimApprovalEx
 func (s *pgxStore) CompleteApprovalExecution(ctx context.Context, p CompleteApprovalExecutionParams) (*ApprovalExecutionRecord, error) {
 	var out *ApprovalExecutionRecord
 	err := db.WithScopeTx(ctx, s.pool, p.Scope, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := validateExecutionSessionTx(ctx, tx, p.Scope, p.WorkspaceID, p.SessionID, p.ApprovalID, p.FencingToken, false); err != nil {
+		// Completion-reconciliation semantics: the executing device must still
+		// own the session/worktree epoch, but the lease may have been released
+		// or expired after the side effect; only a takeover/epoch advance makes
+		// completion stale. Head movement does not block persisting completion.
+		if _, err := validateExecutionSessionTx(ctx, tx, p.Scope, p.WorkspaceID, p.SessionID, p.ApprovalID, p.FencingToken, false, false); err != nil {
 			return err
 		}
 		existing, err := scanApprovalExecutionRow(tx.QueryRow(ctx, `
@@ -579,9 +705,15 @@ func (s *pgxStore) CompleteApprovalExecution(ctx context.Context, p CompleteAppr
 		if existing.deviceID != *p.Scope.DeviceID {
 			return connect.NewError(connect.CodePermissionDenied, errors.New("approval execution claim belongs to another device"))
 		}
-		if existing.status == "completed" {
+		switch existing.status {
+		case "completed":
 			out, err = existing.toRecord()
 			return err
+		case "authorized":
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("approval execution has not been claimed"))
+		case "claimed":
+		default:
+			return connect.NewError(connect.CodeInternal, fmt.Errorf("unknown approval execution claim status %q", existing.status))
 		}
 		payload, err := json.Marshal(struct {
 			Content      string `json:"content"`
@@ -637,7 +769,11 @@ func (s *pgxStore) CompleteApprovalExecution(ctx context.Context, p CompleteAppr
 // validateExecutionSessionTx enforces device assignment, execute grant,
 // session executability, fencing epoch, approval bindings and, when
 // requireApproved, returns the canonical redacted fingerprint of the approved
-// effective arguments for the caller to compare.
+// effective arguments for the caller to compare. requireLiveLease is true only
+// for new execution claims: it serializes the worktree row under transaction
+// lock and requires an active, unexpired lease held by this session/device at
+// the matching epoch. Get/Complete pass false (weaker reconciliation semantics)
+// but still reject epoch advancement or holder/device changes.
 func validateExecutionSessionTx(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -645,6 +781,7 @@ func validateExecutionSessionTx(
 	workspaceID, sessionID, approvalID uuid.UUID,
 	fencingToken int64,
 	requireApproved bool,
+	requireLiveLease bool,
 ) (string, error) {
 	if scope.DeviceID == nil || *scope.DeviceID == uuid.Nil {
 		return "", connect.NewError(connect.CodePermissionDenied, errors.New("approval execution claims require an authenticated executing device"))
@@ -671,19 +808,21 @@ func validateExecutionSessionTx(
 	}
 
 	var (
-		sessStatus string
-		sessDevice *uuid.UUID
-		sessFence  *int64
-		worktreeID *uuid.UUID
-		headID     *uuid.UUID
+		sessStatus      string
+		sessDevice      *uuid.UUID
+		sessFence       *int64
+		worktreeID      *uuid.UUID
+		headID          *uuid.UUID
+		deadlineExpired bool
 	)
 	if err := tx.QueryRow(ctx, `
-		SELECT status, device_id, execution_fencing_token, worktree_id, head_message_id
+		SELECT status, device_id, execution_fencing_token, worktree_id, head_message_id,
+		       (execution_deadline_at IS NOT NULL AND execution_deadline_at <= clock_timestamp())
 		FROM sessions
 		WHERE id = $1 AND workspace_id = $2
 		FOR UPDATE`,
 		sessionID, workspaceID,
-	).Scan(&sessStatus, &sessDevice, &sessFence, &worktreeID, &headID); err != nil {
+	).Scan(&sessStatus, &sessDevice, &sessFence, &worktreeID, &headID, &deadlineExpired); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", connect.NewError(connect.CodeNotFound, errors.New("session not found"))
 		}
@@ -702,13 +841,25 @@ func validateExecutionSessionTx(
 	if fencingToken <= 0 || sessFence == nil || *sessFence != fencingToken {
 		return "", connect.NewError(connect.CodeFailedPrecondition, errors.New("stale_fencing_token"))
 	}
+	if requireLiveLease && deadlineExpired {
+		return "", connect.NewError(connect.CodeFailedPrecondition, errors.New("execution_deadline_expired"))
+	}
 	if worktreeID != nil {
-		var worktreeFence int64
+		var (
+			worktreeFence int64
+			worktreeState string
+			leaseSession  *uuid.UUID
+			leaseDevice   *uuid.UUID
+			leaseLive     bool
+		)
 		if err := tx.QueryRow(ctx, `
-			SELECT fencing_token FROM worktrees
-			WHERE id = $1 AND workspace_id = $2`,
+			SELECT fencing_token, status, lease_session_id, lease_device_id,
+			       (lease_expires_at IS NOT NULL AND lease_expires_at > clock_timestamp())
+			FROM worktrees
+			WHERE id = $1 AND workspace_id = $2
+			FOR UPDATE`,
 			*worktreeID, workspaceID,
-		).Scan(&worktreeFence); err != nil {
+		).Scan(&worktreeFence, &worktreeState, &leaseSession, &leaseDevice, &leaseLive); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return "", connect.NewError(connect.CodeFailedPrecondition, errors.New("session worktree not found"))
 			}
@@ -717,60 +868,110 @@ func validateExecutionSessionTx(
 		if worktreeFence != fencingToken {
 			return "", connect.NewError(connect.CodeFailedPrecondition, errors.New("stale_fencing_token: worktree epoch advanced"))
 		}
+		if requireLiveLease {
+			if worktreeState != "active" {
+				return "", connect.NewError(connect.CodeFailedPrecondition,
+					fmt.Errorf("worktree status %q is not active", worktreeState))
+			}
+			if leaseSession == nil || *leaseSession != sessionID {
+				return "", connect.NewError(connect.CodeFailedPrecondition,
+					errors.New("worktree lease is not held by this session"))
+			}
+			if leaseDevice == nil || *leaseDevice != *scope.DeviceID {
+				return "", connect.NewError(connect.CodeFailedPrecondition,
+					errors.New("worktree lease is held by another device"))
+			}
+			if !leaseLive {
+				return "", connect.NewError(connect.CodeFailedPrecondition,
+					errors.New("worktree lease expired; re-acquire before executing an approved tool"))
+			}
+		}
 	}
 
 	var (
-		approvalBlockID  uuid.UUID
-		approvalToolName string
-		approvalStatus   string
-		liveSnapshot     []byte
-		modifiedArgs     []byte
-		checkpointID     *uuid.UUID
-		expectedTreeSHA  *string
-		expectedFencing  *int64
+		approvalBlockID     uuid.UUID
+		approvalToolName    string
+		approvalStatus      string
+		approvalExpiresAt   time.Time
+		liveSnapshot        []byte
+		modifiedArgs        []byte
+		checkpointID        *uuid.UUID
+		expectedTreeSHA     *string
+		expectedFencing     *int64
+		blockMessageID      uuid.UUID
+		blockType           string
+		blockToolCallID     *string
+		messageRole         string
+		messageSessionID    uuid.UUID
+		blockSessionID      uuid.UUID
+		blockWorkspaceID    uuid.UUID
+		approvalWorkspaceID uuid.UUID
+		approvalSessionID   uuid.UUID
 	)
 	if err := tx.QueryRow(ctx, `
-		SELECT message_block_id, tool_name, arguments_snapshot, COALESCE(modified_arguments, 'null'::jsonb),
-		       status, checkpoint_id, expected_git_tree_sha, expected_fencing_token
-		FROM tool_approvals
-		WHERE id = $1 AND workspace_id = $2 AND session_id = $3`,
+		SELECT ta.message_block_id, ta.tool_name, ta.arguments_snapshot, COALESCE(ta.modified_arguments, 'null'::jsonb),
+		       ta.status, ta.expires_at, ta.checkpoint_id, ta.expected_git_tree_sha, ta.expected_fencing_token,
+		       mb.message_id, mb.block_type, mb.tool_call_id, mb.session_id, mb.workspace_id,
+		       m.role, m.session_id, ta.workspace_id, ta.session_id
+		FROM tool_approvals ta
+		JOIN message_blocks mb
+		  ON mb.id = ta.message_block_id
+		 AND mb.session_id = ta.session_id
+		 AND mb.workspace_id = ta.workspace_id
+		JOIN messages m
+		  ON m.id = mb.message_id
+		 AND m.session_id = ta.session_id
+		WHERE ta.id = $1 AND ta.workspace_id = $2 AND ta.session_id = $3
+		FOR UPDATE OF ta`,
 		approvalID, workspaceID, sessionID,
 	).Scan(&approvalBlockID, &approvalToolName, &liveSnapshot, &modifiedArgs,
-		&approvalStatus, &checkpointID, &expectedTreeSHA, &expectedFencing); err != nil {
+		&approvalStatus, &approvalExpiresAt, &checkpointID, &expectedTreeSHA, &expectedFencing,
+		&blockMessageID, &blockType, &blockToolCallID, &blockSessionID, &blockWorkspaceID,
+		&messageRole, &messageSessionID, &approvalWorkspaceID, &approvalSessionID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", connect.NewError(connect.CodeNotFound, errors.New("approval not found"))
 		}
 		return "", err
 	}
 	_ = approvalBlockID
+	if approvalWorkspaceID != workspaceID || approvalSessionID != sessionID ||
+		blockWorkspaceID != workspaceID || blockSessionID != sessionID || messageSessionID != sessionID {
+		return "", connect.NewError(connect.CodeFailedPrecondition, errors.New("approval scope binding mismatch"))
+	}
+	if blockType != "tool_use" || blockToolCallID == nil || strings.TrimSpace(*blockToolCallID) == "" {
+		return "", connect.NewError(connect.CodeFailedPrecondition, errors.New("approval block is not a persisted tool_use"))
+	}
+	if requireApproved {
+		if headID == nil || *headID != blockMessageID {
+			return "", connect.NewError(connect.CodeFailedPrecondition,
+				errors.New("stale_branch_head: approval block does not belong to the current session head"))
+		}
+		if messageRole != "assistant" {
+			return "", connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Errorf("approval block message role %q is not assistant", messageRole))
+		}
+	}
 	if checkpointID == nil || expectedTreeSHA == nil || strings.TrimSpace(*expectedTreeSHA) == "" ||
 		expectedFencing == nil || *expectedFencing <= 0 {
 		return "", connect.NewError(connect.CodeFailedPrecondition,
 			errors.New("approval is missing required checkpoint/tree/epoch bindings"))
 	}
 	if requireApproved {
-		if approvalStatus != "approved" && approvalStatus != "modified_approved" {
-			return "", connect.NewError(connect.CodeFailedPrecondition,
-				fmt.Errorf("approval status %q does not authorize tool execution", approvalStatus))
+		if err := ValidateApprovalExecutionBindings(checkpointID, expectedTreeSHA, expectedFencing, fencingToken); err != nil {
+			return "", err
 		}
-		if fencingToken <= *expectedFencing {
-			return "", connect.NewError(connect.CodeFailedPrecondition,
-				errors.New("stale_fencing_token: execution epoch must advance past the approval epoch"))
+		if !approvalExpiresAt.After(time.Now().UTC()) {
+			return "", connect.NewError(connect.CodeFailedPrecondition, errors.New("approval has expired"))
 		}
-		effectiveArgs := liveSnapshot
-		if approvalStatus == "modified_approved" {
-			trimmed := bytes.TrimSpace(modifiedArgs)
-			if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || !json.Valid(trimmed) {
-				return "", connect.NewError(connect.CodeFailedPrecondition, errors.New("modified approval is missing valid modified arguments"))
-			}
-			effectiveArgs = trimmed
+		effectiveArgs, err := EffectiveApprovedArguments(approvalStatus, liveSnapshot, modifiedArgs)
+		if err != nil {
+			return "", err
 		}
 		fp, err := protocol.RedactedJSONFingerprint(effectiveArgs)
 		if err != nil {
 			return "", connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("approved arguments invalid: %w", err))
 		}
 		_ = approvalToolName
-		_ = headID
 		return fp, nil
 	}
 	return "", nil

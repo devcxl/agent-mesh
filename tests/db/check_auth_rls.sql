@@ -1,7 +1,7 @@
 -- ============================================================================
 -- tests/db/check_auth_rls.sql
 -- Integration assertions for migration 00008:
---   * 44 core tables + 38 FORCE RLS tables (00013 passkeys, 00018..00020 history, 00022 approval_waiters, 00023 approval_execution_claims);
+--   * 44 core tables + 38 FORCE RLS tables (00013 passkeys, 00018..00020 history, 00022 approval_waiters, 00023 approval_execution_claims, 00024 claim cutover/scope FKs);
 --   * Fail-closed RLS under a NOBYPASSRLS role (no GUC -> 0 rows, write denied);
 --   * Member / viewer / admin / device execute / device read_only isolation;
 --   * Cross-workspace inbox SELECT aggregation (user_id only, write denied);
@@ -32,14 +32,14 @@ END $$;
 SELECT pg_temp.assert_true(
     (SELECT count(*) FROM pg_tables
      WHERE schemaname = 'public' AND tablename NOT LIKE 'goose%') = 44,
-    '00008..00023: total core table count is 44');
+    '00008..00024: total core table count is 44');
 
 SELECT pg_temp.assert_true(
     (SELECT count(*) FROM pg_class c
      JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = 'public' AND c.relkind = 'r'
        AND c.relrowsecurity AND c.relforcerowsecurity) = 38,
-    '00008..00023: 38 tables enforce FORCE ROW LEVEL SECURITY');
+    '00008..00024: 38 tables enforce FORCE ROW LEVEL SECURITY');
 
 SELECT pg_temp.assert_true(
     (SELECT column_default FROM information_schema.columns
@@ -62,14 +62,40 @@ SELECT pg_temp.assert_true(
      WHERE conrelid = 'public.approval_execution_claims'::regclass
        AND conname = 'chk_approval_execution_claim_completion') = 1,
     '00023: completion consistency constraint exists');
+SELECT pg_temp.assert_true(
+    (SELECT pg_get_constraintdef(oid) FROM pg_constraint
+     WHERE conrelid = 'public.approval_execution_claims'::regclass
+       AND conname = 'chk_approval_execution_claim_completion') LIKE '%authorized%',
+    '00024: completion constraint allows authorized claims');
+SELECT pg_temp.assert_true(
+    (SELECT count(*) FROM pg_constraint
+     WHERE conrelid = 'public.approval_execution_claims'::regclass
+       AND contype = 'f' AND convalidated = true
+       AND conname IN (
+           'fk_approval_execution_claims_session_scope',
+           'fk_approval_execution_claims_approval_session',
+           'fk_approval_execution_claims_approval_block',
+           'fk_approval_execution_claims_block_scope')) = 4,
+    '00024: approval_execution_claims has 4 validated composite scope FKs');
+SELECT pg_temp.assert_true(
+    (SELECT count(*) FROM pg_constraint
+     WHERE conrelid = 'public.tool_approvals'::regclass AND contype = 'u' AND convalidated = true
+       AND conname IN ('uq_tool_approvals_id_session', 'uq_tool_approvals_id_block')) = 2,
+    '00024: tool_approvals composite unique FK targets exist');
 -- Conditional production app-role grant: when the role exists it must be able
--- to use the new table without a superuser grant after migration.
+-- to use the new table without a superuser grant after migration. Each required
+-- privilege is checked independently (has_table_privilege with a comma list is
+-- ANY, not ALL).
 DO $$
+DECLARE
+    priv TEXT;
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agent_mesh_app') THEN
-        IF NOT has_table_privilege('agent_mesh_app', 'approval_execution_claims', 'SELECT,INSERT,UPDATE,DELETE') THEN
-            RAISE EXCEPTION '00023: agent_mesh_app lacks DML privilege on approval_execution_claims';
-        END IF;
+        FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
+            IF NOT has_table_privilege('agent_mesh_app', 'approval_execution_claims', priv) THEN
+                RAISE EXCEPTION '00023: agent_mesh_app lacks % privilege on approval_execution_claims', priv;
+            END IF;
+        END LOOP;
     END IF;
 END $$;
 
@@ -291,6 +317,90 @@ INSERT INTO tool_approvals (id, session_id, message_block_id, tool_name, argumen
     ('cf000000-0000-4000-8000-000000000001', 'c9000000-0000-4000-8000-000000000001', 'ce000000-0000-4000-8000-000000000001', 'bash', '{}', now() + interval '10 min'),
     ('cf000000-0000-4000-8000-000000000002', 'c9000000-0000-4000-8000-000000000002', 'ce000000-0000-4000-8000-000000000002', 'bash', '{}', now() + interval '10 min');
 
+-- 00024 negative SQL tests: composite scope FKs reject cross-workspace/session/
+-- approval/block claim rows. A second block/approval in session A lets the
+-- approval-block constraint be exercised in isolation.
+INSERT INTO devices (id, device_fingerprint, name, device_type)
+VALUES ('c2000000-0000-4000-8000-000000000009', 'rls-dev-claim', 'claim-node', 'server_node');
+INSERT INTO message_blocks (id, message_id, seq_index, block_type) VALUES
+    ('ce000000-0000-4000-8000-000000000003', 'cd000000-0000-4000-8000-000000000001', 1, 'tool_use');
+INSERT INTO tool_approvals (id, session_id, message_block_id, tool_name, arguments_snapshot, expires_at) VALUES
+    ('cf000000-0000-4000-8000-000000000003', 'c9000000-0000-4000-8000-000000000001', 'ce000000-0000-4000-8000-000000000003', 'bash', '{}', now() + interval '10 min');
+DO $$
+DECLARE
+    blocked BOOLEAN;
+BEGIN
+    -- valid authorized claim passes the completion check and all scope FKs
+    INSERT INTO approval_execution_claims (
+        approval_id, workspace_id, session_id, device_id, message_block_id,
+        tool_call_id, tool_name, arguments_fingerprint, status
+    ) VALUES (
+        'cf000000-0000-4000-8000-000000000001', 'c1000000-0000-4000-8000-000000000001',
+        'c9000000-0000-4000-8000-000000000001', 'c2000000-0000-4000-8000-000000000009',
+        'ce000000-0000-4000-8000-000000000001', 'call-a', 'bash', repeat('a',64), 'authorized'
+    );
+    UPDATE approval_execution_claims SET status='claimed' WHERE approval_id='cf000000-0000-4000-8000-000000000001';
+    UPDATE approval_execution_claims SET status='completed', result='{}'::jsonb, completed_at=now()
+        WHERE approval_id='cf000000-0000-4000-8000-000000000001';
+    DELETE FROM approval_execution_claims WHERE approval_id='cf000000-0000-4000-8000-000000000001';
+
+    -- session_scope: approval/session/block sessionA but workspace ws-b
+    blocked := false;
+    BEGIN
+        INSERT INTO approval_execution_claims (
+            approval_id, workspace_id, session_id, device_id, message_block_id,
+            tool_call_id, tool_name, arguments_fingerprint, status
+        ) VALUES (
+            'cf000000-0000-4000-8000-000000000001', 'c1000000-0000-4000-8000-000000000002',
+            'c9000000-0000-4000-8000-000000000001', 'c2000000-0000-4000-8000-000000000009',
+            'ce000000-0000-4000-8000-000000000001', 'call-a', 'bash', repeat('b',64), 'authorized'
+        );
+    EXCEPTION WHEN foreign_key_violation THEN blocked := true; END;
+    IF NOT blocked THEN RAISE EXCEPTION 'claim session/workspace scope FK was not enforced'; END IF;
+
+    -- approval_block: approval 1 is bound to block 1, not block 3 (same session).
+    blocked := false;
+    BEGIN
+        INSERT INTO approval_execution_claims (
+            approval_id, workspace_id, session_id, device_id, message_block_id,
+            tool_call_id, tool_name, arguments_fingerprint, status
+        ) VALUES (
+            'cf000000-0000-4000-8000-000000000001', 'c1000000-0000-4000-8000-000000000001',
+            'c9000000-0000-4000-8000-000000000001', 'c2000000-0000-4000-8000-000000000009',
+            'ce000000-0000-4000-8000-000000000003', 'call-c', 'bash', repeat('c',64), 'authorized'
+        );
+    EXCEPTION WHEN foreign_key_violation THEN blocked := true; END;
+    IF NOT blocked THEN RAISE EXCEPTION 'claim approval/block scope FK was not enforced'; END IF;
+
+    -- approval_session + block_scope: approval/session from ws-b cannot pair with session A.
+    blocked := false;
+    BEGIN
+        INSERT INTO approval_execution_claims (
+            approval_id, workspace_id, session_id, device_id, message_block_id,
+            tool_call_id, tool_name, arguments_fingerprint, status
+        ) VALUES (
+            'cf000000-0000-4000-8000-000000000002', 'c1000000-0000-4000-8000-000000000001',
+            'c9000000-0000-4000-8000-000000000001', 'c2000000-0000-4000-8000-000000000009',
+            'ce000000-0000-4000-8000-000000000003', 'call-c', 'bash', repeat('d',64), 'authorized'
+        );
+    EXCEPTION WHEN foreign_key_violation THEN blocked := true; END;
+    IF NOT blocked THEN RAISE EXCEPTION 'claim approval/session/block scope FKs were not enforced'; END IF;
+
+    -- completion consistency rejects authorized with a result or completed without one.
+    blocked := false;
+    BEGIN
+        INSERT INTO approval_execution_claims (
+            approval_id, workspace_id, session_id, device_id, message_block_id,
+            tool_call_id, tool_name, arguments_fingerprint, status, result
+        ) VALUES (
+            'cf000000-0000-4000-8000-000000000003', 'c1000000-0000-4000-8000-000000000001',
+            'c9000000-0000-4000-8000-000000000001', 'c2000000-0000-4000-8000-000000000009',
+            'ce000000-0000-4000-8000-000000000003', 'call-c', 'bash', repeat('e',64), 'authorized', '{}'::jsonb
+        );
+    EXCEPTION WHEN check_violation THEN blocked := true; END;
+    IF NOT blocked THEN RAISE EXCEPTION 'authorized claim with result was accepted'; END IF;
+END $$;
+
 -- 6. Real Fail-Closed RLS tests under a NOBYPASSRLS role
 CREATE ROLE rls_test_app NOLOGIN NOBYPASSRLS;
 GRANT USAGE ON SCHEMA public TO rls_test_app;
@@ -358,7 +468,7 @@ SELECT set_config('app.current_user_id', 'c0000000-0000-4000-8000-000000000001',
 DO $$
 DECLARE blocked BOOLEAN := false;
 BEGIN
-    IF (SELECT count(*) FROM tool_approvals) <> 2 THEN RAISE EXCEPTION 'rls: Alice inbox expected 2 approvals'; END IF;
+    IF (SELECT count(*) FROM tool_approvals) <> 3 THEN RAISE EXCEPTION 'rls: Alice inbox expected 3 approvals'; END IF;
     BEGIN
         INSERT INTO task_tags (workspace_id, name) VALUES ('c1000000-0000-4000-8000-000000000001', 'no-ws-guc');
     EXCEPTION WHEN insufficient_privilege THEN blocked := true; END;

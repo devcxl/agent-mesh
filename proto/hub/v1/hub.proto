@@ -29,10 +29,13 @@ service HubControlService {
   // returns as soon as a follow-up is appended, or when the session closes.
   rpc WaitForTurn(WaitForTurnRequest) returns (WaitForTurnResponse);
   // WaitForWork is the internal, device-authenticated work-discovery
-  // long-poll for a resident node daemon. It returns queued task sessions this
-  // device may start and follow-up turns already bound to it. It never claims,
-  // leases or mutates anything: the daemon calls SessionClaim and
+  // long-poll for a resident node daemon. It returns approval-resume, queued
+  // task sessions and follow-up turns eligible for this device. It never
+  // claims or leases work: the daemon calls SessionClaim and
   // AcquireWorktreeLease after receiving work, and those calls resolve races.
+  // Discovery may run bounded, device-authorized reconciliation of sessions
+  // whose approval execution epoch is permanently stale before projecting
+  // work (see WaitForWorkRequest).
   rpc WaitForWork(WaitForWorkRequest) returns (WaitForWorkResponse);
   // CloseSession terminally closes an idle interactive session from the public
   // plane (completed, or aborted on user abort).
@@ -81,10 +84,15 @@ service ApprovalService {
   // projection: only the assigned executing device with an execute grant may
   // read it. Arguments are redacted at read time.
   rpc ListSessionApprovals(ListSessionApprovalsRequest) returns (ListSessionApprovalsResponse);
-  // Hub-authoritative at-most-once execution claims for approved tools. The
-  // assigned executing device must durably claim an approval execution on the
-  // Hub before invoking the tool, and persist completion + result before the
+  // Hub-authoritative at-most-once execution claims for approved tools. A
+  // claim-protocol-capable node creates `authorized` claim rows atomically
+  // with the approval batch (protocol version 1); legacy batches without a
+  // claim row fail closed and are never executed. The assigned executing
+  // device must durably transition/claim an approval execution on the Hub
+  // before invoking the tool, and persist completion + result before the
   // tool_result message is pushed. Claims survive node state-dir loss.
+  // Get/Complete are completion-reconciliation reads/writes and do not require
+  // an unexpired lease, but still require matching device/epoch ownership.
   rpc GetApprovalExecution(GetApprovalExecutionRequest) returns (GetApprovalExecutionResponse);
   rpc ClaimApprovalExecution(ClaimApprovalExecutionRequest) returns (ClaimApprovalExecutionResponse);
   rpc CompleteApprovalExecution(CompleteApprovalExecutionRequest) returns (CompleteApprovalExecutionResponse);
@@ -251,6 +259,7 @@ enum ApprovalExecutionStatus {
   APPROVAL_EXECUTION_STATUS_UNSPECIFIED = 0;
   APPROVAL_EXECUTION_STATUS_CLAIMED = 1;
   APPROVAL_EXECUTION_STATUS_COMPLETED = 2;
+  APPROVAL_EXECUTION_STATUS_AUTHORIZED = 3;
 }
 
 enum ApprovalExecutionClaimState {
@@ -280,6 +289,11 @@ message AcquireWorktreeLeaseRequest {
   int32 execution_timeout_seconds = 5;
   string lease_owner_id = 6;
   string idempotency_key = 7;
+  // Node capability: 1 advertises the Hub approval-execution claim protocol.
+  // The Hub rejects acquiring a lease for a session that has claim-protocol
+  // approvals when this is 0 (old node), so a mixed-version old node cannot
+  // resume and execute a claim-protocol approval without updating its claim.
+  int32 execution_claim_protocol_version = 8;
 }
 
 message AcquireWorktreeLeaseResponse {
@@ -526,6 +540,11 @@ message PushMessageBlocksRequest {
   string idempotency_key = 2;
   int64 fencing_token = 3;
   repeated MessageBlockInput blocks = 4;
+  // Optional compare-and-swap guard: when set, the Hub rejects the push with
+  // FailedPrecondition if the session's current head_message_id differs. Used
+  // when publishing approval/tool results so a stale branch cannot overwrite a
+  // newer head.
+  string expected_head_message_id = 5;
 }
 
 message PushMessageBlocksResponse {
@@ -633,15 +652,21 @@ message WaitForWorkRequest {
 }
 
 message WaitForWorkResponse {
-  // Eligible work ordered by kind priority (pending turns first) then the
-  // deterministic per-kind cursor. Empty when the timeout elapsed.
+  // Eligible work ordered by kind priority (approval resume, then pending
+  // turns, then queued tasks) and the deterministic per-kind cursor. Empty
+  // when the timeout elapsed. Permanently stale approval epochs are reconciled
+  // (device-authorized bounded mutation) or independently excluded from
+  // offering so they cannot starve runnable work.
   repeated SessionWork work = 1;
 }
 
 // SessionWork is one unit of work for the authenticated device.
 //
-// The RPC never claims or leases: session_id/task_id are inputs to the existing
-// SessionClaim/AcquireWorktreeLease calls, which resolve concurrent daemons.
+// The RPC never claims or leases the offered work: session_id/task_id are
+// inputs to the existing SessionClaim/AcquireWorktreeLease calls, which resolve
+// concurrent daemons. Discovery may separately reconcile stale approval epochs
+// for the authenticated device (bounded session/approval/waiter mutations) as
+// documented on WaitForWork.
 message SessionWork {
   string session_id = 1;
   // Empty for a task-less work item (a follow-up turn on a task-less session).
@@ -1243,6 +1268,13 @@ message CreateApprovalBatchRequest {
   repeated ApprovalItemInput items = 7;
   int32 ttl_seconds = 8;
   string idempotency_key = 9;
+  // Claim protocol version advertised by the creating node. 0/omitted is the
+  // legacy batch (no execution claim rows; readable for drain/reconcile but
+  // fail-closed for new execution after cutover). 1 makes the Hub create
+  // `authorized` approval_execution_claims rows atomically with the batch so
+  // a later executing node has durable proof the batch is under the claim
+  // protocol. Existing legacy approvals are never backfilled.
+  int32 execution_claim_protocol_version = 10;
 }
 
 message CreateApprovalBatchResponse {
@@ -1319,7 +1351,10 @@ message ResolveApprovalResponse {
 }
 
 // ApprovalExecution is the Hub-persisted at-most-once claim for one approved
-// tool execution. It is independent of any node state directory.
+// tool execution. It is independent of any node state directory. Status
+// starts at AUTHORIZED when the batch is created by a claim-protocol node,
+// transitions to CLAIMED before external side effects, and to COMPLETED with
+// the bounded redacted result.
 message ApprovalExecution {
   string approval_id = 1;
   string workspace_id = 2;

@@ -146,19 +146,20 @@ type CreateBatchItem struct {
 
 // CreateBatchParams holds parameters for Store.CreateApprovalBatch.
 type CreateBatchParams struct {
-	Scope                db.Scope
-	WorkspaceID          uuid.UUID
-	SessionID            uuid.UUID
-	CheckpointID         *uuid.UUID
-	ExpectedGitTreeSHA   *string
-	ExpectedFencingToken int64
-	ApprovalBatchID      uuid.UUID
-	RequestedByUserID    *uuid.UUID
-	RequestedByDeviceID  *uuid.UUID
-	ExpiresAt            time.Time
-	Items                []CreateBatchItem
-	IdempotencyKey       string
-	RequestHash          string
+	Scope                         db.Scope
+	WorkspaceID                   uuid.UUID
+	SessionID                     uuid.UUID
+	CheckpointID                  *uuid.UUID
+	ExpectedGitTreeSHA            *string
+	ExpectedFencingToken          int64
+	ExecutionClaimProtocolVersion int32
+	ApprovalBatchID               uuid.UUID
+	RequestedByUserID             *uuid.UUID
+	RequestedByDeviceID           *uuid.UUID
+	ExpiresAt                     time.Time
+	Items                         []CreateBatchItem
+	IdempotencyKey                string
+	RequestHash                   string
 }
 
 // CreateBatchResult is returned by Store.CreateApprovalBatch.
@@ -411,6 +412,16 @@ func (s *Service) CreateApprovalBatch(
 	}
 	fencingToken := msg.GetExpectedFencingToken()
 
+	claimProtocolVersion := msg.GetExecutionClaimProtocolVersion()
+	if claimProtocolVersion != 0 && claimProtocolVersion != ExecutionClaimProtocolVersion {
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			fmt.Errorf("execution_claim_protocol_version %d is not supported", claimProtocolVersion))
+	}
+	if claimProtocolVersion == ExecutionClaimProtocolVersion && (scope.DeviceID == nil || *scope.DeviceID == uuid.Nil) {
+		return nil, connect.NewError(connect.CodeFailedPrecondition,
+			errors.New("execution claim protocol requires an authenticated executing device"))
+	}
+
 	var batchID uuid.UUID
 	if strings.TrimSpace(msg.GetApprovalBatchId()) != "" {
 		batchID, err = parseNonNilUUID(msg.GetApprovalBatchId(), "approval_batch_id")
@@ -502,6 +513,7 @@ func (s *Service) CreateApprovalBatch(
 		strconv.FormatInt(fencingToken, 10),
 		strings.TrimSpace(msg.GetApprovalBatchId()),
 		strconv.FormatInt(int64(msg.GetTtlSeconds()), 10),
+		strconv.FormatInt(int64(claimProtocolVersion), 10),
 	}
 	for _, it := range prepared {
 		rr := ""
@@ -513,19 +525,20 @@ func (s *Service) CreateApprovalBatch(
 	reqHash := hashStrings(reqHashParts...)
 
 	res, err := s.store.CreateApprovalBatch(ctx, CreateBatchParams{
-		Scope:                scope,
-		WorkspaceID:          wsID,
-		SessionID:            sessionID,
-		CheckpointID:         checkpointID,
-		ExpectedGitTreeSHA:   treeSHAPtr,
-		ExpectedFencingToken: fencingToken,
-		ApprovalBatchID:      batchID,
-		RequestedByUserID:    reqUserID,
-		RequestedByDeviceID:  reqDeviceID,
-		ExpiresAt:            expiresAt,
-		Items:                prepared,
-		IdempotencyKey:       msg.GetIdempotencyKey(),
-		RequestHash:          reqHash,
+		Scope:                         scope,
+		WorkspaceID:                   wsID,
+		SessionID:                     sessionID,
+		CheckpointID:                  checkpointID,
+		ExpectedGitTreeSHA:            treeSHAPtr,
+		ExpectedFencingToken:          fencingToken,
+		ExecutionClaimProtocolVersion: claimProtocolVersion,
+		ApprovalBatchID:               batchID,
+		RequestedByUserID:             reqUserID,
+		RequestedByDeviceID:           reqDeviceID,
+		ExpiresAt:                     expiresAt,
+		Items:                         prepared,
+		IdempotencyKey:                msg.GetIdempotencyKey(),
+		RequestHash:                   reqHash,
 	})
 	if err != nil {
 		return nil, mapPGToConnectError(err)
@@ -1238,14 +1251,15 @@ func (s *pgxStore) CreateApprovalBatch(ctx context.Context, p CreateBatchParams)
 		var (
 			sessStatus string
 			sessFence  *int64
+			sessDevice *uuid.UUID
 		)
 		if err := tx.QueryRow(ctx, `
-			SELECT task_id, status, execution_fencing_token
+			SELECT task_id, status, execution_fencing_token, device_id
 			FROM sessions
 			WHERE id = $1 AND workspace_id = $2
 			FOR UPDATE`,
 			p.SessionID, p.WorkspaceID,
-		).Scan(&sessionTaskID, &sessStatus, &sessFence); err != nil {
+		).Scan(&sessionTaskID, &sessStatus, &sessFence, &sessDevice); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return connect.NewError(connect.CodeNotFound, errors.New("session not found"))
 			}
@@ -1253,6 +1267,16 @@ func (s *pgxStore) CreateApprovalBatch(ctx context.Context, p CreateBatchParams)
 		}
 		if isTerminalSessionStatus(sessStatus) {
 			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("session is terminal (%s)", sessStatus))
+		}
+		if p.ExecutionClaimProtocolVersion == ExecutionClaimProtocolVersion {
+			if p.Scope.DeviceID == nil || *p.Scope.DeviceID == uuid.Nil {
+				return connect.NewError(connect.CodeFailedPrecondition,
+					errors.New("execution claim protocol requires an authenticated executing device"))
+			}
+			if sessDevice == nil || *sessDevice != *p.Scope.DeviceID {
+				return connect.NewError(connect.CodePermissionDenied,
+					errors.New("execution claim protocol requires the session's assigned executing device"))
+			}
 		}
 
 		// The epoch frozen onto an approval batch must match the session's live
@@ -1310,6 +1334,7 @@ func (s *pgxStore) CreateApprovalBatch(ctx context.Context, p CreateBatchParams)
 		// Derive and verify every approval item against its authoritative
 		// persisted tool_use block. Caller-supplied tool_name/arguments are
 		// never trusted without this binding check.
+		toolCallIDs := make(map[uuid.UUID]string, len(p.Items))
 		for i := range p.Items {
 			item := &p.Items[i]
 			var (
@@ -1370,6 +1395,7 @@ func (s *pgxStore) CreateApprovalBatch(ctx context.Context, p CreateBatchParams)
 			// Persist the authoritative derived values (already redacted).
 			item.ToolName = derivedName
 			item.ArgumentsSnapshot, _ = protocol.DefaultRedactor.RedactJSON(derivedArgs)
+			toolCallIDs[item.MessageBlockID] = strings.TrimSpace(*toolCallID)
 		}
 
 		if sessStatus == "active" {
@@ -1415,6 +1441,27 @@ func (s *pgxStore) CreateApprovalBatch(ctx context.Context, p CreateBatchParams)
 			))
 			if err != nil {
 				return err
+			}
+			if p.ExecutionClaimProtocolVersion == ExecutionClaimProtocolVersion {
+				fingerprint, fpErr := protocol.RedactedJSONFingerprint(item.ArgumentsSnapshot)
+				if fpErr != nil {
+					return connect.NewError(connect.CodeInternal, fmt.Errorf("derive approval execution fingerprint: %w", fpErr))
+				}
+				callID := toolCallIDs[item.MessageBlockID]
+				if callID == "" {
+					return connect.NewError(connect.CodeFailedPrecondition,
+						errors.New("approval item has no persisted tool_call_id"))
+				}
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO approval_execution_claims (
+						approval_id, workspace_id, session_id, device_id, message_block_id,
+						tool_call_id, tool_name, arguments_fingerprint, status
+					) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'authorized')`,
+					item.ID, p.WorkspaceID, p.SessionID, *p.Scope.DeviceID, item.MessageBlockID,
+					callID, item.ToolName, fingerprint,
+				); err != nil {
+					return err
+				}
 			}
 			pbApprovals = append(pbApprovals, row.toProto())
 		}
