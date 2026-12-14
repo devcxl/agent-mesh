@@ -19,6 +19,13 @@ const (
 	// realE2EApprovalPrompt starts a turn whose first model response asks for a
 	// write_file tool call. rule_based policy requires approval for that write.
 	realE2EApprovalPrompt = "REAL-E2E-APPROVAL-PROMPT: request the write that needs approval."
+	// realE2EApprovalRestartPrompt asks for an edit_file call whose repeated
+	// execution would visibly grow the counter file (A -> AB -> ABB ...), so a
+	// restarted-node test can prove exactly-once side effects.
+	realE2EApprovalRestartPrompt = "REAL-E2E-APPROVAL-RESTART-PROMPT: request the edit that needs approval after restart."
+	realE2EApprovalRestartPath   = "approval-restart-counter.txt"
+	realE2EApprovalRestartBefore = "A"
+	realE2EApprovalRestartAfter  = "AB"
 	// realE2EFollowPrompt is the public-plane follow-up appended after turn 1 in
 	// follow mode; it proves the second turn reads the appended user message.
 	realE2EFollowPrompt = "REAL-E2E-FOLLOW-PROMPT: reply to the follow-up."
@@ -34,11 +41,12 @@ const (
 )
 
 const (
-	stubKindText         = "text"
-	stubKindToolCall     = "tool_call"
-	stubKindPostToolText = "post_tool_text"
-	stubKindClassifier   = "classifier"
-	stubKindImage        = "image"
+	stubKindText                    = "text"
+	stubKindToolCall                = "tool_call"
+	stubKindApprovalRestartToolCall = "approval_restart_tool_call"
+	stubKindPostToolText            = "post_tool_text"
+	stubKindClassifier              = "classifier"
+	stubKindImage                   = "image"
 )
 
 // stubMessageContent decodes an OpenAI message content field that may be a plain
@@ -247,6 +255,8 @@ func (s *modelStub) handleStreaming(w http.ResponseWriter, req stubRequest) {
 			prompt = realE2EAttachmentFollowPrompt
 		case strings.Contains(text, realE2EFollowPrompt):
 			prompt = realE2EFollowPrompt
+		case strings.Contains(text, realE2EApprovalRestartPrompt):
+			prompt = realE2EApprovalRestartPrompt
 		case strings.Contains(text, realE2EApprovalPrompt):
 			prompt = realE2EApprovalPrompt
 		case strings.Contains(text, realE2EPrompt):
@@ -270,6 +280,13 @@ func (s *modelStub) handleStreaming(w http.ResponseWriter, req stubRequest) {
 	case hasToolResult:
 		s.record(stubKindPostToolText)
 		s.writeTextStream(w, realE2EReply)
+	case prompt == realE2EApprovalRestartPrompt:
+		s.record(stubKindApprovalRestartToolCall)
+		s.writeToolCallStreamFor(w, "edit_file", map[string]string{
+			"path":       realE2EApprovalRestartPath,
+			"old_string": realE2EApprovalRestartBefore,
+			"new_string": realE2EApprovalRestartAfter,
+		})
 	case prompt == realE2EApprovalPrompt:
 		s.record(stubKindToolCall)
 		s.writeToolCallStream(w)
@@ -294,11 +311,15 @@ func (s *modelStub) writeTextStream(w http.ResponseWriter, reply string) {
 }
 
 func (s *modelStub) writeToolCallStream(w http.ResponseWriter) {
-	args, _ := json.Marshal(map[string]string{
+	s.writeToolCallStreamFor(w, "write_file", map[string]string{
 		"path":    realE2EApprovalPath,
 		"content": realE2EApprovalContent,
 	})
-	callChunk := `{"id":"chatcmpl-real-e2e","object":"chat.completion.chunk","created":0,"model":"real-e2e","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_real_e2e_1","type":"function","function":{"name":"write_file","arguments":` + jsonQuote(string(args)) + `}}]},"finish_reason":null}]}`
+}
+
+func (s *modelStub) writeToolCallStreamFor(w http.ResponseWriter, toolName string, argsMap map[string]string) {
+	args, _ := json.Marshal(argsMap)
+	callChunk := `{"id":"chatcmpl-real-e2e","object":"chat.completion.chunk","created":0,"model":"real-e2e","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_real_e2e_1","type":"function","function":{"name":` + jsonQuote(toolName) + `,"arguments":` + jsonQuote(string(args)) + `}}]},"finish_reason":null}]}`
 	finishChunk := `{"id":"chatcmpl-real-e2e","object":"chat.completion.chunk","created":0,"model":"real-e2e","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":16,"completion_tokens":8}}`
 	writeSSE(w, []string{callChunk, finishChunk})
 }

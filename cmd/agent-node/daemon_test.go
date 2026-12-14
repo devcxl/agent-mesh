@@ -154,14 +154,20 @@ func TestValidateDaemon(t *testing.T) {
 
 func TestDaemonRunsDiscoveredWork(t *testing.T) {
 	session := testWorker("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa").SessionID
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var runs int32
 	done := make(chan struct{})
+	var doneOnce sync.Once
 	exec := funcExecutor(func(_ context.Context, work sessionWork) {
 		if work.SessionID != session {
 			t.Errorf("executor session = %s, want %s", work.SessionID, session)
 		}
 		atomic.AddInt32(&runs, 1)
-		close(done)
+		// Cancel synchronously so the discovery loop cannot race a stale
+		// response against worker completion and launch a second run.
+		doneOnce.Do(func() { close(done) })
+		cancel()
 	})
 	discovery := funcDiscovery(func(ctx context.Context, _, _ int32) ([]sessionWork, error) {
 		select {
@@ -173,12 +179,6 @@ func TestDaemonRunsDiscoveredWork(t *testing.T) {
 		}
 	})
 	d, status := testDaemon(daemonConfig{Discovery: discovery, Worker: exec, MaxSessions: 2})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		<-done
-		cancel()
-	}()
 	if err := d.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -187,6 +187,24 @@ func TestDaemonRunsDiscoveredWork(t *testing.T) {
 	}
 	if got := status.Snapshot().State; got != "stopped" {
 		t.Fatalf("status state = %q, want stopped", got)
+	}
+}
+
+func TestDaemonDoesNotLaunchWorkAfterCancelDuringDiscovery(t *testing.T) {
+	var ran int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	discovery := funcDiscovery(func(_ context.Context, _, _ int32) ([]sessionWork, error) {
+		cancel()
+		return []sessionWork{testWorker("abababab-abab-4bab-8bab-abababababab")}, nil
+	})
+	exec := funcExecutor(func(context.Context, sessionWork) { atomic.AddInt32(&ran, 1) })
+	d, _ := testDaemon(daemonConfig{Discovery: discovery, Worker: exec})
+	if err := d.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if atomic.LoadInt32(&ran) != 0 {
+		t.Fatalf("executor ran %d times after cancellation", ran)
 	}
 }
 

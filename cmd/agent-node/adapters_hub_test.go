@@ -11,6 +11,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
@@ -142,10 +143,23 @@ func TestBlockSinkIdempotencyKeyIncludesFullBlockIdentity(t *testing.T) {
 
 type fakeApprovalHandler struct {
 	hubv1connect.UnimplementedApprovalServiceHandler
-	mu       sync.Mutex
-	statuses map[string][]hubv1.ApprovalStatus
-	calls    map[string]int
-	batchID  string
+	mu            sync.Mutex
+	statuses      map[string][]hubv1.ApprovalStatus
+	calls         map[string]int
+	batchID       string
+	approvals     []*hubv1.ToolApproval
+	sessionFence  int64
+	sessionStatus string
+}
+
+func (h *fakeApprovalHandler) ListSessionApprovals(_ context.Context, _ *connect.Request[hubv1.ListSessionApprovalsRequest]) (*connect.Response[hubv1.ListSessionApprovalsResponse], error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return connect.NewResponse(&hubv1.ListSessionApprovalsResponse{
+		Approvals:                    append([]*hubv1.ToolApproval(nil), h.approvals...),
+		SessionExecutionFencingToken: h.sessionFence,
+		SessionStatus:                h.sessionStatus,
+	}), nil
 }
 
 func (h *fakeApprovalHandler) CreateApprovalBatch(_ context.Context, req *connect.Request[hubv1.CreateApprovalBatchRequest]) (*connect.Response[hubv1.CreateApprovalBatchResponse], error) {
@@ -277,6 +291,101 @@ func TestApprovalAdapterWaitUnknownBatch(t *testing.T) {
 	adapter := newApprovalAdapter(startApprovalClient(t, &fakeApprovalHandler{calls: map[string]int{}}), "ws", "sess")
 	if _, err := adapter.Wait(context.Background(), "missing"); err == nil {
 		t.Fatal("expected error for unknown batch")
+	}
+}
+
+func TestApprovalAdapterRecoversBatchAfterRestart(t *testing.T) {
+	blockID := uuid.NewString()
+	handler := &fakeApprovalHandler{
+		statuses: map[string][]hubv1.ApprovalStatus{
+			"approval-bash-a": {
+				hubv1.ApprovalStatus_APPROVAL_STATUS_PENDING,
+				hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED,
+			},
+		},
+		calls: make(map[string]int),
+		approvals: []*hubv1.ToolApproval{{
+			Id:                   "approval-bash-a",
+			SessionId:            "sess-1",
+			MessageBlockId:       blockID,
+			ToolName:             "bash",
+			Status:               hubv1.ApprovalStatus_APPROVAL_STATUS_PENDING,
+			ApprovalBatchId:      "batch-1",
+			ExpectedFencingToken: 4,
+			CheckpointId:         "cp-1",
+			ExpectedGitTreeSha:   "tree-1",
+			CreatedAt:            timestamppb.Now(),
+		}},
+		sessionFence:  4,
+		sessionStatus: "waiting_approval",
+	}
+	adapter := newApprovalAdapter(startApprovalClient(t, handler), "ws-1", "sess-1")
+	adapter.interval = 5 * time.Millisecond
+
+	records, err := adapter.ListSessionApprovals(context.Background())
+	if err != nil {
+		t.Fatalf("ListSessionApprovals: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("records = %+v", records)
+	}
+	if records[0].BatchID != "batch-1" || records[0].MessageBlockID != blockID ||
+		records[0].ExpectedFencingToken != 4 || records[0].Status != runtime.ApprovalStatusPending {
+		t.Fatalf("recovered record = %+v", records[0])
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	resolutions, err := adapter.Wait(ctx, "batch-1")
+	if err != nil {
+		t.Fatalf("Wait after restart: %v", err)
+	}
+	if len(resolutions) != 1 {
+		t.Fatalf("resolutions = %+v", resolutions)
+	}
+	if resolutions[0].ApprovalID != "approval-bash-a" || resolutions[0].MessageBlockID != blockID || !resolutions[0].Approved {
+		t.Fatalf("recovered resolution = %+v", resolutions[0])
+	}
+}
+
+type fakeCheckpointListHandler struct {
+	hubv1connect.UnimplementedCheckpointServiceHandler
+	checkpoints []*hubv1.Checkpoint
+}
+
+func (h *fakeCheckpointListHandler) ListCheckpoints(_ context.Context, _ *connect.Request[hubv1.ListCheckpointsRequest]) (*connect.Response[hubv1.ListCheckpointsResponse], error) {
+	return connect.NewResponse(&hubv1.ListCheckpointsResponse{Checkpoints: h.checkpoints}), nil
+}
+
+func startCheckpointListClient(t *testing.T, handler hubv1connect.CheckpointServiceHandler) hubv1connect.CheckpointServiceClient {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.Handle(hubv1connect.NewCheckpointServiceHandler(handler))
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	return hubv1connect.NewCheckpointServiceClient(ts.Client(), ts.URL)
+}
+
+func TestCheckpointAdapterVerifyCheckpoint(t *testing.T) {
+	handler := &fakeCheckpointListHandler{checkpoints: []*hubv1.Checkpoint{{
+		Id:         "cp-1",
+		SessionId:  "sess-1",
+		GitTreeSha: "tree-1",
+	}}}
+	adapter := &checkpointAdapter{
+		client:      startCheckpointListClient(t, handler),
+		workspaceID: "ws-1",
+		sessionID:   "sess-1",
+		worktreeID:  "wt-1",
+	}
+	if err := adapter.VerifyCheckpoint(context.Background(), "cp-1", "tree-1"); err != nil {
+		t.Fatalf("VerifyCheckpoint matching: %v", err)
+	}
+	if err := adapter.VerifyCheckpoint(context.Background(), "cp-1", "tree-2"); err == nil {
+		t.Fatal("expected tree mismatch error")
+	}
+	if err := adapter.VerifyCheckpoint(context.Background(), "cp-missing", "tree-1"); err == nil {
+		t.Fatal("expected missing checkpoint error")
 	}
 }
 

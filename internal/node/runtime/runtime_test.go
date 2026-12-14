@@ -220,10 +220,12 @@ func (f *fakeTrees) CurrentTree(context.Context) (TreeState, error) {
 }
 
 type fakeCheckpoints struct {
-	mu       sync.Mutex
-	requests []CheckpointRequest
-	result   CheckpointResult
-	err      error
+	mu        sync.Mutex
+	requests  []CheckpointRequest
+	verifyReq []struct{ id, tree string }
+	verifyErr error
+	result    CheckpointResult
+	err       error
 }
 
 func (f *fakeCheckpoints) CreateCheckpoint(_ context.Context, req CheckpointRequest) (CheckpointResult, error) {
@@ -239,14 +241,29 @@ func (f *fakeCheckpoints) CreateCheckpoint(_ context.Context, req CheckpointRequ
 	return f.result, nil
 }
 
+func (f *fakeCheckpoints) VerifyCheckpoint(_ context.Context, checkpointID, treeSHA string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.verifyReq = append(f.verifyReq, struct{ id, tree string }{id: checkpointID, tree: treeSHA})
+	return f.verifyErr
+}
+
 type fakeApprovals struct {
 	mu        sync.Mutex
 	batches   []ApprovalBatchRequest
 	batch     ApprovalBatchResult
 	res       []ApprovalResolution
+	records   []ApprovalRecord
 	createErr error
 	waitErr   error
+	waitBatch string
 	onCreate  func()
+}
+
+func (f *fakeApprovals) ListSessionApprovals(context.Context) ([]ApprovalRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]ApprovalRecord(nil), f.records...), nil
 }
 
 func (f *fakeApprovals) CreateBatch(_ context.Context, req ApprovalBatchRequest) (ApprovalBatchResult, error) {
@@ -267,7 +284,10 @@ func (f *fakeApprovals) CreateBatch(_ context.Context, req ApprovalBatchRequest)
 	return f.batch, nil
 }
 
-func (f *fakeApprovals) Wait(context.Context, string) ([]ApprovalResolution, error) {
+func (f *fakeApprovals) Wait(_ context.Context, batchID string) ([]ApprovalResolution, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.waitBatch = batchID
 	return f.res, f.waitErr
 }
 

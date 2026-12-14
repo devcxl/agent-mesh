@@ -154,6 +154,9 @@ const (
 	// ApprovalServiceResolveApprovalProcedure is the fully-qualified name of the ApprovalService's
 	// ResolveApproval RPC.
 	ApprovalServiceResolveApprovalProcedure = "/hub.v1.ApprovalService/ResolveApproval"
+	// ApprovalServiceListSessionApprovalsProcedure is the fully-qualified name of the ApprovalService's
+	// ListSessionApprovals RPC.
+	ApprovalServiceListSessionApprovalsProcedure = "/hub.v1.ApprovalService/ListSessionApprovals"
 	// CheckpointServiceCreateCheckpointProcedure is the fully-qualified name of the CheckpointService's
 	// CreateCheckpoint RPC.
 	CheckpointServiceCreateCheckpointProcedure = "/hub.v1.CheckpointService/CreateCheckpoint"
@@ -1229,6 +1232,11 @@ type ApprovalServiceClient interface {
 	ListPendingApprovals(context.Context, *connect.Request[v1.ListPendingApprovalsRequest]) (*connect.Response[v1.ListPendingApprovalsResponse], error)
 	GetApproval(context.Context, *connect.Request[v1.GetApprovalRequest]) (*connect.Response[v1.GetApprovalResponse], error)
 	ResolveApproval(context.Context, *connect.Request[v1.ResolveApprovalRequest]) (*connect.Response[v1.ResolveApprovalResponse], error)
+	// ListSessionApprovals returns approvals for one session regardless of
+	// status so a restarted node can reattach to an approval batch whose
+	// decision landed while the process was down. Reading requires workspace
+	// membership/device access; arguments are redacted at read time.
+	ListSessionApprovals(context.Context, *connect.Request[v1.ListSessionApprovalsRequest]) (*connect.Response[v1.ListSessionApprovalsResponse], error)
 }
 
 // NewApprovalServiceClient constructs a client for the hub.v1.ApprovalService service. By default,
@@ -1266,6 +1274,12 @@ func NewApprovalServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(approvalServiceMethods.ByName("ResolveApproval")),
 			connect.WithClientOptions(opts...),
 		),
+		listSessionApprovals: connect.NewClient[v1.ListSessionApprovalsRequest, v1.ListSessionApprovalsResponse](
+			httpClient,
+			baseURL+ApprovalServiceListSessionApprovalsProcedure,
+			connect.WithSchema(approvalServiceMethods.ByName("ListSessionApprovals")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -1275,6 +1289,7 @@ type approvalServiceClient struct {
 	listPendingApprovals *connect.Client[v1.ListPendingApprovalsRequest, v1.ListPendingApprovalsResponse]
 	getApproval          *connect.Client[v1.GetApprovalRequest, v1.GetApprovalResponse]
 	resolveApproval      *connect.Client[v1.ResolveApprovalRequest, v1.ResolveApprovalResponse]
+	listSessionApprovals *connect.Client[v1.ListSessionApprovalsRequest, v1.ListSessionApprovalsResponse]
 }
 
 // CreateApprovalBatch calls hub.v1.ApprovalService.CreateApprovalBatch.
@@ -1297,12 +1312,22 @@ func (c *approvalServiceClient) ResolveApproval(ctx context.Context, req *connec
 	return c.resolveApproval.CallUnary(ctx, req)
 }
 
+// ListSessionApprovals calls hub.v1.ApprovalService.ListSessionApprovals.
+func (c *approvalServiceClient) ListSessionApprovals(ctx context.Context, req *connect.Request[v1.ListSessionApprovalsRequest]) (*connect.Response[v1.ListSessionApprovalsResponse], error) {
+	return c.listSessionApprovals.CallUnary(ctx, req)
+}
+
 // ApprovalServiceHandler is an implementation of the hub.v1.ApprovalService service.
 type ApprovalServiceHandler interface {
 	CreateApprovalBatch(context.Context, *connect.Request[v1.CreateApprovalBatchRequest]) (*connect.Response[v1.CreateApprovalBatchResponse], error)
 	ListPendingApprovals(context.Context, *connect.Request[v1.ListPendingApprovalsRequest]) (*connect.Response[v1.ListPendingApprovalsResponse], error)
 	GetApproval(context.Context, *connect.Request[v1.GetApprovalRequest]) (*connect.Response[v1.GetApprovalResponse], error)
 	ResolveApproval(context.Context, *connect.Request[v1.ResolveApprovalRequest]) (*connect.Response[v1.ResolveApprovalResponse], error)
+	// ListSessionApprovals returns approvals for one session regardless of
+	// status so a restarted node can reattach to an approval batch whose
+	// decision landed while the process was down. Reading requires workspace
+	// membership/device access; arguments are redacted at read time.
+	ListSessionApprovals(context.Context, *connect.Request[v1.ListSessionApprovalsRequest]) (*connect.Response[v1.ListSessionApprovalsResponse], error)
 }
 
 // NewApprovalServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1336,6 +1361,12 @@ func NewApprovalServiceHandler(svc ApprovalServiceHandler, opts ...connect.Handl
 		connect.WithSchema(approvalServiceMethods.ByName("ResolveApproval")),
 		connect.WithHandlerOptions(opts...),
 	)
+	approvalServiceListSessionApprovalsHandler := connect.NewUnaryHandler(
+		ApprovalServiceListSessionApprovalsProcedure,
+		svc.ListSessionApprovals,
+		connect.WithSchema(approvalServiceMethods.ByName("ListSessionApprovals")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/hub.v1.ApprovalService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ApprovalServiceCreateApprovalBatchProcedure:
@@ -1346,6 +1377,8 @@ func NewApprovalServiceHandler(svc ApprovalServiceHandler, opts ...connect.Handl
 			approvalServiceGetApprovalHandler.ServeHTTP(w, r)
 		case ApprovalServiceResolveApprovalProcedure:
 			approvalServiceResolveApprovalHandler.ServeHTTP(w, r)
+		case ApprovalServiceListSessionApprovalsProcedure:
+			approvalServiceListSessionApprovalsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1369,6 +1402,10 @@ func (UnimplementedApprovalServiceHandler) GetApproval(context.Context, *connect
 
 func (UnimplementedApprovalServiceHandler) ResolveApproval(context.Context, *connect.Request[v1.ResolveApprovalRequest]) (*connect.Response[v1.ResolveApprovalResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.ApprovalService.ResolveApproval is not implemented"))
+}
+
+func (UnimplementedApprovalServiceHandler) ListSessionApprovals(context.Context, *connect.Request[v1.ListSessionApprovalsRequest]) (*connect.Response[v1.ListSessionApprovalsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.ApprovalService.ListSessionApprovals is not implemented"))
 }
 
 // CheckpointServiceClient is a client for the hub.v1.CheckpointService service.

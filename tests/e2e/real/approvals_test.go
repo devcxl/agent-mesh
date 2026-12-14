@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 )
@@ -179,5 +180,371 @@ func testApprovalFlow(t *testing.T, f *e2eFixture) {
 	}
 	if len(pending.Msg.GetApprovals()) != 0 {
 		t.Fatalf("pending approvals after resolve = %d, want 0", len(pending.Msg.GetApprovals()))
+	}
+}
+
+func prepareApprovalRestartCounter(t *testing.T, f *e2eFixture) string {
+	t.Helper()
+	path := filepath.Join(f.repoDir, realE2EApprovalRestartPath)
+	if err := os.WriteFile(path, []byte(realE2EApprovalRestartBefore), 0o644); err != nil {
+		t.Fatalf("write approval restart counter: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(path) })
+	return path
+}
+
+func waitPendingApproval(t *testing.T, f *e2eFixture, sessionID string) *hubv1.ToolApproval {
+	t.Helper()
+	ctx := context.Background()
+	wsID := f.boot.WorkspaceID
+	session := sessionID
+	var approval *hubv1.ToolApproval
+	waitFor(t, 90*time.Second, 250*time.Millisecond, "pending edit_file approval for "+sessionID, func() (bool, error) {
+		resp, err := f.clients.approvals.ListPendingApprovals(ctx, connect.NewRequest(&hubv1.ListPendingApprovalsRequest{
+			WorkspaceId: &wsID,
+			SessionId:   &session,
+			PageSize:    10,
+		}))
+		if err != nil {
+			return false, err
+		}
+		for _, item := range resp.Msg.GetApprovals() {
+			if item.GetSessionId() == sessionID {
+				approval = item
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	if approval.GetToolName() != "edit_file" {
+		t.Fatalf("pending approval tool = %q, want edit_file", approval.GetToolName())
+	}
+	if approval.GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_PENDING {
+		t.Fatalf("approval status = %s, want PENDING", approval.GetStatus())
+	}
+	if approval.GetMessageBlockId() == "" || approval.GetCheckpointId() == "" || approval.GetExpectedGitTreeSha() == "" {
+		t.Fatalf("approval missing block/checkpoint/tree: %+v", approval)
+	}
+	if !strings.Contains(approval.GetArgumentsSnapshotJson(), realE2EApprovalRestartPath) {
+		t.Fatalf("approval arguments do not mention %s: %s", realE2EApprovalRestartPath, approval.GetArgumentsSnapshotJson())
+	}
+	return approval
+}
+
+func pendingApprovalIDs(t *testing.T, f *e2eFixture, sessionID string) []string {
+	t.Helper()
+	wsID := f.boot.WorkspaceID
+	session := sessionID
+	resp, err := f.clients.approvals.ListPendingApprovals(context.Background(), connect.NewRequest(&hubv1.ListPendingApprovalsRequest{
+		WorkspaceId: &wsID,
+		SessionId:   &session,
+		PageSize:    10,
+	}))
+	if err != nil {
+		t.Fatalf("ListPendingApprovals(%s): %v", sessionID, err)
+	}
+	ids := make([]string, 0, len(resp.Msg.GetApprovals()))
+	for _, item := range resp.Msg.GetApprovals() {
+		ids = append(ids, item.GetId())
+	}
+	return ids
+}
+
+func resolveApprovalAfterRestart(t *testing.T, f *e2eFixture, approvalID string, decision hubv1.ApprovalDecision, note string) *hubv1.ResolveApprovalResponse {
+	t.Helper()
+	resp, err := f.clients.approvals.ResolveApproval(context.Background(), connect.NewRequest(&hubv1.ResolveApprovalRequest{
+		WorkspaceId:    f.boot.WorkspaceID,
+		ApprovalId:     approvalID,
+		Decision:       decision,
+		DecisionNote:   note,
+		IdempotencyKey: "real-e2e-restart-resolve-" + uuid.NewString(),
+	}))
+	if err != nil {
+		t.Fatalf("ResolveApproval: %v", err)
+	}
+	if !resp.Msg.GetWonCas() {
+		t.Fatal("ResolveApproval after restart did not win the compare-and-swap")
+	}
+	if resp.Msg.GetRemainingPendingInBatch() != 0 {
+		t.Fatalf("remaining pending after resolve = %d, want 0", resp.Msg.GetRemainingPendingInBatch())
+	}
+	return resp.Msg
+}
+
+func killNodeProcess(t *testing.T, f *e2eFixture, proc *managedProcess) {
+	t.Helper()
+	if proc.exited() {
+		t.Fatalf("%s exited before it could be killed\n%s", proc.name, f.h.logTail(proc.name))
+	}
+	if err := proc.cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill %s: %v", proc.name, err)
+	}
+	_ = proc.wait(10 * time.Second)
+}
+
+func waitForNodeLog(t *testing.T, f *e2eFixture, proc *managedProcess, substr string, timeout time.Duration) {
+	t.Helper()
+	waitFor(t, timeout, 100*time.Millisecond, proc.name+" log "+substr, func() (bool, error) {
+		return strings.Contains(f.h.logTail(proc.name), substr), nil
+	})
+}
+
+func readCounter(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read counter %s: %v", path, err)
+	}
+	return string(data)
+}
+
+func assertApprovalRestartMessages(t *testing.T, f *e2eFixture, sessionID, wantToolResult string) {
+	t.Helper()
+	messages := listMessages(t, f.clients.hub, sessionID)
+	assertRoles(t, messages, []hubv1.MessageRole{
+		hubv1.MessageRole_MESSAGE_ROLE_USER,
+		hubv1.MessageRole_MESSAGE_ROLE_ASSISTANT,
+		hubv1.MessageRole_MESSAGE_ROLE_TOOL,
+		hubv1.MessageRole_MESSAGE_ROLE_ASSISTANT,
+	})
+	toolUses, toolResults := 0, 0
+	var finalText string
+	for _, msg := range messages {
+		for _, block := range msg.GetBlocks() {
+			switch block.GetBlockType() {
+			case hubv1.BlockType_BLOCK_TYPE_TOOL_USE:
+				if strings.Contains(block.GetPayloadJson(), "edit_file") {
+					toolUses++
+				}
+			case hubv1.BlockType_BLOCK_TYPE_TOOL_RESULT:
+				toolResults++
+				if !strings.Contains(block.GetContent(), wantToolResult) &&
+					!strings.Contains(block.GetPayloadJson(), wantToolResult) {
+					t.Fatalf("tool_result content = %q/%q, want %q",
+						block.GetContent(), block.GetPayloadJson(), wantToolResult)
+				}
+			case hubv1.BlockType_BLOCK_TYPE_TEXT:
+				if msg.GetRole() == hubv1.MessageRole_MESSAGE_ROLE_ASSISTANT && block.GetContent() == realE2EReply {
+					finalText = block.GetContent()
+				}
+			}
+		}
+	}
+	if toolUses != 1 || toolResults != 1 {
+		t.Fatalf("persisted tool_use/tool_result = %d/%d, want 1/1: %s", toolUses, toolResults, messageSummary(messages))
+	}
+	if finalText != realE2EReply {
+		t.Fatalf("final assistant text = %q, want %q", finalText, realE2EReply)
+	}
+}
+
+// testApprovalRestartOneShot proves a one-shot node killed while waiting for
+// approval leaves the approval durable and decidable; a decision that lands
+// before the restarted process starts is resumed exactly once (edit_file's
+// A -> AB -> ABB mutation is the side-effect counter).
+func testApprovalRestartOneShot(t *testing.T, f *e2eFixture) {
+	counterPath := prepareApprovalRestartCounter(t, f)
+	beforeToolCalls := f.stub.Count(stubKindApprovalRestartToolCall)
+	beforePostTool := f.stub.Count(stubKindPostToolText)
+	_, sessionID := f.newSession(t, "Approval restart one-shot", realE2EApprovalRestartPrompt)
+
+	first := f.startNode(t, f.nodeArgs(sessionID, "approval-restart-first"))
+	approval := waitPendingApproval(t, f, sessionID)
+	waitFor(t, 30*time.Second, 100*time.Millisecond, "lease released during approval pause", func() (bool, error) {
+		state := f.h.readSessionState(sessionID, f.worktree)
+		return state.status == "waiting_approval" && state.leaseSessionID == nil, nil
+	})
+	killNodeProcess(t, f, first)
+
+	// The approval remains durable and visible to the user after the crash.
+	ids := pendingApprovalIDs(t, f, sessionID)
+	if len(ids) != 1 || ids[0] != approval.GetId() {
+		t.Fatalf("pending approvals after kill = %v, want [%s]", ids, approval.GetId())
+	}
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartBefore {
+		t.Fatalf("tool side effect happened before decision: %q", got)
+	}
+
+	// Decide while no node process is running.
+	resolved := resolveApprovalAfterRestart(t, f, approval.GetId(),
+		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "approved after one-shot restart")
+	if resolved.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED {
+		t.Fatalf("resolved status = %s, want APPROVED", resolved.GetApproval().GetStatus())
+	}
+
+	second := f.startNode(t, f.nodeArgs(sessionID, "approval-restart-second"))
+	if err := second.wait(2 * time.Minute); err != nil {
+		t.Fatalf("restarted one-shot node failed: %v\n%s", err, f.h.logTail(second.name))
+	}
+
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartAfter {
+		t.Fatalf("side-effect counter = %q, want exactly one edit %q", got, realE2EApprovalRestartAfter)
+	}
+	if got := f.stub.Count(stubKindApprovalRestartToolCall) - beforeToolCalls; got != 1 {
+		t.Fatalf("approval tool-call model requests = %d, want 1", got)
+	}
+	if got := f.stub.Count(stubKindPostToolText) - beforePostTool; got != 1 {
+		t.Fatalf("post-tool model requests = %d, want 1", got)
+	}
+	if err := f.stub.LastError(); err != "" {
+		t.Fatalf("model stub rejected a request: %s", err)
+	}
+	assertApprovalRestartMessages(t, f, sessionID, "edited")
+	final := f.h.readSessionState(sessionID, f.worktree)
+	if final.status != "completed" || final.leaseSessionID != nil || final.leaseExpiresAt != nil {
+		t.Fatalf("final one-shot state = status:%s lease=%v/%v, want completed/unleased",
+			final.status, uuidPtr(final.leaseSessionID), final.leaseExpiresAt)
+	}
+	detail, err := f.clients.approvals.GetApproval(context.Background(), connect.NewRequest(&hubv1.GetApprovalRequest{
+		ApprovalId:  approval.GetId(),
+		WorkspaceId: &f.boot.WorkspaceID,
+	}))
+	if err != nil {
+		t.Fatalf("GetApproval after restart resume: %v", err)
+	}
+	if detail.Msg.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED {
+		t.Fatalf("final approval status = %s, want APPROVED", detail.Msg.GetApproval().GetStatus())
+	}
+	if pending := pendingApprovalIDs(t, f, sessionID); len(pending) != 0 {
+		t.Fatalf("pending approvals after resume = %v, want none", pending)
+	}
+}
+
+// testFollowApprovalRestart proves a follow-mode node killed during
+// waiting_approval can be restarted, still present the pending approval, and
+// reject it without executing the tool, then park the session in waiting_input.
+func testFollowApprovalRestart(t *testing.T, f *e2eFixture) {
+	counterPath := prepareApprovalRestartCounter(t, f)
+	beforeToolCalls := f.stub.Count(stubKindApprovalRestartToolCall)
+	beforePostTool := f.stub.Count(stubKindPostToolText)
+	_, sessionID := f.newSession(t, "Approval restart follow", realE2EApprovalRestartPrompt)
+
+	firstArgs := f.nodeArgs(sessionID, "approval-restart-follow-first")
+	firstArgs.follow = true
+	firstArgs.maxTurns = 1
+	first := f.startNode(t, firstArgs)
+	approval := waitPendingApproval(t, f, sessionID)
+	waitFor(t, 30*time.Second, 100*time.Millisecond, "follow lease released during approval pause", func() (bool, error) {
+		state := f.h.readSessionState(sessionID, f.worktree)
+		return state.status == "waiting_approval" && state.leaseSessionID == nil, nil
+	})
+	killNodeProcess(t, f, first)
+
+	secondArgs := f.nodeArgs(sessionID, "approval-restart-follow-second")
+	secondArgs.follow = true
+	secondArgs.maxTurns = 1
+	second := f.startNode(t, secondArgs)
+	waitForNodeLog(t, f, second, "reattaching to durable approval pause", 30*time.Second)
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartBefore {
+		t.Fatalf("restarted follow node executed before decision: %q", got)
+	}
+	if ids := pendingApprovalIDs(t, f, sessionID); len(ids) != 1 || ids[0] != approval.GetId() {
+		t.Fatalf("pending approvals before reject = %v, want [%s]", ids, approval.GetId())
+	}
+
+	resolved := resolveApprovalAfterRestart(t, f, approval.GetId(),
+		hubv1.ApprovalDecision_APPROVAL_DECISION_REJECTED, "rejected after follow restart")
+	if resolved.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_REJECTED {
+		t.Fatalf("resolved status = %s, want REJECTED", resolved.GetApproval().GetStatus())
+	}
+	if err := second.wait(2 * time.Minute); err != nil {
+		t.Fatalf("restarted follow node failed: %v\n%s", err, f.h.logTail(second.name))
+	}
+
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartBefore {
+		t.Fatalf("rejected tool modified counter: %q", got)
+	}
+	if got := f.stub.Count(stubKindApprovalRestartToolCall) - beforeToolCalls; got != 1 {
+		t.Fatalf("approval tool-call model requests = %d, want 1", got)
+	}
+	if got := f.stub.Count(stubKindPostToolText) - beforePostTool; got != 1 {
+		t.Fatalf("post-tool model requests = %d, want 1", got)
+	}
+	assertApprovalRestartMessages(t, f, sessionID, "rejected by user")
+	state := f.h.readSessionState(sessionID, f.worktree)
+	assertWaitingInput(t, state)
+	detail, err := f.clients.approvals.GetApproval(context.Background(), connect.NewRequest(&hubv1.GetApprovalRequest{
+		ApprovalId:  approval.GetId(),
+		WorkspaceId: &f.boot.WorkspaceID,
+	}))
+	if err != nil {
+		t.Fatalf("GetApproval after reject resume: %v", err)
+	}
+	if detail.Msg.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_REJECTED {
+		t.Fatalf("final approval status = %s, want REJECTED", detail.Msg.GetApproval().GetStatus())
+	}
+}
+
+// testDaemonApprovalRestart proves a resident daemon killed during
+// waiting_approval is replaced by a fresh daemon that discovers the approval
+// resume lane, reattaches to the still-pending approval, and executes the
+// approved edit exactly once after the user decides.
+func testDaemonApprovalRestart(t *testing.T, f *e2eFixture) {
+	counterPath := prepareApprovalRestartCounter(t, f)
+	beforeToolCalls := f.stub.Count(stubKindApprovalRestartToolCall)
+	beforePostTool := f.stub.Count(stubKindPostToolText)
+	_, sessionID := f.queueTaskSession(t, f.worktree, "Daemon approval restart task", realE2EApprovalRestartPrompt)
+
+	first := f.startNode(t, f.daemonArgs("approval-restart", 1))
+	approval := waitPendingApproval(t, f, sessionID)
+	waitFor(t, 30*time.Second, 100*time.Millisecond, "daemon lease released during approval pause", func() (bool, error) {
+		state := f.h.readSessionState(sessionID, f.worktree)
+		return state.status == "waiting_approval" && state.leaseSessionID == nil, nil
+	})
+	killNodeProcess(t, f, first)
+
+	if ids := pendingApprovalIDs(t, f, sessionID); len(ids) != 1 || ids[0] != approval.GetId() {
+		t.Fatalf("pending approvals after daemon kill = %v, want [%s]", ids, approval.GetId())
+	}
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartBefore {
+		t.Fatalf("daemon executed tool before decision: %q", got)
+	}
+
+	secondArgs := f.daemonArgs("approval-restart-fresh", 1)
+	second := f.startNode(t, secondArgs)
+	waitForNodeLog(t, f, second, "daemon picked up approval resume", 60*time.Second)
+	if ids := pendingApprovalIDs(t, f, sessionID); len(ids) != 1 || ids[0] != approval.GetId() {
+		t.Fatalf("pending approvals after daemon reattach = %v, want [%s]", ids, approval.GetId())
+	}
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartBefore {
+		t.Fatalf("reattached daemon executed tool before decision: %q", got)
+	}
+
+	resolved := resolveApprovalAfterRestart(t, f, approval.GetId(),
+		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "approved after daemon restart")
+	if resolved.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED {
+		t.Fatalf("resolved status = %s, want APPROVED", resolved.GetApproval().GetStatus())
+	}
+	waitForAssistantCount(t, f, sessionID, 2)
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartAfter {
+		t.Fatalf("side-effect counter = %q, want exactly one edit %q", got, realE2EApprovalRestartAfter)
+	}
+	if got := f.stub.Count(stubKindApprovalRestartToolCall) - beforeToolCalls; got != 1 {
+		t.Fatalf("approval tool-call model requests = %d, want 1", got)
+	}
+	if got := f.stub.Count(stubKindPostToolText) - beforePostTool; got != 1 {
+		t.Fatalf("post-tool model requests = %d, want 1", got)
+	}
+	if err := f.stub.LastError(); err != "" {
+		t.Fatalf("model stub rejected a request: %s", err)
+	}
+	assertApprovalRestartMessages(t, f, sessionID, "edited")
+	state := f.h.readSessionState(sessionID, f.worktree)
+	assertWaitingInput(t, state)
+	detail, err := f.clients.approvals.GetApproval(context.Background(), connect.NewRequest(&hubv1.GetApprovalRequest{
+		ApprovalId:  approval.GetId(),
+		WorkspaceId: &f.boot.WorkspaceID,
+	}))
+	if err != nil {
+		t.Fatalf("GetApproval after daemon restart resume: %v", err)
+	}
+	if detail.Msg.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED {
+		t.Fatalf("final approval status = %s, want APPROVED", detail.Msg.GetApproval().GetStatus())
+	}
+	if pending := pendingApprovalIDs(t, f, sessionID); len(pending) != 0 {
+		t.Fatalf("pending approvals after daemon resume = %v, want none", pending)
+	}
+	if err := second.stop(os.Interrupt, 30*time.Second); err != nil {
+		t.Fatalf("restarted daemon did not exit cleanly: %v\n%s", err, f.h.logTail(second.name))
 	}
 }

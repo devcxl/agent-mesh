@@ -119,11 +119,33 @@ func (s *Server) listDeviceWork(ctx context.Context, deviceID uuid.UUID, limit i
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		q := db.New(tx)
 
-		// Pending turns first: they are user-visible follow-ups on an idle
+		// Approval resume first: a session stranded in waiting_approval (or whose
+		// decision landed while no node was running) already holds an active slot
+		// and must be reattached before any new work is started.
+		approvals, err := q.DaemonListApprovalResumeWork(ctx, db.DaemonListApprovalResumeWorkParams{
+			DeviceID: devicePG,
+			RowLimit: int32(limit),
+		})
+		if err != nil {
+			return fmt.Errorf("list approval resume work: %w", err)
+		}
+		for _, row := range approvals {
+			item := newSessionWork(hubv1.WorkKind_WORK_KIND_APPROVAL_RESUME,
+				row.SessionID, row.TaskID, row.WorkspaceID, row.AgentID, row.WorktreeID,
+				row.HeadMessageID, row.ModelID, row.Title, row.SystemPrompt, row.WorktreePath)
+			item.ApprovalBatchId = sessionUUIDStr(row.ApprovalBatchID)
+			item.ApprovalExpectedFencingToken = row.ApprovalExpectedFencingToken
+			out = append(out, item)
+		}
+		if len(out) >= limit {
+			return nil
+		}
+
+		// Pending turns next: they are user-visible follow-ups on an idle
 		// session and should not queue behind a deep task backlog.
 		pending, err := q.DaemonListPendingTurnWork(ctx, db.DaemonListPendingTurnWorkParams{
 			DeviceID: devicePG,
-			RowLimit: int32(limit),
+			RowLimit: int32(limit - len(out)),
 		})
 		if err != nil {
 			return fmt.Errorf("list pending turn work: %w", err)

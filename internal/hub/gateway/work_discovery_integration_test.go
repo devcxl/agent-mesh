@@ -377,6 +377,97 @@ func TestWaitForWorkLimitAndPriority(t *testing.T) {
 	}
 }
 
+func TestWaitForWorkApprovalResumeLane(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedWorkDiscoveryFixture(t, sysPool)
+
+	sessionID, _ := wdSession(t, sysPool, f, wdSessionOpts{
+		status:     "waiting_approval",
+		deviceID:   &f.devExec,
+		worktreeID: &f.wtExec,
+	})
+	batchID := uuid.New()
+	blockID := uuid.New()
+	msgID := uuid.New()
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO messages (id, session_id, workspace_id, role, status)
+			VALUES ($1, $2, $3, 'assistant', 'completed')`,
+			msgID, sessionID, f.workspace); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE sessions SET head_message_id = $2, execution_fencing_token = 4 WHERE id = $1`,
+			sessionID, msgID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (
+				id, message_id, session_id, workspace_id, seq_index, block_type, tool_call_id
+			) VALUES ($1, $2, $3, $4, 0, 'tool_use', 'call_1')`,
+			blockID, msgID, sessionID, f.workspace); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO tool_approvals (
+				id, workspace_id, session_id, message_block_id, tool_name,
+				arguments_snapshot, status, approval_batch_id, expected_fencing_token, expires_at
+			) VALUES ($1, $2, $3, $4, 'write_file', '{"path":"x"}', 'pending', $5, 3, now() + interval '15 minutes')`,
+			uuid.New(), f.workspace, sessionID, blockID, batchID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed approval resume session: %v", err)
+	}
+	client := startHubControlClient(t, appPool, wdScope(f, f.devExec))
+
+	work := wdWait(t, client, 1, 1)
+	if len(work) != 1 {
+		t.Fatalf("work = %+v, want approval resume", work)
+	}
+	item := work[0]
+	if item.GetSessionId() != sessionID.String() || item.GetKind() != hubv1.WorkKind_WORK_KIND_APPROVAL_RESUME {
+		t.Fatalf("item = %+v, want APPROVAL_RESUME for %s", item, sessionID)
+	}
+	if item.GetApprovalBatchId() != batchID.String() {
+		t.Fatalf("approval batch = %q, want %s", item.GetApprovalBatchId(), batchID)
+	}
+	if item.GetApprovalExpectedFencingToken() != 4 {
+		t.Fatalf("approval fencing token = %d, want session epoch 4", item.GetApprovalExpectedFencingToken())
+	}
+	if item.GetWorktreePath() == "" {
+		t.Fatalf("worktree path missing for hosted worktree: %+v", item)
+	}
+
+	// While a live node holds the worktree lease, discovery must not hand the
+	// same approval pause to another worker.
+	wdExec(t, sysPool, `UPDATE worktrees SET lease_session_id = $2, lease_device_id = $3,
+		lease_expires_at = now() + interval '1 minute' WHERE id = $1`,
+		f.wtExec, sessionID, f.devExec)
+	wdExpectNone(t, client)
+	wdExec(t, sysPool, `UPDATE worktrees SET lease_session_id = NULL, lease_device_id = NULL,
+		lease_expires_at = NULL WHERE id = $1`, f.wtExec)
+
+	// A decision that lands while no node is running (active + approved) must
+	// still be discovered so the restarted node executes it exactly once.
+	wdExec(t, sysPool, `UPDATE tool_approvals SET status = 'approved', decided_at = now() WHERE approval_batch_id = $1`, batchID)
+	wdExec(t, sysPool, `UPDATE sessions SET status = 'active' WHERE id = $1`, sessionID)
+	work = wdWait(t, client, 1, 1)
+	if len(work) != 1 || work[0].GetKind() != hubv1.WorkKind_WORK_KIND_APPROVAL_RESUME {
+		t.Fatalf("resolved approval work = %+v", work)
+	}
+
+	// Once a tool_result is persisted the session is no longer a dangling
+	// approval and must not be offered again.
+	resultMsg := uuid.New()
+	wdExec(t, sysPool, `INSERT INTO messages (id, session_id, workspace_id, role, status)
+		VALUES ($1, $2, $3, 'tool', 'completed')`, resultMsg, sessionID, f.workspace)
+	wdExec(t, sysPool, `INSERT INTO message_blocks (
+		id, message_id, session_id, workspace_id, seq_index, block_type, tool_call_id
+	) VALUES ($1, $2, $3, $4, 0, 'tool_result', 'call_1')`,
+		uuid.New(), resultMsg, sessionID, f.workspace)
+	wdExpectNone(t, client)
+}
+
 func TestWaitForWorkRequiresDevice(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
 	f := seedWorkDiscoveryFixture(t, sysPool)

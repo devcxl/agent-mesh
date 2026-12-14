@@ -220,38 +220,42 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 			out = append(out, errorResult(p.tool, "approval resolution not found"))
 			continue
 		}
-		if res.Rejected {
-			out = append(out, errorResult(p.tool, "rejected by user: "+res.Note))
-			continue
-		}
-		if !res.Approved {
-			// A resolution that is neither approved nor rejected (e.g. a stale or
-			// malformed row) must never authorise execution.
-			out = append(out, errorResult(p.tool, "approval was not granted"))
-			continue
-		}
-		args := ArgumentsForBlock(p.tool)
-		if res.Modified {
-			if strings.TrimSpace(res.ModifiedArgumentsJSON) == "" || !json.Valid([]byte(res.ModifiedArgumentsJSON)) {
-				out = append(out, errorResult(p.tool, "approved with invalid modified arguments"))
-				continue
-			}
-			args = res.ModifiedArgumentsJSON
-		}
-		toolRes, execErr := e.cfg.ToolExec.Execute(ctx, ToolCall{
-			ToolCallID:    p.tool.ToolCallID,
-			ToolName:      ToolNameForBlock(p.tool),
-			ArgumentsJSON: args,
-			Approved:      true,
-			ApprovalID:    res.ApprovalID,
-		})
-		if execErr != nil {
-			out = append(out, errorResult(p.tool, execErr.Error()))
-			continue
-		}
-		out = append(out, toolResultBlock(p.tool, toolRes))
+		out = append(out, e.executeApprovedTool(ctx, p.tool, res))
 	}
 	return out, nil
+}
+
+// executeApprovedTool applies one human decision to one tool_use block. It is
+// shared by the in-process wait and restart recovery paths so both enforce the
+// same fail-closed rules (only an explicit APPROVED/MODIFIED_APPROVED with valid
+// arguments may execute).
+func (e *Engine) executeApprovedTool(ctx context.Context, tool Block, res ApprovalResolution) Block {
+	if res.Rejected {
+		return errorResult(tool, "rejected by user: "+res.Note)
+	}
+	if !res.Approved {
+		// A resolution that is neither approved nor rejected (e.g. a stale or
+		// malformed row) must never authorise execution.
+		return errorResult(tool, "approval was not granted")
+	}
+	args := ArgumentsForBlock(tool)
+	if res.Modified {
+		if strings.TrimSpace(res.ModifiedArgumentsJSON) == "" || !json.Valid([]byte(res.ModifiedArgumentsJSON)) {
+			return errorResult(tool, "approved with invalid modified arguments")
+		}
+		args = res.ModifiedArgumentsJSON
+	}
+	toolRes, execErr := e.cfg.ToolExec.Execute(ctx, ToolCall{
+		ToolCallID:    tool.ToolCallID,
+		ToolName:      ToolNameForBlock(tool),
+		ArgumentsJSON: args,
+		Approved:      true,
+		ApprovalID:    res.ApprovalID,
+	})
+	if execErr != nil {
+		return errorResult(tool, execErr.Error())
+	}
+	return toolResultBlock(tool, toolRes)
 }
 
 func (e *Engine) reacquire(ctx context.Context) (int64, error) {
