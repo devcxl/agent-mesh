@@ -2,16 +2,28 @@ package gitops
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// RestoreOptions configures a non-destructive checkpoint restore.
+var (
+	// ErrProtectedCollision reports that a destructive restore would overwrite
+	// or delete local content that the safety snapshot intentionally excludes.
+	ErrProtectedCollision = errors.New("gitops: restore would destroy excluded local content")
+	// ErrCheckoutDiverged reports that the current checkout no longer matches
+	// the checkpoint target a stored restore claimed to have applied.
+	ErrCheckoutDiverged = errors.New("gitops: checkout diverged from restore target")
+)
+
+// RestoreOptions configures a staged non-destructive checkpoint restore.
 type RestoreOptions struct {
 	TargetTreeSHA      string
 	TargetBranchName   string
@@ -19,13 +31,16 @@ type RestoreOptions struct {
 	TargetHeadSHA      string
 	SafetyCheckpointID string
 	SkipSafetySnapshot bool
-	// MaxFileSizeBytes mirrors SnapshotOptions.MaxFileSizeBytes. Untracked files above this
-	// limit are preserved during cleanup because they were excluded from the snapshot.
+	// MaxFileSizeBytes mirrors SnapshotOptions.MaxFileSizeBytes. Files above
+	// this limit are excluded from snapshots and protected from cleanup.
 	MaxFileSizeBytes int64
 	// OnStage, when set, is called at each restore milestone
 	// (safety_snapshot, restoring_git, switching_branch) so a caller can publish
 	// progress before the next destructive step begins.
 	OnStage func(stage string)
+	// Fault is a test seam that fails the restore at a named step
+	// (after_read_tree, after_cleanup, after_ref_update, after_head_switch).
+	Fault func(step string) error
 }
 
 // RestoreResult reports actions taken during RestoreSnapshot.
@@ -36,166 +51,969 @@ type RestoreResult struct {
 	RemovedUntracked []string
 }
 
-// ValidateWorktree checks that repoDir is an existing directory inside a Git
-// working tree. The node-local restore endpoint calls it before touching disk.
-func ValidateWorktree(ctx context.Context, repoDir string) error {
-	if strings.TrimSpace(repoDir) == "" {
-		return errors.New("worktree dir is required")
-	}
-	info, err := os.Stat(repoDir)
-	if err != nil {
-		return fmt.Errorf("worktree dir %q: %w", repoDir, err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("worktree dir %q is not a directory", repoDir)
-	}
-	out, err := runGit(ctx, repoDir, nil, nil, "rev-parse", "--is-inside-work-tree")
-	if err != nil {
-		return fmt.Errorf("worktree dir %q is not a git worktree: %w", repoDir, err)
-	}
-	if strings.TrimSpace(out) != "true" {
-		return fmt.Errorf("worktree dir %q is not a git worktree", repoDir)
-	}
-	return nil
+// GitRefBackup records a ref's value before the restore. An empty SHA means the
+// ref did not exist (or was symbolic/unborn) and rollback must delete it.
+type GitRefBackup struct {
+	RefName string `json:"ref_name"`
+	SHA     string `json:"sha,omitempty"`
 }
 
-// RestoreSnapshot safely restores repoDir to TargetTreeSHA by:
-//  1. Creating a safety snapshot before modifying the worktree (unless SkipSafetySnapshot).
-//  2. Aborting any in-progress merge, rebase, or cherry-pick.
-//  3. Running git read-tree --reset -u <TargetTreeSHA> and removing ONLY newly
-//     added non-ignored untracked files (preserving .gitignored dirs such as
-//     node_modules, .env, target).
-//  4. Restoring branch/HEAD state to the checkpoint's branch or detached head.
-//
-// Each milestone is reported through RestoreOptions.OnStage. On a failure after
-// the safety snapshot the partial *RestoreResult is returned alongside the
-// error so the caller can persist the snapshot and roll back.
-func RestoreSnapshot(ctx context.Context, repoDir string, opts RestoreOptions) (*RestoreResult, error) {
+// GitOriginalState is the complete pre-mutation Git state needed to roll back a
+// restore exactly: HEAD form, index content (raw bytes stay in the caller's
+// artifact store), staged tree and every ref the restore may modify.
+type GitOriginalState struct {
+	HeadRef      string         `json:"head_ref,omitempty"`
+	HeadDetached bool           `json:"head_detached,omitempty"`
+	HeadSHA      string         `json:"head_sha,omitempty"`
+	IndexTreeSHA string         `json:"index_tree_sha,omitempty"`
+	IndexExists  bool           `json:"index_exists,omitempty"`
+	IndexSHA256  string         `json:"index_sha256,omitempty"`
+	Refs         []GitRefBackup `json:"refs,omitempty"`
+}
+
+// ProtectedPath is one local path that a safety snapshot excludes (ignored,
+// sensitive by name, or oversized). Cleanup must never delete it and a
+// destructive collision with the target tree is rejected before any mutation.
+type ProtectedPath struct {
+	Path      string `json:"path"`
+	Tracked   bool   `json:"tracked,omitempty"`
+	Ignored   bool   `json:"ignored,omitempty"`
+	Sensitive bool   `json:"sensitive,omitempty"`
+	Oversized bool   `json:"oversized,omitempty"`
+	Mode      uint32 `json:"mode,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+	BlobSHA   string `json:"blob_sha,omitempty"`
+}
+
+// ProtectedFileBackup holds the pre-restore bytes of a tracked excluded file
+// (for example a tracked certs/key.pem that matches the target tree) so rollback
+// can recreate it after the safety snapshot tree (which omits it) is applied.
+type ProtectedFileBackup struct {
+	Path string      `json:"path"`
+	Mode os.FileMode `json:"mode"`
+	Data []byte      `json:"-"`
+}
+
+// RestoreTarget is the checkpoint Git state to restore to.
+type RestoreTarget struct {
+	TreeSHA      string `json:"tree_sha"`
+	BranchName   string `json:"branch_name,omitempty"`
+	HeadDetached bool   `json:"head_detached,omitempty"`
+	HeadSHA      string `json:"head_sha,omitempty"`
+}
+
+// RestorePlan is the immutable preflight result. It is safe to persist before
+// Apply starts so a crash can be reconciled from the safety snapshot, original
+// index bytes and protected-path manifest.
+type RestorePlan struct {
+	RepoDir          string
+	Identity         WorktreeIdentity
+	Target           RestoreTarget
+	Safety           *SnapshotResult
+	Original         GitOriginalState
+	IndexData        []byte
+	Protected        []ProtectedPath
+	ProtectedBackups []ProtectedFileBackup
+}
+
+// RestoreHooks lets a caller persist stages before each destructive step and
+// lets tests inject deterministic failures.
+type RestoreHooks struct {
+	// BeforeStage is called before the destructive work for stage begins. A
+	// non-nil error aborts before that stage mutates the worktree.
+	BeforeStage func(stage string) error
+	// Fault fails after a named step has completed.
+	Fault func(step string) error
+}
+
+// RollbackInput is the durable state required to undo an interrupted or failed
+// restore.
+type RollbackInput struct {
+	RepoDir          string
+	Identity         WorktreeIdentity
+	Original         GitOriginalState
+	SafetyTreeSHA    string
+	IndexData        []byte
+	Protected        []ProtectedPath
+	ProtectedBackups []ProtectedFileBackup
+}
+
+// RollbackInput reconstructs rollback input from the plan.
+func (p *RestorePlan) RollbackInput() RollbackInput {
+	if p == nil {
+		return RollbackInput{}
+	}
+	safetyTree := ""
+	if p.Safety != nil {
+		safetyTree = p.Safety.TreeSHA
+	}
+	return RollbackInput{
+		RepoDir:          p.RepoDir,
+		Identity:         p.Identity,
+		Original:         p.Original,
+		SafetyTreeSHA:    safetyTree,
+		IndexData:        append([]byte(nil), p.IndexData...),
+		Protected:        append([]ProtectedPath(nil), p.Protected...),
+		ProtectedBackups: append([]ProtectedFileBackup(nil), p.ProtectedBackups...),
+	}
+}
+
+// ValidateWorktree checks that repoDir is the canonical root of an existing Git
+// working tree. The node-local restore endpoint calls it before touching disk.
+func ValidateWorktree(ctx context.Context, repoDir string) error {
+	_, err := InspectWorktree(ctx, repoDir)
+	return err
+}
+
+// PrepareRestore performs all non-destructive validation and captures the
+// safety snapshot, original Git state, raw index backup and protected-path
+// manifest before any mutation. It rejects collisions with excluded local
+// content so cleanup/reset can never destroy unrecoverable user files.
+func PrepareRestore(ctx context.Context, repoDir string, opts RestoreOptions) (*RestorePlan, error) {
 	if strings.TrimSpace(repoDir) == "" {
 		return nil, errors.New("repoDir is required")
 	}
 	if strings.TrimSpace(opts.TargetTreeSHA) == "" {
 		return nil, errors.New("TargetTreeSHA is required")
 	}
-	if err := ValidateWorktree(ctx, repoDir); err != nil {
+	if err := validateCommitOrTreeTarget(ctx, repoDir, opts); err != nil {
 		return nil, err
 	}
-	emitStage := func(stage string) {
-		if opts.OnStage != nil {
-			opts.OnStage(stage)
-		}
-	}
-
-	objType, err := runGit(ctx, repoDir, nil, nil, "cat-file", "-t", opts.TargetTreeSHA)
+	identity, err := InspectWorktree(ctx, repoDir)
 	if err != nil {
-		return nil, fmt.Errorf("verify TargetTreeSHA %q: %w", opts.TargetTreeSHA, err)
+		return nil, err
 	}
-	if strings.TrimSpace(objType) != "tree" {
-		return nil, fmt.Errorf("TargetTreeSHA %q is %q, expected tree", opts.TargetTreeSHA, strings.TrimSpace(objType))
+	original, indexData, err := captureOriginalState(ctx, repoDir, opts)
+	if err != nil {
+		return nil, err
 	}
-
-	res := &RestoreResult{}
-
-	// Step 1: Safety snapshot before destructive reset.
-	if !opts.SkipSafetySnapshot {
-		emitStage("safety_snapshot")
-		safetyID := strings.TrimSpace(opts.SafetyCheckpointID)
-		if safetyID == "" {
-			safetyID = "safety-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-		}
-		safety, snapErr := CreateSnapshot(ctx, repoDir, SnapshotOptions{
-			CheckpointID:     safetyID,
-			AnchorRef:        true,
-			MaxFileSizeBytes: opts.MaxFileSizeBytes,
-		})
-		if snapErr != nil {
-			return nil, fmt.Errorf("create safety snapshot: %w", snapErr)
-		}
-		res.SafetySnapshot = safety
-	}
-
-	// Step 2: Abort in-progress merge / rebase / cherry-pick if present.
-	emitStage("restoring_git")
-	if gitPathExists(ctx, repoDir, "MERGE_HEAD") {
-		if _, err := runGit(ctx, repoDir, nil, nil, "merge", "--abort"); err != nil {
-			return res, fmt.Errorf("abort in-progress merge: %w", err)
-		}
-		res.AbortedMerge = true
-	}
-	if gitPathExists(ctx, repoDir, "rebase-merge") || gitPathExists(ctx, repoDir, "rebase-apply") {
-		if _, err := runGit(ctx, repoDir, nil, nil, "rebase", "--abort"); err != nil {
-			return res, fmt.Errorf("abort in-progress rebase: %w", err)
-		}
-		res.AbortedRebase = true
-	}
-	if gitPathExists(ctx, repoDir, "CHERRY_PICK_HEAD") {
-		_, _ = runGit(ctx, repoDir, nil, nil, "cherry-pick", "--abort")
-	}
-
-	// Step 3: Reset index & tracked working-tree files to target tree.
-	if _, err := runGit(ctx, repoDir, nil, nil, "read-tree", "--reset", "-u", opts.TargetTreeSHA); err != nil {
-		return res, fmt.Errorf("git read-tree --reset -u %s: %w", opts.TargetTreeSHA, err)
-	}
-
-	// Remove ONLY newly added non-ignored untracked files that the snapshot did not
-	// deliberately exclude. Paths matching the snapshot exclusions (*.pem, id_rsa, .env*,
-	// oversized files) remain untracked after read-tree, but they are user data, not restore
-	// residue, so they must survive.
 	maxSize := opts.MaxFileSizeBytes
 	if maxSize <= 0 {
 		maxSize = DefaultMaxFileSizeBytes
 	}
-	untrackedRaw, err := runGitBytes(ctx, repoDir, nil, nil, "ls-files", "--others", "--exclude-standard", "-z")
+	protected, backups, err := captureProtectedManifest(ctx, repoDir, opts.TargetTreeSHA, maxSize)
 	if err != nil {
-		return res, fmt.Errorf("list remaining untracked files: %w", err)
+		return nil, err
 	}
 
-	absRepo, err := filepath.Abs(repoDir)
+	var safety *SnapshotResult
+	if !opts.SkipSafetySnapshot {
+		safetyID := strings.TrimSpace(opts.SafetyCheckpointID)
+		if safetyID == "" {
+			safetyID = "safety-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		}
+		s, snapErr := CreateSnapshot(ctx, repoDir, SnapshotOptions{
+			CheckpointID:     safetyID,
+			AnchorRef:        true,
+			MaxFileSizeBytes: maxSize,
+		})
+		if snapErr != nil {
+			return nil, fmt.Errorf("create safety snapshot: %w", snapErr)
+		}
+		safety = s
+	}
+
+	return &RestorePlan{
+		RepoDir:  repoDir,
+		Identity: identity,
+		Target: RestoreTarget{
+			TreeSHA:      strings.TrimSpace(opts.TargetTreeSHA),
+			BranchName:   strings.TrimSpace(opts.TargetBranchName),
+			HeadDetached: opts.TargetHeadDetached,
+			HeadSHA:      strings.TrimSpace(opts.TargetHeadSHA),
+		},
+		Safety:           safety,
+		Original:         original,
+		IndexData:        indexData,
+		Protected:        protected,
+		ProtectedBackups: backups,
+	}, nil
+}
+
+func validateCommitOrTreeTarget(ctx context.Context, repoDir string, opts RestoreOptions) error {
+	objType, err := runGit(ctx, repoDir, nil, nil, "cat-file", "-t", opts.TargetTreeSHA)
 	if err != nil {
+		return fmt.Errorf("verify TargetTreeSHA %q: %w", opts.TargetTreeSHA, err)
+	}
+	if strings.TrimSpace(objType) != "tree" {
+		return fmt.Errorf("TargetTreeSHA %q is %q, expected tree", opts.TargetTreeSHA, strings.TrimSpace(objType))
+	}
+	if head := strings.TrimSpace(opts.TargetHeadSHA); head != "" {
+		headType, err := runGit(ctx, repoDir, nil, nil, "cat-file", "-t", head)
+		if err != nil {
+			return fmt.Errorf("verify TargetHeadSHA %q: %w", head, err)
+		}
+		if strings.TrimSpace(headType) != "commit" {
+			return fmt.Errorf("TargetHeadSHA %q is %q, expected commit", head, strings.TrimSpace(headType))
+		}
+	}
+	if branch := strings.TrimSpace(opts.TargetBranchName); branch != "" {
+		if _, err := runGit(ctx, repoDir, nil, nil, "check-ref-format", "refs/heads/"+branch); err != nil {
+			return fmt.Errorf("invalid target branch %q: %w", branch, err)
+		}
+	}
+	return nil
+}
+
+func captureOriginalState(ctx context.Context, repoDir string, opts RestoreOptions) (GitOriginalState, []byte, error) {
+	state := GitOriginalState{}
+	if out, err := runGit(ctx, repoDir, nil, nil, "symbolic-ref", "-q", "HEAD"); err == nil {
+		state.HeadRef = strings.TrimSpace(out)
+		state.HeadDetached = false
+	} else {
+		state.HeadDetached = true
+	}
+	if out, err := runGit(ctx, repoDir, nil, nil, "rev-parse", "--verify", "HEAD"); err == nil {
+		state.HeadSHA = strings.TrimSpace(out)
+	}
+	if out, err := runGit(ctx, repoDir, nil, nil, "write-tree"); err == nil {
+		state.IndexTreeSHA = strings.TrimSpace(out)
+	}
+	indexPath, err := gitPath(ctx, repoDir, "index")
+	if err != nil {
+		return state, nil, err
+	}
+	if data, readErr := os.ReadFile(indexPath); readErr == nil {
+		state.IndexExists = true
+		sum := sha256.Sum256(data)
+		state.IndexSHA256 = hex.EncodeToString(sum[:])
+		// Caller gets the bytes separately to keep the persisted plan small.
+		if err := captureRefBackups(ctx, repoDir, &state, opts); err != nil {
+			return state, nil, err
+		}
+		return state, data, nil
+	} else if !os.IsNotExist(readErr) {
+		return state, nil, fmt.Errorf("read git index %q: %w", indexPath, readErr)
+	}
+	if err := captureRefBackups(ctx, repoDir, &state, opts); err != nil {
+		return state, nil, err
+	}
+	return state, nil, nil
+}
+
+func captureRefBackups(ctx context.Context, repoDir string, state *GitOriginalState, opts RestoreOptions) error {
+	refs := make([]string, 0, 2)
+	seen := map[string]struct{}{}
+	add := func(ref string) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" || !strings.HasPrefix(ref, "refs/") {
+			return
+		}
+		if _, ok := seen[ref]; ok {
+			return
+		}
+		seen[ref] = struct{}{}
+		refs = append(refs, ref)
+	}
+	if !opts.TargetHeadDetached {
+		if branch := strings.TrimSpace(opts.TargetBranchName); branch != "" {
+			add("refs/heads/" + branch)
+		}
+		if state.HeadRef != "" {
+			add(state.HeadRef)
+		}
+	}
+	sort.Strings(refs)
+	for _, ref := range refs {
+		sha := ""
+		if out, err := runGit(ctx, repoDir, nil, nil, "rev-parse", "--verify", "--quiet", ref); err == nil {
+			sha = strings.TrimSpace(out)
+		}
+		state.Refs = append(state.Refs, GitRefBackup{RefName: ref, SHA: sha})
+	}
+	return nil
+}
+
+type treeEntry struct {
+	Mode string
+	Type string
+	SHA  string
+	Path string
+}
+
+func treeEntries(ctx context.Context, repoDir, treeSHA string) (map[string]treeEntry, error) {
+	raw, err := runGitBytes(ctx, repoDir, nil, nil, "ls-tree", "-r", "-z", treeSHA)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]treeEntry{}
+	for _, item := range splitNullTerminated(raw) {
+		meta, rel, ok := strings.Cut(item, "\t")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) != 3 {
+			continue
+		}
+		out[rel] = treeEntry{Mode: fields[0], Type: fields[1], SHA: fields[2], Path: rel}
+	}
+	return out, nil
+}
+
+func captureProtectedManifest(ctx context.Context, repoDir, targetTree string, maxSize int64) ([]ProtectedPath, []ProtectedFileBackup, error) {
+	trackedRaw, err := runGitBytes(ctx, repoDir, nil, nil, "ls-files", "-z")
+	if err != nil {
+		return nil, nil, fmt.Errorf("git ls-files: %w", err)
+	}
+	untrackedRaw, err := runGitBytes(ctx, repoDir, nil, nil, "ls-files", "--others", "-z")
+	if err != nil {
+		return nil, nil, fmt.Errorf("git ls-files --others: %w", err)
+	}
+	ignoredRaw, err := runGitBytes(ctx, repoDir, nil, nil, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, nil, fmt.Errorf("git ls-files --ignored: %w", err)
+	}
+	tracked := map[string]struct{}{}
+	for _, rel := range splitNullTerminated(trackedRaw) {
+		tracked[rel] = struct{}{}
+	}
+	ignored := map[string]struct{}{}
+	for _, rel := range splitNullTerminated(ignoredRaw) {
+		ignored[rel] = struct{}{}
+	}
+	candidates := map[string]struct{}{}
+	for _, list := range [][]string{splitNullTerminated(trackedRaw), splitNullTerminated(untrackedRaw), splitNullTerminated(ignoredRaw)} {
+		for _, rel := range list {
+			candidates[rel] = struct{}{}
+		}
+	}
+	ordered := make([]string, 0, len(candidates))
+	for rel := range candidates {
+		ordered = append(ordered, rel)
+	}
+	sort.Strings(ordered)
+
+	targetEntries, err := treeEntries(ctx, repoDir, targetTree)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list target tree %s: %w", targetTree, err)
+	}
+	targetPaths := make([]string, 0, len(targetEntries))
+	for path := range targetEntries {
+		targetPaths = append(targetPaths, path)
+	}
+	sort.Strings(targetPaths)
+
+	var protected []ProtectedPath
+	var backups []ProtectedFileBackup
+	for _, rel := range ordered {
+		full := filepath.Join(repoDir, filepath.FromSlash(rel))
+		info, statErr := os.Lstat(full)
+		if statErr != nil {
+			if os.IsNotExist(statErr) {
+				continue
+			}
+			return nil, nil, fmt.Errorf("lstat %q: %w", rel, statErr)
+		}
+		if info.IsDir() {
+			continue
+		}
+		_, isTracked := tracked[rel]
+		_, isIgnored := ignored[rel]
+		sensitive := isExcludedSnapshotPath(rel, nil)
+		oversized := info.Mode().IsRegular() && info.Size() > maxSize
+		if !isIgnored && !sensitive && !oversized {
+			continue
+		}
+		p := ProtectedPath{
+			Path:      rel,
+			Tracked:   isTracked,
+			Ignored:   isIgnored,
+			Sensitive: sensitive,
+			Oversized: oversized,
+			Mode:      uint32(info.Mode().Perm()),
+			Size:      info.Size(),
+		}
+		if info.Mode().IsRegular() {
+			data, err := os.ReadFile(full)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read protected %q: %w", rel, err)
+			}
+			sum := sha256.Sum256(data)
+			p.SHA256 = hex.EncodeToString(sum[:])
+			if isTracked {
+				blob, err := runGit(ctx, repoDir, nil, nil, "hash-object", "--", rel)
+				if err != nil {
+					return nil, nil, fmt.Errorf("hash protected tracked %q: %w", rel, err)
+				}
+				p.BlobSHA = strings.TrimSpace(blob)
+				backups = append(backups, ProtectedFileBackup{Path: rel, Mode: info.Mode().Perm(), Data: data})
+			}
+		}
+		if collision := protectedCollision(rel, isTracked, p.BlobSHA, targetEntries, targetPaths); collision != "" {
+			return nil, nil, fmt.Errorf("%w: %s", ErrProtectedCollision, collision)
+		}
+		protected = append(protected, p)
+	}
+	return protected, backups, nil
+}
+
+func protectedCollision(rel string, tracked bool, blobSHA string, targetEntries map[string]treeEntry, targetPaths []string) string {
+	if tracked {
+		entry, ok := targetEntries[rel]
+		if !ok {
+			return fmt.Sprintf("target tree would delete excluded tracked file %q", rel)
+		}
+		if entry.Type != "blob" || entry.SHA != blobSHA {
+			return fmt.Sprintf("target tree would overwrite excluded tracked file %q", rel)
+		}
+	} else {
+		if _, ok := targetEntries[rel]; ok {
+			return fmt.Sprintf("target tree path %q collides with excluded local content", rel)
+		}
+	}
+	for _, targetPath := range targetPaths {
+		if targetPath == rel {
+			continue
+		}
+		if strings.HasPrefix(targetPath, rel+"/") {
+			return fmt.Sprintf("target tree path %q conflicts with excluded local file %q", targetPath, rel)
+		}
+		if strings.HasPrefix(rel, targetPath+"/") {
+			return fmt.Sprintf("target tree file %q conflicts with excluded local path %q", targetPath, rel)
+		}
+	}
+	return ""
+}
+
+// Apply performs the destructive restore using a prepared plan. Hooks let the
+// caller persist stage records before each destructive phase and fail closed if
+// that persistence fails.
+func (p *RestorePlan) Apply(ctx context.Context, hooks RestoreHooks) (*RestoreResult, error) {
+	if p == nil {
+		return nil, errors.New("restore plan is required")
+	}
+	if err := CheckWorktreeIdentity(ctx, p.RepoDir, p.Identity); err != nil {
+		return nil, err
+	}
+	objType, err := runGit(ctx, p.RepoDir, nil, nil, "cat-file", "-t", p.Target.TreeSHA)
+	if err != nil || strings.TrimSpace(objType) != "tree" {
+		return nil, fmt.Errorf("verify TargetTreeSHA %q: %v", p.Target.TreeSHA, err)
+	}
+	res := &RestoreResult{SafetySnapshot: p.Safety}
+	before := func(stage string) error {
+		if hooks.BeforeStage == nil {
+			return nil
+		}
+		return hooks.BeforeStage(stage)
+	}
+	fault := func(step string) error {
+		if hooks.Fault == nil {
+			return nil
+		}
+		return hooks.Fault(step)
+	}
+
+	if err := before("restoring_git"); err != nil {
+		return res, err
+	}
+	// Abort in-progress merge / rebase / cherry-pick if present.
+	if gitPathExists(ctx, p.RepoDir, "MERGE_HEAD") {
+		if _, err := runGit(ctx, p.RepoDir, nil, nil, "merge", "--abort"); err != nil {
+			return res, fmt.Errorf("abort in-progress merge: %w", err)
+		}
+		res.AbortedMerge = true
+	}
+	if gitPathExists(ctx, p.RepoDir, "rebase-merge") || gitPathExists(ctx, p.RepoDir, "rebase-apply") {
+		if _, err := runGit(ctx, p.RepoDir, nil, nil, "rebase", "--abort"); err != nil {
+			return res, fmt.Errorf("abort in-progress rebase: %w", err)
+		}
+		res.AbortedRebase = true
+	}
+	if gitPathExists(ctx, p.RepoDir, "CHERRY_PICK_HEAD") {
+		_, _ = runGit(ctx, p.RepoDir, nil, nil, "cherry-pick", "--abort")
+	}
+
+	if _, err := runGit(ctx, p.RepoDir, nil, nil, "read-tree", "--reset", "-u", p.Target.TreeSHA); err != nil {
+		return res, fmt.Errorf("git read-tree --reset -u %s: %w", p.Target.TreeSHA, err)
+	}
+	if err := fault("after_read_tree"); err != nil {
 		return res, err
 	}
 
-	for _, rel := range splitNullTerminated(untrackedRaw) {
-		fullPath := filepath.Join(absRepo, filepath.FromSlash(rel))
-		if isExcludedSnapshotPath(rel, nil) || exceedsSnapshotSize(fullPath, maxSize) {
-			continue
-		}
-		if err := os.Remove(fullPath); err != nil && !os.IsNotExist(err) {
-			return res, fmt.Errorf("remove untracked file %q: %w", rel, err)
-		}
-		res.RemovedUntracked = append(res.RemovedUntracked, rel)
-		pruneEmptyParentDirs(filepath.Dir(fullPath), absRepo)
+	removed, err := cleanupUntracked(ctx, p)
+	if err != nil {
+		return res, err
+	}
+	res.RemovedUntracked = removed
+	if err := fault("after_cleanup"); err != nil {
+		return res, err
 	}
 
-	// Step 4: Restore branch / HEAD pointer.
-	emitStage("switching_branch")
-	if opts.TargetHeadDetached {
-		if opts.TargetHeadSHA != "" {
-			if _, err := runGit(ctx, repoDir, nil, nil, "update-ref", "--no-deref", "HEAD", opts.TargetHeadSHA); err != nil {
+	if err := before("switching_branch"); err != nil {
+		return res, err
+	}
+	target := p.Target
+	if target.HeadDetached {
+		if target.HeadSHA != "" {
+			if _, err := runGit(ctx, p.RepoDir, nil, nil, "update-ref", "--no-deref", "HEAD", target.HeadSHA); err != nil {
 				return res, fmt.Errorf("restore detached HEAD: %w", err)
 			}
 		}
-	} else if strings.TrimSpace(opts.TargetBranchName) != "" {
-		ref := "refs/heads/" + opts.TargetBranchName
-		if opts.TargetHeadSHA != "" {
-			if _, err := runGit(ctx, repoDir, nil, nil, "update-ref", ref, opts.TargetHeadSHA); err != nil {
+		if err := fault("after_ref_update"); err != nil {
+			return res, err
+		}
+		if err := fault("after_head_switch"); err != nil {
+			return res, err
+		}
+	} else if target.BranchName != "" {
+		ref := "refs/heads/" + target.BranchName
+		if target.HeadSHA != "" {
+			if _, err := runGit(ctx, p.RepoDir, nil, nil, "update-ref", ref, target.HeadSHA); err != nil {
 				return res, fmt.Errorf("restore branch ref %s: %w", ref, err)
 			}
 		}
-		if _, err := runGit(ctx, repoDir, nil, nil, "symbolic-ref", "HEAD", ref); err != nil {
+		if err := fault("after_ref_update"); err != nil {
+			return res, err
+		}
+		if _, err := runGit(ctx, p.RepoDir, nil, nil, "symbolic-ref", "HEAD", ref); err != nil {
 			return res, fmt.Errorf("restore symbolic-ref HEAD -> %s: %w", ref, err)
 		}
-	} else if opts.TargetHeadSHA != "" {
-		if curRef, err := runGit(ctx, repoDir, nil, nil, "symbolic-ref", "-q", "HEAD"); err == nil && strings.TrimSpace(curRef) != "" {
-			if _, uerr := runGit(ctx, repoDir, nil, nil, "update-ref", strings.TrimSpace(curRef), opts.TargetHeadSHA); uerr != nil {
+		if err := fault("after_head_switch"); err != nil {
+			return res, err
+		}
+	} else if target.HeadSHA != "" {
+		curRef, err := runGit(ctx, p.RepoDir, nil, nil, "symbolic-ref", "-q", "HEAD")
+		if err == nil && strings.TrimSpace(curRef) != "" {
+			if _, uerr := runGit(ctx, p.RepoDir, nil, nil, "update-ref", strings.TrimSpace(curRef), target.HeadSHA); uerr != nil {
 				return res, fmt.Errorf("restore current branch ref: %w", uerr)
 			}
-		} else if _, uerr := runGit(ctx, repoDir, nil, nil, "update-ref", "--no-deref", "HEAD", opts.TargetHeadSHA); uerr != nil {
-			return res, fmt.Errorf("restore HEAD ref: %w", uerr)
+			if err := fault("after_ref_update"); err != nil {
+				return res, err
+			}
+		} else {
+			if _, uerr := runGit(ctx, p.RepoDir, nil, nil, "update-ref", "--no-deref", "HEAD", target.HeadSHA); uerr != nil {
+				return res, fmt.Errorf("restore HEAD ref: %w", uerr)
+			}
+			if err := fault("after_ref_update"); err != nil {
+				return res, err
+			}
+			if err := fault("after_head_switch"); err != nil {
+				return res, err
+			}
 		}
 	}
-
 	return res, nil
+}
+
+func cleanupUntracked(ctx context.Context, p *RestorePlan) ([]string, error) {
+	// With a safety snapshot, only delete paths the snapshot captured and can
+	// therefore recover. Excluded/ignored/protected paths are never deleted.
+	var recoverable map[string]treeEntry
+	if p.Safety != nil && strings.TrimSpace(p.Safety.TreeSHA) != "" {
+		var err error
+		recoverable, err = treeEntries(ctx, p.RepoDir, p.Safety.TreeSHA)
+		if err != nil {
+			return nil, fmt.Errorf("list safety snapshot files: %w", err)
+		}
+	}
+	protected := make(map[string]struct{}, len(p.Protected))
+	for _, item := range p.Protected {
+		protected[item.Path] = struct{}{}
+	}
+	maxSize := int64(DefaultMaxFileSizeBytes)
+	if p.Safety != nil {
+		// Safety tree itself was built with the plan's max size; the manifest
+		// already marks every oversized path, so the default is only a fallback.
+	}
+	untrackedRaw, err := runGitBytes(ctx, p.RepoDir, nil, nil, "ls-files", "--others", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("list remaining untracked files: %w", err)
+	}
+	absRepo, err := filepath.Abs(p.RepoDir)
+	if err != nil {
+		return nil, err
+	}
+	var removed []string
+	for _, rel := range splitNullTerminated(untrackedRaw) {
+		if _, ok := protected[rel]; ok {
+			continue
+		}
+		if recoverable != nil {
+			if _, ok := recoverable[rel]; !ok {
+				continue
+			}
+		}
+		if isExcludedSnapshotPath(rel, nil) {
+			continue
+		}
+		fullPath := filepath.Join(absRepo, filepath.FromSlash(rel))
+		if exceedsSnapshotSize(fullPath, maxSize) {
+			continue
+		}
+		if err := os.Remove(fullPath); err != nil && !os.IsNotExist(err) {
+			return removed, fmt.Errorf("remove untracked file %q: %w", rel, err)
+		}
+		removed = append(removed, rel)
+		pruneEmptyParentDirs(filepath.Dir(fullPath), absRepo)
+	}
+	return removed, nil
+}
+
+// RollbackRestore restores the exact pre-restore checkout, index, refs and HEAD
+// captured in RollbackInput and verifies the result before returning nil.
+func RollbackRestore(ctx context.Context, in RollbackInput) error {
+	if strings.TrimSpace(in.RepoDir) == "" {
+		return errors.New("repoDir is required")
+	}
+	if err := CheckWorktreeIdentity(ctx, in.RepoDir, in.Identity); err != nil {
+		return err
+	}
+	if strings.TrimSpace(in.SafetyTreeSHA) == "" {
+		return errors.New("rollback requires a safety snapshot tree")
+	}
+	if _, err := runGit(ctx, in.RepoDir, nil, nil, "read-tree", "--reset", "-u", in.SafetyTreeSHA); err != nil {
+		return fmt.Errorf("rollback read-tree safety tree: %w", err)
+	}
+	for _, backup := range in.ProtectedBackups {
+		full := filepath.Join(in.RepoDir, filepath.FromSlash(backup.Path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return fmt.Errorf("rollback create protected dir %q: %w", backup.Path, err)
+		}
+		if err := os.WriteFile(full, backup.Data, backup.Mode); err != nil {
+			return fmt.Errorf("rollback write protected file %q: %w", backup.Path, err)
+		}
+		if err := os.Chmod(full, backup.Mode); err != nil {
+			return fmt.Errorf("rollback chmod protected file %q: %w", backup.Path, err)
+		}
+	}
+	indexPath, err := gitPath(ctx, in.RepoDir, "index")
+	if err != nil {
+		return err
+	}
+	if in.Original.IndexExists {
+		if err := writeFileAtomic(indexPath, in.IndexData, 0o644); err != nil {
+			return fmt.Errorf("rollback restore index: %w", err)
+		}
+	} else if err := os.Remove(indexPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("rollback remove index: %w", err)
+	}
+	for _, ref := range in.Original.Refs {
+		if strings.TrimSpace(ref.SHA) == "" {
+			if _, err := runGit(ctx, in.RepoDir, nil, nil, "update-ref", "-d", ref.RefName); err != nil && refExists(ctx, in.RepoDir, ref.RefName) {
+				return fmt.Errorf("rollback delete ref %s: %w", ref.RefName, err)
+			}
+			continue
+		}
+		if _, err := runGit(ctx, in.RepoDir, nil, nil, "update-ref", ref.RefName, ref.SHA); err != nil {
+			return fmt.Errorf("rollback restore ref %s: %w", ref.RefName, err)
+		}
+	}
+	switch {
+	case in.Original.HeadDetached:
+		if in.Original.HeadSHA != "" {
+			if _, err := runGit(ctx, in.RepoDir, nil, nil, "update-ref", "--no-deref", "HEAD", in.Original.HeadSHA); err != nil {
+				return fmt.Errorf("rollback restore detached HEAD: %w", err)
+			}
+		} else {
+			if _, err := runGit(ctx, in.RepoDir, nil, nil, "update-ref", "--no-deref", "-d", "HEAD"); err != nil {
+				return fmt.Errorf("rollback clear detached HEAD: %w", err)
+			}
+		}
+	case in.Original.HeadRef != "":
+		if _, err := runGit(ctx, in.RepoDir, nil, nil, "symbolic-ref", "HEAD", in.Original.HeadRef); err != nil {
+			return fmt.Errorf("rollback restore HEAD symbolic ref: %w", err)
+		}
+	default:
+		return errors.New("rollback original HEAD state is incomplete")
+	}
+	if err := verifyRollback(ctx, in); err != nil {
+		return fmt.Errorf("rollback verification failed: %w", err)
+	}
+	return nil
+}
+
+func verifyRollback(ctx context.Context, in RollbackInput) error {
+	if err := CheckWorktreeIdentity(ctx, in.RepoDir, in.Identity); err != nil {
+		return err
+	}
+	if in.Original.HeadDetached {
+		if out, err := runGit(ctx, in.RepoDir, nil, nil, "symbolic-ref", "-q", "HEAD"); err == nil && strings.TrimSpace(out) != "" {
+			return fmt.Errorf("HEAD is symbolic (%s), expected detached", strings.TrimSpace(out))
+		}
+		if in.Original.HeadSHA != "" {
+			if out, err := runGit(ctx, in.RepoDir, nil, nil, "rev-parse", "--verify", "HEAD"); err != nil || strings.TrimSpace(out) != in.Original.HeadSHA {
+				return fmt.Errorf("HEAD = %q, expected detached %s", strings.TrimSpace(out), in.Original.HeadSHA)
+			}
+		}
+	} else {
+		out, err := runGit(ctx, in.RepoDir, nil, nil, "symbolic-ref", "-q", "HEAD")
+		if err != nil || strings.TrimSpace(out) != in.Original.HeadRef {
+			return fmt.Errorf("HEAD symbolic ref = %q, expected %s", strings.TrimSpace(out), in.Original.HeadRef)
+		}
+		if in.Original.HeadSHA != "" {
+			if head, err := runGit(ctx, in.RepoDir, nil, nil, "rev-parse", "--verify", "HEAD"); err != nil || strings.TrimSpace(head) != in.Original.HeadSHA {
+				return fmt.Errorf("HEAD SHA = %q, expected %s", strings.TrimSpace(head), in.Original.HeadSHA)
+			}
+		}
+	}
+	for _, ref := range in.Original.Refs {
+		cur, err := runGit(ctx, in.RepoDir, nil, nil, "rev-parse", "--verify", "--quiet", ref.RefName)
+		got := strings.TrimSpace(cur)
+		if ref.SHA == "" {
+			if err == nil && got != "" {
+				return fmt.Errorf("ref %s exists at %s, expected absent", ref.RefName, got)
+			}
+			continue
+		}
+		if err != nil || got != ref.SHA {
+			return fmt.Errorf("ref %s = %q, expected %s", ref.RefName, got, ref.SHA)
+		}
+	}
+	if in.Original.IndexTreeSHA != "" {
+		out, err := runGit(ctx, in.RepoDir, nil, nil, "write-tree")
+		if err != nil || strings.TrimSpace(out) != in.Original.IndexTreeSHA {
+			return fmt.Errorf("index tree = %q, expected %s (err=%v)", strings.TrimSpace(out), in.Original.IndexTreeSHA, err)
+		}
+	}
+	indexPath, err := gitPath(ctx, in.RepoDir, "index")
+	if err != nil {
+		return err
+	}
+	if in.Original.IndexExists {
+		data, err := os.ReadFile(indexPath)
+		if err != nil {
+			return fmt.Errorf("read restored index: %w", err)
+		}
+		sum := sha256.Sum256(data)
+		if in.Original.IndexSHA256 != "" && hex.EncodeToString(sum[:]) != in.Original.IndexSHA256 {
+			return fmt.Errorf("index bytes changed during rollback")
+		}
+	} else if _, err := os.Stat(indexPath); !os.IsNotExist(err) {
+		return errors.New("index exists after rollback, expected absent")
+	}
+	if err := verifyTreeMatchesWorktree(ctx, in.RepoDir, in.SafetyTreeSHA); err != nil {
+		return err
+	}
+	for _, item := range in.Protected {
+		full := filepath.Join(in.RepoDir, filepath.FromSlash(item.Path))
+		info, err := os.Lstat(full)
+		if err != nil {
+			return fmt.Errorf("protected path %q missing after rollback: %w", item.Path, err)
+		}
+		if item.SHA256 != "" {
+			data, err := os.ReadFile(full)
+			if err != nil {
+				return fmt.Errorf("read protected path %q: %w", item.Path, err)
+			}
+			sum := sha256.Sum256(data)
+			if hex.EncodeToString(sum[:]) != item.SHA256 {
+				return fmt.Errorf("protected path %q content changed during rollback", item.Path)
+			}
+		}
+		_ = info
+	}
+	return nil
+}
+
+func verifyTreeMatchesWorktree(ctx context.Context, repoDir, treeSHA string) error {
+	entries, err := treeEntries(ctx, repoDir, treeSHA)
+	if err != nil {
+		return fmt.Errorf("list tree %s for verification: %w", treeSHA, err)
+	}
+	paths := make([]string, 0, len(entries))
+	for rel := range entries {
+		paths = append(paths, rel)
+	}
+	sort.Strings(paths)
+	for _, rel := range paths {
+		entry := entries[rel]
+		if entry.Type != "blob" {
+			continue
+		}
+		full := filepath.Join(repoDir, filepath.FromSlash(rel))
+		if entry.Mode == "120000" {
+			link, err := os.Readlink(full)
+			if err != nil {
+				return fmt.Errorf("worktree symlink %q missing after rollback: %w", rel, err)
+			}
+			want, err := runGit(ctx, repoDir, nil, nil, "cat-file", "-p", entry.SHA)
+			if err != nil {
+				return fmt.Errorf("read tree symlink %q: %w", rel, err)
+			}
+			if link != want {
+				return fmt.Errorf("worktree symlink %q = %q, expected %q", rel, link, want)
+			}
+			continue
+		}
+		info, err := os.Lstat(full)
+		if err != nil {
+			return fmt.Errorf("worktree file %q missing after rollback: %w", rel, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("worktree path %q is not a regular file", rel)
+		}
+		got, err := runGit(ctx, repoDir, nil, nil, "hash-object", "--", rel)
+		if err != nil {
+			return fmt.Errorf("hash worktree file %q: %w", rel, err)
+		}
+		if strings.TrimSpace(got) != entry.SHA {
+			return fmt.Errorf("worktree file %q content differs from safety snapshot", rel)
+		}
+	}
+	return nil
+}
+
+// RestoreSnapshot is the convenience prepare/apply/rollback entry point used by
+// callers that do not need to persist intermediate stages.
+func RestoreSnapshot(ctx context.Context, repoDir string, opts RestoreOptions) (*RestoreResult, error) {
+	plan, err := PrepareRestore(ctx, repoDir, opts)
+	if err != nil {
+		return nil, err
+	}
+	if opts.OnStage != nil {
+		opts.OnStage("safety_snapshot")
+	}
+	res, err := plan.Apply(ctx, RestoreHooks{
+		BeforeStage: func(stage string) error {
+			if opts.OnStage != nil {
+				opts.OnStage(stage)
+			}
+			return nil
+		},
+		Fault: opts.Fault,
+	})
+	if err != nil {
+		if plan.Safety != nil {
+			rollbackCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			rbErr := RollbackRestore(rollbackCtx, plan.RollbackInput())
+			cancel()
+			if rbErr != nil {
+				return res, fmt.Errorf("%w; rollback failed: %v", err, rbErr)
+			}
+		}
+		return res, err
+	}
+	return res, nil
+}
+
+// VerifyCheckoutState checks that the worktree is currently at the exact
+// checkpoint target (HEAD form/SHA, index tree and tracked working files).
+func VerifyCheckoutState(ctx context.Context, repoDir string, target RestoreTarget) error {
+	if strings.TrimSpace(repoDir) == "" {
+		return fmt.Errorf("%w: repoDir is required", ErrCheckoutDiverged)
+	}
+	if strings.TrimSpace(target.TreeSHA) == "" {
+		return fmt.Errorf("%w: target tree is required", ErrCheckoutDiverged)
+	}
+	objType, err := runGit(ctx, repoDir, nil, nil, "cat-file", "-t", target.TreeSHA)
+	if err != nil || strings.TrimSpace(objType) != "tree" {
+		return fmt.Errorf("%w: target tree %s unavailable", ErrCheckoutDiverged, target.TreeSHA)
+	}
+	if target.HeadDetached {
+		if out, err := runGit(ctx, repoDir, nil, nil, "symbolic-ref", "-q", "HEAD"); err == nil && strings.TrimSpace(out) != "" {
+			return fmt.Errorf("%w: HEAD is on branch %s, expected detached", ErrCheckoutDiverged, strings.TrimSpace(out))
+		}
+	} else if branch := strings.TrimSpace(target.BranchName); branch != "" {
+		out, err := runGit(ctx, repoDir, nil, nil, "symbolic-ref", "--short", "-q", "HEAD")
+		if err != nil || strings.TrimSpace(out) != branch {
+			return fmt.Errorf("%w: branch = %q, expected %s", ErrCheckoutDiverged, strings.TrimSpace(out), branch)
+		}
+	}
+	if target.HeadSHA != "" {
+		head, err := runGit(ctx, repoDir, nil, nil, "rev-parse", "--verify", "HEAD")
+		if err != nil || strings.TrimSpace(head) != target.HeadSHA {
+			return fmt.Errorf("%w: HEAD = %q, expected %s", ErrCheckoutDiverged, strings.TrimSpace(head), target.HeadSHA)
+		}
+	}
+	indexTree, err := runGit(ctx, repoDir, nil, nil, "write-tree")
+	if err != nil || strings.TrimSpace(indexTree) != target.TreeSHA {
+		return fmt.Errorf("%w: index tree = %q, expected %s (err=%v)", ErrCheckoutDiverged, strings.TrimSpace(indexTree), target.TreeSHA, err)
+	}
+	if _, err := runGit(ctx, repoDir, nil, nil, "diff", "--quiet", target.TreeSHA, "--"); err != nil {
+		return fmt.Errorf("%w: working tree differs from target tree %s", ErrCheckoutDiverged, target.TreeSHA)
+	}
+	return nil
+}
+
+// AnchorCheckpointTree creates the checkpoint anchor ref in repoDir so the
+// snapshot tree survives git gc. refName must be under CheckpointRefPrefix; if
+// empty or unsafe, refs/agent-checkpoints/<checkpointID> is used.
+func AnchorCheckpointTree(ctx context.Context, repoDir, checkpointID, refName, treeSHA string) (string, error) {
+	if strings.TrimSpace(repoDir) == "" {
+		return "", errors.New("repoDir is required")
+	}
+	treeSHA = strings.TrimSpace(treeSHA)
+	if treeSHA == "" {
+		return "", errors.New("tree SHA is required")
+	}
+	ref := strings.TrimSpace(refName)
+	if ref == "" || !strings.HasPrefix(ref, CheckpointRefPrefix) {
+		id := strings.TrimSpace(checkpointID)
+		if id == "" || strings.ContainsAny(id, "/\\ \t\r\n") {
+			return "", fmt.Errorf("invalid checkpoint id %q for anchor ref", checkpointID)
+		}
+		ref = CheckpointRefPrefix + id
+	}
+	if _, err := runGit(ctx, repoDir, nil, nil, "check-ref-format", ref); err != nil {
+		return "", fmt.Errorf("invalid checkpoint ref %q: %w", ref, err)
+	}
+	objType, err := runGit(ctx, repoDir, nil, nil, "cat-file", "-t", treeSHA)
+	if err != nil || strings.TrimSpace(objType) != "tree" {
+		return "", fmt.Errorf("checkpoint tree %q is not a tree: %v", treeSHA, err)
+	}
+	if _, err := runGit(ctx, repoDir, nil, nil, "update-ref", ref, treeSHA); err != nil {
+		return "", fmt.Errorf("anchor checkpoint ref %s: %w", ref, err)
+	}
+	return ref, nil
+}
+
+func gitPath(ctx context.Context, repoDir, name string) (string, error) {
+	out, err := runGit(ctx, repoDir, nil, nil, "rev-parse", "--git-path", name)
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse --git-path %s: %w", name, err)
+	}
+	p := strings.TrimSpace(out)
+	if p == "" {
+		return "", fmt.Errorf("git rev-parse --git-path %s returned empty", name)
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(repoDir, p)
+	}
+	return p, nil
+}
+
+func refExists(ctx context.Context, repoDir, ref string) bool {
+	out, err := runGit(ctx, repoDir, nil, nil, "rev-parse", "--verify", "--quiet", ref)
+	return err == nil && strings.TrimSpace(out) != ""
+}
+
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".git-index-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return nil
 }
 
 func gitPathExists(ctx context.Context, repoDir, gitRel string) bool {

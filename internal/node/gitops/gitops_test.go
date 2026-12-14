@@ -181,7 +181,7 @@ func TestRestoreSnapshotPreservesExcludedUntracked(t *testing.T) {
 		"certs/private.pem": []byte("PEM"),
 		"ssh/id_rsa":        []byte("RSA"),
 		".env.production":   []byte("SECRET=keep\n"),
-		"big.bin":           bytes.Repeat([]byte("A"), 32),
+		"big.bin":           bytes.Repeat([]byte("A"), 128),
 	}
 	for rel, content := range files {
 		full := filepath.Join(repo, filepath.FromSlash(rel))
@@ -193,7 +193,7 @@ func TestRestoreSnapshotPreservesExcludedUntracked(t *testing.T) {
 		}
 	}
 
-	const maxSize = 16
+	const maxSize = 96
 	cp, err := CreateSnapshot(ctx, repo, SnapshotOptions{CheckpointID: "cp-preserve", MaxFileSizeBytes: maxSize})
 	if err != nil {
 		t.Fatalf("CreateSnapshot: %v", err)

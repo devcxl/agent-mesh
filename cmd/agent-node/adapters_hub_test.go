@@ -5,6 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
+	"github.com/devcxl/agent-mesh/internal/node/gitops"
 	"github.com/devcxl/agent-mesh/internal/node/runtime"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
@@ -355,6 +359,50 @@ type fakeCheckpointListHandler struct {
 
 func (h *fakeCheckpointListHandler) ListCheckpoints(_ context.Context, _ *connect.Request[hubv1.ListCheckpointsRequest]) (*connect.Response[hubv1.ListCheckpointsResponse], error) {
 	return connect.NewResponse(&hubv1.ListCheckpointsResponse{Checkpoints: h.checkpoints}), nil
+}
+
+func (h *fakeCheckpointListHandler) CreateCheckpoint(_ context.Context, req *connect.Request[hubv1.CreateCheckpointRequest]) (*connect.Response[hubv1.CreateCheckpointResponse], error) {
+	id := "cp-anchor"
+	ref := gitops.CheckpointRefPrefix + id
+	return connect.NewResponse(&hubv1.CreateCheckpointResponse{Checkpoint: &hubv1.Checkpoint{
+		Id: id, SessionId: req.Msg.GetSessionId(), WorktreeId: req.Msg.GetWorktreeId(),
+		GitTreeSha: req.Msg.GetGitTreeSha(), GitRefName: ref, Label: req.Msg.GetLabel(),
+	}}), nil
+}
+
+func TestCheckpointAdapterAnchorsReturnedTreeWithCheckpointID(t *testing.T) {
+	repo := newRestoreRepo(t)
+	if err := os.WriteFile(filepath.Join(repo.dir, "tracked.txt"), []byte("anchor-v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := gitops.CreateSnapshot(context.Background(), repo.dir, gitops.SnapshotOptions{CheckpointID: "transient"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := &checkpointAdapter{
+		client:      startCheckpointListClient(t, &fakeCheckpointListHandler{}),
+		workspaceID: "ws-1",
+		sessionID:   "sess-1",
+		worktreeID:  "wt-1",
+		repoDir:     repo.dir,
+	}
+	res, err := adapter.CreateCheckpoint(context.Background(), runtime.CheckpointRequest{
+		Label: "anchor-test",
+		Tree: runtime.TreeState{
+			HeadSHA: snap.HeadSHA, TreeSHA: snap.TreeSHA, Branch: snap.BranchName,
+			HeadDetached: snap.HeadDetached, StageTreeSHA: snap.StageTreeSHA,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckpoint: %v", err)
+	}
+	if res.ID != "cp-anchor" || res.TreeSHA != snap.TreeSHA {
+		t.Fatalf("result = %+v", res)
+	}
+	refSHA := strings.TrimSpace(runGitTest(t, repo.dir, "rev-parse", "refs/agent-checkpoints/cp-anchor"))
+	if refSHA != snap.TreeSHA {
+		t.Fatalf("anchor ref target = %q, want %q", refSHA, snap.TreeSHA)
+	}
 }
 
 func startCheckpointListClient(t *testing.T, handler hubv1connect.CheckpointServiceHandler) hubv1connect.CheckpointServiceClient {

@@ -1116,17 +1116,24 @@ type uiFakeNodeRestore struct {
 	mu            sync.Mutex
 	calls         []worktreerestore.Request
 	completeCalls []string
+	lastResult    worktreerestore.Result
 	err           error
+	onRestore     func(worktreerestore.Request)
 }
 
 func (f *uiFakeNodeRestore) RestoreWorktree(_ context.Context, req worktreerestore.Request) (worktreerestore.Result, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.calls = append(f.calls, req)
-	if f.err != nil {
-		return worktreerestore.Result{}, f.err
+	err := f.err
+	onRestore := f.onRestore
+	f.mu.Unlock()
+	if onRestore != nil {
+		onRestore(req)
 	}
-	return worktreerestore.Result{
+	if err != nil {
+		return worktreerestore.Result{}, err
+	}
+	res := worktreerestore.Result{
 		IdempotencyKey: req.IdempotencyKey,
 		WorktreeID:     req.WorktreeID,
 		SessionID:      req.SessionID,
@@ -1135,7 +1142,11 @@ func (f *uiFakeNodeRestore) RestoreWorktree(_ context.Context, req worktreeresto
 		DiskRestored:   true,
 		HubPending:     true,
 		SafetySnapshot: &worktreerestore.SafetySnapshot{RefName: "refs/agent-checkpoints/ui-safety", TreeSHA: "safety-tree"},
-	}, nil
+	}
+	f.mu.Lock()
+	f.lastResult = res
+	f.mu.Unlock()
+	return res, nil
 }
 
 func (f *uiFakeNodeRestore) CompleteWorktreeRestore(_ context.Context, key string) (worktreerestore.Result, error) {
@@ -1143,6 +1154,12 @@ func (f *uiFakeNodeRestore) CompleteWorktreeRestore(_ context.Context, key strin
 	defer f.mu.Unlock()
 	f.completeCalls = append(f.completeCalls, key)
 	return worktreerestore.Result{IdempotencyKey: key, Stage: worktreerestore.StageDone, DiskRestored: true, HubCompleted: true}, nil
+}
+
+func (f *uiFakeNodeRestore) WorktreeRestoreStatus(_ context.Context, key string) (worktreerestore.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastResult, nil
 }
 
 func (f *uiFakeNodeRestore) snapshot() ([]worktreerestore.Request, []string) {
@@ -3588,6 +3605,11 @@ func TestUIE2ECheckpointWorktreeRestore(t *testing.T) {
 	if !strings.Contains(f.app.State().Banner, "Restored checkpoint") {
 		t.Fatalf("combined restore banner = %q", f.app.State().Banner)
 	}
+	f.tt.Advance(500 * time.Millisecond)
+	f.tt.Frame()
+	if !f.tt.HasText("Restored checkpoint worktree target: worktree files, Git state, and conversation branch.") {
+		t.Fatalf("combined success status card not rendered; texts=%v", f.tt.Texts())
+	}
 	if f.tt.HasText("Disk restored to checkpoint") && !f.tt.HasText("Restored checkpoint") {
 		t.Fatalf("combined success rendered as partial: %v", f.tt.Texts())
 	}
@@ -3617,21 +3639,32 @@ func TestUIE2ECheckpointWorktreeRestore(t *testing.T) {
 		t.Fatalf("restored branch not rendered; texts=%v", f.tt.Texts())
 	}
 
-	// Partial failure: a terminal session makes the real Hub reject
-	// RestoreCheckpoint after the node already restored disk. The UI must show
-	// the explicit pending-conversation state and a Retry action.
+	// Partial failure: the session becomes terminal between the Hub preflight
+	// and the Hub RestoreCheckpoint RPC, so the real Hub rejects after the node
+	// already restored disk. The UI must show the explicit pending-conversation
+	// state and a Retry action.
 	partialTitle := "E2E Partial Restore"
 	partialSession, partialFirst, _, _, partialCP := seedWorktreeCheckpointSession(
-		t, f, partialTitle, "partial branch one", "partial branch two", "active", "partial target")
-	// Give the Hub session an active execution epoch that the desktop (with no
-	// live local node fence) cannot satisfy; the Hub RestoreCheckpoint rejects
-	// after the node already restored the disk.
-	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE sessions SET execution_fencing_token = 123 WHERE id = $1`, partialSession)
-		return err
-	}); err != nil {
-		t.Fatalf("seed active execution fence: %v", err)
+		t, f, partialTitle, "partial branch one", "partial branch two", "waiting_input", "partial target")
+	previousOnRestore := nodeRestore.onRestore
+	nodeRestore.mu.Lock()
+	nodeRestore.onRestore = func(req worktreerestore.Request) {
+		if req.SessionID != partialSession.String() {
+			return
+		}
+		if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE sessions SET status = 'completed' WHERE id = $1`, partialSession)
+			return err
+		}); err != nil {
+			t.Errorf("mark partial session terminal: %v", err)
+		}
 	}
+	nodeRestore.mu.Unlock()
+	defer func() {
+		nodeRestore.mu.Lock()
+		nodeRestore.onRestore = previousOnRestore
+		nodeRestore.mu.Unlock()
+	}()
 	openSeededSession(t, f, partialSession, partialTitle)
 	frameUntil(t, f.tt, 30*time.Second, "terminal branch loaded", func() bool {
 		st := f.app.State()

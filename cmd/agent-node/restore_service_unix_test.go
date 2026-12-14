@@ -12,108 +12,13 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
 )
-
-type restoreRepo struct {
-	dir        string
-	targetTree string
-	targetHead string
-	laterHead  string
-}
-
-func runGitTest(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
-		"GIT_AUTHOR_NAME=Restore Test",
-		"GIT_AUTHOR_EMAIL=restore-test@example.invalid",
-		"GIT_COMMITTER_NAME=Restore Test",
-		"GIT_COMMITTER_EMAIL=restore-test@example.invalid",
-	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// newRestoreRepo builds a repo at v1 commit, advances HEAD with a later commit,
-// then leaves uncommitted user changes and untracked files that the safety
-// snapshot must recover.
-func newRestoreRepo(t *testing.T) restoreRepo {
-	t.Helper()
-	dir := t.TempDir()
-	runGitTest(t, dir, "init", "-q", "-b", "main")
-	runGitTest(t, dir, "config", "user.name", "Restore Test")
-	runGitTest(t, dir, "config", "user.email", "restore-test@example.invalid")
-	if err := os.WriteFile(filepath.Join(dir, "tracked.txt"), []byte("v1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, dir, "add", "tracked.txt")
-	runGitTest(t, dir, "commit", "-q", "-m", "checkpoint state")
-	targetHead := runGitTest(t, dir, "rev-parse", "HEAD")
-	targetTree := runGitTest(t, dir, "rev-parse", "HEAD^{tree}")
-
-	if err := os.WriteFile(filepath.Join(dir, "tracked.txt"), []byte("later-commit\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, dir, "add", "tracked.txt")
-	runGitTest(t, dir, "commit", "-q", "-m", "later commit")
-	laterHead := runGitTest(t, dir, "rev-parse", "HEAD")
-	if err := os.WriteFile(filepath.Join(dir, "tracked.txt"), []byte("pre-restore-work\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "untracked-pre-restore.txt"), []byte("keep me recoverable\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "extra-after-checkpoint.txt"), []byte("remove me\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return restoreRepo{dir: dir, targetTree: targetTree, targetHead: targetHead, laterHead: laterHead}
-}
-
-func assertRepoAtPreRestore(t *testing.T, repo restoreRepo) {
-	t.Helper()
-	got, err := os.ReadFile(filepath.Join(repo.dir, "tracked.txt"))
-	if err != nil || string(got) != "pre-restore-work\n" {
-		t.Fatalf("tracked.txt changed before restore: %q err=%v", got, err)
-	}
-	for _, name := range []string{"untracked-pre-restore.txt", "extra-after-checkpoint.txt"} {
-		if _, err := os.Stat(filepath.Join(repo.dir, name)); err != nil {
-			t.Fatalf("%s missing before restore: %v", name, err)
-		}
-	}
-	if head := runGitTest(t, repo.dir, "rev-parse", "HEAD"); head != repo.laterHead {
-		t.Fatalf("HEAD = %s before restore, want %s", head, repo.laterHead)
-	}
-}
-
-func assertRepoAtTarget(t *testing.T, repo restoreRepo) {
-	t.Helper()
-	got, err := os.ReadFile(filepath.Join(repo.dir, "tracked.txt"))
-	if err != nil || string(got) != "v1\n" {
-		t.Fatalf("tracked.txt = %q err=%v, want v1", got, err)
-	}
-	for _, name := range []string{"untracked-pre-restore.txt", "extra-after-checkpoint.txt"} {
-		if _, err := os.Stat(filepath.Join(repo.dir, name)); !os.IsNotExist(err) {
-			t.Fatalf("%s still present after restore: %v", name, err)
-		}
-	}
-	if head := runGitTest(t, repo.dir, "rev-parse", "HEAD"); head != repo.targetHead {
-		t.Fatalf("HEAD = %s after restore, want %s", head, repo.targetHead)
-	}
-	if branch := runGitTest(t, repo.dir, "symbolic-ref", "--short", "HEAD"); branch != "main" {
-		t.Fatalf("branch = %s, want main", branch)
-	}
-}
 
 type restoreTestService struct {
 	socket string
@@ -125,7 +30,7 @@ type restoreTestService struct {
 	store  *worktreerestore.Store
 }
 
-func startRestoreTestService(t *testing.T, status *statusStore, store *worktreerestore.Store, resolver restoreTargetResolver, token string, socket string) *restoreTestService {
+func startRestoreTestService(t *testing.T, status *statusStore, store *worktreerestore.Store, resolver worktreerestore.Resolver, token string, socket string) *restoreTestService {
 	t.Helper()
 	if socket == "" {
 		socket = filepath.Join(t.TempDir(), "node.sock")
@@ -227,7 +132,10 @@ func TestLocalServiceRestoreSuccessStagesDuplicateAndComplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolver := newSingleWorktreeResolver("wt-1", repo.dir, status)
+	resolver := mustSingleResolver(t, "wt-1", repo.dir, status)
+	if err != nil {
+		t.Fatal(err)
+	}
 	svc := startRestoreTestService(t, status, store, resolver, "test-token", "")
 
 	req := restoreReq(repo, "restore-key-1", 0)
@@ -351,7 +259,10 @@ func TestLocalServiceRestoreFencingAndWrongWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolver := newSingleWorktreeResolver("wt-1", repo.dir, status)
+	resolver := mustSingleResolver(t, "wt-1", repo.dir, status)
+	if err != nil {
+		t.Fatal(err)
+	}
 	svc := startRestoreTestService(t, status, store, resolver, "test-token", "")
 
 	assertRejected := func(name string, req worktreerestore.Request, wantStatus int, wantCode string) {
@@ -399,7 +310,7 @@ func TestLocalServiceRestorePartialStateSurvivesRestartAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := newRestoreStatusStore("wt-1", 0)
-	first := startRestoreTestService(t, status, store, newSingleWorktreeResolver("wt-1", repo.dir, status), "test-token", "")
+	first := startRestoreTestService(t, status, store, mustSingleResolver(t, "wt-1", repo.dir, status), "test-token", "")
 	req := restoreReq(repo, "partial-key", 0)
 	code, body := first.request(t, http.MethodPost, "/v1/worktree/restore", "test-token", req)
 	if code != http.StatusOK {
@@ -423,7 +334,7 @@ func TestLocalServiceRestorePartialStateSurvivesRestartAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	restartedStatus := newRestoreStatusStore("wt-1", 0)
-	second := startRestoreTestService(t, restartedStatus, restartedStore, newSingleWorktreeResolver("wt-1", repo.dir, restartedStatus), "test-token", filepath.Join(t.TempDir(), "restarted.sock"))
+	second := startRestoreTestService(t, restartedStatus, restartedStore, mustSingleResolver(t, "wt-1", repo.dir, restartedStatus), "test-token", filepath.Join(t.TempDir(), "restarted.sock"))
 	code, body = second.request(t, http.MethodGet, "/v1/worktree/restore?idempotency_key="+req.IdempotencyKey, "test-token", nil)
 	if code != http.StatusOK {
 		t.Fatalf("status after restart = %d body=%s", code, body)
@@ -456,18 +367,20 @@ func TestDaemonRestoreFencingRegistryAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := newRestoreRepo(t)
-	if err := registry.RegisterPath("wt-1", repo.dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := registry.AcquireLease("wt-1", "session-1", repo.dir, 11); err != nil {
+	if err := registry.AcquireLease(context.Background(), "wt-1", "session-1", repo.dir, 11, time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	store, err := worktreerestore.OpenStore(filepath.Join(stateDir, "restore-state"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	tracker := newLeaseStateTracker()
+	tracker.Update(lease.Snapshot{
+		WorktreeID: "wt-1", SessionID: "session-1", Held: true, FencingToken: 11,
+		LeaseExpiresAt: time.Now().Add(time.Minute),
+	})
 	status := newRestoreStatusStore("", 0)
-	svc := startRestoreTestService(t, status, store, registry, "test-token", "")
+	svc := startRestoreTestService(t, status, store, newDaemonLeaseResolver(registry, tracker), "test-token", "")
 
 	stale := restoreReq(repo, "daemon-stale", 10)
 	code, body := svc.request(t, http.MethodPost, "/v1/worktree/restore", "test-token", stale)
@@ -493,14 +406,9 @@ func TestDaemonRestoreFencingRegistryAndPersistence(t *testing.T) {
 	// A released lease must reject its old token as expired; after a daemon
 	// restart the persisted path is still known and a zero fence works.
 	repo2 := newRestoreRepo(t)
-	registry2 := registry
-	if err := registry2.RegisterPath("wt-2", repo2.dir); err != nil {
+	if err := registry.AcquireLease(context.Background(), "wt-2", "session-2", repo2.dir, 5, time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry2.AcquireLease("wt-2", "session-2", repo2.dir, 5); err != nil {
-		t.Fatal(err)
-	}
-	registry2.ReleaseLease("wt-2", 5)
 
 	restartedRegistry, err := newDaemonWorktreeRegistry(stateDir)
 	if err != nil {
@@ -511,7 +419,7 @@ func TestDaemonRestoreFencingRegistryAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	status2 := newRestoreStatusStore("", 0)
-	svc2 := startRestoreTestService(t, status2, restartedStore, restartedRegistry, "test-token", filepath.Join(t.TempDir(), "daemon2.sock"))
+	svc2 := startRestoreTestService(t, status2, restartedStore, newDaemonLeaseResolver(restartedRegistry, newLeaseStateTracker()), "test-token", filepath.Join(t.TempDir(), "daemon2.sock"))
 	expired := restoreReq(repo2, "daemon-expired", 5)
 	expired.WorktreeID = "wt-2"
 	expired.SessionID = "session-2"
@@ -529,4 +437,27 @@ func TestDaemonRestoreFencingRegistryAndPersistence(t *testing.T) {
 		t.Fatalf("daemon idle restore after restart status=%d body=%s", code, body)
 	}
 	assertRepoAtTarget(t, repo2)
+}
+
+func mustSingleResolver(t *testing.T, worktreeID, dir string, status *statusStore) worktreerestore.Resolver {
+	t.Helper()
+	snap := status.Snapshot()
+	sessionID := snap.SessionID
+	if sessionID == "" {
+		sessionID = snap.LeaseSessionID
+	}
+	if sessionID == "" {
+		sessionID = "session-1"
+	}
+	tracker := newLeaseStateTracker()
+	resolver := newLeaseAwareSingleResolver(worktreeID, dir, sessionID, tracker)
+	return worktreerestore.ResolverFunc(func(wt, sess string, token int64) (string, error) {
+		cur := status.Snapshot()
+		tracker.Update(lease.Snapshot{
+			WorktreeID: worktreeID, SessionID: sessionID,
+			Held: cur.FencingToken > 0, FencingToken: cur.FencingToken,
+			LeaseExpiresAt: time.Now().Add(time.Minute),
+		})
+		return resolver.ResolveRestoreTarget(wt, sess, token)
+	})
 }

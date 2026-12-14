@@ -226,10 +226,11 @@ func TestResolveApproval(t *testing.T) {
 
 type fakeCheckpointService struct {
 	hubv1connect.UnimplementedCheckpointServiceHandler
-	mu        sync.Mutex
-	req       *hubv1.RestoreCheckpointRequest
-	listReq   *hubv1.ListCheckpointsRequest
-	createReq *hubv1.CreateCheckpointRequest
+	mu           sync.Mutex
+	req          *hubv1.RestoreCheckpointRequest
+	preflightReq *hubv1.PreflightRestoreCheckpointRequest
+	listReq      *hubv1.ListCheckpointsRequest
+	createReq    *hubv1.CreateCheckpointRequest
 }
 
 func (f *fakeCheckpointService) ListCheckpoints(_ context.Context, req *connect.Request[hubv1.ListCheckpointsRequest]) (*connect.Response[hubv1.ListCheckpointsResponse], error) {
@@ -262,6 +263,22 @@ func (f *fakeCheckpointService) CreateCheckpoint(_ context.Context, req *connect
 		MessageId: req.Msg.GetMessageId(), WorktreeId: req.Msg.GetWorktreeId(),
 		Label: req.Msg.GetLabel(), CreatedAt: timestamppb.New(time.Unix(1700000000, 0)),
 	}}), nil
+}
+
+func (f *fakeCheckpointService) PreflightRestoreCheckpoint(_ context.Context, req *connect.Request[hubv1.PreflightRestoreCheckpointRequest]) (*connect.Response[hubv1.PreflightRestoreCheckpointResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.preflightReq = req.Msg
+	return connect.NewResponse(&hubv1.PreflightRestoreCheckpointResponse{
+		Checkpoint: &hubv1.Checkpoint{
+			Id: req.Msg.GetCheckpointId(), WorkspaceId: req.Msg.GetWorkspaceId(),
+			SessionId: req.Msg.GetSessionId(), WorktreeId: req.Msg.GetWorktreeId(),
+			Label: "before", GitTreeSha: "tree-pre", GitHeadSha: "head-pre",
+		},
+		CurrentHeadMessageId: "m-head",
+		SessionStatus:        "waiting_input",
+		WorktreeId:           req.Msg.GetWorktreeId(),
+	}), nil
 }
 
 func (f *fakeCheckpointService) RestoreCheckpoint(_ context.Context, req *connect.Request[hubv1.RestoreCheckpointRequest]) (*connect.Response[hubv1.RestoreCheckpointResponse], error) {

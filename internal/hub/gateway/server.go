@@ -1715,6 +1715,106 @@ func (s *Server) CreateCheckpoint(
 	return connect.NewResponse(resp), nil
 }
 
+// PreflightRestoreCheckpoint performs the non-mutating authorization, session
+// state, checkpoint identity and fencing checks that RestoreCheckpoint will
+// enforce. It writes nothing and publishes no events so Desktop can reject an
+// ineligible restore before touching local worktree files.
+func (s *Server) PreflightRestoreCheckpoint(
+	ctx context.Context,
+	req *connect.Request[hubv1.PreflightRestoreCheckpointRequest],
+) (*connect.Response[hubv1.PreflightRestoreCheckpointResponse], error) {
+	if req == nil || req.Msg == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request is required"))
+	}
+	scope, err := s.requireWriteWorkspaceScope(ctx, req.Msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
+	}
+	sessionID, err := uuid.Parse(strings.TrimSpace(req.Msg.GetSessionId()))
+	if err != nil || sessionID == uuid.Nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid session_id"))
+	}
+	checkpointID, err := uuid.Parse(strings.TrimSpace(req.Msg.GetCheckpointId()))
+	if err != nil || checkpointID == uuid.Nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid checkpoint_id"))
+	}
+	requestedWorktree, err := parseOptionalUUID(req.Msg.GetWorktreeId(), "worktree_id")
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	if req.Msg.GetFencingToken() < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("fencing_token must be non-negative"))
+	}
+
+	var resp *hubv1.PreflightRestoreCheckpointResponse
+	err = db.WithScopeReadOnlyTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		var (
+			currentStatus string
+			sessWorktree  *uuid.UUID
+			sessHeadMsg   *uuid.UUID
+			sessFence     *int64
+		)
+		if err := tx.QueryRow(ctx, `
+			SELECT status, worktree_id, head_message_id, execution_fencing_token
+			FROM sessions
+			WHERE id = $1 AND workspace_id = $2`,
+			sessionID, *scope.WorkspaceID,
+		).Scan(&currentStatus, &sessWorktree, &sessHeadMsg, &sessFence); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return connect.NewError(connect.CodeNotFound, errors.New("session not found"))
+			}
+			return err
+		}
+		if isTerminalSessionStatus(currentStatus) {
+			return connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Errorf("cannot restore a checkpoint into terminal session (%s)", currentStatus))
+		}
+		if err := enforceCheckpointFencing(req.Msg.GetFencingToken(), sessFence); err != nil {
+			return err
+		}
+		cp, _, _, _, err := getCheckpointTx(ctx, tx, checkpointID, sessionID, *scope.WorkspaceID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return connect.NewError(connect.CodeNotFound, errors.New("checkpoint not found"))
+			}
+			return err
+		}
+		cpWorktreeID, err := parseOptionalUUID(cp.GetWorktreeId(), "checkpoint worktree_id")
+		if err != nil {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("checkpoint has an invalid worktree id"))
+		}
+		if cpWorktreeID != nil && sessWorktree != nil && *cpWorktreeID != *sessWorktree {
+			return connect.NewError(connect.CodeFailedPrecondition,
+				errors.New("checkpoint belongs to a different worktree than the session"))
+		}
+		if requestedWorktree != nil {
+			if sessWorktree != nil && *requestedWorktree != *sessWorktree {
+				return connect.NewError(connect.CodeFailedPrecondition,
+					errors.New("requested worktree does not belong to the session"))
+			}
+			if cpWorktreeID != nil && *requestedWorktree != *cpWorktreeID {
+				return connect.NewError(connect.CodeFailedPrecondition,
+					errors.New("checkpoint does not belong to the requested worktree"))
+			}
+		}
+		worktreeID := uuidPtrStr(sessWorktree)
+		if worktreeID == "" {
+			worktreeID = uuidPtrStr(cpWorktreeID)
+		}
+		resp = &hubv1.PreflightRestoreCheckpointResponse{
+			Checkpoint:           cp,
+			CurrentHeadMessageId: uuidPtrStr(sessHeadMsg),
+			SessionStatus:        currentStatus,
+			WorktreeId:           worktreeID,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, mapGatewayDBError(err, "preflight restore checkpoint")
+	}
+	return connect.NewResponse(resp), nil
+}
+
 // RestoreCheckpoint performs a non-destructive branch switch per ADR-0015:
 // it NEVER deletes messages, switches sessions.head_message_id to the checkpoint's message_id,
 // optionally records a safety snapshot of the pre-restore head, and restores summary +
@@ -1802,6 +1902,12 @@ func (s *Server) RestoreCheckpoint(
 				return connect.NewError(connect.CodeNotFound, errors.New("checkpoint not found"))
 			}
 			return err
+		}
+		if cpWorktreeID, err := parseOptionalUUID(cp.GetWorktreeId(), "checkpoint worktree_id"); err != nil {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("checkpoint has an invalid worktree id"))
+		} else if cpWorktreeID != nil && sessWorktreeID != nil && *cpWorktreeID != *sessWorktreeID {
+			return connect.NewError(connect.CodeFailedPrecondition,
+				errors.New("checkpoint belongs to a different worktree than the session"))
 		}
 
 		// Optionally create a safety snapshot checkpoint pointing at the pre-restore head before switching.

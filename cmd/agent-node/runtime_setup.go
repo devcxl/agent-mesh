@@ -191,6 +191,7 @@ func newHubEngine(ctx context.Context, cfg hubEngineConfig) (*runtime.Engine, er
 	sessionID := cfg.SessionID.String()
 	workspaceID := cfg.WorkspaceID.String()
 	worktreeID := cfg.WorktreeID.String()
+	repoDir := cfg.Tooling.root.RootDir()
 	surface, err := buildSessionToolSurface(ctx, cfg.Tooling.toolDefs, cfg.BuiltinClient, cfg.WorkspaceID, cfg.SessionID)
 	if err != nil {
 		return nil, err
@@ -235,8 +236,8 @@ func newHubEngine(ctx context.Context, cfg hubEngineConfig) (*runtime.Engine, er
 			sessionID:     sessionID,
 			fencingFn:     cfg.Guard.FencingToken,
 		},
-		Trees:       &treeAdapter{dir: cfg.Tooling.root.RootDir()},
-		Checkpoints: &checkpointAdapter{client: cfg.CheckpointClient, workspaceID: workspaceID, sessionID: sessionID, worktreeID: worktreeID, fencingFn: cfg.Guard.FencingToken},
+		Trees:       &treeAdapter{dir: repoDir},
+		Checkpoints: &checkpointAdapter{client: cfg.CheckpointClient, workspaceID: workspaceID, sessionID: sessionID, worktreeID: worktreeID, repoDir: repoDir, fencingFn: cfg.Guard.FencingToken},
 		Approvals:   newApprovalAdapterWithHub(cfg.ApprovalClient, cfg.HubClient, workspaceID, sessionID),
 		Journal:     journal,
 		Control:     &controlAdapter{client: cfg.HubClient},

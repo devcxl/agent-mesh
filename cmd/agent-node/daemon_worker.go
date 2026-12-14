@@ -188,12 +188,6 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 		return
 	}
 
-	if w.worktrees != nil {
-		if err := w.worktrees.RegisterPath(work.WorktreeID, work.WorktreePath); err != nil {
-			w.logger.Warn("persist worktree path failed", "worktree_id", work.WorktreeID, "err", err)
-		}
-	}
-
 	lock, err := w.acquireLocal(w.cfg.LocalLockPath(work.WorktreeID))
 	if err != nil {
 		if errors.Is(err, lease.ErrLocalLockHeld) {
@@ -261,13 +255,9 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 			if w.leaseStates != nil {
 				w.leaseStates.Update(snapshot)
 			}
-			if w.worktrees != nil {
-				if snapshot.Held {
-					if err := w.worktrees.AcquireLease(work.WorktreeID, work.SessionID, work.WorktreePath, snapshot.FencingToken); err != nil {
-						w.logger.Warn("record daemon worktree lease failed", "worktree_id", work.WorktreeID, "err", err)
-					}
-				} else {
-					w.worktrees.ReleaseLease(work.WorktreeID, snapshot.FencingToken)
+			if w.worktrees != nil && snapshot.Held {
+				if err := w.worktrees.AcquireLease(context.Background(), work.WorktreeID, work.SessionID, work.WorktreePath, snapshot.FencingToken, snapshot.LeaseExpiresAt); err != nil {
+					w.logger.Warn("record daemon worktree lease failed", "worktree_id", work.WorktreeID, "err", err)
 				}
 			}
 		},
@@ -304,10 +294,17 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 	}
 	if w.worktrees != nil {
 		token := guard.FencingToken()
-		if err := w.worktrees.AcquireLease(work.WorktreeID, work.SessionID, work.WorktreePath, token); err != nil {
-			w.logger.Warn("record daemon worktree lease failed", "worktree_id", work.WorktreeID, "err", err)
+		var expires time.Time
+		if provider, ok := guard.(interface{ Snapshot() lease.Snapshot }); ok {
+			snap := provider.Snapshot()
+			if snap.FencingToken > 0 {
+				token = snap.FencingToken
+			}
+			expires = snap.LeaseExpiresAt
 		}
-		defer w.worktrees.ReleaseLease(work.WorktreeID, token)
+		if err := w.worktrees.AcquireLease(turnCtx, work.WorktreeID, work.SessionID, work.WorktreePath, token, expires); err != nil {
+			w.logger.Warn("register trusted daemon worktree failed", "worktree_id", work.WorktreeID, "err", err)
+		}
 	}
 	if w.leaseStates != nil {
 		snapshot := lease.Snapshot{
@@ -318,7 +315,16 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 			FencingToken: guard.FencingToken(),
 		}
 		if provider, ok := guard.(interface{ Snapshot() lease.Snapshot }); ok {
-			snapshot = provider.Snapshot()
+			live := provider.Snapshot()
+			if live.FencingToken > 0 {
+				snapshot.FencingToken = live.FencingToken
+			}
+			if !live.LeaseExpiresAt.IsZero() {
+				snapshot.LeaseExpiresAt = live.LeaseExpiresAt
+			}
+			if !live.ExecutionDeadline.IsZero() {
+				snapshot.ExecutionDeadline = live.ExecutionDeadline
+			}
 		}
 		w.leaseStates.Update(snapshot)
 	}

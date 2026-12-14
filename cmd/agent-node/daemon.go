@@ -443,10 +443,14 @@ func runDaemon(
 		return 1
 	}
 	restoreService := newWorktreeRestoreService(worktreeRestoreConfig{
-		Store:    restoreStore,
-		Resolver: newDaemonLeaseResolver(registry, leaseStates),
-		Logger:   logger,
+		Store:            restoreStore,
+		Resolver:         newDaemonLeaseResolver(registry, leaseStates),
+		Logger:           logger,
+		AcquireExclusion: daemonRestoreExclusion(cfg),
 	})
+	if err := restoreService.ReconcileInterrupted(ctx); err != nil {
+		logger.Warn("reconcile interrupted restores failed", "err", err)
+	}
 	listener, err := ListenLocal(cfg.SocketPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: local service listener: %v\n", err)

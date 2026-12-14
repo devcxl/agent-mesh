@@ -32,6 +32,11 @@ const (
 	CodeIdempotencyConflict = "idempotency_conflict"
 	CodeRestoreFailed       = "restore_failed"
 	CodeNotFound            = "not_found"
+	CodeWorktreeBusy        = "worktree_busy"
+	CodeStateDiverged       = "state_diverged"
+	CodeProtectedCollision  = "protected_path_collision"
+	CodeRecoveryRequired    = "recovery_required"
+	CodePayloadTooLarge     = "payload_too_large"
 )
 
 // Resolver/runtime sentinel errors. They are wrapped with context so callers
@@ -41,6 +46,9 @@ var (
 	ErrFencingExpired      = errors.New("worktree restore: fencing token expired")
 	ErrWrongWorktree       = errors.New("worktree restore: worktree not hosted by this node")
 	ErrIdempotencyConflict = errors.New("worktree restore: idempotency key reused with a different request")
+	ErrWorktreeBusy        = errors.New("worktree restore: worktree is busy with an active execution")
+	ErrStateDiverged       = errors.New("worktree restore: checkout diverged from stored restore target")
+	ErrRecoveryRequired    = errors.New("worktree restore: interrupted restore requires recovery before further changes")
 )
 
 // Request is the node-local restore request. It carries the target checkpoint

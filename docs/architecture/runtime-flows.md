@@ -74,12 +74,13 @@ sequenceDiagram
 
 非破坏性回滚的设计目标：先自动创建 `is_safety_snapshot = true` 的安全快照 → 恢复 `git_branch_name`/`HEAD` + `git read-tree --reset -u <tree_sha>` + 仅清理新增的非 ignored 未跟踪文件 → Hub 切换 `sessions.head_message_id`（不物理删除 `messages`，保留账单与 redo）；早于压缩水位线时同步恢复 `session_summary_snapshot`。
 
-> **当前实现状态（#84 已接线）**：Desktop 的二次确认恢复先调用同机 `agent-node` 本地服务（UDS/Named Pipe，沿用 0600 token 的 Bearer 鉴权）的 `POST /v1/worktree/restore`，再调用 Hub `RestoreCheckpoint`。
+> **当前实现状态（#84 复核加固）**：Desktop 二次确认恢复的顺序为：本地终态检查 → Hub `PreflightRestoreCheckpoint`（只读鉴权/会话状态/checkpoint 归属/fencing）→ 同机 `agent-node` 本地服务（UDS/Named Pipe，Bearer 0600 token）`POST /v1/worktree/restore` → Hub `RestoreCheckpoint` → 节点 `POST /v1/worktree/restore/complete`。
 >
-> - **顺序**：Node 先校验工作树宿主与 fencing token，创建 Git 安全快照，执行 `gitops.RestoreSnapshot`（中止 merge/rebase → `read-tree --reset -u` → 清理新增未跟踪文件 → 恢复分支/HEAD），并按幂等键持久化阶段 `pending → safety_snapshot → restoring_git → switching_branch → awaiting_hub → done|failed`。Node 成功后返回 `awaiting_hub`（磁盘已恢复、Hub 对话分支待确认），Desktop 再用由同一确认幂等键派生的 Hub 幂等键调用 `RestoreCheckpoint`，成功后调用 `POST /v1/worktree/restore/complete` 将节点记录置为 `done`。
-> - **部分失败与重试**：Node 已恢复磁盘但 Hub 暂时不可用时，节点保留可重试的持久记录（重启不丢），Desktop 显示「磁盘已恢复，对话分支待恢复」而不是完整成功；重试沿用同一确认/ Hub 幂等键，Node 直接返回已存结果而不会再次执行 Git 恢复。
-> - **回滚**：Node 侧 Git 恢复中途失败时，若已创建安全快照则自动回滚到该快照并在记录中标注；Hub 侧失败则保留显式的持久部分状态，由 Desktop 展示并由用户重试。
-> - **fencing 与错误**：单会话/`--follow` 节点校验 `statusStore` 当前租约 token；常驻 daemon 为每个工作树记录运行中 worker 的租约 token 并持久化此前发现的工作树路径，活跃租约下必须匹配当前 token，否则返回可区分的 `stale_fencing_token` / `fencing_expired` / `wrong_worktree` 且不写盘。目标 Node 离线或不可达时 Desktop 明确报错，不声称工作树已恢复；仅无工作树快照的历史检查点才允许对话分支单独恢复。
+> - **顺序与互斥**：Hub 预检通过前不触盘；Node 执行/恢复互斥（daemon 复用本地 worktree flock，单会话/follow 使用进程内闸门）覆盖整个校验与 Git 操作，活跃 turn（含审批暂停期间）拒绝恢复并返回 `worktree_busy`，恢复期间 turn/worker 不会抢到租约。同一 session/worktree 在 Desktop 侧只允许一个未完成恢复。
+> - **预检/安全快照**：Node 在任何变更前持久化安全快照、原始 HEAD/refs、原始 index 字节与受保护路径清单；目标树会覆盖或删除被排除的 tracked 文件/ignored 本地内容时在任何写盘前返回 `protected_path_collision`。
+> - **阶段与崩溃恢复**：阶段 `pending → safety_snapshot → restoring_git → switching_branch → awaiting_hub → done|failed` 每步前持久化，落盘失败即中止；Node 启动/重试时对中断记录执行可校验回滚（refs、HEAD、index、工作树与受保护文件），回滚失败 fail-closed。
+> - **部分失败与重试**：Node 已恢复磁盘但 Hub 失败时保留 `awaiting_hub` 持久记录，Desktop 显示「磁盘已恢复，对话分支待恢复」并用同一 key 重试；重试前节点重新校验租约与 checkout 目标，偏离返回 `state_diverged`。节点 `/complete` 确认失败显示「等待节点完成确认」并可重试/查询节点状态对账。
+> - **fencing**：单会话/`--follow` 使用 `lease.Guard` 同步生命周期快照（session、held、epoch、expiry，审批暂停释放/重获与续期实时更新）；daemon 只信任成功 claim+lease 后的规范化路径/git-dir/目录标识并按守卫回调更新活跃 token，重启/恢复前校验替换与符号链接，拒绝旧 token、未持有/过期租约及错误 session。目标 Node 离线时 Desktop 明确报错，不声称工作树已恢复；仅无工作树快照的检查点按对话分支单独恢复并在 UI 明示。
 
 关键点：
 

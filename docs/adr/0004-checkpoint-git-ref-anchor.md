@@ -21,7 +21,7 @@
 3. 同时在 `checkpoints.git_ref_name` 记录该 ref 名，便于清理与审计；
 4. 可选把完整 Diff 上传为 `attachments.kind = 'checkpoint_diff'`，用于跨设备恢复或本地对象丢失时的兜底。
 
-**清理策略**：Checkpoint 记录被标记删除（或所属 Worktree `pruned`）时，同步 `git update-ref -d` 删除对应 ref，避免 ref 无界增长。
+**清理策略**：Checkpoint 记录被标记删除（或所属 Worktree `pruned`）时，同步 `git update-ref -d` 删除对应 ref，避免 ref 无界增长。节点 runtime 创建 checkpoint 后会使用 Hub 返回的 checkpoint id/`git_ref_name` 在本地仓库写入 `refs/agent-checkpoints/<id>` 锚定实际快照树（包含未提交文件内容）；恢复前创建的 `refs/agent-checkpoints/safety-*` 安全快照 ref 保留用于审计/人工恢复，不随 `git gc` 回收，需由后续清理策略显式删除。节点恢复前会校验锚定树对象仍存在。
 
 ## 后果
 

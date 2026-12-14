@@ -73,6 +73,12 @@ type sessionRunnerConfig struct {
 	Logger    *slog.Logger
 	Follow    bool
 	MaxTurns  int
+	// Gate excludes local worktree restores while this session executes and
+	// makes turn/lease (re)acquisition wait for an in-flight restore.
+	Gate *worktreeGate
+	// InitialExecutionRelease is the gate slot acquired by main before the
+	// initial worktree lease; the runner owns and releases it with the turn.
+	InitialExecutionRelease func()
 
 	// WaitSeconds is the per-request WaitForTurn long-poll bound. RetryInitial
 	// and RetryMax bound the backoff for transient WaitForTurn errors.
@@ -100,6 +106,8 @@ type sessionRunner struct {
 	retryMax      time.Duration
 	finishTimeout time.Duration
 	sleep         func(context.Context, time.Duration) error
+	gate          *worktreeGate
+	initialGate   func()
 }
 
 func newSessionRunner(cfg sessionRunnerConfig) *sessionRunner {
@@ -117,6 +125,8 @@ func newSessionRunner(cfg sessionRunnerConfig) *sessionRunner {
 		retryMax:      cfg.RetryMax,
 		finishTimeout: cfg.FinishTimeout,
 		sleep:         cfg.Sleep,
+		gate:          cfg.Gate,
+		initialGate:   cfg.InitialExecutionRelease,
 	}
 	if r.logger == nil {
 		r.logger = slog.Default()
@@ -153,6 +163,17 @@ func (r *sessionRunner) Run(ctx context.Context) error {
 // runOneShot preserves the original behaviour: one turn, then SessionFinish
 // (completed), so the process exits and the session becomes terminal.
 func (r *sessionRunner) runOneShot(ctx context.Context) error {
+	release := r.initialGate
+	if release == nil && r.gate != nil {
+		var err error
+		release, err = r.gate.BeginExecution(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if release != nil {
+		defer release()
+	}
 	result, err := r.engine.RunTurn(ctx, runtime.TurnInput{})
 	if err != nil {
 		r.store.SetState(string(runtime.StateFailed), err)
@@ -178,6 +199,19 @@ func (r *sessionRunner) runOneShot(ctx context.Context) error {
 // error/cancellation terminalizes the session. Between turns it owns no Hub
 // lease and no heartbeat, but keeps the process and local worktree flock alive.
 func (r *sessionRunner) runFollow(ctx context.Context) error {
+	release := r.initialGate
+	if release == nil && r.gate != nil {
+		var err error
+		release, err = r.gate.BeginExecution(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	token := r.lease.FencingToken()
 	if token <= 0 {
 		return r.finishWithError(ctx, errors.New("follow mode requires an acquired worktree lease"))
@@ -228,6 +262,10 @@ func (r *sessionRunner) runFollow(ctx context.Context) error {
 		r.lease.ResetForNextTurn()
 		r.store.SetFencing(0)
 		r.store.SetState(statusWaitingInput, nil)
+		if release != nil {
+			release()
+			release = nil
+		}
 
 		if r.maxTurns > 0 && turns >= r.maxTurns {
 			r.logger.Info("follow mode reached max turns; leaving session waiting_input", "turns", turns)
@@ -244,6 +282,13 @@ func (r *sessionRunner) runFollow(ctx context.Context) error {
 			return nil
 		}
 
+		if r.gate != nil {
+			next, err := r.gate.BeginExecution(ctx)
+			if err != nil {
+				return r.finishWithError(ctx, fmt.Errorf("acquire worktree execution gate: %w", err))
+			}
+			release = next
+		}
 		token, err = r.lease.Acquire(ctx)
 		if err != nil {
 			return r.finishWithError(ctx, fmt.Errorf("re-acquire worktree lease: %w", err))

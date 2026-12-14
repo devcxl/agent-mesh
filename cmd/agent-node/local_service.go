@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
 )
 
 // StatusSnapshot is the local service status payload. It never contains secrets.
@@ -133,6 +135,7 @@ type localService struct {
 	token    string
 	snapshot func() any
 	restores *worktreeRestoreService
+	mux      *http.ServeMux
 	srv      *http.Server
 	once     sync.Once
 }
@@ -152,6 +155,7 @@ func newLocalServiceWithSnapshot(listener net.Listener, token string, snapshot f
 	}
 	s := &localService{listener: listener, token: token, snapshot: snapshot}
 	mux := http.NewServeMux()
+	s.mux = mux
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -170,11 +174,12 @@ func newLocalServiceWithSnapshot(listener net.Listener, token string, snapshot f
 		}
 		writeJSON(w, http.StatusOK, s.snapshot())
 	})
-	mux.HandleFunc("/v1/worktree/restore", s.handleWorktreeRestore)
-	mux.HandleFunc("/v1/worktree/restore/complete", s.handleWorktreeRestoreComplete)
 	s.srv = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      worktreerestore.RestoreHTTPTimeout + 30*time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	return s
 }
@@ -182,6 +187,9 @@ func newLocalServiceWithSnapshot(listener net.Listener, token string, snapshot f
 // SetRestoreService attaches the worktree restore service before Start.
 func (s *localService) SetRestoreService(rs *worktreeRestoreService) {
 	s.restores = rs
+	if s.mux != nil {
+		worktreerestore.RegisterHandlers(s.mux, s.token, rs)
+	}
 }
 
 func (s *localService) authorized(r *http.Request) bool {

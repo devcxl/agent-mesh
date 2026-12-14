@@ -145,7 +145,10 @@ cmd/agent-desktop/internal/desktop/
 
 - 按 `seq_index` 顺序渲染文本 / thinking / tool_use / tool_result / attachment 块；
 - 工具块展示审批状态（pending / approved / modified_approved / rejected），可直接跳转审批；
-- 支持从 Checkpoint 联合恢复对话分支与目标机器工作树（需二次确认）：Desktop 先调用同机 `agent-node` 本地服务的 `/v1/worktree/restore`（包含 fencing 校验、Git 安全快照、幂等键与阶段状态），再调用 Hub `RestoreCheckpoint`。任一阶段失败都在会话面板明确展示；工作树已恢复但 Hub 对话分支暂时失败时显示「磁盘已恢复，对话分支待恢复」并支持使用同一幂等键重试。
+- 支持从 Checkpoint 联合恢复对话分支与目标机器工作树（需二次确认）：Desktop 先本地拒绝已知终态/归档会话，再调用 Hub `PreflightRestoreCheckpoint`（非破坏性校验鉴权、会话状态、checkpoint 归属与 fencing），通过后才调用同机 `agent-node` 本地服务 `/v1/worktree/restore`（fencing、执行/恢复互斥、Git 安全快照/受保护路径、幂等键与阶段状态），最后调用 Hub `RestoreCheckpoint` 与节点 `/complete`。
+- 同一 session/worktree 同时只允许一个未完成恢复（覆盖进行中、磁盘已恢复待 Hub、等待节点完成确认）；第二个确认被明确拒绝。过期操作回调按 workspace/session/view epoch 与操作 key 校验，不会替换当前聚焦会话或取消其流；后台结果按会话保留。
+- 任一阶段失败都在会话面板明确展示；工作树已恢复但 Hub 对话分支暂时失败时显示「磁盘已恢复，对话分支待恢复」并支持使用同一幂等键重试；节点 `/complete` 确认失败时显示「工作树和对话分支已恢复，等待节点完成确认」并支持用同一 key 重试/查询节点持久状态对账；节点报告 checkout 偏离时清除过期的磁盘成功状态并显示 `state_diverged`。
+- 仅含对话分支、没有 Git 工作树快照的 Checkpoint（包括 Desktop 新建检查点）在确认文案、成功横幅与持久状态卡片中明确标注「仅恢复对话分支」，不声称工作树文件/Git 状态已恢复。
 
 ## 6. 数据流与离线策略
 
