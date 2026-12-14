@@ -259,8 +259,15 @@ type Options struct {
 	NodeRestore     NodeRestoreAPI
 	// NodeRunner/NodeLaunch enable optional agent-node autostart. Both are
 	// inert unless NodeLaunch.Enabled is set explicitly.
-	NodeRunner         NodeRunner
-	NodeLaunch         NodeLaunchConfig
+	NodeRunner NodeRunner
+	NodeLaunch NodeLaunchConfig
+	// NodeEndpointForMode resolves the local socket/token endpoint for the
+	// active launch mode. It lets a live single<->daemon switch follow the
+	// node's mode-scoped default socket/token paths.
+	NodeEndpointForMode func(mode string) (socketPath, tokenFile string)
+	// SaveNodeSettings persists a validated/requested settings intent before
+	// the app applies it. Nil keeps settings in memory (tests).
+	SaveNodeSettings   func(NodeSettings) error
 	Cache              CacheAPI
 	Notify             func()
 	Notifier           func(title, body string)
@@ -281,38 +288,43 @@ type Options struct {
 // App owns the window-independent application state and the background
 // supervisor/stream goroutines.
 type App struct {
-	auth               AuthAPI
-	board              BoardAPI
-	boardActions       BoardActionsAPI
-	approvals          ApprovalsAPI
-	approvalActions    ApprovalActionsAPI
-	checkpoints        CheckpointAPI
-	tagging            TaggingAPI
-	taskGraph          TaskGraphAPI
-	streams            StreamAPI
-	node               NodeAPI
-	nodeRestore        NodeRestoreAPI
-	nodeRunner         NodeRunner
-	nodeLaunch         NodeLaunchConfig
-	nodeExitCh         chan nodeExit
-	nodeExitWait       chan struct{}
-	nodeRun            nodeRunState
-	cache              CacheAPI
-	sessionLister      SessionsAPI
-	account            AccountAPI
-	passkeys           PasskeyAPI
-	admin              AdminAPI
-	delegations        DelegationAPI
-	files              FilesAPI
-	sessionHistory     SessionHistoryAPI
-	composer           SessionComposerAPI
-	dialogs            FileDialogs
-	notify             func()
-	notifier           func(title, body string)
-	onPendingApprovals func(n int)
-	now                func() time.Time
-	pollInterval       time.Duration
-	logger             *slog.Logger
+	auth                AuthAPI
+	board               BoardAPI
+	boardActions        BoardActionsAPI
+	approvals           ApprovalsAPI
+	approvalActions     ApprovalActionsAPI
+	checkpoints         CheckpointAPI
+	tagging             TaggingAPI
+	taskGraph           TaskGraphAPI
+	streams             StreamAPI
+	node                NodeAPI
+	nodeRestore         NodeRestoreAPI
+	nodeRunner          NodeRunner
+	nodeLaunch          NodeLaunchConfig
+	nodeDesired         NodeSettings
+	nodeEndpointForMode func(mode string) (socketPath, tokenFile string)
+	saveNodeSettings    func(NodeSettings) error
+	nodeWakeCh          chan struct{}
+	nodeSettingsMu      sync.Mutex
+	nodeExitCh          chan nodeExit
+	nodeExitWait        chan struct{}
+	nodeRun             nodeRunState
+	cache               CacheAPI
+	sessionLister       SessionsAPI
+	account             AccountAPI
+	passkeys            PasskeyAPI
+	admin               AdminAPI
+	delegations         DelegationAPI
+	files               FilesAPI
+	sessionHistory      SessionHistoryAPI
+	composer            SessionComposerAPI
+	dialogs             FileDialogs
+	notify              func()
+	notifier            func(title, body string)
+	onPendingApprovals  func(n int)
+	now                 func() time.Time
+	pollInterval        time.Duration
+	logger              *slog.Logger
 
 	mu              sync.Mutex
 	state           State
@@ -380,15 +392,21 @@ type checkpointRestoreState struct {
 // nodeRunState is the supervisor's bookkeeping for the child it owns. It is
 // guarded by App.mu.
 type nodeRunState struct {
-	proc       NodeProcess
-	starting   bool
-	attempts   int
-	nextRetry  time.Time
-	startedAt  time.Time
-	gaveUp     bool
-	authFailed bool
-	phase      string
-	lastError  string
+	proc           NodeProcess
+	starting       bool
+	attempts       int
+	nextRetry      time.Time
+	startedAt      time.Time
+	healthySince   time.Time
+	gaveUp         bool
+	authFailed     bool
+	restarting     bool
+	stopping       bool
+	restartPending bool
+	restartFailed  bool
+	launch         NodeLaunchConfig
+	phase          string
+	lastError      string
 }
 
 // New builds an application. Call Start before using the async helpers.
@@ -409,39 +427,45 @@ func New(opts Options) *App {
 	if opts.NeedsHubSetup {
 		phase = PhaseSetup
 	}
+	launch := opts.NodeLaunch.normalized()
+	desired := NodeSettingsFromLaunch(launch)
 	app := &App{
-		auth:               opts.Auth,
-		board:              opts.Board,
-		boardActions:       opts.BoardActions,
-		approvals:          opts.Approvals,
-		approvalActions:    opts.ApprovalActions,
-		checkpoints:        opts.Checkpoints,
-		tagging:            opts.Tagging,
-		taskGraph:          opts.TaskGraph,
-		streams:            opts.Streams,
-		sessionLister:      opts.Sessions,
-		account:            opts.Account,
-		passkeys:           opts.Passkeys,
-		admin:              opts.Admin,
-		delegations:        opts.Delegations,
-		files:              opts.Files,
-		sessionHistory:     opts.SessionHistory,
-		composer:           opts.Composer,
-		dialogs:            opts.Dialogs,
-		node:               opts.Node,
-		nodeRestore:        opts.NodeRestore,
-		nodeRunner:         opts.NodeRunner,
-		nodeLaunch:         opts.NodeLaunch.normalized(),
-		nodeExitCh:         make(chan nodeExit, 1),
-		cache:              opts.Cache,
-		notify:             opts.Notify,
-		notifier:           opts.Notifier,
-		onPendingApprovals: opts.OnPendingApprovals,
-		now:                now,
-		pollInterval:       interval,
-		logger:             logger,
-		session:            &sessions.Store{},
-		inbox:              &approvals.State{},
+		auth:                opts.Auth,
+		board:               opts.Board,
+		boardActions:        opts.BoardActions,
+		approvals:           opts.Approvals,
+		approvalActions:     opts.ApprovalActions,
+		checkpoints:         opts.Checkpoints,
+		tagging:             opts.Tagging,
+		taskGraph:           opts.TaskGraph,
+		streams:             opts.Streams,
+		sessionLister:       opts.Sessions,
+		account:             opts.Account,
+		passkeys:            opts.Passkeys,
+		admin:               opts.Admin,
+		delegations:         opts.Delegations,
+		files:               opts.Files,
+		sessionHistory:      opts.SessionHistory,
+		composer:            opts.Composer,
+		dialogs:             opts.Dialogs,
+		node:                opts.Node,
+		nodeRestore:         opts.NodeRestore,
+		nodeRunner:          opts.NodeRunner,
+		nodeLaunch:          launch,
+		nodeDesired:         desired,
+		nodeEndpointForMode: opts.NodeEndpointForMode,
+		saveNodeSettings:    opts.SaveNodeSettings,
+		nodeWakeCh:          make(chan struct{}, 1),
+		nodeExitCh:          make(chan nodeExit, 1),
+		cache:               opts.Cache,
+		notify:              opts.Notify,
+		notifier:            opts.Notifier,
+		onPendingApprovals:  opts.OnPendingApprovals,
+		now:                 now,
+		pollInterval:        interval,
+		logger:              logger,
+		session:             &sessions.Store{},
+		inbox:               &approvals.State{},
 		state: State{
 			Phase:                phase,
 			Locale:               i18n.Current(),
@@ -459,6 +483,16 @@ func New(opts Options) *App {
 			Tags:    TagsState{Source: SourceNone},
 			Session: SessionState{Source: SourceNone, FollowEnd: true},
 			Files:   FilesState{Filter: FileFilterAll, Source: SourceNone},
+			Node: NodeState{
+				AutostartEnabled:      launch.Enabled,
+				DaemonConfigured:      launch.Mode == NodeModeDaemon,
+				MaxSessions:           daemonMaxFor(launch),
+				ConfiguredMode:        launch.Mode,
+				ConfiguredMaxSessions: daemonMaxFor(launch),
+				DesiredAutostart:      desired.Autostart,
+				DesiredMode:           desired.Mode,
+				DesiredMaxSessions:    desired.MaxSessions,
+			},
 		},
 	}
 	app.graphSync = newGraphSyncDebouncer(defaultGraphSyncDebounce, app.RefreshTaskGraphAsync)

@@ -75,6 +75,11 @@ type NodeLaunchConfig struct {
 	// StartupGrace is how long a freshly started child may report a missing
 	// local token before it is treated as an auth failure instead of startup.
 	StartupGrace time.Duration
+	// StableHealth is how long a managed child must stay healthy before the
+	// supervisor resets its crash-loop attempt counter. A child that becomes
+	// healthy briefly and crashes repeatedly therefore keeps escalating its
+	// backoff instead of resetting forever.
+	StableHealth time.Duration
 }
 
 // IsDaemon reports whether the supervisor was configured for resident mode.
@@ -101,6 +106,9 @@ func (c NodeLaunchConfig) normalized() NodeLaunchConfig {
 	}
 	if c.StartupGrace <= 0 {
 		c.StartupGrace = 30 * time.Second
+	}
+	if c.StableHealth <= 0 {
+		c.StableHealth = 30 * time.Second
 	}
 	return c
 }

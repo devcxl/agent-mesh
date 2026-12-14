@@ -23,6 +23,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/platform"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/views"
+	"github.com/devcxl/agent-mesh/internal/nodelocal"
 )
 
 // version is set at build time with MYGO_LDFLAGS="-X main.version=<version>";
@@ -214,16 +215,24 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 		logger:  logger,
 		ctx:     ctx,
 	}
+	nodeLaunch := app.NodeLaunchConfig{
+		Enabled:     cfg.NodeAutostart,
+		Path:        cfg.NodeBin,
+		Args:        cfg.NodeArgs,
+		Mode:        nodeMode(cfg.NodeDaemon),
+		MaxSessions: cfg.NodeMaxSessions,
+	}
+	if cfg.NodeDeviceID != "" {
+		nodeLaunch.Env = append(nodeLaunch.Env, "AGENT_MESH_DEVICE_ID="+cfg.NodeDeviceID)
+	}
 	opts := app.Options{
-		Node:        node,
-		NodeRestore: node,
-		NodeRunner:  app.NewExecNodeRunner(),
-		NodeLaunch: app.NodeLaunchConfig{
-			Enabled:     cfg.NodeAutostart,
-			Path:        cfg.NodeBin,
-			Args:        cfg.NodeArgs,
-			Mode:        nodeMode(cfg.NodeDaemon),
-			MaxSessions: cfg.NodeMaxSessions,
+		Node:                node,
+		NodeRestore:         node,
+		NodeRunner:          app.NewExecNodeRunner(),
+		NodeLaunch:          nodeLaunch,
+		NodeEndpointForMode: func(mode string) (string, string) { return desktopNodeEndpoints(cfg, mode) },
+		SaveNodeSettings: func(settings app.NodeSettings) error {
+			return app.WriteNodeSettingsFile(nodeSettingsPath(cfg.DataDir), settings)
 		},
 		Cache: storeAdapter(store),
 		Notify: func() {
@@ -514,6 +523,9 @@ func (s *shellActions) PreviewAttachment(id string) {
 func (s *shellActions) ClosePreview() { s.app.ClosePreview() }
 
 func (s *shellActions) RestartNode() { s.app.RestartNode() }
+func (s *shellActions) SetNodeSettings(settings app.NodeSettings) error {
+	return s.app.SetNodeSettings(settings)
+}
 
 // Admin console (issue #123).
 func (s *shellActions) RefreshAdmin() { s.app.RefreshAdmin() }
@@ -693,6 +705,103 @@ func nodeMode(daemon bool) string {
 	return app.NodeModeSingle
 }
 
+// nodeSettingOverrides carries explicit startup env/flag values for the
+// local-node settings. Nil fields are not overridden.
+type nodeSettingOverrides struct {
+	Autostart   *bool
+	Daemon      *bool
+	MaxSessions *int
+}
+
+// resolveNodeSettings merges persisted intent with explicit env and flag
+// overrides in order env then flags. Explicitly requesting daemon mode keeps
+// the historical "daemon implies autostart" CLI/environment behavior.
+func resolveNodeSettings(base app.NodeSettings, env, flags nodeSettingOverrides) app.NodeSettings {
+	s := app.NormalizeNodeSettings(base)
+	daemonExplicit := false
+	apply := func(o nodeSettingOverrides) {
+		if o.Autostart != nil {
+			s.Autostart = *o.Autostart
+		}
+		if o.Daemon != nil {
+			if *o.Daemon {
+				s.Mode = app.NodeModeDaemon
+			} else {
+				s.Mode = app.NodeModeSingle
+			}
+			daemonExplicit = true
+		}
+		if o.MaxSessions != nil {
+			s.MaxSessions = *o.MaxSessions
+		}
+	}
+	apply(env)
+	apply(flags)
+	if daemonExplicit && s.Mode == app.NodeModeDaemon {
+		s.Autostart = true
+	}
+	return s
+}
+
+// resolveDesktopDataDir isolates mutable desktop state per device when a
+// device identity was explicitly configured. The historical flat layout is
+// preserved for default (auto-generated identity) installs and for an existing
+// install whose root device-id file already names the explicit identity.
+func resolveDesktopDataDir(baseDir, deviceID string, explicit bool) string {
+	id := strings.TrimSpace(deviceID)
+	if !explicit || id == "" {
+		return baseDir
+	}
+	if data, err := os.ReadFile(filepath.Join(baseDir, "device-id")); err == nil {
+		if strings.TrimSpace(string(data)) == id {
+			return baseDir
+		}
+	}
+	return filepath.Join(baseDir, "devices", nodelocal.DeviceScope(id))
+}
+
+func nodeSettingsPath(dataDir string) string {
+	return filepath.Join(dataDir, "node-settings.json")
+}
+
+func nodeStateDir() string {
+	if dir := strings.TrimSpace(os.Getenv("AGENT_MESH_STATE_DIR")); dir != "" {
+		return dir
+	}
+	if dir, err := os.UserCacheDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "agent-node")
+	}
+	return filepath.Join(os.TempDir(), "agent-node")
+}
+
+func defaultDesktopNodeSocket(mode, deviceID string) string {
+	base := nodeclient.DefaultSocketPath()
+	if mode == app.NodeModeDaemon {
+		return nodelocal.DaemonSocketPath(base, deviceID)
+	}
+	return base
+}
+
+func defaultDesktopNodeTokenFile(mode, deviceID string) string {
+	stateDir := nodeStateDir()
+	if mode == app.NodeModeDaemon {
+		return nodelocal.DaemonTokenPath(stateDir, deviceID)
+	}
+	return filepath.Join(stateDir, nodelocal.TokenFileName(""))
+}
+
+func desktopNodeEndpoints(cfg config, mode string) (string, string) {
+	socket := cfg.NodeSocket
+	tokenFile := cfg.NodeTokenFile
+	if !cfg.nodeSocketExplicit {
+		socket = defaultDesktopNodeSocket(mode, cfg.NodeDeviceID)
+	}
+	if !cfg.nodeTokenExplicit {
+		tokenFile = defaultDesktopNodeTokenFile(mode, cfg.NodeDeviceID)
+	}
+	return socket, tokenFile
+}
+
 type config struct {
 	HubURL        string
 	DeviceID      string
@@ -718,22 +827,35 @@ type config struct {
 	// autostart). NodeMaxSessions bounds its concurrent workers.
 	NodeDaemon      bool
 	NodeMaxSessions int
+	// NodeDeviceID is the explicit device scope forwarded to the supervised
+	// node (empty for the default single-device layout).
+	NodeDeviceID       string
+	nodeSocketExplicit bool
+	nodeTokenExplicit  bool
 }
 
 func loadConfig() config {
+	envDeviceID := strings.TrimSpace(os.Getenv("AGENT_MESH_DEVICE_ID"))
+	envAutostartSet := strings.TrimSpace(os.Getenv("AGENT_MESH_NODE_AUTOSTART")) != ""
+	envDaemonSet := strings.TrimSpace(os.Getenv("AGENT_MESH_NODE_DAEMON")) != ""
+	envMaxSessionsSet := strings.TrimSpace(os.Getenv("AGENT_MESH_NODE_MAX_SESSIONS")) != ""
+	envNodeSocketSet := strings.TrimSpace(os.Getenv("AGENT_MESH_NODE_SOCKET")) != ""
+	envNodeTokenSet := strings.TrimSpace(os.Getenv("AGENT_MESH_NODE_TOKEN_FILE")) != ""
 	cfg := config{
-		HubURL:          envOr("AGENT_MESH_HUB_URL", ""),
-		DeviceID:        envOr("AGENT_MESH_DEVICE_ID", ""),
-		NodeSocket:      envOr("AGENT_MESH_NODE_SOCKET", nodeclient.DefaultSocketPath()),
-		NodeTokenFile:   envOr("AGENT_MESH_NODE_TOKEN_FILE", defaultNodeTokenFile()),
-		DataDir:         envOr("AGENT_MESH_DESKTOP_DATA", ""),
-		Theme:           "system",
-		Notifications:   true,
-		NodeAutostart:   envBool("AGENT_MESH_NODE_AUTOSTART", false),
-		NodeBin:         envOr("AGENT_MESH_NODE_BIN", ""),
-		NodeArgs:        strings.Fields(envOr("AGENT_MESH_NODE_ARGS", "")),
-		NodeDaemon:      envBool("AGENT_MESH_NODE_DAEMON", false),
-		NodeMaxSessions: envInt("AGENT_MESH_NODE_MAX_SESSIONS", 4),
+		HubURL:             envOr("AGENT_MESH_HUB_URL", ""),
+		DeviceID:           envDeviceID,
+		NodeSocket:         strings.TrimSpace(os.Getenv("AGENT_MESH_NODE_SOCKET")),
+		NodeTokenFile:      strings.TrimSpace(os.Getenv("AGENT_MESH_NODE_TOKEN_FILE")),
+		DataDir:            envOr("AGENT_MESH_DESKTOP_DATA", ""),
+		Theme:              "system",
+		Notifications:      true,
+		NodeAutostart:      envBool("AGENT_MESH_NODE_AUTOSTART", false),
+		NodeBin:            envOr("AGENT_MESH_NODE_BIN", ""),
+		NodeArgs:           strings.Fields(envOr("AGENT_MESH_NODE_ARGS", "")),
+		NodeDaemon:         envBool("AGENT_MESH_NODE_DAEMON", false),
+		NodeMaxSessions:    envInt("AGENT_MESH_NODE_MAX_SESSIONS", app.DefaultNodeMaxSessions),
+		nodeSocketExplicit: envNodeSocketSet,
+		nodeTokenExplicit:  envNodeTokenSet,
 	}
 	flag.StringVar(&cfg.HubURL, "hub-url", cfg.HubURL, "Hub control-plane origin, e.g. https://hub.example.com")
 	flag.StringVar(&cfg.DeviceID, "device-id", cfg.DeviceID, "Stable device identifier for this desktop install")
@@ -750,14 +872,70 @@ func loadConfig() config {
 	flag.BoolVar(&cfg.NodeDaemon, "node-daemon", cfg.NodeDaemon, "Run the supervised agent-node as a resident daemon (implies --node-autostart)")
 	flag.IntVar(&cfg.NodeMaxSessions, "node-max-sessions", cfg.NodeMaxSessions, "Daemon concurrent session cap (1-64, default 4)")
 	flag.Parse()
-
-	if cfg.NodeDaemon {
-		// The daemon is still an opt-in supervisor mode, but asking for it is
-		// itself the opt-in; requiring a second flag only causes confusion.
-		cfg.NodeAutostart = true
+	visited := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	if visited["node-socket"] {
+		cfg.nodeSocketExplicit = true
 	}
-	if cfg.NodeMaxSessions < 1 || cfg.NodeMaxSessions > 64 {
-		fmt.Fprintf(os.Stderr, "agent-desktop: --node-max-sessions must be between 1 and 64, got %d\n", cfg.NodeMaxSessions)
+	if visited["node-token-file"] {
+		cfg.nodeTokenExplicit = true
+	}
+
+	dir, err := platform.DataDir()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agent-desktop: %v\n", err)
+		os.Exit(1)
+	}
+	if cfg.DataDir == "" {
+		cfg.DataDir = dir
+	}
+	explicitDeviceID := envDeviceID != "" || (visited["device-id"] && strings.TrimSpace(cfg.DeviceID) != "")
+	baseDataDir := cfg.DataDir
+	cfg.DataDir = resolveDesktopDataDir(baseDataDir, cfg.DeviceID, explicitDeviceID)
+	if explicitDeviceID && filepath.Clean(cfg.DataDir) != filepath.Clean(baseDataDir) {
+		cfg.NodeDeviceID = strings.TrimSpace(cfg.DeviceID)
+	}
+
+	// Persisted node intent is merged over defaults, then explicit environment
+	// and CLI overrides win for this launch: CLI flag > env > persisted > defaults.
+	baseSettings := app.NodeSettings{Mode: app.NodeModeSingle, MaxSessions: app.DefaultNodeMaxSessions}
+	if persisted, ok, rerr := app.ReadNodeSettingsFile(nodeSettingsPath(cfg.DataDir)); rerr != nil {
+		fmt.Fprintf(os.Stderr, "agent-desktop: warning: ignoring node settings: %v\n", rerr)
+	} else if ok {
+		baseSettings = persisted
+	}
+	var envOverrides, flagOverrides nodeSettingOverrides
+	if envAutostartSet {
+		v := envBool("AGENT_MESH_NODE_AUTOSTART", false)
+		envOverrides.Autostart = &v
+	}
+	if envDaemonSet {
+		v := envBool("AGENT_MESH_NODE_DAEMON", false)
+		envOverrides.Daemon = &v
+	}
+	if envMaxSessionsSet {
+		v := envInt("AGENT_MESH_NODE_MAX_SESSIONS", app.DefaultNodeMaxSessions)
+		envOverrides.MaxSessions = &v
+	}
+	if visited["node-autostart"] {
+		v := cfg.NodeAutostart
+		flagOverrides.Autostart = &v
+	}
+	if visited["node-daemon"] {
+		v := cfg.NodeDaemon
+		flagOverrides.Daemon = &v
+	}
+	if visited["node-max-sessions"] {
+		v := cfg.NodeMaxSessions
+		flagOverrides.MaxSessions = &v
+	}
+	resolvedSettings := resolveNodeSettings(baseSettings, envOverrides, flagOverrides)
+	cfg.NodeAutostart = resolvedSettings.Autostart
+	cfg.NodeDaemon = resolvedSettings.Mode == app.NodeModeDaemon
+	cfg.NodeMaxSessions = resolvedSettings.MaxSessions
+
+	if cfg.NodeMaxSessions < 1 || cfg.NodeMaxSessions > app.MaxNodeSessions {
+		fmt.Fprintf(os.Stderr, "agent-desktop: --node-max-sessions must be between 1 and %d, got %d\n", app.MaxNodeSessions, cfg.NodeMaxSessions)
 		os.Exit(2)
 	}
 	if cfg.NodeDaemon {
@@ -776,13 +954,11 @@ func loadConfig() config {
 			os.Exit(2)
 		}
 	}
-	dir, err := platform.DataDir()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "agent-desktop: %v\n", err)
-		os.Exit(1)
+	if cfg.NodeSocket == "" {
+		cfg.NodeSocket = defaultDesktopNodeSocket(nodeMode(cfg.NodeDaemon), cfg.NodeDeviceID)
 	}
-	if cfg.DataDir == "" {
-		cfg.DataDir = dir
+	if cfg.NodeTokenFile == "" {
+		cfg.NodeTokenFile = defaultDesktopNodeTokenFile(nodeMode(cfg.NodeDaemon), cfg.NodeDeviceID)
 	}
 	// Locale resolution: AGENT_MESH_LANG wins (tests rely on it), then --lang,
 	// then the persisted locale file, then LANG/LC_ALL, then English. The
@@ -973,13 +1149,6 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func defaultNodeTokenFile() string {
-	if dir, err := os.UserCacheDir(); err == nil && dir != "" {
-		return filepath.Join(dir, "agent-node", "local-service.token")
-	}
-	return filepath.Join(os.TempDir(), "agent-node", "local-service.token")
 }
 
 func loadOrCreateDeviceID(dir string) (string, error) {

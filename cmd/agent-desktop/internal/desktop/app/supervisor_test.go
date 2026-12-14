@@ -347,6 +347,103 @@ func TestSupervisorHealthyResetsAttempts(t *testing.T) {
 	}
 }
 
+func TestSupervisorBriefHealthDoesNotResetBackoff(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	launch := autostartConfig()
+	launch.StableHealth = 5 * time.Second
+	launch.MaxAttempts = 3
+	launch.BackoffMin = time.Second
+	launch.BackoffMax = 2 * time.Second
+	a := newSupervisorApp(node, runner, clock, launch)
+	ctx := context.Background()
+
+	// Attempt 1 starts, becomes healthy briefly (< stable window), then crashes.
+	a.pollNode(ctx)
+	if runner.started() != 1 {
+		t.Fatalf("started = %d, want 1", runner.started())
+	}
+	node.err = nil
+	node.health = nodeclient.Health{Status: "ok"}
+	node.status = nodeclient.Status{State: "running", Protocol: "v1"}
+	a.pollNode(ctx)
+	clock.Advance(1 * time.Second)
+	node.err = errors.New("exit status 1")
+	a.handleNodeExit(nodeExit{pid: runner.last().Pid(), err: errors.New("exit status 1")})
+	st := a.State()
+	if st.Node.SupervisorPhase != supervisorBackoff || st.Node.Attempts != 1 {
+		t.Fatalf("after brief-health crash = %+v, want backoff attempt 1", st.Node)
+	}
+
+	// Retry 1 after 1s (attempt 2), briefly healthy, crash -> 2s backoff.
+	clock.Advance(time.Second)
+	a.pollNode(ctx)
+	if runner.started() != 2 {
+		t.Fatalf("started = %d, want 2", runner.started())
+	}
+	node.err = nil
+	a.pollNode(ctx)
+	clock.Advance(time.Second)
+	node.err = errors.New("exit status 1")
+	a.handleNodeExit(nodeExit{pid: runner.last().Pid(), err: errors.New("exit status 1")})
+	clock.Advance(time.Second)
+	a.pollNode(ctx)
+	if runner.started() != 2 {
+		t.Fatalf("started during 2s backoff = %d, want 2", runner.started())
+	}
+	clock.Advance(time.Second)
+	a.pollNode(ctx)
+	if runner.started() != 3 {
+		t.Fatalf("started after bounded backoff = %d, want 3", runner.started())
+	}
+	// Attempt 3 crashes and the supervisor gives up instead of resetting.
+	node.err = errors.New("exit status 1")
+	a.handleNodeExit(nodeExit{pid: runner.last().Pid(), err: errors.New("exit status 1")})
+	st = a.State()
+	if st.Node.SupervisorPhase != supervisorGaveUp {
+		t.Fatalf("phase = %q, want gave-up; brief health reset the backoff", st.Node.SupervisorPhase)
+	}
+	if st.Node.LastError == "" {
+		t.Fatal("give-up must be surfaced")
+	}
+}
+
+func TestSupervisorStableHealthResetsBackoff(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	launch := autostartConfig()
+	launch.StableHealth = 5 * time.Second
+	launch.MaxAttempts = 2
+	a := newSupervisorApp(node, runner, clock, launch)
+	ctx := context.Background()
+
+	a.pollNode(ctx)
+	node.err = nil
+	node.health = nodeclient.Health{Status: "ok"}
+	node.status = nodeclient.Status{State: "running", Protocol: "v1"}
+	a.pollNode(ctx)
+	clock.Advance(5 * time.Second)
+	a.pollNode(ctx)
+	if st := a.State(); st.Node.Attempts != 0 {
+		t.Fatalf("attempts after stable window = %d, want 0", st.Node.Attempts)
+	}
+	// After a stable run the crash starts a fresh retry chain rather than
+	// immediately giving up at MaxAttempts.
+	node.err = errors.New("exit status 1")
+	a.handleNodeExit(nodeExit{pid: runner.last().Pid(), err: errors.New("exit status 1")})
+	st := a.State()
+	if st.Node.SupervisorPhase != supervisorBackoff || st.Node.Attempts != 1 {
+		t.Fatalf("after stable-run crash = %+v, want backoff attempt 1", st.Node)
+	}
+	clock.Advance(time.Second)
+	a.pollNode(ctx)
+	if runner.started() != 2 {
+		t.Fatalf("started = %d, want retry after stable-run crash", runner.started())
+	}
+}
+
 func TestSupervisorStopsOwnedChildOnShutdown(t *testing.T) {
 	node := &fakeNode{err: errors.New("connection refused")}
 	runner := &fakeRunner{}

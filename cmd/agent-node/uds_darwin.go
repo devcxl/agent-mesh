@@ -43,6 +43,9 @@ func listenLocal(path string) (net.Listener, error) {
 		if info.Mode()&os.ModeSocket == 0 {
 			return nil, fmt.Errorf("agent-node: %s exists and is not a socket", path)
 		}
+		if socketIsLive(path) {
+			return nil, fmt.Errorf("agent-node: %s is already served by a live process", path)
+		}
 		if err := os.Remove(path); err != nil {
 			return nil, fmt.Errorf("agent-node: remove stale socket: %w", err)
 		}

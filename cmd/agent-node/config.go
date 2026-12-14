@@ -21,6 +21,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/node/sandbox"
 	"github.com/devcxl/agent-mesh/internal/node/toolhost/mcp"
 	"github.com/devcxl/agent-mesh/internal/node/wgclient"
+	"github.com/devcxl/agent-mesh/internal/nodelocal"
 )
 
 // MCPConfig is the on-disk MCP server catalog.
@@ -41,6 +42,10 @@ type Config struct {
 	// NodeID is an optional stable node identity surfaced through /v1/status.
 	// It is empty when the operator did not configure one.
 	NodeID string
+	// DeviceID is the optional device identity used for inbound A2A binding and
+	// to namespace daemon-scoped state files when multiple devices share one
+	// state directory. Empty keeps the legacy single-device paths.
+	DeviceID string
 
 	SocketPath string
 	StateDir   string
@@ -115,6 +120,7 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 		WorktreeID:              envOr("AGENT_MESH_WORKTREE_ID", ""),
 		WorktreeDir:             envOr("AGENT_MESH_WORKTREE_DIR", ""),
 		NodeID:                  envOr("AGENT_MESH_NODE_ID", ""),
+		DeviceID:                envOr("AGENT_MESH_DEVICE_ID", ""),
 		SocketPath:              envOr("AGENT_MESH_NODE_SOCKET", defaultSocket),
 		StateDir:                envOr("AGENT_MESH_STATE_DIR", defaultStateDir()),
 		ProtocolVersion:         envOr("AGENT_MESH_PROTOCOL_VERSION", "v1"),
@@ -164,6 +170,7 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	fs.StringVar(&cfg.WorktreeID, "worktree-id", cfg.WorktreeID, "Worktree UUID")
 	fs.StringVar(&cfg.WorktreeDir, "worktree-dir", cfg.WorktreeDir, "Local worktree directory")
 	fs.StringVar(&cfg.NodeID, "node-id", cfg.NodeID, "Optional stable node identity reported by /v1/status")
+	fs.StringVar(&cfg.DeviceID, "device-id", cfg.DeviceID, "Device identity used to namespace daemon state files when sharing a state directory")
 	fs.StringVar(&cfg.SocketPath, "socket", cfg.SocketPath, "Local UDS/Named Pipe path")
 	fs.StringVar(&cfg.StateDir, "state-dir", cfg.StateDir, "Node state directory (locks, tokens)")
 	fs.StringVar(&cfg.ProtocolVersion, "protocol-version", cfg.ProtocolVersion, "Reported node protocol version")
@@ -218,16 +225,18 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	//
 	// A daemon hosts many worktrees, so it gets its own daemon-scoped socket and
 	// token file instead of colliding with a manually started per-worktree node.
+	// When a device identity is configured, the daemon files are additionally
+	// namespaced by device so multiple devices can share one state directory.
 	if cfg.SocketPath == defaultSocket {
 		scope := cfg.WorktreeID
 		if cfg.Daemon {
-			scope = "daemon"
+			scope = nodelocal.DaemonScope(cfg.DeviceID)
 		}
 		cfg.SocketPath = worktreeScopedPath(defaultSocket, scope)
 	}
 	cfg.HubURL = strings.TrimRight(strings.TrimSpace(cfg.HubURL), "/")
 	if cfg.Daemon {
-		cfg.TokenPath = filepath.Join(cfg.StateDir, tokenFileName("daemon"))
+		cfg.TokenPath = nodelocal.DaemonTokenPath(cfg.StateDir, cfg.DeviceID)
 		if strings.TrimSpace(cfg.WorktreeID) != "" {
 			fmt.Fprintf(stderr, "warning: --worktree-id is ignored in daemon mode; each work item supplies its own worktree\n")
 			cfg.WorktreeID = ""
@@ -537,24 +546,18 @@ func (c *Config) LocalLockPath(worktreeID string) string {
 	return filepath.Join(c.StateDir, "locks", worktreeID+".lock")
 }
 
-// DaemonLockPath returns the device-global daemon lock. It prevents two
-// resident daemons from sharing one state dir/device identity.
+// DaemonLockPath returns the device-scoped daemon lock. It prevents two
+// resident daemons from sharing one state dir/device identity while allowing
+// distinct devices to share the state directory.
 func (c *Config) DaemonLockPath() string {
-	return filepath.Join(c.StateDir, "locks", "daemon.lock")
+	return nodelocal.DaemonLockPath(c.StateDir, c.DeviceID)
 }
 
 // worktreeScopedPath inserts a worktree id before the path's extension so
 // concurrent worktrees get distinct sockets/pipes while keeping the platform
 // convention (e.g. /run/user/1000/agent-node-<id>.sock, \\.\pipe\agent-node-<id>).
 func worktreeScopedPath(base, worktreeID string) string {
-	id := strings.TrimSpace(worktreeID)
-	if id == "" {
-		return base
-	}
-	if ext := filepath.Ext(base); ext != "" {
-		return strings.TrimSuffix(base, ext) + "-" + id + ext
-	}
-	return base + "-" + id
+	return nodelocal.ScopedSocketPath(base, worktreeID)
 }
 
 // tokenFileName scopes the local-service bearer token file by worktree id.

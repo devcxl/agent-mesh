@@ -48,7 +48,10 @@ func startA2AListener(
 	if err := validateA2AListenAddr(cfg.A2AListen, cfg.WGMeshCIDR); err != nil {
 		return noop, err
 	}
-	deviceID := strings.TrimSpace(os.Getenv("AGENT_MESH_DEVICE_ID"))
+	deviceID := strings.TrimSpace(cfg.DeviceID)
+	if deviceID == "" {
+		deviceID = strings.TrimSpace(os.Getenv("AGENT_MESH_DEVICE_ID"))
+	}
 	if deviceID == "" {
 		return noop, errors.New("agent-node: inbound A2A requires AGENT_MESH_DEVICE_ID so tickets bound to another node can be rejected")
 	}

@@ -39,6 +39,8 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
@@ -196,6 +198,9 @@ func (a *liveActions) PreviewAttachment(id string) {
 func (a *liveActions) ClosePreview() { a.app.ClosePreview() }
 
 func (a *liveActions) RestartNode() { a.app.RestartNode() }
+func (a *liveActions) SetNodeSettings(settings app.NodeSettings) error {
+	return a.app.SetNodeSettings(settings)
+}
 
 // Admin console (issue #123).
 func (a *liveActions) RefreshAdmin() { a.app.RefreshAdmin() }
@@ -523,6 +528,17 @@ func newUIFixtureWithNodeRestore(t *testing.T, nodeRestore app.NodeRestoreAPI) *
 
 func newUIFixtureWithHubCacheNodeRestore(t *testing.T, hub *testhub.Hub, cache *uiCache, nodeRestore app.NodeRestoreAPI) *uiFixture {
 	t.Helper()
+	return newUIFixtureWithHubCacheNodeRestoreOptions(t, hub, cache, nodeRestore, nil)
+}
+
+func newUIFixtureWithHubCacheNodeRestoreOptions(
+	t *testing.T,
+	hub *testhub.Hub,
+	cache *uiCache,
+	nodeRestore app.NodeRestoreAPI,
+	mutate func(*app.Options),
+) *uiFixture {
+	t.Helper()
 	client, err := hubclient.New(hubclient.Config{
 		BaseURL:  hub.PublicURL,
 		Store:    &hubclient.MemoryTokenStore{},
@@ -566,6 +582,9 @@ func newUIFixtureWithHubCacheNodeRestore(t *testing.T, hub *testhub.Hub, cache *
 	}
 	dialogs := newUIFileDialogs(t)
 	opts.Dialogs = dialogs
+	if mutate != nil {
+		mutate(&opts)
+	}
 
 	application := app.New(opts)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -3860,6 +3879,338 @@ func TestUIE2EQueuedRunOfflineDevice(t *testing.T) {
 	if afterCount != 1 {
 		t.Fatalf("sessions after repeat start = %d, want the queued session reused", afterCount)
 	}
+}
+
+// uiFakeNode is a controllable local-node API for the real-UI settings
+// scenario. The fake runner flips it between modes when a child starts, so the
+// supervisor observes realistic /healthz + /v1/status transitions over the
+// real app state machine.
+type uiFakeNode struct {
+	mu            sync.Mutex
+	reachable     bool
+	daemon        bool
+	maxSessions   int
+	activeSession int
+	endpoints     []string
+}
+
+func (n *uiFakeNode) configure(reachable, daemon bool, maxSessions int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.reachable = reachable
+	n.daemon = daemon
+	n.maxSessions = maxSessions
+	if !daemon {
+		n.maxSessions = 0
+	}
+}
+
+func (n *uiFakeNode) snapshot() (reachable, daemon bool, maxSessions int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.reachable, n.daemon, n.maxSessions
+}
+
+func (n *uiFakeNode) endpointsSnapshot() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]string(nil), n.endpoints...)
+}
+
+func (n *uiFakeNode) Health(context.Context) (nodeclient.Health, error) {
+	n.mu.Lock()
+	reachable := n.reachable
+	n.mu.Unlock()
+	if !reachable {
+		return nodeclient.Health{}, fmt.Errorf("ui fake node offline")
+	}
+	return nodeclient.Health{Status: "ok"}, nil
+}
+
+func (n *uiFakeNode) Status(context.Context) (nodeclient.Status, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.reachable {
+		return nodeclient.Status{}, fmt.Errorf("ui fake node offline")
+	}
+	status := nodeclient.Status{State: "running", Protocol: "v1", NodeID: "ui-fake-node"}
+	if n.daemon {
+		status.MaxSessions = n.maxSessions
+		status.ActiveSessions = n.activeSession
+	}
+	return status, nil
+}
+
+func (n *uiFakeNode) SetEndpoint(socketPath, tokenFile string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.endpoints = append(n.endpoints, socketPath+"|"+tokenFile)
+	return nil
+}
+
+type uiFakeProc struct {
+	pid  int
+	node *uiFakeNode
+	mu   sync.Mutex
+	exit chan struct{}
+	done bool
+	stop int
+}
+
+func (p *uiFakeProc) Pid() int { return p.pid }
+
+func (p *uiFakeProc) Wait() error {
+	<-p.exit
+	return nil
+}
+
+func (p *uiFakeProc) Stop() error {
+	p.mu.Lock()
+	if !p.done {
+		p.done = true
+		p.stop++
+		close(p.exit)
+	}
+	p.mu.Unlock()
+	p.node.configure(false, false, 0)
+	return nil
+}
+
+func (p *uiFakeProc) stopCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.stop
+}
+
+type uiFakeRunner struct {
+	mu    sync.Mutex
+	node  *uiFakeNode
+	procs []*uiFakeProc
+	args  [][]string
+}
+
+func (r *uiFakeRunner) Start(_ context.Context, _ string, args, _ []string) (app.NodeProcess, error) {
+	proc := &uiFakeProc{pid: 400 + len(r.procs), node: r.node, exit: make(chan struct{})}
+	daemon := false
+	maxSessions := 0
+	for _, arg := range args {
+		if arg == "--daemon" {
+			daemon = true
+		}
+		if strings.HasPrefix(arg, "--max-sessions=") {
+			_, _ = fmt.Sscanf(strings.TrimPrefix(arg, "--max-sessions="), "%d", &maxSessions)
+		}
+	}
+	r.mu.Lock()
+	r.procs = append(r.procs, proc)
+	r.args = append(r.args, append([]string(nil), args...))
+	r.mu.Unlock()
+	r.node.configure(true, daemon, maxSessions)
+	return proc, nil
+}
+
+func (r *uiFakeRunner) snapshot() (started int, lastArgs []string, procs []*uiFakeProc) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.args) > 0 {
+		lastArgs = append([]string(nil), r.args[len(r.args)-1]...)
+	}
+	return len(r.procs), lastArgs, append([]*uiFakeProc(nil), r.procs...)
+}
+
+// TestUIE2EDaemonSettingsLiveApplyAndRestartBanner drives the real Settings
+// screen against the real Hub and real app supervisor:
+//   - a desktop-owned single node is switched to daemon mode live (old child
+//     stopped, new child started with daemon args, persisted 0600 file updated);
+//   - max-sessions changes live through the accessible stepper;
+//   - an externally started node is never stopped, persists the intent, and
+//     shows an explicit restart-required banner with what will apply (EN + ZH).
+func TestUIE2EDaemonSettingsLiveApplyAndRestartBanner(t *testing.T) {
+	t.Cleanup(func() { _ = i18n.SetLocale(i18n.En) })
+	hub := testhub.New(t, testhub.Options{})
+	settingsPath := filepath.Join(t.TempDir(), "node-settings.json")
+	node := &uiFakeNode{}
+	runner := &uiFakeRunner{node: node}
+	launch := app.NodeLaunchConfig{
+		Enabled:      true,
+		Path:         "/opt/agent-mesh/agent-node",
+		Args:         []string{"--workspace-id", "ws-1"},
+		Mode:         app.NodeModeSingle,
+		MaxSessions:  4,
+		BackoffMin:   10 * time.Millisecond,
+		BackoffMax:   50 * time.Millisecond,
+		MaxAttempts:  3,
+		StartupGrace: time.Second,
+		StableHealth: 50 * time.Millisecond,
+	}
+	f := newUIFixtureWithHubCacheNodeRestoreOptions(t, hub, nil, nil, func(opts *app.Options) {
+		opts.Node = node
+		opts.NodeRunner = runner
+		opts.NodeLaunch = launch
+		opts.PollInterval = 20 * time.Millisecond
+		opts.NodeEndpointForMode = func(mode string) (string, string) {
+			return "ui-node-" + mode + ".sock", "ui-node-" + mode + ".token"
+		}
+		opts.SaveNodeSettings = func(settings app.NodeSettings) error {
+			return app.WriteNodeSettingsFile(settingsPath, settings)
+		}
+	})
+	f.login(t, hub.OwnerEmail, hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+
+	frameUntil(t, f.tt, 10*time.Second, "managed single node healthy", func() bool {
+		started, lastArgs, _ := runner.snapshot()
+		st := f.app.State()
+		return started >= 1 && len(lastArgs) >= 2 && lastArgs[0] == "--workspace-id" &&
+			st.Node.Reachable && st.Node.SupervisorPhase == "running"
+	})
+
+	if err := f.tt.Click("Settings"); err != nil {
+		t.Fatalf("open settings: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "settings open", func() bool {
+		return f.app.State().Tab == app.TabSettings
+	})
+	for _, want := range []string{
+		"Local node mode", "Single session", "Running node", "Max daemon sessions",
+		"Start agent-node automatically", "Single session mode", "Daemon mode",
+	} {
+		if !f.tt.HasText(want) {
+			t.Fatalf("settings missing %q; texts=%v", want, f.tt.Texts())
+		}
+	}
+	stepper, ok := f.tt.AccessByRole(ui.RoleStepper, "Max daemon sessions")
+	if !ok || stepper.Now != 4 {
+		t.Fatalf("max-sessions stepper = %+v (found=%v), want value 4", stepper, ok)
+	}
+
+	// Live apply: single -> daemon. The old desktop-owned child is stopped and
+	// a new daemon child starts with the new args; the persisted file matches.
+	if err := f.tt.Click("Daemon mode"); err != nil {
+		t.Fatalf("click daemon mode: %v", err)
+	}
+	frameUntil(t, f.tt, 15*time.Second, "live daemon restart complete", func() bool {
+		started, lastArgs, _ := runner.snapshot()
+		st := f.app.State()
+		return started >= 2 && len(lastArgs) > 0 && lastArgs[0] == "--daemon" &&
+			lastArgs[1] == "--max-sessions=4" &&
+			st.Node.Reachable && st.Node.Daemon && st.Node.MaxSessions == 4 &&
+			st.Node.SupervisorPhase == "running" && !st.Node.RestartRequired
+	})
+	_, _, procs := runner.snapshot()
+	if len(procs) < 2 || procs[0].stopCount() != 1 {
+		t.Fatalf("old child stops = %d (procs=%d), want 1", procs[0].stopCount(), len(procs))
+	}
+	persisted, found, err := app.ReadNodeSettingsFile(settingsPath)
+	if err != nil || !found {
+		t.Fatalf("read persisted settings: found=%v err=%v", found, err)
+	}
+	if persisted.Mode != app.NodeModeDaemon || persisted.MaxSessions != 4 || !persisted.Autostart {
+		t.Fatalf("persisted settings = %+v", persisted)
+	}
+	if !f.tt.HasText("Resident daemon · max 4 sessions") {
+		t.Fatalf("settings did not show running daemon mode; texts=%v", f.tt.Texts())
+	}
+	if f.tt.HasText("Restart required") {
+		t.Fatalf("live apply should not show restart-required; texts=%v", f.tt.Texts())
+	}
+
+	// Change max sessions through the accessible stepper (4 -> 5), causing a
+	// second live restart with --max-sessions=5.
+	stepper, ok = f.tt.AccessByRole(ui.RoleStepper, "Max daemon sessions")
+	if !ok {
+		t.Fatalf("stepper missing; accessible=%v", accessibleNames(f.tt))
+	}
+	f.tt.ClickAt(stepper.Bounds.X+stepper.Bounds.W/2, stepper.Bounds.Y+stepper.Bounds.H/4)
+	frameUntil(t, f.tt, 15*time.Second, "max sessions live apply", func() bool {
+		started, lastArgs, _ := runner.snapshot()
+		st := f.app.State()
+		return started >= 3 && len(lastArgs) >= 2 && lastArgs[1] == "--max-sessions=5" &&
+			st.Node.Reachable && st.Node.Daemon && st.Node.MaxSessions == 5 &&
+			st.Node.SupervisorPhase == "running" && !st.Node.RestartRequired
+	})
+	persisted, _, _ = app.ReadNodeSettingsFile(settingsPath)
+	if persisted.MaxSessions != 5 || persisted.Mode != app.NodeModeDaemon {
+		t.Fatalf("persisted after stepper = %+v", persisted)
+	}
+	if !f.tt.HasText("Resident daemon · max 5 sessions") {
+		t.Fatalf("settings did not show max 5; texts=%v", f.tt.Texts())
+	}
+
+	// External node scenario: changing settings must persist intent, show the
+	// restart-required banner, and never stop/replace the external node.
+	externalSettingsPath := filepath.Join(t.TempDir(), "external-node-settings.json")
+	externalNode := &uiFakeNode{}
+	externalNode.configure(true, false, 0)
+	externalRunner := &uiFakeRunner{node: externalNode}
+	f2 := newUIFixtureWithHubCacheNodeRestoreOptions(t, hub, nil, nil, func(opts *app.Options) {
+		opts.Node = externalNode
+		opts.NodeRunner = externalRunner
+		opts.NodeLaunch = launch
+		opts.PollInterval = 20 * time.Millisecond
+		opts.NodeEndpointForMode = func(mode string) (string, string) {
+			return "external-" + mode + ".sock", "external-" + mode + ".token"
+		}
+		opts.SaveNodeSettings = func(settings app.NodeSettings) error {
+			return app.WriteNodeSettingsFile(externalSettingsPath, settings)
+		}
+	})
+	f2.login(t, hub.OwnerEmail, hub.OwnerPassword)
+	f2.waitReady(t)
+	f2.waitBoardLoaded(t)
+	frameUntil(t, f2.tt, 10*time.Second, "external node observed", func() bool {
+		st := f2.app.State()
+		return st.Node.Reachable && !st.Node.Supervised && st.Node.SupervisorPhase == ""
+	})
+	if err := f2.tt.Click("Settings"); err != nil {
+		t.Fatalf("open settings (external): %v", err)
+	}
+	frameUntil(t, f2.tt, 10*time.Second, "settings open (external)", func() bool {
+		return f2.app.State().Tab == app.TabSettings
+	})
+	if err := f2.tt.Click("Daemon mode"); err != nil {
+		t.Fatalf("click daemon mode (external): %v", err)
+	}
+	frameUntil(t, f2.tt, 10*time.Second, "external restart-required state", func() bool {
+		st := f2.app.State()
+		return st.Node.RestartRequired && st.Node.RestartReason == app.RestartReasonExternal &&
+			st.Node.DesiredMode == app.NodeModeDaemon && !st.Node.Daemon
+	})
+	started, _, _ := externalRunner.snapshot()
+	if started != 0 {
+		t.Fatalf("external node was replaced: runner started %d children", started)
+	}
+	if got := externalNode.endpointsSnapshot(); len(got) != 0 {
+		t.Fatalf("external node endpoint switched: %v", got)
+	}
+	extPersisted, found, err := app.ReadNodeSettingsFile(externalSettingsPath)
+	if err != nil || !found || extPersisted.Mode != app.NodeModeDaemon {
+		t.Fatalf("external persisted = %+v found=%v err=%v", extPersisted, found, err)
+	}
+	if !f2.tt.HasText("Restart required") ||
+		!f2.tt.HasText("An externally started agent-node is running with different settings") ||
+		!f2.tt.HasText("Will apply: Resident daemon · max 4 sessions") {
+		t.Fatalf("restart-required banner missing; texts=%v", f2.tt.Texts())
+	}
+	// Chinese labels for the same state.
+	if err := f2.tt.Click("中文"); err != nil {
+		t.Fatalf("switch to Chinese: %v", err)
+	}
+	frameUntil(t, f2.tt, 10*time.Second, "Chinese settings", func() bool {
+		return f2.app.State().Locale == "zh-CN"
+	})
+	for _, want := range []string{"需要重启", "外部启动的 agent-node 正在以不同设置运行", "将应用：常驻守护进程 · 最多 4 个会话"} {
+		if !f2.tt.HasText(want) {
+			t.Fatalf("Chinese restart banner missing %q; texts=%v", want, f2.tt.Texts())
+		}
+	}
+	if err := f2.tt.Click("English"); err != nil {
+		t.Fatalf("switch back to English: %v", err)
+	}
+	frameUntil(t, f2.tt, 10*time.Second, "English settings restored", func() bool {
+		return f2.app.State().Locale == "en"
+	})
 }
 
 // clickAccessPrefix clicks the first accessible control whose name starts with
