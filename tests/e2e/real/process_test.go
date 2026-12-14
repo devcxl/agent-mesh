@@ -29,7 +29,10 @@ func (h *harness) buildBinaries() {
 	}
 	for _, name := range []string{"agent-hub", "agent-node", "agent-cli"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", h.bin(name), "./cmd/"+name)
+		args := []string{"build"}
+		args = append(args, binaryBuildFlags...)
+		args = append(args, "-trimpath", "-o", h.bin(name), "./cmd/"+name)
+		cmd := exec.CommandContext(ctx, "go", args...)
 		cmd.Dir = h.repoRoot
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 		out, err := cmd.CombinedOutput()

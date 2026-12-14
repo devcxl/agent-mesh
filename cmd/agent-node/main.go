@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -24,7 +23,6 @@ import (
 	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/runtime"
 	"github.com/devcxl/agent-mesh/internal/node/sandbox"
-	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
 )
 
 // version is injected at build time: -ldflags "-X main.version=<version>".
@@ -95,6 +93,12 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	// device, so it takes a separate path before the per-worktree lock/token.
 	if cfg.Daemon {
 		return runDaemon(ctx, cfg, stderr, logger, provider, security)
+	}
+	// Production builds fail closed when restore-state indicates an unresolved
+	// restore for this worktree; they never execute destructive reconciliation.
+	if err := checkSingleRestoreQuarantine(cfg); err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
 	}
 
 	ownerID, err := lease.NewOwnerID()
@@ -261,19 +265,10 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	heartbeat.Start(ctx)
 	defer heartbeat.Stop()
 
-	restoreStore, err := worktreerestore.OpenStore(filepath.Join(cfg.StateDir, "restore-state"))
+	restoreService, err := prepareSingleRestore(ctx, cfg, logger, leaseStates, gate)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: worktree restore state: %v\n", err)
 		return 1
-	}
-	restoreService := newWorktreeRestoreService(worktreeRestoreConfig{
-		Store:            restoreStore,
-		Resolver:         newLeaseAwareSingleResolver(cfg.WorktreeID, cfg.WorktreeDir, cfg.SessionID, leaseStates),
-		Logger:           logger,
-		AcquireExclusion: gate.RestoreExclusion(),
-	})
-	if err := restoreService.ReconcileInterrupted(ctx); err != nil {
-		logger.Warn("reconcile interrupted restores failed", "err", err)
 	}
 	listener, err := ListenLocal(cfg.SocketPath)
 	if err != nil {
@@ -281,7 +276,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 	service := newLocalService(listener, localToken, store)
-	service.SetRestoreService(restoreService)
+	attachRestoreService(service, restoreService)
 	service.Start()
 	defer func() { _ = service.Close() }()
 	stopWGReporter := startWGHandshakeReporter(ctx, newHandshakeProbe(cfg), store, logger)

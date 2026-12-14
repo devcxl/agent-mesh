@@ -22,6 +22,9 @@ const (
 	StageFailed          = "failed"
 )
 
+// RestoreHTTPTimeout bounds one restore Git operation server-side.
+const RestoreHTTPTimeout = 2 * time.Minute
+
 // Machine-readable error codes returned by the local service. Validation
 // failures use non-2xx HTTP statuses and never mutate the worktree.
 const (

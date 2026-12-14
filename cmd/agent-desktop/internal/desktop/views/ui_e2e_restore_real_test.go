@@ -1,3 +1,5 @@
+//go:build agentmesh_restore_dev
+
 package views
 
 import (
