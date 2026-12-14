@@ -917,8 +917,23 @@ type NodeState struct {
 	// SupervisorPhase is the autostart state machine phase: "", "starting",
 	// "backoff", "gave-up", "exited" or "auth-failed".
 	SupervisorPhase string
-	// AutostartEnabled mirrors the explicit AGENT_MESH_NODE_AUTOSTART config.
+	// AutostartEnabled mirrors the effective supervisor autostart policy.
 	AutostartEnabled bool
+	// ConfiguredMode/ConfiguredMaxSessions are the effective supervisor launch
+	// settings used for the managed child (or the next child start).
+	ConfiguredMode        string
+	ConfiguredMaxSessions int
+	// Desired* is the persisted user intent from Settings. It can differ from
+	// the running node when an external node is present or a live restart is
+	// still pending.
+	DesiredAutostart   bool
+	DesiredMode        string
+	DesiredMaxSessions int
+	// RestartRequired reports that the persisted intent cannot be applied to
+	// the running node (for example an externally started node is active or a
+	// live restart failed). RestartReason is "external" or "apply-failed".
+	RestartRequired bool
+	RestartReason   string
 	// Attempts counts consecutive failed starts/restarts.
 	Attempts  int
 	LastError string

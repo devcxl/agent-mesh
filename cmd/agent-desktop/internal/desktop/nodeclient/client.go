@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
@@ -148,8 +149,19 @@ type Health struct {
 	Status string `json:"status"`
 }
 
-// Client is a local agent-node client.
+// Client is a local agent-node client. Its endpoint can be switched when the
+// desktop changes the managed node between single-session and daemon mode.
 type Client struct {
+	mu          sync.RWMutex
+	socket      string
+	tokenFile   string
+	http        *http.Client
+	restoreHTTP *http.Client
+	timeout     time.Duration
+	customHTTP  bool
+}
+
+type endpointSnapshot struct {
 	socket      string
 	tokenFile   string
 	http        *http.Client
@@ -181,11 +193,64 @@ func New(cfg Config) (*Client, error) {
 		}
 		restoreHC = &http.Client{Timeout: restoreTimeout, Transport: newTransport(socket)}
 	}
-	return &Client{socket: socket, tokenFile: cfg.TokenFile, http: hc, restoreHTTP: restoreHC}, nil
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	return &Client{
+		socket:      socket,
+		tokenFile:   strings.TrimSpace(cfg.TokenFile),
+		http:        hc,
+		restoreHTTP: restoreHC,
+		timeout:     timeout,
+		customHTTP:  cfg.HTTPClient != nil,
+	}, nil
 }
 
 // SocketPath is the configured local socket.
-func (c *Client) SocketPath() string { return c.socket }
+func (c *Client) SocketPath() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.socket
+}
+
+// SetEndpoint switches the local socket/token endpoint used by subsequent
+// probes. Injected test HTTP clients keep their custom transport.
+func (c *Client) SetEndpoint(socketPath, tokenFile string) error {
+	socketPath = strings.TrimSpace(socketPath)
+	if socketPath == "" {
+		return errors.New("nodeclient: socket path is required")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.socket = socketPath
+	c.tokenFile = strings.TrimSpace(tokenFile)
+	if !c.customHTTP {
+		timeout := c.timeout
+		if timeout <= 0 {
+			timeout = 2 * time.Second
+		}
+		c.http = &http.Client{Timeout: timeout, Transport: newTransport(socketPath)}
+		restoreTimeout := timeout
+		if restoreTimeout < 2*time.Minute {
+			restoreTimeout = 2 * time.Minute
+		}
+		c.restoreHTTP = &http.Client{Timeout: restoreTimeout, Transport: newTransport(socketPath)}
+	}
+	return nil
+}
+
+func (c *Client) snapshot() endpointSnapshot {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return endpointSnapshot{socket: c.socket, tokenFile: c.tokenFile, http: c.http, restoreHTTP: c.restoreHTTP}
+}
+
+func (c *Client) restoreHTTPClient() *http.Client {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.restoreHTTP
+}
 
 // Health probes /healthz. It does not need the token.
 func (c *Client) Health(ctx context.Context) (Health, error) {
@@ -206,19 +271,20 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 }
 
 func (c *Client) get(ctx context.Context, path string, auth bool, out any) error {
+	snap := c.snapshot()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://agent-node"+path, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
 	if auth {
-		token, err := c.readToken()
+		token, err := readTokenFile(snap.tokenFile)
 		if err != nil {
 			return err
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := c.http.Do(req)
+	resp, err := snap.http.Do(req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return err
@@ -246,7 +312,7 @@ func (c *Client) get(ctx context.Context, path string, auth bool, out any) error
 // returns the stored result without a second restore.
 func (c *Client) RestoreWorktree(ctx context.Context, req worktreerestore.Request) (worktreerestore.Result, error) {
 	var out worktreerestore.Result
-	if err := c.doJSON(ctx, c.restoreHTTP, http.MethodPost, "/v1/worktree/restore", req, &out); err != nil {
+	if err := c.doJSON(ctx, c.restoreHTTPClient(), http.MethodPost, "/v1/worktree/restore", req, &out); err != nil {
 		return worktreerestore.Result{}, err
 	}
 	return out, nil
@@ -257,7 +323,7 @@ func (c *Client) RestoreWorktree(ctx context.Context, req worktreerestore.Reques
 func (c *Client) CompleteWorktreeRestore(ctx context.Context, idempotencyKey string) (worktreerestore.Result, error) {
 	var out worktreerestore.Result
 	body := map[string]string{"idempotency_key": strings.TrimSpace(idempotencyKey)}
-	if err := c.doJSON(ctx, c.restoreHTTP, http.MethodPost, "/v1/worktree/restore/complete", body, &out); err != nil {
+	if err := c.doJSON(ctx, c.restoreHTTPClient(), http.MethodPost, "/v1/worktree/restore/complete", body, &out); err != nil {
 		return worktreerestore.Result{}, err
 	}
 	return out, nil
@@ -269,15 +335,16 @@ func (c *Client) CompleteWorktreeRestore(ctx context.Context, idempotencyKey str
 func (c *Client) WorktreeRestoreStatus(ctx context.Context, idempotencyKey string) (worktreerestore.Result, error) {
 	var out worktreerestore.Result
 	path := "/v1/worktree/restore?idempotency_key=" + url.QueryEscape(strings.TrimSpace(idempotencyKey))
-	if err := c.doJSON(ctx, c.restoreHTTP, http.MethodGet, path, nil, &out); err != nil {
+	if err := c.doJSON(ctx, c.restoreHTTPClient(), http.MethodGet, path, nil, &out); err != nil {
 		return worktreerestore.Result{}, err
 	}
 	return out, nil
 }
 
 func (c *Client) doJSON(ctx context.Context, hc *http.Client, method, path string, input, out any) error {
+	snap := c.snapshot()
 	if hc == nil {
-		hc = c.http
+		hc = snap.http
 	}
 	var body io.Reader
 	if input != nil {
@@ -295,7 +362,7 @@ func (c *Client) doJSON(ctx context.Context, hc *http.Client, method, path strin
 	if input != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	token, err := c.readToken()
+	token, err := readTokenFile(snap.tokenFile)
 	if err != nil {
 		return err
 	}
@@ -330,17 +397,21 @@ func (c *Client) doJSON(ctx context.Context, hc *http.Client, method, path strin
 // readToken reads the startup token file. On Unix it rejects files that other
 // users could read or write, matching the 0600 contract of agent-node.
 func (c *Client) readToken() (string, error) {
-	if strings.TrimSpace(c.tokenFile) == "" {
+	return readTokenFile(c.snapshot().tokenFile)
+}
+
+func readTokenFile(tokenFile string) (string, error) {
+	if strings.TrimSpace(tokenFile) == "" {
 		return "", fmt.Errorf("%w: no token file configured", ErrNoToken)
 	}
-	info, err := os.Stat(c.tokenFile)
+	info, err := os.Stat(tokenFile)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrNoToken, err)
 	}
 	if err := checkTokenMode(info.Mode()); err != nil {
 		return "", fmt.Errorf("%w: %v", ErrNoToken, err)
 	}
-	data, err := os.ReadFile(c.tokenFile)
+	data, err := os.ReadFile(tokenFile)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrNoToken, err)
 	}

@@ -97,6 +97,8 @@ func supervisorLabel(node app.NodeState) string {
 		return i18n.T("node.supervisor.backoffNoAttempt")
 	case "gave-up":
 		return i18n.T("node.supervisor.gaveUp")
+	case "restarting":
+		return i18n.T("node.supervisor.restarting")
 	case "exited":
 		return i18n.T("node.supervisor.exited")
 	case "auth-failed":

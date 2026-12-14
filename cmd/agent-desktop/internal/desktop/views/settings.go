@@ -138,7 +138,7 @@ func (s *Shell) settingsHub(c *ui.Context, st app.State) {
 		t := c.Theme()
 		row := func(label, value string) {
 			ui.Row(c).FillWidth().Gap(12).Children(func() {
-				ui.Text(c, label).FontSize(10).TextColor(t.TextMuted).Width(120)
+				ui.Text(c, label).FontSize(10).TextColor(t.TextMuted).Width(200)
 				ui.Text(c, value).FontSize(11).Grow(1).Wrap()
 			})
 		}
@@ -158,14 +158,96 @@ func (s *Shell) settingsHub(c *ui.Context, st app.State) {
 			nodeVersion = i18n.T("settings.unknown")
 		}
 		row(i18n.T("settings.hub.nodeVersion"), nodeVersion)
-		mode := i18n.T("settings.node.single")
-		if st.Node.Daemon || st.Node.DaemonConfigured {
-			mode = i18n.T("settings.node.daemon")
+
+		desired := nodeSettingsForDisplay(st.Node)
+		// Local node mode/effective state and the persisted intent are shown
+		// separately so a pending change can never look like it already took
+		// effect on the running process.
+		running := i18n.T("settings.node.notRunning")
+		if st.Node.Reachable {
+			if st.Node.Daemon {
+				running = i18n.T("settings.node.modeDaemonMax", st.Node.MaxSessions)
+			} else {
+				running = i18n.T("settings.node.single")
+			}
 		}
-		row(i18n.T("settings.node.mode"), mode)
+		row(i18n.T("settings.node.mode"), nodeModeSummary(desired))
+		row(i18n.T("settings.node.running"), running)
 		if st.Node.Daemon {
 			row(i18n.T("settings.node.sessions"), fmt.Sprintf("%d/%d", st.Node.ActiveSessions, st.Node.MaxSessions))
 		}
+
+		if st.Node.RestartRequired {
+			ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(t.Background).Border(1, t.Warning).Children(func() {
+				ui.Column(c).Gap(3).Children(func() {
+					ui.Text(c, i18n.T("settings.node.restartRequired")).FontSize(11).Bold().TextColor(t.Warning)
+					detail := i18n.T("settings.node.restartRequiredExternal")
+					if st.Node.RestartReason == app.RestartReasonApplyFailed {
+						detail = i18n.T("settings.node.restartRequiredApplyFailed")
+					}
+					ui.Text(c, detail).FontSize(10).TextColor(t.TextMuted).Wrap()
+					ui.Text(c, i18n.T("settings.node.willApply", nodeModeSummary(desired))).FontSize(10).TextColor(t.TextMuted).Wrap()
+				})
+			})
+		}
+		if st.Node.SupervisorPhase == "restarting" {
+			ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(t.Background).Border(1, t.Border).Children(func() {
+				ui.Column(c).Gap(3).Children(func() {
+					ui.Text(c, i18n.T("settings.node.applying")).FontSize(11).Bold().TextColor(t.TextMuted)
+					ui.Text(c, i18n.T("settings.node.applyingDetail", nodeModeSummary(desired))).FontSize(10).TextColor(t.TextMuted).Wrap()
+				})
+			})
+		}
+
+		apply := func(next app.NodeSettings) {
+			if s.Actions == nil {
+				return
+			}
+			if err := s.Actions.SetNodeSettings(next); err != nil {
+				s.settingsNotice = err.Error()
+				return
+			}
+			s.settingsNotice = ""
+		}
+
+		autostart := desired.Autostart
+		ui.Toggle(c, &autostart, i18n.T("settings.node.autostart")).Width(340).OnChange(func() {
+			next := desired
+			next.Autostart = autostart
+			apply(next)
+		})
+
+		modeIdx := 0
+		if desired.Mode == app.NodeModeDaemon {
+			modeIdx = 1
+		}
+		ui.Segmented(c, &modeIdx,
+			i18n.T("settings.node.modeSingleOption"),
+			i18n.T("settings.node.modeDaemonOption"),
+		).Width(360).OnChange(func() {
+			next := desired
+			if modeIdx == 1 {
+				next.Mode = app.NodeModeDaemon
+			} else {
+				next.Mode = app.NodeModeSingle
+			}
+			apply(next)
+		})
+
+		maxSessions := float64(desired.MaxSessions)
+		ui.Field(c, i18n.T("settings.node.maxSessions"), func() {
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Stepper(c, &maxSessions, 1, app.MaxNodeSessions, 1).
+					Label(i18n.T("settings.node.maxSessions")).
+					OnChange(func() {
+						next := desired
+						next.MaxSessions = int(maxSessions + 0.5)
+						apply(next)
+					})
+				ui.Text(c, fmt.Sprintf("%d", desired.MaxSessions)).FontSize(11).TextColor(t.TextMuted)
+			})
+		})
+
 		ui.Text(c, i18n.T("settings.node.daemonHelp")).FontSize(10).TextColor(t.TextMuted).Wrap()
 		ui.Button(c, i18n.T("node.restart")).Width(220).OnClick(func() {
 			if s.Actions != nil {
@@ -173,6 +255,38 @@ func (s *Shell) settingsHub(c *ui.Context, st app.State) {
 			}
 		})
 	})
+}
+
+func nodeSettingsForDisplay(node app.NodeState) app.NodeSettings {
+	desired := app.NodeSettings{
+		Autostart:   node.DesiredAutostart,
+		Mode:        node.DesiredMode,
+		MaxSessions: node.DesiredMaxSessions,
+	}
+	if desired.Mode == "" {
+		if node.DaemonConfigured || node.Daemon {
+			desired.Mode = app.NodeModeDaemon
+		} else {
+			desired.Mode = app.NodeModeSingle
+		}
+	}
+	if desired.MaxSessions < 1 {
+		if node.ConfiguredMaxSessions > 0 {
+			desired.MaxSessions = node.ConfiguredMaxSessions
+		} else if node.Daemon && node.MaxSessions > 0 {
+			desired.MaxSessions = node.MaxSessions
+		} else {
+			desired.MaxSessions = app.DefaultNodeMaxSessions
+		}
+	}
+	return desired
+}
+
+func nodeModeSummary(settings app.NodeSettings) string {
+	if settings.Mode == app.NodeModeDaemon {
+		return i18n.T("settings.node.modeDaemonMax", settings.MaxSessions)
+	}
+	return i18n.T("settings.node.modeSingle")
 }
 
 func (s *Shell) settingsNotifications(c *ui.Context, st app.State) {

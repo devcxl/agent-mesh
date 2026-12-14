@@ -143,8 +143,9 @@ type Actions interface {
 	PreviewAttachment(id string)
 	ClosePreview()
 
-	// Node supervision.
+	// Node supervision and persisted local-node settings.
 	RestartNode()
+	SetNodeSettings(settings app.NodeSettings) error
 
 	// Admin console (issue #123).
 	RefreshAdmin()

@@ -14,6 +14,7 @@ import (
 const (
 	supervisorStarting   = "starting"
 	supervisorRunning    = "running"
+	supervisorRestarting = "restarting"
 	supervisorBackoff    = "backoff"
 	supervisorGaveUp     = "gave-up"
 	supervisorExited     = "exited"
@@ -40,13 +41,26 @@ func (a *App) superviseNode(ctx context.Context) {
 		case exit := <-a.nodeExitCh:
 			a.handleNodeExit(exit)
 			a.pollNode(ctx)
+		case <-a.nodeWakeCh:
+			a.reconcileNodeSettings(ctx)
+			a.pollNode(ctx)
 		case <-ticker.C:
+			a.reconcileNodeSettings(ctx)
 			a.pollNode(ctx)
 		}
 	}
 }
 
+func (a *App) nodeTransitionInProgress() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.nodeRun.restarting || a.nodeRun.stopping
+}
+
 func (a *App) pollNode(ctx context.Context) {
+	if a.nodeTransitionInProgress() {
+		return
+	}
 	callCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 
@@ -81,12 +95,27 @@ func (a *App) nodeHealthy(status nodeclient.Status) {
 	next.DaemonConfigured = a.nodeLaunch.Mode == NodeModeDaemon
 
 	a.mu.Lock()
-	a.nodeRun.attempts = 0
-	a.nodeRun.authFailed = false
-	a.nodeRun.gaveUp = false
+	if a.nodeRun.proc != nil {
+		// Only a child that stays healthy for the stable-health window may
+		// reset the crash-loop counter. A briefly healthy child that crashes
+		// again keeps its accumulated attempts and escalating backoff.
+		now := a.now()
+		if a.nodeRun.healthySince.IsZero() {
+			a.nodeRun.healthySince = now
+		}
+		if now.Sub(a.nodeRun.healthySince) >= a.nodeLaunch.StableHealth {
+			a.nodeRun.attempts = 0
+			a.nodeRun.gaveUp = false
+		}
+		a.nodeRun.authFailed = false
+	} else {
+		a.nodeRun.attempts = 0
+		a.nodeRun.authFailed = false
+		a.nodeRun.gaveUp = false
+	}
 	next.Supervised = a.nodeRun.proc != nil
 	next.AutostartEnabled = a.nodeLaunch.Enabled
-	next.Attempts = 0
+	next.Attempts = a.nodeRun.attempts
 	if next.Supervised {
 		next.SupervisorPhase = supervisorRunning
 		a.nodeRun.phase = supervisorRunning
@@ -198,6 +227,18 @@ func (a *App) maybeStartNode(ctx context.Context) {
 	a.nodeRun.nextRetry = time.Time{}
 	a.mu.Unlock()
 
+	// The child's mode-scoped default socket/token must match the client
+	// endpoint before we start it. Switching only here means an externally
+	// started node that disagrees with the saved settings keeps being observed
+	// on its own endpoint instead of being shadowed by a new child.
+	if err := a.ensureNodeEndpoint(launch.Mode); err != nil {
+		a.mu.Lock()
+		a.nodeRun.starting = false
+		a.mu.Unlock()
+		a.scheduleRestart(attempt, fmt.Errorf("node endpoint: %w", err), "")
+		return
+	}
+
 	a.logger.Info("starting agent-node", "path", launch.Path, "mode", launch.Mode, "attempt", attempt, "max_attempts", launch.MaxAttempts)
 	child, err := runner.Start(ctx, launch.Path, launch.startArgs(), launch.startEnv())
 	if err != nil {
@@ -213,8 +254,14 @@ func (a *App) maybeStartNode(ctx context.Context) {
 	a.nodeRun.proc = child
 	a.nodeRun.starting = false
 	a.nodeRun.startedAt = a.now()
+	a.nodeRun.healthySince = time.Time{}
 	a.nodeRun.phase = supervisorStarting
 	a.nodeRun.lastError = ""
+	a.nodeRun.restarting = false
+	a.nodeRun.stopping = false
+	a.nodeRun.restartPending = false
+	a.nodeRun.restartFailed = false
+	a.nodeRun.launch = launch
 	exitWait := make(chan struct{})
 	a.nodeExitWait = exitWait
 	a.mu.Unlock()
@@ -254,6 +301,7 @@ func (a *App) RestartNode() {
 	a.nodeRun.authFailed = false
 	a.nodeRun.attempts = 0
 	a.nodeRun.nextRetry = time.Time{}
+	a.nodeRun.healthySince = time.Time{}
 	a.nodeRun.phase = ""
 	a.nodeRun.lastError = ""
 	a.mu.Unlock()
@@ -294,9 +342,31 @@ func (a *App) handleNodeExit(exit nodeExit) {
 	a.nodeRun.proc = nil
 	a.nodeRun.starting = false
 	a.nodeExitWait = nil
+	a.nodeRun.healthySince = time.Time{}
 	launch := a.nodeLaunch
 	authFailed := a.nodeRun.authFailed
 	attempt := a.nodeRun.attempts
+	restarting := a.nodeRun.restarting
+	stopping := a.nodeRun.stopping
+	a.nodeRun.restarting = false
+	a.nodeRun.stopping = false
+	a.nodeRun.restartPending = false
+	if restarting || stopping {
+		// Intentional stop for a settings change: never treat a clean SIGINT
+		// exit as the "clean exit" latch, and never schedule a crash retry
+		// from the old configuration.
+		a.nodeRun.gaveUp = false
+		a.nodeRun.authFailed = false
+		a.nodeRun.nextRetry = time.Time{}
+		a.nodeRun.phase = ""
+		a.nodeRun.lastError = ""
+		if restarting {
+			a.nodeRun.attempts = 0
+		}
+		a.mu.Unlock()
+		a.logger.Info("agent-node stopped for settings change", "pid", exit.pid, "restart", restarting)
+		return
+	}
 	a.mu.Unlock()
 	tail := nodeStderrTail(proc)
 
@@ -331,6 +401,13 @@ func (a *App) handleNodeExit(exit nodeExit) {
 		a.mu.Unlock()
 		a.applySupervisorNode(supervisorAuthFailed, "")
 		return
+	}
+	if attempt < 1 {
+		// A crash after a stable-health reset starts a fresh failure chain.
+		attempt = 1
+		a.mu.Lock()
+		a.nodeRun.attempts = attempt
+		a.mu.Unlock()
 	}
 	a.scheduleRestart(attempt, exit.err, tail)
 }
@@ -379,7 +456,7 @@ func (a *App) scheduleRestart(attempt int, cause error, tail string) {
 func (a *App) applySupervisorNode(phase, msg string) {
 	a.mu.Lock()
 	next := a.state.Node
-	next.Supervised = phase == supervisorStarting || phase == supervisorRunning
+	next.Supervised = phase == supervisorStarting || phase == supervisorRunning || phase == supervisorRestarting
 	next.SupervisorPhase = phase
 	next.AutostartEnabled = a.nodeLaunch.Enabled
 	next.DaemonConfigured = a.nodeLaunch.Mode == NodeModeDaemon
@@ -397,6 +474,7 @@ func (a *App) applySupervisorNode(phase, msg string) {
 func (a *App) applyNode(next NodeState) bool {
 	next.CheckedAt = a.now()
 	a.mu.Lock()
+	a.decorateNodeLocked(&next)
 	prev := a.state.Node
 	prev.CheckedAt = time.Time{}
 	cmp := next
@@ -411,6 +489,115 @@ func (a *App) applyNode(next NodeState) bool {
 		a.publish()
 	}
 	return changed
+}
+
+// reconcileNodeSettings stops/restarts the desktop-owned child when the
+// effective launch arguments changed. It never touches an externally started
+// node: only a process recorded in nodeRun.proc is eligible.
+func (a *App) reconcileNodeSettings(ctx context.Context) {
+	a.mu.Lock()
+	proc := a.nodeRun.proc
+	if proc == nil || a.nodeRun.restarting || a.nodeRun.stopping {
+		a.mu.Unlock()
+		return
+	}
+	launch := a.nodeLaunch
+	childLaunch := a.nodeRun.launch
+	if !nodeLaunchArgsDiffer(childLaunch, launch) {
+		a.nodeRun.restartPending = false
+		a.mu.Unlock()
+		return
+	}
+	a.nodeRun.restartPending = false
+	restart := launch.Enabled && a.nodeRunner != nil
+	if restart {
+		a.nodeRun.restarting = true
+		a.nodeRun.stopping = false
+		a.nodeRun.phase = supervisorRestarting
+		a.nodeRun.lastError = ""
+	} else {
+		a.nodeRun.stopping = true
+		a.nodeRun.restarting = false
+		a.nodeRun.phase = ""
+		a.nodeRun.lastError = ""
+	}
+	waitCh := a.nodeExitWait
+	a.mu.Unlock()
+
+	if restart {
+		a.logger.Info("restarting managed agent-node for updated settings",
+			"pid", proc.Pid(), "mode", launch.Mode, "max_sessions", launch.MaxSessions)
+		a.applySupervisorNode(supervisorRestarting, "")
+	} else {
+		a.logger.Info("stopping managed agent-node for updated settings",
+			"pid", proc.Pid(), "autostart", launch.Enabled)
+		a.applySupervisorNode("", "")
+	}
+	a.stopNodeForSettings(ctx, proc, waitCh)
+}
+
+// stopNodeForSettings asks a desktop-owned child to stop gracefully and
+// escalates to Kill after the same 5s grace used by Stop. It does not wait
+// synchronously; waitNode delivers the exit through handleNodeExit.
+func (a *App) stopNodeForSettings(ctx context.Context, proc NodeProcess, waitCh chan struct{}) {
+	if err := proc.Stop(); err != nil {
+		a.logger.Warn("agent-node stop for settings failed", "pid", proc.Pid(), "err", err)
+		if killer, ok := proc.(NodeProcessKiller); ok {
+			_ = killer.Kill()
+		} else {
+			a.mu.Lock()
+			if a.nodeRun.proc == proc {
+				a.nodeRun.restarting = false
+				a.nodeRun.stopping = false
+				a.nodeRun.restartFailed = true
+				a.nodeRun.phase = supervisorRunning
+			}
+			a.mu.Unlock()
+			a.applySupervisorNode(supervisorRunning, "agent-node could not be stopped; restart required")
+			return
+		}
+	}
+	if waitCh == nil {
+		return
+	}
+	go func() {
+		select {
+		case <-waitCh:
+			return
+		case <-time.After(5 * time.Second):
+		}
+		a.mu.Lock()
+		same := a.nodeRun.proc == proc && (a.nodeRun.restarting || a.nodeRun.stopping)
+		a.mu.Unlock()
+		if !same {
+			return
+		}
+		if killer, ok := proc.(NodeProcessKiller); ok {
+			a.logger.Warn("agent-node did not stop for settings; killing", "pid", proc.Pid())
+			_ = killer.Kill()
+		}
+	}()
+	_ = ctx
+}
+
+// ensureNodeEndpoint switches the node client to the socket/token pair for
+// mode when the client supports it. It is called only when starting a managed
+// child, never while merely observing an external node.
+func (a *App) ensureNodeEndpoint(mode string) error {
+	a.mu.Lock()
+	setter, ok := a.node.(interface {
+		SetEndpoint(socketPath, tokenFile string) error
+	})
+	resolver := a.nodeEndpointForMode
+	a.mu.Unlock()
+	if !ok || resolver == nil {
+		return nil
+	}
+	socket, tokenFile := resolver(mode)
+	if socket == "" && tokenFile == "" {
+		return nil
+	}
+	return setter.SetEndpoint(socket, tokenFile)
 }
 
 // daemonMaxFor returns the configured worker cap when daemon mode is requested,

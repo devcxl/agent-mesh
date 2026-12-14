@@ -62,6 +62,7 @@ type fakeActions struct {
 	resubmitted    []string
 	startOverrides [][2]string
 	nodeRestarts   int
+	nodeSettings   []app.NodeSettings
 
 	updatedTasks    []taskEdit
 	tagAdds         [][2]string
@@ -293,6 +294,10 @@ func (f *fakeActions) PreviewAttachment(id string) {
 func (f *fakeActions) ClosePreview() { f.filesClosed++ }
 
 func (f *fakeActions) RestartNode() { f.nodeRestarts++ }
+func (f *fakeActions) SetNodeSettings(settings app.NodeSettings) error {
+	f.nodeSettings = append(f.nodeSettings, settings)
+	return nil
+}
 
 func (f *fakeActions) RefreshAdmin()                         { f.adminRefreshes++ }
 func (f *fakeActions) SelectAdminSection(s app.AdminSection) { f.adminSection = s }
@@ -896,6 +901,90 @@ func TestSettingsActions(t *testing.T) {
 	}
 	if actions.nodeRestarts != 1 {
 		t.Fatalf("node restarts = %d", actions.nodeRestarts)
+	}
+}
+
+func TestSettingsNodeControlsAndRestartRequiredBanner(t *testing.T) {
+	st := settingsState()
+	st.Node = app.NodeState{
+		Reachable:             true,
+		State:                 "running",
+		Daemon:                false,
+		ConfiguredMode:        app.NodeModeDaemon,
+		ConfiguredMaxSessions: 6,
+		DesiredAutostart:      true,
+		DesiredMode:           app.NodeModeDaemon,
+		DesiredMaxSessions:    6,
+		RestartRequired:       true,
+		RestartReason:         app.RestartReasonExternal,
+	}
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 1800)
+	tt.Frame()
+	for _, want := range []string{
+		"Local node mode", "Resident daemon · max 6 sessions",
+		"Running node", "Single session",
+		"Restart required", "An externally started agent-node is running with different settings",
+		"Will apply: Resident daemon · max 6 sessions",
+		"Start agent-node automatically", "Daemon mode", "Max daemon sessions",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("settings missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	stepper, ok := tt.AccessByRole(ui.RoleStepper, "Max daemon sessions")
+	if !ok {
+		t.Fatalf("max sessions stepper not accessible: %v", accessibleNames(tt))
+	}
+	if stepper.Now != 6 || stepper.Min != 1 || stepper.Max != float64(app.MaxNodeSessions) {
+		t.Fatalf("stepper = %+v, want range 1..64 now 6", stepper)
+	}
+
+	if err := tt.Click("Single session mode"); err != nil {
+		t.Fatalf("click single mode: %v", err)
+	}
+	if len(actions.nodeSettings) != 1 || actions.nodeSettings[0].Mode != app.NodeModeSingle ||
+		actions.nodeSettings[0].MaxSessions != 6 || !actions.nodeSettings[0].Autostart {
+		t.Fatalf("mode change settings = %+v", actions.nodeSettings)
+	}
+	if err := tt.Click("Start agent-node automatically"); err != nil {
+		t.Fatalf("click autostart toggle: %v", err)
+	}
+	if len(actions.nodeSettings) != 2 || actions.nodeSettings[1].Autostart {
+		t.Fatalf("autostart toggle settings = %+v", actions.nodeSettings)
+	}
+
+	// The stepper changes max sessions through its accessible up arrow.
+	stepper, _ = tt.AccessByRole(ui.RoleStepper, "Max daemon sessions")
+	tt.ClickAt(stepper.Bounds.X+stepper.Bounds.W/2, stepper.Bounds.Y+stepper.Bounds.H/4)
+	tt.Frame()
+	if len(actions.nodeSettings) != 3 || actions.nodeSettings[2].MaxSessions != 7 {
+		t.Fatalf("stepper settings = %+v, want max sessions 7", actions.nodeSettings)
+	}
+}
+
+func TestSettingsChineseNodeLabels(t *testing.T) {
+	t.Cleanup(func() { _ = i18n.SetLocale(i18n.En) })
+	if err := i18n.SetLocale(i18n.ZhCN); err != nil {
+		t.Fatal(err)
+	}
+	st := settingsState()
+	st.Node = app.NodeState{
+		Reachable: true, Daemon: true, MaxSessions: 4,
+		DesiredMode: app.NodeModeDaemon, DesiredMaxSessions: 4,
+		RestartRequired: true, RestartReason: app.RestartReasonExternal,
+	}
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 1800)
+	tt.Frame()
+	for _, want := range []string{
+		"本地节点模式", "常驻守护进程 · 最多 4 个会话", "当前运行节点",
+		"需要重启", "自动启动 agent-node", "守护进程模式", "守护进程最大会话数",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("Chinese settings missing %q; texts=%v", want, tt.Texts())
+		}
 	}
 }
 
