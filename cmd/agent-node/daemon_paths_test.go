@@ -103,6 +103,11 @@ func TestDaemonLockRecoversStalePIDFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stale lock recovery: %v", err)
 	}
+	// Windows LockFileEx is exclusive even for reads from the same process, so
+	// inspect the PID after releasing the lock (the file is retained).
+	if err := lock.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
 	data, err := os.ReadFile(lockPath)
 	if err != nil {
 		t.Fatal(err)
@@ -110,12 +115,11 @@ func TestDaemonLockRecoversStalePIDFile(t *testing.T) {
 	if got := strings.TrimSpace(string(data)); got != strconv.Itoa(os.Getpid()) {
 		t.Fatalf("lock pid = %q, want current pid %d", got, os.Getpid())
 	}
-	if err := lock.Release(); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
 	reacquired, err := lease.AcquireLocal(lockPath)
 	if err != nil {
 		t.Fatalf("reacquire after release: %v", err)
 	}
-	_ = reacquired.Release()
+	if err := reacquired.Release(); err != nil {
+		t.Fatalf("Release reacquired: %v", err)
+	}
 }
