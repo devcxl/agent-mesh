@@ -1,11 +1,16 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -131,12 +136,28 @@ func (e *Engine) findRecoverableApprovalBatch(
 	if snap == nil || snap.HeadMessageID == uuid.Nil || e.cfg.Approvals == nil {
 		return nil, false, nil
 	}
+	// Only query durable approvals when the head assistant message actually
+	// has a dangling tool_use. Ordinary sessions must keep working against a
+	// Hub that predates ListSessionApprovals (Unimplemented).
+	headHasDangling := false
+	for _, dangling := range DetectDanglingToolUses(branch) {
+		if dangling.AssistantMessageID == snap.HeadMessageID && dangling.BlockID != "" {
+			headHasDangling = true
+			break
+		}
+	}
+	if !headHasDangling {
+		return nil, false, nil
+	}
 	recovery, ok := e.cfg.Approvals.(ApprovalRecovery)
 	if !ok {
 		return nil, false, nil
 	}
 	records, err := recovery.ListSessionApprovals(ctx)
 	if err != nil {
+		if connect.CodeOf(err) == connect.CodeUnimplemented {
+			return nil, true, fmt.Errorf("runtime: approval recovery is unavailable on this Hub (ListSessionApprovals unimplemented) for a dangling tool_use head; refusing to synthesize an interrupted result: %w", err)
+		}
 		return nil, true, fmt.Errorf("runtime: list session approvals for recovery: %w", err)
 	}
 	return SelectApprovalBatch(snap, branch, records)
@@ -216,6 +237,9 @@ func (e *Engine) resumeApprovalBatch(
 
 	var verifyErr error
 	if waitErr == nil {
+		if err := e.verifyRecoveryAfterWait(ctx, snap, batch); err != nil {
+			return nil, true, err
+		}
 		verifyErr = e.verifyRecoveredApproval(ctx, batch)
 	}
 
@@ -249,8 +273,9 @@ func (e *Engine) resumeApprovalBatch(
 			results = append(results, errorResult(block, "approval wait failed: "+waitErr.Error()))
 			continue
 		}
-		if verifyErr != nil {
-			results = append(results, errorResult(block, verifyErr.Error()))
+		if bindingErr := validateApprovalBinding(block, rec); bindingErr != nil {
+			results = append(results, errorResult(block,
+				"approval binding rejected: "+bindingErr.Error()+"; tool not executed"))
 			continue
 		}
 		res, ok := byBlock[block.BlockID]
@@ -261,11 +286,54 @@ func (e *Engine) resumeApprovalBatch(
 			res, ok = byCall[block.ToolCallID]
 		}
 		if !ok {
-			results = append(results, errorResult(block, "approval resolution not found"))
+			if verifyErr != nil {
+				results = append(results, errorResult(block, verifyErr.Error()))
+			} else {
+				results = append(results, errorResult(block, "approval resolution not found"))
+			}
+			continue
+		}
+		if res.ApprovalID != "" && rec.ApprovalID != "" && res.ApprovalID != rec.ApprovalID {
+			results = append(results, errorResult(block,
+				"approval resolution does not match the approval record; tool not executed"))
+			continue
+		}
+		if res.ToolCallID != "" && block.ToolCallID != "" && res.ToolCallID != block.ToolCallID {
+			results = append(results, errorResult(block,
+				"approval resolution tool call does not match the persisted tool_use block; tool not executed"))
 			continue
 		}
 		if res.ApprovalID == "" {
 			res.ApprovalID = rec.ApprovalID
+		}
+		// Journal state is authoritative before executing: a completed result is
+		// reconciled and an ambiguous in-flight claim fails closed even if the
+		// worktree tree moved because of that very side effect.
+		if e.cfg.Journal != nil && res.Approved && !res.Rejected {
+			toolName, _, fingerprint, _, rejectMsg := approvedToolExecution(block, res)
+			if rejectMsg == "" {
+				claim := ExecutionClaim{
+					ApprovalID:           res.ApprovalID,
+					ToolCallID:           block.ToolCallID,
+					BlockID:              e.messageBlockIDForTool(block),
+					ToolName:             toolName,
+					ArgumentsFingerprint: fingerprint,
+				}
+				record, exists, lookupErr := e.cfg.Journal.LookupExecution(ctx, res.ApprovalID)
+				if lookupErr != nil {
+					results = append(results, errorResult(block,
+						"approval execution journal lookup failed closed: "+lookupErr.Error()+"; tool not executed"))
+					continue
+				}
+				if exists {
+					results = append(results, journalPreflight(block, res, record, claim))
+					continue
+				}
+			}
+		}
+		if verifyErr != nil {
+			results = append(results, errorResult(block, verifyErr.Error()))
+			continue
 		}
 		results = append(results, e.executeApprovedTool(ctx, block, res))
 	}
@@ -296,18 +364,178 @@ func (e *Engine) resumeApprovalBatch(
 	return res, true, nil
 }
 
-// verifyRecoveredApproval checks the checkpoint pinned by the durable approval
-// batch still exists and matches the frozen worktree tree. Any mismatch is
-// returned as a deterministic non-execution reason.
+// validateApprovalBinding verifies the durable approval record still describes
+// the persisted tool_use block it is attached to: tool name and canonical
+// arguments must match exactly. Redaction is applied to both sides because the
+// persisted block payload and approval snapshot are redacted at rest.
+func validateApprovalBinding(block Block, rec ApprovalRecord) error {
+	blockName := strings.TrimSpace(ToolNameForBlock(block))
+	if blockName == "" {
+		return errors.New("persisted tool_use block has no tool name")
+	}
+	recordName := strings.TrimSpace(rec.ToolName)
+	if recordName == "" {
+		return errors.New("approval record has no tool name")
+	}
+	if recordName != blockName {
+		return fmt.Errorf("approval tool %q does not match persisted tool_use %q", recordName, blockName)
+	}
+	if strings.TrimSpace(rec.ArgumentsSnapshotJSON) == "" {
+		return errors.New("approval record has no arguments snapshot")
+	}
+	blockArgs, err := redactedCanonicalArgs(ArgumentsForBlock(block))
+	if err != nil {
+		return fmt.Errorf("persisted tool_use arguments invalid: %w", err)
+	}
+	recordArgs, err := redactedCanonicalArgs(rec.ArgumentsSnapshotJSON)
+	if err != nil {
+		return fmt.Errorf("approval arguments snapshot invalid: %w", err)
+	}
+	if !bytes.Equal(blockArgs, recordArgs) {
+		return errors.New("approval arguments do not match the persisted tool_use block")
+	}
+	return nil
+}
+
+func redactedCanonicalArgs(raw string) ([]byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		trimmed = "{}"
+	}
+	if !json.Valid([]byte(trimmed)) {
+		return nil, errors.New("arguments are not valid JSON")
+	}
+	redacted, _ := protocol.DefaultRedactor.RedactJSON([]byte(trimmed))
+	if len(bytes.TrimSpace(redacted)) == 0 {
+		redacted = []byte(trimmed)
+	}
+	return protocol.CanonicalizeJSON(redacted)
+}
+
+// verifyRecoveryAfterWait reloads the authoritative branch after the human
+// decision and immediately before tool execution. A branch/head move, an
+// already persisted result, or a non-executable session aborts the resume
+// without executing anything.
+func (e *Engine) verifyRecoveryAfterWait(ctx context.Context, snap *SessionSnapshot, batch *ApprovalBatchRecovery) error {
+	fresh, err := e.cfg.History.Snapshot(ctx)
+	if err != nil {
+		return fmt.Errorf("runtime: reload session branch after approval: %w", err)
+	}
+	if fresh == nil || fresh.HeadMessageID != snap.HeadMessageID {
+		var got uuid.UUID
+		if fresh != nil {
+			got = fresh.HeadMessageID
+		}
+		return fmt.Errorf("conversation branch moved while waiting for approval (head %s -> %s); tool not executed",
+			snap.HeadMessageID, got)
+	}
+	freshBranch, err := ActiveBranch(fresh)
+	if err != nil {
+		return fmt.Errorf("runtime: reload active branch after approval: %w", err)
+	}
+	var head *HistoryMessage
+	for i := range freshBranch {
+		if freshBranch[i].ID == fresh.HeadMessageID {
+			head = &freshBranch[i]
+			break
+		}
+	}
+	if head == nil {
+		return fmt.Errorf("runtime: approval branch head %s disappeared while waiting; tool not executed", fresh.HeadMessageID)
+	}
+	danglingHeadBlocks := make(map[string]struct{})
+	for _, dangling := range DetectDanglingToolUses(freshBranch) {
+		if dangling.AssistantMessageID == fresh.HeadMessageID && dangling.BlockID != "" {
+			danglingHeadBlocks[dangling.BlockID] = struct{}{}
+		}
+	}
+	for _, rec := range batch.Records {
+		var found *Block
+		for i := range head.Blocks {
+			if head.Blocks[i].BlockID == rec.MessageBlockID {
+				found = &head.Blocks[i]
+				break
+			}
+		}
+		if found == nil {
+			return fmt.Errorf("runtime: approval block %s is no longer on the conversation head; tool not executed", rec.MessageBlockID)
+		}
+		if found.Type != protocol.BlockTypeToolUse {
+			return fmt.Errorf("runtime: approval block %s is no longer a tool_use block; tool not executed", rec.MessageBlockID)
+		}
+		if _, ok := danglingHeadBlocks[found.BlockID]; !ok {
+			return fmt.Errorf("runtime: tool result already persisted or block %s is no longer dangling; tool not executed", found.BlockID)
+		}
+	}
+	status := strings.ToLower(strings.TrimSpace(fresh.Status))
+	if status != "" && status != "waiting_approval" && status != "active" {
+		return fmt.Errorf("runtime: session status %q is not executable for approval resume; tool not executed", fresh.Status)
+	}
+	if recovery, ok := e.cfg.Approvals.(ApprovalRecovery); ok {
+		records, err := recovery.ListSessionApprovals(ctx)
+		if err != nil {
+			return fmt.Errorf("runtime: reload session approvals after wait: %w", err)
+		}
+		freshBatch, found, err := SelectApprovalBatch(fresh, freshBranch, records)
+		if err != nil {
+			return err
+		}
+		if !found || freshBatch.BatchID != batch.BatchID {
+			return fmt.Errorf("runtime: approval batch %s is no longer active for the branch head; tool not executed", batch.BatchID)
+		}
+		if !sameBatchMembers(batch.Records, freshBatch.Records) {
+			return fmt.Errorf("runtime: approval batch %s membership changed while waiting; tool not executed", batch.BatchID)
+		}
+	}
+	return nil
+}
+
+func sameBatchMembers(left, right []ApprovalRecord) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	type member struct{ approvalID, blockID string }
+	build := func(records []ApprovalRecord) []member {
+		out := make([]member, 0, len(records))
+		for _, rec := range records {
+			out = append(out, member{approvalID: rec.ApprovalID, blockID: rec.MessageBlockID})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].approvalID != out[j].approvalID {
+				return out[i].approvalID < out[j].approvalID
+			}
+			return out[i].blockID < out[j].blockID
+		})
+		return out
+	}
+	l, r := build(left), build(right)
+	for i := range l {
+		if l[i] != r[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// verifyRecoveredApproval checks the checkpoint/tree/epoch bindings pinned by
+// the durable approval batch still exist and match the frozen worktree tree.
+// Any mismatch or missing binding is returned as a deterministic non-execution
+// reason.
 func (e *Engine) verifyRecoveredApproval(ctx context.Context, batch *ApprovalBatchRecovery) error {
-	if batch.CheckpointID != "" {
+	if e.cfg.Checkpoints != nil {
+		if strings.TrimSpace(batch.CheckpointID) == "" {
+			return fmt.Errorf("approval batch %s has no checkpoint binding; tool not executed", batch.BatchID)
+		}
 		if verifier, ok := e.cfg.Checkpoints.(CheckpointVerifier); ok {
 			if err := verifier.VerifyCheckpoint(ctx, batch.CheckpointID, batch.ExpectedTreeSHA); err != nil {
 				return fmt.Errorf("approval checkpoint verification failed: %v; tool not executed", err)
 			}
 		}
 	}
-	if e.cfg.Trees != nil && batch.ExpectedTreeSHA != "" {
+	if e.cfg.Trees != nil {
+		if strings.TrimSpace(batch.ExpectedTreeSHA) == "" {
+			return fmt.Errorf("approval batch %s has no expected tree binding; tool not executed", batch.BatchID)
+		}
 		current, err := e.cfg.Trees.CurrentTree(ctx)
 		if err != nil {
 			return fmt.Errorf("runtime: verify tree after approval: %w", err)
@@ -316,6 +544,9 @@ func (e *Engine) verifyRecoveredApproval(ctx context.Context, batch *ApprovalBat
 			return fmt.Errorf("worktree changed while waiting for approval (expected tree %s, current %s); tool not executed",
 				batch.ExpectedTreeSHA, current.TreeSHA)
 		}
+	}
+	if e.cfg.Lease != nil && batch.ExpectedFencingToken <= 0 {
+		return fmt.Errorf("approval batch %s has no fencing epoch binding; tool not executed", batch.BatchID)
 	}
 	return nil
 }

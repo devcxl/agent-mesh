@@ -26,6 +26,22 @@ var (
 )
 
 type approvedCtxKey struct{}
+type idempotencyKeyCtxKey struct{}
+
+// WithIdempotencyKey attaches a stable approved-execution idempotency key to
+// the context for local tools that choose to honor it.
+func WithIdempotencyKey(ctx context.Context, key string) context.Context {
+	if strings.TrimSpace(key) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, idempotencyKeyCtxKey{}, key)
+}
+
+// IdempotencyKeyFromContext returns the stable idempotency key, if any.
+func IdempotencyKeyFromContext(ctx context.Context) string {
+	key, _ := ctx.Value(idempotencyKeyCtxKey{}).(string)
+	return key
+}
 
 // WithApproved marks ctx as explicitly approved for a RequireApproval tool call.
 // Note that Deny decisions (e.g., os.Root symlink escape or deny_patterns) are never bypassed.

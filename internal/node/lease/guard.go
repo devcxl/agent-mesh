@@ -106,6 +106,20 @@ type Metrics interface {
 	RecordActiveLease(ctx context.Context, leaseKind string, active int64)
 }
 
+// Snapshot is a synchronized view of the live lease lifecycle for one guard.
+// Consumers such as the local restore authorization check should read this
+// instead of caching an initial token: approvals release and reacquire the
+// lease mid-turn and advance the epoch.
+type Snapshot struct {
+	WorktreeID        string
+	SessionID         string
+	OwnerID           string
+	Held              bool
+	FencingToken      int64
+	LeaseExpiresAt    time.Time
+	ExecutionDeadline time.Time
+}
+
 // Config configures a Guard.
 type Config struct {
 	Client                  HubClient
@@ -122,7 +136,11 @@ type Config struct {
 	// a stale fencing token). Callers must use it to cancel the turn context so
 	// the node stops executing work it no longer owns.
 	OnLeaseLost func(error)
-	Metrics     Metrics
+	// OnLeaseChange is invoked synchronously after every lease state
+	// transition (acquire, release, reset, loss, renewed expiry). It runs
+	// without holding the guard lock, so callbacks may call g.Snapshot().
+	OnLeaseChange func(Snapshot)
+	Metrics       Metrics
 }
 
 // Guard tracks a single worktree lease epoch for this process.
@@ -201,6 +219,31 @@ func renewIntervalFor(leaseSeconds int32) time.Duration {
 
 // OwnerID returns the process-unique lease owner identifier.
 func (g *Guard) OwnerID() string { return g.cfg.OwnerID }
+
+// Snapshot returns a synchronized copy of the live lease state.
+func (g *Guard) Snapshot() Snapshot {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.snapshotLocked()
+}
+
+func (g *Guard) snapshotLocked() Snapshot {
+	return Snapshot{
+		WorktreeID:        g.cfg.WorktreeID,
+		SessionID:         g.cfg.SessionID,
+		OwnerID:           g.cfg.OwnerID,
+		Held:              g.held,
+		FencingToken:      g.fencingToken,
+		LeaseExpiresAt:    g.leaseExpiresAt,
+		ExecutionDeadline: g.executionDeadline,
+	}
+}
+
+func (g *Guard) notifyChange(snapshot Snapshot) {
+	if g.cfg.OnLeaseChange != nil {
+		g.cfg.OnLeaseChange(snapshot)
+	}
+}
 
 // Held reports whether this process currently believes it holds the lease.
 func (g *Guard) Held() bool {
@@ -308,8 +351,10 @@ func (g *Guard) Acquire(ctx context.Context) (int64, error) {
 	g.lastErr = nil
 	g.lostNotified = false
 	token := g.fencingToken
+	snapshot := g.snapshotLocked()
 	g.mu.Unlock()
 	g.recordActive(ctx, 1)
+	g.notifyChange(snapshot)
 	// Reacquiring after an approval pause must restart the heartbeat; otherwise
 	// the lease silently expires during the next long tool execution.
 	g.StartHeartbeat(ctx)
@@ -349,13 +394,22 @@ func (g *Guard) Renew(ctx context.Context) (int64, error) {
 	}
 
 	g.mu.Lock()
+	var (
+		snapshot Snapshot
+		changed  bool
+	)
 	if g.fencingToken == token {
 		g.leaseExpiresAt = res.LeaseExpiresAt
 		g.executionDeadline = res.ExecutionDeadlineAt
 		g.lastRenew = g.now()
 		g.lastErr = nil
+		snapshot = g.snapshotLocked()
+		changed = true
 	}
 	g.mu.Unlock()
+	if changed {
+		g.notifyChange(snapshot)
+	}
 	g.recordActive(ctx, 1)
 	return token, nil
 }
@@ -373,10 +427,12 @@ func (g *Guard) Release(ctx context.Context) error {
 	g.held = false
 	g.leaseExpiresAt = time.Time{}
 	g.executionDeadline = time.Time{}
+	snapshot := g.snapshotLocked()
 	g.mu.Unlock()
 
 	if wasHeld {
 		g.recordActive(ctx, 0)
+		g.notifyChange(snapshot)
 	}
 	if !wasHeld || g.cfg.Client == nil {
 		return nil
@@ -420,7 +476,9 @@ func (g *Guard) ResetForNextTurn() {
 	g.lastRenew = time.Time{}
 	g.lastErr = nil
 	g.lostNotified = false
+	snapshot := g.snapshotLocked()
 	g.mu.Unlock()
+	g.notifyChange(snapshot)
 }
 
 // StartHeartbeat renews the lease every RenewInterval until ctx is cancelled or
@@ -497,9 +555,11 @@ func (g *Guard) loseLease(ctx context.Context, cause error) {
 	notify := !g.lostNotified
 	g.lostNotified = true
 	cb := g.cfg.OnLeaseLost
+	snapshot := g.snapshotLocked()
 	g.mu.Unlock()
 
 	g.recordActive(ctx, 0)
+	g.notifyChange(snapshot)
 	if notify && cb != nil {
 		cb(cause)
 	}

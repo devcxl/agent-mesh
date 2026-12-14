@@ -1234,8 +1234,9 @@ type ApprovalServiceClient interface {
 	ResolveApproval(context.Context, *connect.Request[v1.ResolveApprovalRequest]) (*connect.Response[v1.ResolveApprovalResponse], error)
 	// ListSessionApprovals returns approvals for one session regardless of
 	// status so a restarted node can reattach to an approval batch whose
-	// decision landed while the process was down. Reading requires workspace
-	// membership/device access; arguments are redacted at read time.
+	// decision landed while the process was down. It is a device recovery
+	// projection: only the assigned executing device with an execute grant may
+	// read it. Arguments are redacted at read time.
 	ListSessionApprovals(context.Context, *connect.Request[v1.ListSessionApprovalsRequest]) (*connect.Response[v1.ListSessionApprovalsResponse], error)
 }
 
@@ -1325,8 +1326,9 @@ type ApprovalServiceHandler interface {
 	ResolveApproval(context.Context, *connect.Request[v1.ResolveApprovalRequest]) (*connect.Response[v1.ResolveApprovalResponse], error)
 	// ListSessionApprovals returns approvals for one session regardless of
 	// status so a restarted node can reattach to an approval batch whose
-	// decision landed while the process was down. Reading requires workspace
-	// membership/device access; arguments are redacted at read time.
+	// decision landed while the process was down. It is a device recovery
+	// projection: only the assigned executing device with an execute grant may
+	// read it. Arguments are redacted at read time.
 	ListSessionApprovals(context.Context, *connect.Request[v1.ListSessionApprovalsRequest]) (*connect.Response[v1.ListSessionApprovalsResponse], error)
 }
 

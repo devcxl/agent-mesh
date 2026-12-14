@@ -82,6 +82,7 @@ type daemonWorkerConfig struct {
 	Control      func(workspaceID, sessionID string) daemonSessionControl
 	Sleep        func(ctx context.Context, d time.Duration) error
 	Worktrees    *daemonWorktreeRegistry
+	LeaseStates  *leaseStateTracker
 
 	ClaimAttempts int
 	LeaseAttempts int
@@ -107,6 +108,7 @@ type daemonWorker struct {
 	control      func(workspaceID, sessionID string) daemonSessionControl
 	sleep        func(context.Context, time.Duration) error
 	worktrees    *daemonWorktreeRegistry
+	leaseStates  *leaseStateTracker
 
 	claimAttempts int
 	leaseAttempts int
@@ -130,6 +132,7 @@ func newDaemonWorker(cfg daemonWorkerConfig) *daemonWorker {
 		control:       cfg.Control,
 		sleep:         cfg.Sleep,
 		worktrees:     cfg.Worktrees,
+		leaseStates:   cfg.LeaseStates,
 		claimAttempts: cfg.ClaimAttempts,
 		leaseAttempts: cfg.LeaseAttempts,
 		retryInitial:  cfg.RetryInitial,
@@ -254,6 +257,20 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 			w.logger.Error("daemon worktree lease lost; cancelling turn", "session_id", work.SessionID, "err", err)
 			cancelTurn()
 		},
+		OnLeaseChange: func(snapshot lease.Snapshot) {
+			if w.leaseStates != nil {
+				w.leaseStates.Update(snapshot)
+			}
+			if w.worktrees != nil {
+				if snapshot.Held {
+					if err := w.worktrees.AcquireLease(work.WorktreeID, work.SessionID, work.WorktreePath, snapshot.FencingToken); err != nil {
+						w.logger.Warn("record daemon worktree lease failed", "worktree_id", work.WorktreeID, "err", err)
+					}
+				} else {
+					w.worktrees.ReleaseLease(work.WorktreeID, snapshot.FencingToken)
+				}
+			}
+		},
 		Metrics: w.metrics,
 	})
 	if err != nil {
@@ -291,6 +308,19 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 			w.logger.Warn("record daemon worktree lease failed", "worktree_id", work.WorktreeID, "err", err)
 		}
 		defer w.worktrees.ReleaseLease(work.WorktreeID, token)
+	}
+	if w.leaseStates != nil {
+		snapshot := lease.Snapshot{
+			WorktreeID:   work.WorktreeID,
+			SessionID:    work.SessionID,
+			OwnerID:      ownerID,
+			Held:         true,
+			FencingToken: guard.FencingToken(),
+		}
+		if provider, ok := guard.(interface{ Snapshot() lease.Snapshot }); ok {
+			snapshot = provider.Snapshot()
+		}
+		w.leaseStates.Update(snapshot)
 	}
 	defer func() {
 		guard.StopHeartbeat()
@@ -573,6 +603,7 @@ func (w *daemonWorker) buildHubEngine(ctx context.Context, work sessionWork, gua
 		WorktreeID:       worktreeID,
 		ModelID:          work.ModelID,
 		SystemPrompt:     work.SystemPrompt,
+		StateDir:         w.cfg.StateDir,
 		HubClient:        clients.hub,
 		StreamHubClient:  clients.stream,
 		ApprovalClient:   clients.approval,

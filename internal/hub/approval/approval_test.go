@@ -1816,10 +1816,10 @@ func seedPGFixtures(t *testing.T, sysPool *pgxpool.Pool) pgFixtures {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO message_blocks (id, message_id, seq_index, block_type) VALUES
-				($1, $4, 0, 'tool_use'),
-				($2, $4, 1, 'tool_use'),
-				($3, $5, 0, 'tool_use')`,
+			INSERT INTO message_blocks (id, message_id, seq_index, block_type, tool_call_id, payload) VALUES
+				($1, $4, 0, 'tool_use', 'call-a1', '{"tool_name":"bash","arguments":{"command":"echo sk-ant-api03-secretvalue1234567890"}}'),
+				($2, $4, 1, 'tool_use', 'call-a2', '{"tool_name":"bash","arguments":{"command":"git status"}}'),
+				($3, $5, 0, 'tool_use', 'call-b1', '{"tool_name":"bash","arguments":{"command":"echo b"}}')`,
 			f.blkA1, f.blkA2, f.blkB1, msgAID, msgBID,
 		); err != nil {
 			return err

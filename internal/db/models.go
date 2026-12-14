@@ -80,6 +80,15 @@ type AgentTool struct {
 	PolicyRules    []byte      `json:"policy_rules"`
 }
 
+type ApprovalWaiter struct {
+	SessionID       pgtype.UUID        `json:"session_id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	DeviceID        pgtype.UUID        `json:"device_id"`
+	ApprovalBatchID pgtype.UUID        `json:"approval_batch_id"`
+	ExpiresAt       pgtype.Timestamptz `json:"expires_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Attachment struct {
 	ID                 pgtype.UUID        `json:"id"`
 	WorkspaceID        pgtype.UUID        `json:"workspace_id"`

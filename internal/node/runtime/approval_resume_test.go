@@ -36,15 +36,16 @@ func toolUseBlock(blockID, callID, name, args string) Block {
 
 func approvalRecord(batchID, approvalID, blockID, status string, created time.Time) ApprovalRecord {
 	return ApprovalRecord{
-		ApprovalID:           approvalID,
-		BatchID:              batchID,
-		MessageBlockID:       blockID,
-		ToolName:             "write_file",
-		Status:               status,
-		CheckpointID:         "cp-1",
-		ExpectedTreeSHA:      "tree-1",
-		ExpectedFencingToken: 1,
-		CreatedAt:            created,
+		ApprovalID:            approvalID,
+		BatchID:               batchID,
+		MessageBlockID:        blockID,
+		ToolName:              "write_file",
+		ArgumentsSnapshotJSON: `{"path":"x.txt","content":"y"}`,
+		Status:                status,
+		CheckpointID:          "cp-1",
+		ExpectedTreeSHA:       "tree-1",
+		ExpectedFencingToken:  1,
+		CreatedAt:             created,
 	}
 }
 

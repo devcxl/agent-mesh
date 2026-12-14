@@ -120,6 +120,10 @@ type ToolCall struct {
 	MessageBlockID string
 	Approved       bool
 	ApprovalID     string
+	// IdempotencyKey is stable for one approved execution claim. Tool hosts
+	// that support idempotency keys should propagate it; others rely on the
+	// durable execution journal to prevent automatic replay.
+	IdempotencyKey string
 }
 
 // ToolResult is the bounded, redacted tool output returned to the LLM.
@@ -325,6 +329,7 @@ type Config struct {
 	Trees       TreeSnapshotter
 	Checkpoints CheckpointStore
 	Approvals   ApprovalService
+	Journal     ExecutionJournal
 	Control     ControlClient
 	Summarizer  Summarizer
 

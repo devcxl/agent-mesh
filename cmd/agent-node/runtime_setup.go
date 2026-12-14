@@ -134,6 +134,7 @@ type hubEngineConfig struct {
 	WorktreeID   uuid.UUID
 	ModelID      string
 	SystemPrompt string
+	StateDir     string
 
 	HubClient        hubv1connect.HubControlServiceClient
 	StreamHubClient  hubv1connect.HubControlServiceClient
@@ -190,12 +191,19 @@ func newHubEngine(ctx context.Context, cfg hubEngineConfig) (*runtime.Engine, er
 	sessionID := cfg.SessionID.String()
 	workspaceID := cfg.WorkspaceID.String()
 	worktreeID := cfg.WorktreeID.String()
-
 	surface, err := buildSessionToolSurface(ctx, cfg.Tooling.toolDefs, cfg.BuiltinClient, cfg.WorkspaceID, cfg.SessionID)
 	if err != nil {
 		return nil, err
 	}
 
+	var journal runtime.ExecutionJournal
+	if strings.TrimSpace(cfg.StateDir) != "" {
+		fileJournal, err := runtime.NewFileExecutionJournal(cfg.StateDir, sessionID)
+		if err != nil {
+			return nil, fmt.Errorf("agent-node: init approval execution journal: %w", err)
+		}
+		journal = fileJournal
+	}
 	return runtime.NewEngine(runtime.Config{
 		SessionID:    cfg.SessionID,
 		WorkspaceID:  cfg.WorkspaceID,
@@ -229,7 +237,8 @@ func newHubEngine(ctx context.Context, cfg hubEngineConfig) (*runtime.Engine, er
 		},
 		Trees:       &treeAdapter{dir: cfg.Tooling.root.RootDir()},
 		Checkpoints: &checkpointAdapter{client: cfg.CheckpointClient, workspaceID: workspaceID, sessionID: sessionID, worktreeID: worktreeID, fencingFn: cfg.Guard.FencingToken},
-		Approvals:   newApprovalAdapter(cfg.ApprovalClient, workspaceID, sessionID),
+		Approvals:   newApprovalAdapterWithHub(cfg.ApprovalClient, cfg.HubClient, workspaceID, sessionID),
+		Journal:     journal,
 		Control:     &controlAdapter{client: cfg.HubClient},
 		// Deterministic compaction summary by default. Swap in
 		// runtime.LLMSummarizer{Client: ...} when a single-shot completion

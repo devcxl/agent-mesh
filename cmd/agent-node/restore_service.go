@@ -321,8 +321,9 @@ func newSingleWorktreeResolver(worktreeID, worktreeDir string, store *statusStor
 	return &singleWorktreeResolver{worktreeID: strings.TrimSpace(worktreeID), worktreeDir: worktreeDir, store: store}
 }
 
-func (r *singleWorktreeResolver) ResolveRestoreTarget(worktreeID, _ string, fencingToken int64) (string, error) {
+func (r *singleWorktreeResolver) ResolveRestoreTarget(worktreeID, sessionID string, fencingToken int64) (string, error) {
 	worktreeID = strings.TrimSpace(worktreeID)
+	sessionID = strings.TrimSpace(sessionID)
 	if r == nil || worktreeID == "" || worktreeID != r.worktreeID {
 		return "", fmt.Errorf("%w: requested=%s hosted=%s", worktreerestore.ErrWrongWorktree, worktreeID, r.worktreeID)
 	}
@@ -331,6 +332,14 @@ func (r *singleWorktreeResolver) ResolveRestoreTarget(worktreeID, _ string, fenc
 		snap := r.store.Snapshot()
 		if snap.WorktreeID != "" && worktreeID != snap.WorktreeID {
 			return "", fmt.Errorf("%w: requested=%s hosted=%s", worktreerestore.ErrWrongWorktree, worktreeID, snap.WorktreeID)
+		}
+		hostedSession := strings.TrimSpace(snap.SessionID)
+		if hostedSession == "" {
+			hostedSession = strings.TrimSpace(snap.LeaseSessionID)
+		}
+		if hostedSession != "" && sessionID != hostedSession {
+			return "", fmt.Errorf("%w: requested session %s does not match hosted session %s",
+				worktreerestore.ErrWrongWorktree, sessionID, hostedSession)
 		}
 		current = snap.FencingToken
 	}

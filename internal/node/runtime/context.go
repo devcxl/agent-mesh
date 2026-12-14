@@ -65,8 +65,11 @@ type HistoryMessage struct {
 
 // SessionSnapshot is the node-side view of the active session state.
 type SessionSnapshot struct {
-	SessionID              uuid.UUID
-	WorkspaceID            uuid.UUID
+	SessionID   uuid.UUID
+	WorkspaceID uuid.UUID
+	// Status is the persisted session status label (e.g. active,
+	// waiting_approval, completed) when the history source can supply it.
+	Status                 string
 	HeadMessageID          uuid.UUID
 	CompactedUpToMessageID uuid.UUID
 	Summary                string
@@ -184,32 +187,49 @@ func ConvertBlocks(blocks []Block) []Block {
 }
 
 // DetectDanglingToolUses finds assistant tool_use blocks without a matching
-// tool_result anywhere later on the branch.
+// tool_result on the same branch. Tool uses and results are paired in branch
+// order (FIFO per tool_call_id), so an earlier result cannot satisfy a later
+// tool_use that reuses the same call ID, and the assistant message identity is
+// preserved for each unpaired use.
 func DetectDanglingToolUses(branch []HistoryMessage) []DanglingToolUse {
-	results := make(map[string]struct{})
+	var uses []DanglingToolUse
+	paired := make([]bool, 0)
+	open := make(map[string][]int)
 	for _, m := range branch {
 		for _, b := range m.Blocks {
-			if b.Type == protocol.BlockTypeToolResult && b.ToolCallID != "" {
-				results[b.ToolCallID] = struct{}{}
+			switch b.Type {
+			case protocol.BlockTypeToolUse:
+				if b.ToolCallID == "" {
+					continue
+				}
+				idx := len(uses)
+				uses = append(uses, DanglingToolUse{
+					AssistantMessageID: m.ID,
+					BlockID:            b.BlockID,
+					ToolCallID:         b.ToolCallID,
+					ToolName:           ToolNameForBlock(b),
+					ArgumentsJSON:      ArgumentsForBlock(b),
+				})
+				paired = append(paired, false)
+				open[b.ToolCallID] = append(open[b.ToolCallID], idx)
+			case protocol.BlockTypeToolResult:
+				if b.ToolCallID == "" {
+					continue
+				}
+				queue := open[b.ToolCallID]
+				if len(queue) == 0 {
+					continue
+				}
+				idx := queue[0]
+				open[b.ToolCallID] = queue[1:]
+				paired[idx] = true
 			}
 		}
 	}
-	var dangling []DanglingToolUse
-	for _, m := range branch {
-		for _, b := range m.Blocks {
-			if b.Type != protocol.BlockTypeToolUse || b.ToolCallID == "" {
-				continue
-			}
-			if _, ok := results[b.ToolCallID]; ok {
-				continue
-			}
-			dangling = append(dangling, DanglingToolUse{
-				AssistantMessageID: m.ID,
-				BlockID:            b.BlockID,
-				ToolCallID:         b.ToolCallID,
-				ToolName:           ToolNameForBlock(b),
-				ArgumentsJSON:      ArgumentsForBlock(b),
-			})
+	dangling := make([]DanglingToolUse, 0, len(uses))
+	for i, use := range uses {
+		if !paired[i] {
+			dangling = append(dangling, use)
 		}
 	}
 	return dangling

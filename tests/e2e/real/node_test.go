@@ -3,20 +3,26 @@ package real_e2e
 import "strconv"
 
 type nodeRunArgs struct {
-	name        string
-	hubURL      string
-	workspace   string
-	sessionID   string
-	worktreeID  string
-	repoDir     string
-	modelID     string
-	token       string
-	stateDir    string
-	socket      string
-	follow      bool
-	maxTurns    int
-	daemon      bool
-	maxSessions int
+	name         string
+	hubURL       string
+	workspace    string
+	sessionID    string
+	worktreeID   string
+	repoDir      string
+	modelID      string
+	token        string
+	stateDir     string
+	socket       string
+	follow       bool
+	maxTurns     int
+	daemon       bool
+	maxSessions  int
+	leaseSeconds int
+	// Optional B2 crash-window test seam: after an approved tool's external
+	// side effect but before the runtime journal completion, append to an
+	// external marker file and optionally pause for the test to kill the node.
+	afterToolEffectMarker string
+	pauseAfterToolEffect  bool
 }
 
 func (h *harness) startNode(args nodeRunArgs) *managedProcess {
@@ -25,17 +31,28 @@ func (h *harness) startNode(args nodeRunArgs) *managedProcess {
 	if name == "" {
 		name = "agent-node"
 	}
-	env := cleanEnv(map[string]string{
+	envOverrides := map[string]string{
 		"HOME":                 h.tempDir,
 		"TMPDIR":               h.tempDir,
 		"AGENT_MESH_TOKEN":     args.token,
 		"AGENT_MESH_STATE_DIR": args.stateDir,
-	})
+	}
+	if args.afterToolEffectMarker != "" {
+		envOverrides["AGENT_MESH_TEST_AFTER_TOOL_EFFECT_FILE"] = args.afterToolEffectMarker
+	}
+	if args.pauseAfterToolEffect {
+		envOverrides["AGENT_MESH_TEST_AFTER_TOOL_EFFECT_PAUSE"] = "1"
+	}
+	env := cleanEnv(envOverrides)
+	leaseSeconds := args.leaseSeconds
+	if leaseSeconds <= 0 {
+		leaseSeconds = 60
+	}
 	argv := []string{
 		"--hub-url", args.hubURL,
 		"--state-dir", args.stateDir,
 		"--socket", args.socket,
-		"--lease-seconds", "60",
+		"--lease-seconds", strconv.Itoa(leaseSeconds),
 		"--execution-timeout-seconds", "120",
 		"--node-id", "real-e2e-node",
 	}

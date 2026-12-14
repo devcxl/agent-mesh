@@ -548,3 +548,168 @@ func testDaemonApprovalRestart(t *testing.T, f *e2eFixture) {
 		t.Fatalf("restarted daemon did not exit cleanly: %v\n%s", err, f.h.logTail(second.name))
 	}
 }
+
+// testApprovalBindingMismatchDoesNotExecute tampers with the durable approval
+// row so its approved arguments conflict with the persisted tool_use block.
+// Recovery must reject the binding mismatch and persist a deterministic
+// tool_result without executing the side effect.
+func testApprovalBindingMismatchDoesNotExecute(t *testing.T, f *e2eFixture) {
+	counterPath := prepareApprovalRestartCounter(t, f)
+	beforeToolCalls := f.stub.Count(stubKindApprovalRestartToolCall)
+	beforePostTool := f.stub.Count(stubKindPostToolText)
+	_, sessionID := f.newSession(t, "Approval binding mismatch", realE2EApprovalRestartPrompt)
+
+	first := f.startNode(t, f.nodeArgs(sessionID, "approval-binding-first"))
+	approval := waitPendingApproval(t, f, sessionID)
+	waitFor(t, 30*time.Second, 100*time.Millisecond, "lease released during approval pause", func() (bool, error) {
+		state := f.h.readSessionState(sessionID, f.worktree)
+		return state.status == "waiting_approval" && state.leaseSessionID == nil, nil
+	})
+	killNodeProcess(t, f, first)
+
+	conflictingArgs := `{"path":"` + realE2EApprovalRestartPath + `","old_string":"A","new_string":"CONFLICT"}`
+	if _, err := f.h.adminPool.Exec(context.Background(),
+		`UPDATE tool_approvals SET arguments_snapshot = $2::jsonb WHERE id = $1`,
+		approval.GetId(), conflictingArgs); err != nil {
+		t.Fatalf("tamper approval arguments: %v", err)
+	}
+	resolved := resolveApprovalAfterRestart(t, f, approval.GetId(),
+		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "approved after binding tamper")
+	if resolved.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED {
+		t.Fatalf("resolved status = %s, want APPROVED", resolved.GetApproval().GetStatus())
+	}
+
+	second := f.startNode(t, f.nodeArgs(sessionID, "approval-binding-second"))
+	if err := second.wait(2 * time.Minute); err != nil {
+		t.Fatalf("binding-mismatch restarted node failed: %v\n%s", err, f.h.logTail(second.name))
+	}
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartBefore {
+		t.Fatalf("conflicting approval executed side effect: counter=%q, want %q", got, realE2EApprovalRestartBefore)
+	}
+	if got := f.stub.Count(stubKindApprovalRestartToolCall) - beforeToolCalls; got != 1 {
+		t.Fatalf("approval tool-call model requests = %d, want 1", got)
+	}
+	if got := f.stub.Count(stubKindPostToolText) - beforePostTool; got != 1 {
+		t.Fatalf("post-tool model requests = %d, want 1", got)
+	}
+	assertApprovalRestartMessages(t, f, sessionID, "approval binding rejected")
+	final := f.h.readSessionState(sessionID, f.worktree)
+	assertCompletedState(t, final)
+}
+
+func assertCompletedState(t *testing.T, state sessionState) {
+	t.Helper()
+	if state.status != "completed" || state.leaseSessionID != nil || state.leaseExpiresAt != nil {
+		t.Fatalf("final one-shot state = status:%s lease=%v/%v, want completed/unleased",
+			state.status, uuidPtr(state.leaseSessionID), state.leaseExpiresAt)
+	}
+}
+
+// testApprovalCrashAfterSideEffectAtMostOnce kills the node after the approved
+// edit_file side effect has happened but while the runtime is still blocked
+// before it can persist a journal completion or tool_result. The independent
+// marker file outside the worktree proves the tool executed once; the restarted
+// node must fail closed (ambiguous in-flight claim) instead of replaying the
+// edit a second time.
+func testApprovalCrashAfterSideEffectAtMostOnce(t *testing.T, f *e2eFixture) {
+	counterPath := prepareApprovalRestartCounter(t, f)
+	markerPath := filepath.Join(f.h.tempDir, "approval-crash-marker-"+uuid.NewString()+".txt")
+	sharedStateDir := filepath.Join(f.h.tempDir, "node-state-approval-crash-shared")
+	beforeToolCalls := f.stub.Count(stubKindApprovalRestartToolCall)
+	beforePostTool := f.stub.Count(stubKindPostToolText)
+	_, sessionID := f.newSession(t, "Approval crash after side effect", realE2EApprovalRestartPrompt)
+
+	firstArgs := f.nodeArgs(sessionID, "approval-crash-first")
+	firstArgs.stateDir = sharedStateDir
+	firstArgs.leaseSeconds = 3
+	firstArgs.afterToolEffectMarker = markerPath
+	firstArgs.pauseAfterToolEffect = true
+	first := f.startNode(t, firstArgs)
+	approval := waitPendingApproval(t, f, sessionID)
+	waitFor(t, 30*time.Second, 100*time.Millisecond, "lease released during approval pause", func() (bool, error) {
+		state := f.h.readSessionState(sessionID, f.worktree)
+		return state.status == "waiting_approval" && state.leaseSessionID == nil, nil
+	})
+	resolved := resolveApprovalAfterRestart(t, f, approval.GetId(),
+		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "approved before crash window")
+	if resolved.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED {
+		t.Fatalf("resolved status = %s, want APPROVED", resolved.GetApproval().GetStatus())
+	}
+
+	// Wait for the tool side effect and the independent marker written after it,
+	// then kill while the runtime is still paused before journal completion.
+	waitFor(t, 30*time.Second, 100*time.Millisecond, "independent post-side-effect marker", func() (bool, error) {
+		data, err := os.ReadFile(markerPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		return strings.TrimSpace(string(data)) != "", nil
+	})
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartAfter {
+		t.Fatalf("side effect before kill = %q, want %q", got, realE2EApprovalRestartAfter)
+	}
+	killNodeProcess(t, f, first)
+
+	// The first process held the lease when it died; wait for its 3s TTL so the
+	// restarted node can take over the same fenced epoch.
+	waitFor(t, 20*time.Second, 200*time.Millisecond, "crashed node lease expiry", func() (bool, error) {
+		var expires *time.Time
+		if err := f.h.adminPool.QueryRow(context.Background(),
+			`SELECT lease_expires_at FROM worktrees WHERE id = $1`, f.worktree).Scan(&expires); err != nil {
+			return false, err
+		}
+		return expires == nil || !expires.After(time.Now()), nil
+	})
+	// No tool result was persisted before the crash; the next process must
+	// reconcile the in-flight journal claim as ambiguous and not execute again.
+	preRestart := listMessages(t, f.clients.hub, sessionID)
+	for _, msg := range preRestart {
+		for _, block := range msg.GetBlocks() {
+			if block.GetBlockType() == hubv1.BlockType_BLOCK_TYPE_TOOL_RESULT {
+				t.Fatalf("tool_result persisted before crash window: %+v", block)
+			}
+		}
+	}
+
+	secondArgs := f.nodeArgs(sessionID, "approval-crash-second")
+	secondArgs.stateDir = sharedStateDir
+	second := f.startNode(t, secondArgs)
+	if err := second.wait(2 * time.Minute); err != nil {
+		t.Fatalf("crash-window restarted node failed: %v\n%s", err, f.h.logTail(second.name))
+	}
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartAfter {
+		t.Fatalf("side-effect counter after restart = %q, want exactly once %q", got, realE2EApprovalRestartAfter)
+	}
+	markerData, err := os.ReadFile(markerPath)
+	if err != nil {
+		t.Fatalf("read independent marker: %v", err)
+	}
+	markerLines := strings.Split(strings.TrimSpace(string(markerData)), "\n")
+	if len(markerLines) != 1 || strings.TrimSpace(markerLines[0]) == "" {
+		t.Fatalf("independent execution marker = %q, want exactly one execution", markerData)
+	}
+	if got := f.stub.Count(stubKindApprovalRestartToolCall) - beforeToolCalls; got != 1 {
+		t.Fatalf("approval tool-call model requests = %d, want 1", got)
+	}
+	if got := f.stub.Count(stubKindPostToolText) - beforePostTool; got != 1 {
+		t.Fatalf("post-tool model requests = %d, want 1", got)
+	}
+	if err := f.stub.LastError(); err != "" {
+		t.Fatalf("model stub rejected a request: %s", err)
+	}
+	assertApprovalRestartMessages(t, f, sessionID, "refusing to replay")
+	assertCompletedState(t, f.h.readSessionState(sessionID, f.worktree))
+	detail, err := f.clients.approvals.GetApproval(context.Background(), connect.NewRequest(&hubv1.GetApprovalRequest{
+		ApprovalId:  approval.GetId(),
+		WorkspaceId: &f.boot.WorkspaceID,
+	}))
+	if err != nil {
+		t.Fatalf("GetApproval after crash resume: %v", err)
+	}
+	if detail.Msg.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED {
+		t.Fatalf("final approval status = %s, want APPROVED", detail.Msg.GetApproval().GetStatus())
+	}
+}

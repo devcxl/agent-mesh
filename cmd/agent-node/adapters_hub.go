@@ -261,6 +261,7 @@ func (a *checkpointAdapter) VerifyCheckpoint(ctx context.Context, checkpointID, 
 
 type approvalAdapter struct {
 	client    hubv1connect.ApprovalServiceClient
+	hub       hubv1connect.HubControlServiceClient
 	workspace string
 	session   string
 	interval  time.Duration
@@ -276,8 +277,13 @@ type approvalRef struct {
 }
 
 func newApprovalAdapter(client hubv1connect.ApprovalServiceClient, workspace, session string) *approvalAdapter {
+	return newApprovalAdapterWithHub(client, nil, workspace, session)
+}
+
+func newApprovalAdapterWithHub(client hubv1connect.ApprovalServiceClient, hub hubv1connect.HubControlServiceClient, workspace, session string) *approvalAdapter {
 	return &approvalAdapter{
 		client:    client,
+		hub:       hub,
 		workspace: workspace,
 		session:   session,
 		interval:  2 * time.Second,
@@ -348,6 +354,8 @@ func (a *approvalAdapter) Wait(ctx context.Context, batchID string) ([]runtime.A
 		delete(a.batches, batchID)
 		a.mu.Unlock()
 	}()
+	stopWaiter := a.startApprovalWaiter(ctx, batchID)
+	defer stopWaiter()
 
 	if len(refs) == 0 {
 		// The batch was created by another process (or this adapter restarted).
@@ -506,19 +514,76 @@ func approvalRecordsFromProto(approvals []*hubv1.ToolApproval) []runtime.Approva
 	return out
 }
 
+// startApprovalWaiter refreshes the Hub's short-TTL waiter lease while this
+// node is blocked in an approval wait. Without it, a healthy daemon whose
+// worktree lease was released for the pause would look orphaned to work
+// discovery. The goroutine stops when Wait returns or the process dies, and
+// the Hub row expires naturally after the short TTL.
+func (a *approvalAdapter) startApprovalWaiter(ctx context.Context, batchID string) func() {
+	if a.hub == nil || strings.TrimSpace(batchID) == "" {
+		return func() {}
+	}
+	waitCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		report := func() {
+			callCtx, callCancel := context.WithTimeout(waitCtx, 10*time.Second)
+			defer callCancel()
+			_, _ = a.hub.SessionHeartbeat(callCtx, connect.NewRequest(&hubv1.SessionHeartbeatRequest{
+				SessionId:       a.session,
+				ApprovalBatchId: batchID,
+			}))
+		}
+		report()
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-waitCtx.Done():
+				return
+			case <-ticker.C:
+				report()
+			}
+		}
+	}()
+	return cancel
+}
+
 func (a *approvalAdapter) listSessionApprovalState(ctx context.Context, batchID string) ([]*hubv1.ToolApproval, int64, string, error) {
-	req := &hubv1.ListSessionApprovalsRequest{
-		WorkspaceId: a.workspace,
-		SessionId:   a.session,
+	var (
+		allApprovals []*hubv1.ToolApproval
+		fence        int64
+		status       string
+		pageToken    string
+	)
+	for page := 0; page < 1000; page++ {
+		req := &hubv1.ListSessionApprovalsRequest{
+			WorkspaceId: a.workspace,
+			SessionId:   a.session,
+			PageSize:    200,
+			PageToken:   pageToken,
+		}
+		if batchID != "" {
+			req.ApprovalBatchId = strPtr(batchID)
+		}
+		resp, err := a.client.ListSessionApprovals(ctx, connect.NewRequest(req))
+		if err != nil {
+			return nil, 0, "", err
+		}
+		if page == 0 {
+			fence = resp.Msg.GetSessionExecutionFencingToken()
+			status = resp.Msg.GetSessionStatus()
+		}
+		allApprovals = append(allApprovals, resp.Msg.GetApprovals()...)
+		next := resp.Msg.GetNextPageToken()
+		if next == "" {
+			return allApprovals, fence, status, nil
+		}
+		if next == pageToken {
+			return nil, 0, "", fmt.Errorf("agent-node: ListSessionApprovals page token did not advance")
+		}
+		pageToken = next
 	}
-	if batchID != "" {
-		req.ApprovalBatchId = strPtr(batchID)
-	}
-	resp, err := a.client.ListSessionApprovals(ctx, connect.NewRequest(req))
-	if err != nil {
-		return nil, 0, "", err
-	}
-	return resp.Msg.GetApprovals(), resp.Msg.GetSessionExecutionFencingToken(), resp.Msg.GetSessionStatus(), nil
+	return nil, 0, "", fmt.Errorf("agent-node: ListSessionApprovals exceeded page bound")
 }
 
 func approvalStatusValue(status hubv1.ApprovalStatus) string {

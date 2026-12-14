@@ -50,6 +50,7 @@ const (
 	maxToolNameLen        = 128
 	maxChannelNameLen     = 128
 	maxTreeSHALen         = 64
+	maxApprovalBatchItems = 200
 )
 
 var (
@@ -199,10 +200,13 @@ type GetApprovalResult struct {
 
 // ListSessionApprovalsParams holds parameters for Store.ListSessionApprovals.
 type ListSessionApprovalsParams struct {
-	Scope       db.Scope
-	WorkspaceID uuid.UUID
-	SessionID   uuid.UUID
-	BatchID     *uuid.UUID
+	Scope           db.Scope
+	WorkspaceID     uuid.UUID
+	SessionID       uuid.UUID
+	BatchID         *uuid.UUID
+	PageSize        int
+	CursorCreatedAt *time.Time
+	CursorID        *uuid.UUID
 }
 
 // ListSessionApprovalsResult is returned by Store.ListSessionApprovals.
@@ -210,6 +214,7 @@ type ListSessionApprovalsResult struct {
 	Approvals      []*hubv1.ToolApproval
 	ExecutionFence int64
 	SessionStatus  string
+	NextPageToken  string
 }
 
 // ResolveParams holds parameters for Store.ResolveApproval.
@@ -417,6 +422,9 @@ func (s *Service) CreateApprovalBatch(
 
 	if len(msg.GetItems()) == 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("items must not be empty"))
+	}
+	if len(msg.GetItems()) > maxApprovalBatchItems {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("items must contain at most %d entries", maxApprovalBatchItems))
 	}
 	if len(msg.GetIdempotencyKey()) > maxIdempotencyKeyLen {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", maxIdempotencyKeyLen))
@@ -713,7 +721,10 @@ func (s *Service) GetApproval(
 // ListSessionApprovals returns one session's approvals regardless of status.
 // It is the restart-continuity read path: a node that restarted during
 // waiting_approval reconstructs the durable batch even if the user decision
-// landed while no node process was running.
+// landed while no node process was running. It is deliberately a device-only
+// recovery projection: ordinary workspace readers (users/viewers/read_only
+// devices) must use GetApproval/ListPendingApprovals and never receive the live
+// execution epoch or a session's full approval history.
 func (s *Service) ListSessionApprovals(
 	ctx context.Context,
 	req *connect.Request[hubv1.ListSessionApprovalsRequest],
@@ -726,6 +737,9 @@ func (s *Service) ListSessionApprovals(
 	scope, wsID, err := s.resolveRequiredWorkspaceScope(ctx, msg.GetWorkspaceId())
 	if err != nil {
 		return nil, err
+	}
+	if scope.DeviceID == nil {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("ListSessionApprovals requires an authenticated executing device"))
 	}
 	sessionID, err := parseNonNilUUID(msg.GetSessionId(), "session_id")
 	if err != nil {
@@ -740,11 +754,32 @@ func (s *Service) ListSessionApprovals(
 		batchID = &parsed
 	}
 
+	pageSize := int(msg.GetPageSize())
+	if pageSize <= 0 {
+		pageSize = maxPageSize
+	}
+	if pageSize > maxPageSize {
+		pageSize = maxPageSize
+	}
+	var cursorCreatedAt *time.Time
+	var cursorID *uuid.UUID
+	if token := strings.TrimSpace(msg.GetPageToken()); token != "" {
+		createdAt, id, err := decodePageCursor(token)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
+		cursorCreatedAt = &createdAt
+		cursorID = &id
+	}
+
 	res, err := s.store.ListSessionApprovals(ctx, ListSessionApprovalsParams{
-		Scope:       scope,
-		WorkspaceID: wsID,
-		SessionID:   sessionID,
-		BatchID:     batchID,
+		Scope:           scope,
+		WorkspaceID:     wsID,
+		SessionID:       sessionID,
+		BatchID:         batchID,
+		PageSize:        pageSize,
+		CursorCreatedAt: cursorCreatedAt,
+		CursorID:        cursorID,
 	})
 	if err != nil {
 		return nil, mapPGToConnectError(err)
@@ -753,6 +788,7 @@ func (s *Service) ListSessionApprovals(
 		Approvals:                    res.Approvals,
 		SessionExecutionFencingToken: res.ExecutionFence,
 		SessionStatus:                res.SessionStatus,
+		NextPageToken:                res.NextPageToken,
 	}), nil
 }
 
@@ -1198,14 +1234,17 @@ func (s *pgxStore) CreateApprovalBatch(ctx context.Context, p CreateBatchParams)
 			}
 		}
 
-		var sessStatus string
+		var (
+			sessStatus string
+			sessFence  *int64
+		)
 		if err := tx.QueryRow(ctx, `
-			SELECT task_id, status
+			SELECT task_id, status, execution_fencing_token
 			FROM sessions
 			WHERE id = $1 AND workspace_id = $2
 			FOR UPDATE`,
 			p.SessionID, p.WorkspaceID,
-		).Scan(&sessionTaskID, &sessStatus); err != nil {
+		).Scan(&sessionTaskID, &sessStatus, &sessFence); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return connect.NewError(connect.CodeNotFound, errors.New("session not found"))
 			}
@@ -1213,6 +1252,107 @@ func (s *pgxStore) CreateApprovalBatch(ctx context.Context, p CreateBatchParams)
 		}
 		if isTerminalSessionStatus(sessStatus) {
 			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("session is terminal (%s)", sessStatus))
+		}
+
+		// The epoch frozen onto an approval batch must match the session's live
+		// fenced execution epoch (0 when the session is unfenced).
+		var currentFence int64
+		if sessFence != nil {
+			currentFence = *sessFence
+		}
+		if p.ExpectedFencingToken != currentFence {
+			return connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Errorf("stale_fencing_token: approval epoch %d does not match session epoch %d", p.ExpectedFencingToken, currentFence))
+		}
+
+		if p.CheckpointID != nil {
+			var (
+				cpSessionID uuid.UUID
+				cpTreeSHA   *string
+			)
+			if err := tx.QueryRow(ctx, `
+				SELECT session_id, git_tree_sha
+				FROM checkpoints
+				WHERE id = $1 AND workspace_id = $2`,
+				*p.CheckpointID, p.WorkspaceID,
+			).Scan(&cpSessionID, &cpTreeSHA); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return connect.NewError(connect.CodeInvalidArgument, errors.New("checkpoint not found"))
+				}
+				return err
+			}
+			if cpSessionID != p.SessionID {
+				return connect.NewError(connect.CodeInvalidArgument, errors.New("checkpoint belongs to another session"))
+			}
+			if p.ExpectedGitTreeSHA != nil && cpTreeSHA != nil && *cpTreeSHA != *p.ExpectedGitTreeSHA {
+				return connect.NewError(connect.CodeFailedPrecondition,
+					fmt.Errorf("checkpoint tree %s does not match expected tree %s", *cpTreeSHA, *p.ExpectedGitTreeSHA))
+			}
+		}
+
+		// Derive and verify every approval item against its authoritative
+		// persisted tool_use block. Caller-supplied tool_name/arguments are
+		// never trusted without this binding check.
+		for i := range p.Items {
+			item := &p.Items[i]
+			var (
+				blockSessionID uuid.UUID
+				blockWorkspace uuid.UUID
+				blockType      string
+				blockPayload   []byte
+				toolCallID     *string
+			)
+			if err := tx.QueryRow(ctx, `
+				SELECT mb.session_id, mb.workspace_id, mb.block_type, mb.payload, mb.tool_call_id
+				FROM message_blocks mb
+				JOIN messages m ON m.id = mb.message_id AND m.session_id = mb.session_id
+				WHERE mb.id = $1`,
+				item.MessageBlockID,
+			).Scan(&blockSessionID, &blockWorkspace, &blockType, &blockPayload, &toolCallID); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return connect.NewError(connect.CodeInvalidArgument,
+						fmt.Errorf("items[%d].message_block_id does not belong to this workspace", i))
+				}
+				return err
+			}
+			if blockSessionID != p.SessionID || blockWorkspace != p.WorkspaceID {
+				return connect.NewError(connect.CodeInvalidArgument,
+					fmt.Errorf("items[%d].message_block_id belongs to another session", i))
+			}
+			if blockType != "tool_use" {
+				return connect.NewError(connect.CodeInvalidArgument,
+					fmt.Errorf("items[%d].message_block_id is not a tool_use block", i))
+			}
+			if toolCallID == nil || strings.TrimSpace(*toolCallID) == "" {
+				return connect.NewError(connect.CodeInvalidArgument,
+					fmt.Errorf("items[%d].message_block_id has no tool_call_id", i))
+			}
+			derivedName, derivedArgs, err := approvalBindingFromBlockPayload(blockPayload)
+			if err != nil {
+				return connect.NewError(connect.CodeFailedPrecondition,
+					fmt.Errorf("items[%d] authoritative tool_use block is invalid: %w", i, err))
+			}
+			if strings.TrimSpace(item.ToolName) != derivedName {
+				return connect.NewError(connect.CodeFailedPrecondition,
+					fmt.Errorf("items[%d] tool_name %q does not match persisted tool_use block %q", i, item.ToolName, derivedName))
+			}
+			redactedItem, err := redactedCanonicalJSON(item.ArgumentsSnapshot)
+			if err != nil {
+				return connect.NewError(connect.CodeInvalidArgument,
+					fmt.Errorf("items[%d].arguments_snapshot_json must be valid JSON", i))
+			}
+			redactedBlock, err := redactedCanonicalJSON(derivedArgs)
+			if err != nil {
+				return connect.NewError(connect.CodeFailedPrecondition,
+					fmt.Errorf("items[%d] persisted tool_use arguments are invalid: %w", i, err))
+			}
+			if !bytes.Equal(redactedItem, redactedBlock) {
+				return connect.NewError(connect.CodeFailedPrecondition,
+					fmt.Errorf("items[%d] arguments do not match persisted tool_use block", i))
+			}
+			// Persist the authoritative derived values (already redacted).
+			item.ToolName = derivedName
+			item.ArgumentsSnapshot, _ = protocol.DefaultRedactor.RedactJSON(derivedArgs)
 		}
 
 		if sessStatus == "active" {
@@ -1421,22 +1561,56 @@ func (s *pgxStore) GetApproval(ctx context.Context, p GetApprovalParams) (*GetAp
 }
 
 func (s *pgxStore) ListSessionApprovals(ctx context.Context, p ListSessionApprovalsParams) (*ListSessionApprovalsResult, error) {
+	if p.Scope.DeviceID == nil {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("ListSessionApprovals requires an authenticated executing device"))
+	}
 	var (
-		results    []*hubv1.ToolApproval
-		fence      *int64
-		sessStatus string
+		results       []*hubv1.ToolApproval
+		fence         *int64
+		sessStatus    string
+		sessionDevice *uuid.UUID
+		nextToken     string
 	)
 	err := db.WithScopeReadOnlyTx(ctx, s.pool, p.Scope, func(ctx context.Context, tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `
-			SELECT status, execution_fencing_token
+			SELECT status, execution_fencing_token, device_id
 			FROM sessions
 			WHERE workspace_id = $1 AND id = $2`,
 			p.WorkspaceID, p.SessionID,
-		).Scan(&sessStatus, &fence); err != nil {
+		).Scan(&sessStatus, &fence, &sessionDevice); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return connect.NewError(connect.CodeNotFound, errors.New("session not found"))
 			}
 			return err
+		}
+		var accessMode string
+		if err := tx.QueryRow(ctx, `
+			SELECT dw.access_mode
+			FROM device_workspaces dw
+			JOIN devices d ON d.id = dw.device_id
+			WHERE dw.workspace_id = $1
+			  AND dw.device_id = $2
+			  AND d.status <> 'revoked'`,
+			p.WorkspaceID, *p.Scope.DeviceID,
+		).Scan(&accessMode); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return connect.NewError(connect.CodePermissionDenied, errors.New("device has no workspace grant"))
+			}
+			return err
+		}
+		if accessMode != "execute" {
+			return connect.NewError(connect.CodePermissionDenied,
+				fmt.Errorf("device access_mode %q cannot read approval recovery state", accessMode))
+		}
+		if sessionDevice == nil || *sessionDevice != *p.Scope.DeviceID {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("session is not assigned to this device"))
+		}
+		pageSize := p.PageSize
+		if pageSize <= 0 {
+			pageSize = maxPageSize
+		}
+		if pageSize > maxPageSize {
+			pageSize = maxPageSize
 		}
 		rows, err := tx.Query(ctx, `
 			SELECT
@@ -1454,22 +1628,39 @@ func (s *pgxStore) ListSessionApprovals(ctx context.Context, p ListSessionApprov
 			WHERE ta.workspace_id = $1
 			  AND ta.session_id = $2
 			  AND ($3::uuid IS NULL OR ta.approval_batch_id = $3::uuid)
+			  AND ($5::timestamptz IS NULL OR (ta.created_at, ta.id) < ($5::timestamptz, $6::uuid))
 			ORDER BY ta.created_at DESC, ta.id DESC
 			LIMIT $4`,
-			p.WorkspaceID, p.SessionID, p.BatchID, maxPageSize,
+			p.WorkspaceID, p.SessionID, p.BatchID, pageSize+1, p.CursorCreatedAt, p.CursorID,
 		)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
+		type scannedApproval struct {
+			row    approvalRow
+			taskID *uuid.UUID
+		}
+		var collected []scannedApproval
 		for rows.Next() {
 			row, taskID, err := scanApprovalRowTask(rows)
 			if err != nil {
 				return err
 			}
-			approval := row.toProto()
-			approval.TaskId = uuidPtrString(taskID)
-			approval.Decision = approvalDecisionFromDB(row.status)
+			collected = append(collected, scannedApproval{row: row, taskID: taskID})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(collected) > pageSize {
+			last := collected[pageSize-1]
+			nextToken = encodePageCursor(last.row.createdAt, last.row.id)
+			collected = collected[:pageSize]
+		}
+		for _, item := range collected {
+			approval := item.row.toProto()
+			approval.TaskId = uuidPtrString(item.taskID)
+			approval.Decision = approvalDecisionFromDB(item.row.status)
 			redactedArgs, _ := protocol.DefaultRedactor.RedactJSON([]byte(approval.GetArgumentsSnapshotJson()))
 			approval.ArgumentsSnapshotJson = string(redactedArgs)
 			if approval.GetModifiedArgumentsJson() != "" {
@@ -1478,7 +1669,7 @@ func (s *pgxStore) ListSessionApprovals(ctx context.Context, p ListSessionApprov
 			}
 			results = append(results, approval)
 		}
-		return rows.Err()
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -1491,6 +1682,7 @@ func (s *pgxStore) ListSessionApprovals(ctx context.Context, p ListSessionApprov
 		Approvals:      results,
 		ExecutionFence: fenceValue,
 		SessionStatus:  sessStatus,
+		NextPageToken:  nextToken,
 	}, nil
 }
 
@@ -3265,6 +3457,62 @@ func decodePageCursor(token string) (time.Time, uuid.UUID, error) {
 		return time.Time{}, uuid.Nil, errors.New("invalid page_token id")
 	}
 	return ts, id, nil
+}
+
+func approvalBindingFromBlockPayload(payload []byte) (string, []byte, error) {
+	if len(bytes.TrimSpace(payload)) == 0 {
+		return "", nil, errors.New("empty tool_use payload")
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &obj); err != nil {
+		return "", nil, errors.New("tool_use payload is not a JSON object")
+	}
+	var toolName string
+	for _, key := range []string{"tool_name", "name"} {
+		raw, ok := obj[key]
+		if !ok {
+			continue
+		}
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil || strings.TrimSpace(value) == "" {
+			continue
+		}
+		toolName = strings.TrimSpace(value)
+		break
+	}
+	if toolName == "" {
+		return "", nil, errors.New("tool_use payload has no tool_name")
+	}
+	var args []byte
+	for _, key := range []string{"arguments", "input"} {
+		if raw, ok := obj[key]; ok && len(bytes.TrimSpace(raw)) > 0 {
+			args = raw
+			break
+		}
+	}
+	if len(args) == 0 {
+		args = payload
+	}
+	var check any
+	if err := json.Unmarshal(args, &check); err != nil {
+		return "", nil, errors.New("tool_use arguments are not valid JSON")
+	}
+	return toolName, args, nil
+}
+
+func redactedCanonicalJSON(raw []byte) ([]byte, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		trimmed = []byte("{}")
+	}
+	if !json.Valid(trimmed) {
+		return nil, errors.New("invalid JSON")
+	}
+	redacted, _ := protocol.DefaultRedactor.RedactJSON(trimmed)
+	if len(bytes.TrimSpace(redacted)) == 0 {
+		redacted = trimmed
+	}
+	return protocol.CanonicalizeJSON(redacted)
 }
 
 func mapPGToConnectError(err error) error {

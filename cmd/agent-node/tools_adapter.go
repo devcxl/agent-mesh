@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -27,7 +30,7 @@ type toolExecutorAdapter struct {
 
 func (t *toolExecutorAdapter) Execute(ctx context.Context, call runtime.ToolCall) (runtime.ToolResult, error) {
 	if ref, ok := t.mcpTools[call.ToolName]; ok {
-		res, err := t.mcpHost.CallTool(ctx, ref.server, ref.tool, json.RawMessage(call.ArgumentsJSON))
+		res, err := t.mcpHost.CallToolWithIdempotency(ctx, call.IdempotencyKey, ref.server, ref.tool, json.RawMessage(call.ArgumentsJSON))
 		if err != nil {
 			return runtime.ToolResult{}, err
 		}
@@ -37,10 +40,12 @@ func (t *toolExecutorAdapter) Execute(ctx context.Context, call runtime.ToolCall
 				parts = append(parts, c.Text)
 			}
 		}
-		return runtime.ToolResult{
+		result := runtime.ToolResult{
 			Content: strings.Join(parts, "\n"),
 			IsError: res.IsError,
-		}, nil
+		}
+		pauseAfterToolEffect(call)
+		return result, nil
 	}
 	if ref, ok := t.builtins[call.ToolName]; ok {
 		return t.executeBuiltin(ctx, ref, call), nil
@@ -49,15 +54,41 @@ func (t *toolExecutorAdapter) Execute(ctx context.Context, call runtime.ToolCall
 	if call.Approved {
 		execCtx = local.WithApproved(ctx)
 	}
+	if call.Approved && call.IdempotencyKey != "" {
+		execCtx = local.WithIdempotencyKey(execCtx, call.IdempotencyKey)
+	}
 	res, err := t.local.Execute(execCtx, call.ToolName, json.RawMessage(call.ArgumentsJSON))
 	if err != nil {
 		return runtime.ToolResult{}, err
 	}
-	return runtime.ToolResult{
+	result := runtime.ToolResult{
 		Content:    res.Content,
 		FullOutput: res.FullOutput,
 		Truncated:  res.Truncated,
-	}, nil
+	}
+	pauseAfterToolEffect(call)
+	return result, nil
+}
+
+// pauseAfterToolEffect is a narrow test-only seam used by the real-binary
+// crash-window E2E test. When AGENT_MESH_TEST_AFTER_TOOL_EFFECT_FILE is set it
+// appends the tool call id to that independent marker file and waits briefly so
+// the test can kill the node after the external side effect but before the
+// durable execution claim completion is persisted. It has no production effect
+// when the environment variable is unset.
+func pauseAfterToolEffect(call runtime.ToolCall) {
+	marker := strings.TrimSpace(os.Getenv("AGENT_MESH_TEST_AFTER_TOOL_EFFECT_FILE"))
+	if marker == "" || !call.Approved {
+		return
+	}
+	if f, err := os.OpenFile(marker, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		_, _ = fmt.Fprintf(f, "%s\n", call.ToolCallID)
+		_ = f.Sync()
+		_ = f.Close()
+	}
+	if strings.TrimSpace(os.Getenv("AGENT_MESH_TEST_AFTER_TOOL_EFFECT_PAUSE")) == "1" {
+		time.Sleep(45 * time.Second)
+	}
 }
 
 // executeBuiltin routes one model tool call to Hub BuiltinToolService with the

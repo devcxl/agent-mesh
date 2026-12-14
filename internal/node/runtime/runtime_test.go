@@ -257,12 +257,19 @@ type fakeApprovals struct {
 	createErr error
 	waitErr   error
 	waitBatch string
+	listErr   error
+	listCalls int
 	onCreate  func()
+	onWait    func()
 }
 
 func (f *fakeApprovals) ListSessionApprovals(context.Context) ([]ApprovalRecord, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.listCalls++
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	return append([]ApprovalRecord(nil), f.records...), nil
 }
 
@@ -286,9 +293,15 @@ func (f *fakeApprovals) CreateBatch(_ context.Context, req ApprovalBatchRequest)
 
 func (f *fakeApprovals) Wait(_ context.Context, batchID string) ([]ApprovalResolution, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.waitBatch = batchID
-	return f.res, f.waitErr
+	res := append([]ApprovalResolution(nil), f.res...)
+	err := f.waitErr
+	hook := f.onWait
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return res, err
 }
 
 type fakeControl struct {

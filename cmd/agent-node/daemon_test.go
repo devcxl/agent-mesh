@@ -20,10 +20,10 @@ import (
 
 // ---- test doubles -----------------------------------------------------------
 
-type funcDiscovery func(ctx context.Context, timeoutSeconds, limit int32) ([]sessionWork, error)
+type funcDiscovery func(ctx context.Context, timeoutSeconds, limit int32, excludeSessionIDs []string) ([]sessionWork, error)
 
-func (f funcDiscovery) WaitForWork(ctx context.Context, timeoutSeconds, limit int32) ([]sessionWork, error) {
-	return f(ctx, timeoutSeconds, limit)
+func (f funcDiscovery) WaitForWork(ctx context.Context, timeoutSeconds, limit int32, excludeSessionIDs []string) ([]sessionWork, error) {
+	return f(ctx, timeoutSeconds, limit, excludeSessionIDs)
 }
 
 type funcExecutor func(ctx context.Context, work sessionWork)
@@ -169,7 +169,7 @@ func TestDaemonRunsDiscoveredWork(t *testing.T) {
 		doneOnce.Do(func() { close(done) })
 		cancel()
 	})
-	discovery := funcDiscovery(func(ctx context.Context, _, _ int32) ([]sessionWork, error) {
+	discovery := funcDiscovery(func(ctx context.Context, _, _ int32, _ []string) ([]sessionWork, error) {
 		select {
 		case <-done:
 			<-ctx.Done()
@@ -194,7 +194,7 @@ func TestDaemonDoesNotLaunchWorkAfterCancelDuringDiscovery(t *testing.T) {
 	var ran int32
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	discovery := funcDiscovery(func(_ context.Context, _, _ int32) ([]sessionWork, error) {
+	discovery := funcDiscovery(func(_ context.Context, _, _ int32, _ []string) ([]sessionWork, error) {
 		cancel()
 		return []sessionWork{testWorker("abababab-abab-4bab-8bab-abababababab")}, nil
 	})
@@ -243,7 +243,7 @@ func TestDaemonBoundsConcurrentSessions(t *testing.T) {
 		mu.Unlock()
 	})
 	var calls int32
-	discovery := funcDiscovery(func(ctx context.Context, _, _ int32) ([]sessionWork, error) {
+	discovery := funcDiscovery(func(ctx context.Context, _, _ int32, _ []string) ([]sessionWork, error) {
 		switch atomic.AddInt32(&calls, 1) {
 		case 1:
 			return []sessionWork{testWorker(s1)}, nil
@@ -316,7 +316,7 @@ func TestDaemonDeduplicatesInFlightSession(t *testing.T) {
 		}
 		return nil
 	}
-	discovery := funcDiscovery(func(ctx context.Context, _, _ int32) ([]sessionWork, error) {
+	discovery := funcDiscovery(func(ctx context.Context, _, _ int32, _ []string) ([]sessionWork, error) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -348,7 +348,7 @@ func TestDaemonRetriesTransientDiscoveryErrorsWithBackoff(t *testing.T) {
 	exec := funcExecutor(func(context.Context, sessionWork) {})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	discovery := funcDiscovery(func(ctx context.Context, _, _ int32) ([]sessionWork, error) {
+	discovery := funcDiscovery(func(ctx context.Context, _, _ int32, _ []string) ([]sessionWork, error) {
 		switch atomic.AddInt32(&calls, 1) {
 		case 1, 2:
 			return nil, connect.NewError(connect.CodeUnavailable, errors.New("hub restarting"))
@@ -380,7 +380,7 @@ func TestDaemonRetriesTransientDiscoveryErrorsWithBackoff(t *testing.T) {
 func TestDaemonSurfacesTerminalDiscoveryErrors(t *testing.T) {
 	var ran int32
 	exec := funcExecutor(func(context.Context, sessionWork) { atomic.AddInt32(&ran, 1) })
-	discovery := funcDiscovery(func(_ context.Context, _, _ int32) ([]sessionWork, error) {
+	discovery := funcDiscovery(func(_ context.Context, _, _ int32, _ []string) ([]sessionWork, error) {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("device revoked"))
 	})
 	d, status := testDaemon(daemonConfig{Discovery: discovery, Worker: exec})
@@ -407,7 +407,7 @@ func TestDaemonShutdownCancelsWorkers(t *testing.T) {
 		atomic.AddInt32(&cancelled, 1)
 		status.Finish(work.SessionID, "aborted", ctx.Err())
 	})
-	discovery := funcDiscovery(func(ctx context.Context, _, _ int32) ([]sessionWork, error) {
+	discovery := funcDiscovery(func(ctx context.Context, _, _ int32, _ []string) ([]sessionWork, error) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

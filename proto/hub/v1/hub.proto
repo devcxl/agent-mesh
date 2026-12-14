@@ -77,8 +77,9 @@ service ApprovalService {
   rpc ResolveApproval(ResolveApprovalRequest) returns (ResolveApprovalResponse);
   // ListSessionApprovals returns approvals for one session regardless of
   // status so a restarted node can reattach to an approval batch whose
-  // decision landed while the process was down. Reading requires workspace
-  // membership/device access; arguments are redacted at read time.
+  // decision landed while the process was down. It is a device recovery
+  // projection: only the assigned executing device with an execute grant may
+  // read it. Arguments are redacted at read time.
   rpc ListSessionApprovals(ListSessionApprovalsRequest) returns (ListSessionApprovalsResponse);
 }
 
@@ -313,6 +314,10 @@ message SessionHeartbeatRequest {
   string session_id = 1;
   optional int32 execution_timeout_seconds = 2;
   string lease_owner_id = 3;
+  // Set while this device is blocked waiting for an approval batch. The Hub
+  // refreshes a short-TTL durable waiter lease so work discovery distinguishes
+  // a live approval waiter from an orphaned session after a node crash.
+  string approval_batch_id = 4;
 }
 
 message SessionHeartbeatResponse {
@@ -591,6 +596,9 @@ message WaitForWorkRequest {
   int32 timeout_seconds = 1;
   // Maximum work items to return. Defaults to 1, values above 16 are clamped.
   int32 limit = 2;
+  // Sessions already owned by an in-flight worker in this daemon. Discovery
+  // must not return them again even if their waiter heartbeat/lease lapsed.
+  repeated string exclude_session_ids = 3;
 }
 
 message WaitForWorkResponse {
@@ -1244,6 +1252,11 @@ message ListSessionApprovalsRequest {
   string session_id = 2;
   // Optional; restricts the response to one approval batch.
   optional string approval_batch_id = 3;
+  // Page size (default 200, capped at 200). Pagination prevents silent
+  // truncation of long approval histories.
+  int32 page_size = 4;
+  // Opaque cursor from a previous response's next_page_token.
+  string page_token = 5;
 }
 
 message ListSessionApprovalsResponse {
@@ -1254,6 +1267,8 @@ message ListSessionApprovalsResponse {
   int64 session_execution_fencing_token = 2;
   // Current persisted session status (e.g. waiting_approval, active).
   string session_status = 3;
+  // Opaque cursor for the next page; empty when the listing is complete.
+  string next_page_token = 4;
 }
 
 message ResolveApprovalRequest {

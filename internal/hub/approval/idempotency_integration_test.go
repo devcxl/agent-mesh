@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -51,8 +52,10 @@ func seedApprovalBlocks(t *testing.T, sysPool *pgxpool.Pool, sessionID uuid.UUID
 			return err
 		}
 		for i, blockID := range blocks {
-			if _, err := tx.Exec(ctx, `INSERT INTO message_blocks (id, message_id, seq_index, block_type)
-				VALUES ($1, $2, $3, 'tool_use')`, blockID, messageID, i); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO message_blocks (id, message_id, seq_index, block_type, tool_call_id, payload)
+				VALUES ($1, $2, $3, 'tool_use', $4,
+				        '{"tool_name":"bash","arguments":{"command":"echo idem"}}')`,
+				blockID, messageID, i, fmt.Sprintf("idem-call-%d", i)); err != nil {
 				return err
 			}
 		}
@@ -66,10 +69,11 @@ func seedApprovalBlocks(t *testing.T, sysPool *pgxpool.Pool, sessionID uuid.UUID
 func createApprovalWithKey(t *testing.T, svc *approval.Service, ctx context.Context, wsID, sessionID, blockID uuid.UUID, key string) *hubv1.CreateApprovalBatchResponse {
 	t.Helper()
 	resp, err := svc.CreateApprovalBatch(ctx, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
-		WorkspaceId:    wsID.String(),
-		SessionId:      sessionID.String(),
-		TtlSeconds:     300,
-		IdempotencyKey: key,
+		WorkspaceId:          wsID.String(),
+		SessionId:            sessionID.String(),
+		ExpectedFencingToken: 7,
+		TtlSeconds:           300,
+		IdempotencyKey:       key,
 		Items: []*hubv1.ApprovalItemInput{{
 			MessageBlockId:        blockID.String(),
 			ToolName:              "bash",
