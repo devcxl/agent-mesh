@@ -350,11 +350,31 @@ func TestControlPlaneLoop(t *testing.T) {
 	}
 
 	// 6. Approval batch: create, list, resolve approved + modified with idempotency keys.
-	createReq := &hubv1.CreateApprovalBatchRequest{
+	approvalTreeSHA := "89abcdef0123456789abcdef0123456789abcdef"
+	approvalCP, err := clients.checkpoint.CreateCheckpoint(ctx, connect.NewRequest(&hubv1.CreateCheckpointRequest{
 		WorkspaceId:    workspaceID,
 		SessionId:      sessionID,
-		TtlSeconds:     300,
-		IdempotencyKey: "e2e-create-approval-batch",
+		MessageId:      assistantTextID,
+		Label:          "e2e-before-approval",
+		GitTreeSha:     approvalTreeSHA,
+		AgentStateJson: `{}`,
+		IdempotencyKey: "e2e-approval-checkpoint",
+	}))
+	if err != nil {
+		t.Fatalf("CreateCheckpoint for approval: %v", err)
+	}
+	approvalCheckpointID := approvalCP.Msg.GetCheckpoint().GetId()
+	if approvalCheckpointID == "" {
+		t.Fatal("CreateCheckpoint for approval returned empty id")
+	}
+	createReq := &hubv1.CreateApprovalBatchRequest{
+		WorkspaceId:          workspaceID,
+		SessionId:            sessionID,
+		CheckpointId:         approvalCheckpointID,
+		ExpectedGitTreeSha:   approvalTreeSHA,
+		ExpectedFencingToken: 0,
+		TtlSeconds:           300,
+		IdempotencyKey:       "e2e-create-approval-batch",
 		Items: []*hubv1.ApprovalItemInput{
 			{
 				MessageBlockId:        blockIDs[0],

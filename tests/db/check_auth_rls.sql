@@ -1,7 +1,7 @@
 -- ============================================================================
 -- tests/db/check_auth_rls.sql
 -- Integration assertions for migration 00008:
---   * 43 core tables + 37 FORCE RLS tables (00013 passkeys, 00018..00020 history, 00022 approval_waiters);
+--   * 44 core tables + 38 FORCE RLS tables (00013 passkeys, 00018..00020 history, 00022 approval_waiters, 00023 approval_execution_claims);
 --   * Fail-closed RLS under a NOBYPASSRLS role (no GUC -> 0 rows, write denied);
 --   * Member / viewer / admin / device execute / device read_only isolation;
 --   * Cross-workspace inbox SELECT aggregation (user_id only, write denied);
@@ -31,15 +31,15 @@ END $$;
 -- 1. Catalog contract: 43 tables, 37 FORCE RLS tables, auto_apply default false
 SELECT pg_temp.assert_true(
     (SELECT count(*) FROM pg_tables
-     WHERE schemaname = 'public' AND tablename NOT LIKE 'goose%') = 43,
-    '00008..00022: total core table count is 43');
+     WHERE schemaname = 'public' AND tablename NOT LIKE 'goose%') = 44,
+    '00008..00023: total core table count is 44');
 
 SELECT pg_temp.assert_true(
     (SELECT count(*) FROM pg_class c
      JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = 'public' AND c.relkind = 'r'
-       AND c.relrowsecurity AND c.relforcerowsecurity) = 37,
-    '00008..00022: 37 tables enforce FORCE ROW LEVEL SECURITY');
+       AND c.relrowsecurity AND c.relforcerowsecurity) = 38,
+    '00008..00023: 38 tables enforce FORCE ROW LEVEL SECURITY');
 
 SELECT pg_temp.assert_true(
     (SELECT column_default FROM information_schema.columns
@@ -47,6 +47,31 @@ SELECT pg_temp.assert_true(
        AND table_name = 'tag_classification_policies'
        AND column_name = 'auto_apply') = 'false',
     '00008: tag_classification_policies.auto_apply defaults to false');
+
+SELECT pg_temp.assert_true(
+    to_regclass('public.approval_execution_claims') IS NOT NULL
+    AND (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class
+         WHERE oid = 'public.approval_execution_claims'::regclass),
+    '00023: approval_execution_claims exists and enforces FORCE RLS');
+SELECT pg_temp.assert_true(
+    (SELECT count(*) FROM pg_policies
+     WHERE schemaname = 'public' AND tablename = 'approval_execution_claims') = 4,
+    '00023: approval_execution_claims has 4 per-workspace RLS policies');
+SELECT pg_temp.assert_true(
+    (SELECT count(*) FROM pg_constraint
+     WHERE conrelid = 'public.approval_execution_claims'::regclass
+       AND conname = 'chk_approval_execution_claim_completion') = 1,
+    '00023: completion consistency constraint exists');
+-- Conditional production app-role grant: when the role exists it must be able
+-- to use the new table without a superuser grant after migration.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agent_mesh_app') THEN
+        IF NOT has_table_privilege('agent_mesh_app', 'approval_execution_claims', 'SELECT,INSERT,UPDATE,DELETE') THEN
+            RAISE EXCEPTION '00023: agent_mesh_app lacks DML privilege on approval_execution_claims';
+        END IF;
+    END IF;
+END $$;
 
 -- 2. wg_ip rejects network & broadcast addresses
 DO $$

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -277,6 +278,10 @@ type approvalAdapter struct {
 	session   string
 	interval  time.Duration
 
+	logger         *slog.Logger
+	onWaiterError  func(error)
+	waiterInterval time.Duration
+
 	mu      sync.Mutex
 	batches map[string][]approvalRef
 }
@@ -293,12 +298,14 @@ func newApprovalAdapter(client hubv1connect.ApprovalServiceClient, workspace, se
 
 func newApprovalAdapterWithHub(client hubv1connect.ApprovalServiceClient, hub hubv1connect.HubControlServiceClient, workspace, session string) *approvalAdapter {
 	return &approvalAdapter{
-		client:    client,
-		hub:       hub,
-		workspace: workspace,
-		session:   session,
-		interval:  2 * time.Second,
-		batches:   make(map[string][]approvalRef),
+		client:         client,
+		hub:            hub,
+		workspace:      workspace,
+		session:        session,
+		interval:       2 * time.Second,
+		logger:         slog.Default(),
+		waiterInterval: 5 * time.Second,
+		batches:        make(map[string][]approvalRef),
 	}
 }
 
@@ -535,17 +542,47 @@ func (a *approvalAdapter) startApprovalWaiter(ctx context.Context, batchID strin
 		return func() {}
 	}
 	waitCtx, cancel := context.WithCancel(ctx)
+	interval := a.waiterInterval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
 	go func() {
+		consecutiveFailures := 0
 		report := func() {
 			callCtx, callCancel := context.WithTimeout(waitCtx, 10*time.Second)
 			defer callCancel()
-			_, _ = a.hub.SessionHeartbeat(callCtx, connect.NewRequest(&hubv1.SessionHeartbeatRequest{
+			resp, err := a.hub.SessionHeartbeat(callCtx, connect.NewRequest(&hubv1.SessionHeartbeatRequest{
 				SessionId:       a.session,
 				ApprovalBatchId: batchID,
 			}))
+			if err == nil && (resp == nil || resp.Msg == nil || !resp.Msg.GetAccepted()) {
+				reason := "heartbeat not accepted"
+				if resp != nil && resp.Msg != nil && strings.TrimSpace(resp.Msg.GetReason()) != "" {
+					reason = resp.Msg.GetReason()
+				}
+				err = fmt.Errorf("approval waiter heartbeat rejected: %s", reason)
+			}
+			if err == nil {
+				consecutiveFailures = 0
+				return
+			}
+			consecutiveFailures++
+			// Surface the first failure and then periodically so a persistent
+			// Hub/auth problem is observable without flooding logs every poll.
+			if a.logger != nil && (consecutiveFailures == 1 || consecutiveFailures%5 == 0) {
+				a.logger.Warn("approval waiter heartbeat failed",
+					"session_id", a.session,
+					"batch_id", batchID,
+					"consecutive_failures", consecutiveFailures,
+					"err", err,
+				)
+			}
+			if a.onWaiterError != nil {
+				a.onWaiterError(err)
+			}
 		}
 		report()
-		ticker := time.NewTicker(5 * time.Second)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {

@@ -713,3 +713,89 @@ func testApprovalCrashAfterSideEffectAtMostOnce(t *testing.T, f *e2eFixture) {
 		t.Fatalf("final approval status = %s, want APPROVED", detail.Msg.GetApproval().GetStatus())
 	}
 }
+
+// testApprovalCrashAfterSideEffectDifferentStateDir is the lost-state replay
+// proof for the Hub-authoritative execution claim: the first node dies after the
+// external side effect but before completion, and the restarted node uses a
+// completely different/empty state directory (no local journal). The Hub claim
+// remains in-flight and must fail closed without re-executing the side effect.
+func testApprovalCrashAfterSideEffectDifferentStateDir(t *testing.T, f *e2eFixture) {
+	counterPath := prepareApprovalRestartCounter(t, f)
+	markerPath := filepath.Join(f.h.tempDir, "approval-crash-different-state-marker-"+uuid.NewString()+".txt")
+	firstStateDir := filepath.Join(f.h.tempDir, "node-state-approval-crash-a-"+uuid.NewString())
+	secondStateDir := filepath.Join(f.h.tempDir, "node-state-approval-crash-b-"+uuid.NewString())
+	beforeToolCalls := f.stub.Count(stubKindApprovalRestartToolCall)
+	beforePostTool := f.stub.Count(stubKindPostToolText)
+	_, sessionID := f.newSession(t, "Approval crash different state dir", realE2EApprovalRestartPrompt)
+
+	firstArgs := f.nodeArgs(sessionID, "approval-crash-lost-first")
+	firstArgs.stateDir = firstStateDir
+	firstArgs.leaseSeconds = 3
+	firstArgs.afterToolEffectMarker = markerPath
+	firstArgs.pauseAfterToolEffect = true
+	first := f.startNode(t, firstArgs)
+	approval := waitPendingApproval(t, f, sessionID)
+	waitFor(t, 30*time.Second, 100*time.Millisecond, "lease released during approval pause", func() (bool, error) {
+		state := f.h.readSessionState(sessionID, f.worktree)
+		return state.status == "waiting_approval" && state.leaseSessionID == nil, nil
+	})
+	resolved := resolveApprovalAfterRestart(t, f, approval.GetId(),
+		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "approved before lost-state crash window")
+	if resolved.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED {
+		t.Fatalf("resolved status = %s, want APPROVED", resolved.GetApproval().GetStatus())
+	}
+	waitFor(t, 30*time.Second, 100*time.Millisecond, "independent post-side-effect marker", func() (bool, error) {
+		data, err := os.ReadFile(markerPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		return strings.TrimSpace(string(data)) != "", nil
+	})
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartAfter {
+		t.Fatalf("side effect before kill = %q, want %q", got, realE2EApprovalRestartAfter)
+	}
+	killNodeProcess(t, f, first)
+	waitFor(t, 20*time.Second, 200*time.Millisecond, "crashed node lease expiry", func() (bool, error) {
+		var expires *time.Time
+		if err := f.h.adminPool.QueryRow(context.Background(),
+			`SELECT lease_expires_at FROM worktrees WHERE id = $1`, f.worktree).Scan(&expires); err != nil {
+			return false, err
+		}
+		return expires == nil || !expires.After(time.Now()), nil
+	})
+
+	secondArgs := f.nodeArgs(sessionID, "approval-crash-lost-second")
+	secondArgs.stateDir = secondStateDir
+	second := f.startNode(t, secondArgs)
+	if err := second.wait(2 * time.Minute); err != nil {
+		t.Fatalf("lost-state restarted node failed: %v\n%s", err, f.h.logTail(second.name))
+	}
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartAfter {
+		t.Fatalf("side-effect counter after lost-state restart = %q, want exactly once %q", got, realE2EApprovalRestartAfter)
+	}
+	markerData, err := os.ReadFile(markerPath)
+	if err != nil {
+		t.Fatalf("read independent marker: %v", err)
+	}
+	markerLines := strings.Split(strings.TrimSpace(string(markerData)), "\n")
+	if len(markerLines) != 1 || strings.TrimSpace(markerLines[0]) == "" {
+		t.Fatalf("independent execution marker = %q, want exactly one execution", markerData)
+	}
+	if _, err := os.Stat(filepath.Join(secondStateDir, "approval-journal")); !os.IsNotExist(err) {
+		t.Fatalf("restarted node unexpectedly used a local approval journal (err=%v)", err)
+	}
+	if got := f.stub.Count(stubKindApprovalRestartToolCall) - beforeToolCalls; got != 1 {
+		t.Fatalf("approval tool-call model requests = %d, want 1", got)
+	}
+	if got := f.stub.Count(stubKindPostToolText) - beforePostTool; got != 1 {
+		t.Fatalf("post-tool model requests = %d, want 1", got)
+	}
+	if err := f.stub.LastError(); err != "" {
+		t.Fatalf("model stub rejected a request: %s", err)
+	}
+	assertApprovalRestartMessages(t, f, sessionID, "refusing to replay")
+	assertCompletedState(t, f.h.readSessionState(sessionID, f.worktree))
+}

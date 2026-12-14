@@ -302,11 +302,31 @@ func TestHubClientAgainstInProcessHub(t *testing.T) {
 		t.Fatalf("concurrent same-key push persisted %d blocks, want 1", concurrentBlocks)
 	}
 
-	batchReq := desktopAuth(client, ws, &hubv1.CreateApprovalBatchRequest{
+	approvalTreeSHA := "89abcdef0123456789abcdef0123456789abcdef"
+	approvalCP, err := client.CheckpointService().CreateCheckpoint(ctx, desktopAuth(client, ws, &hubv1.CreateCheckpointRequest{
 		WorkspaceId:    ws,
 		SessionId:      started.SessionID,
-		TtlSeconds:     300,
-		IdempotencyKey: "desktop-e2e-approval-batch",
+		MessageId:      userMsgID,
+		Label:          "desktop-before-approval",
+		GitTreeSha:     approvalTreeSHA,
+		AgentStateJson: `{}`,
+		IdempotencyKey: "desktop-e2e-approval-checkpoint",
+	}))
+	if err != nil {
+		t.Fatalf("CreateCheckpoint for approval: %v", err)
+	}
+	approvalCheckpointID := approvalCP.Msg.GetCheckpoint().GetId()
+	if approvalCheckpointID == "" {
+		t.Fatal("CreateCheckpoint for approval returned empty id")
+	}
+	batchReq := desktopAuth(client, ws, &hubv1.CreateApprovalBatchRequest{
+		WorkspaceId:          ws,
+		SessionId:            started.SessionID,
+		CheckpointId:         approvalCheckpointID,
+		ExpectedGitTreeSha:   approvalTreeSHA,
+		ExpectedFencingToken: 0,
+		TtlSeconds:           300,
+		IdempotencyKey:       "desktop-e2e-approval-batch",
 		Items: []*hubv1.ApprovalItemInput{
 			{MessageBlockId: blockIDs[0], ToolName: "bash", ArgumentsSnapshotJson: `{"command":"echo hi"}`},
 			{MessageBlockId: blockIDs[1], ToolName: "bash", ArgumentsSnapshotJson: `{"command":"rm -rf build"}`},

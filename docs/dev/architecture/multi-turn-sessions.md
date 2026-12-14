@@ -186,20 +186,29 @@ following remain future work:
    (#154, approval-resume hardening): a restarted one-shot/follow/daemon node
    discovers or reattaches to the durable approval batch, validates the
    persisted block/tool/arguments binding and checkpoint/tree/epoch, reloads
-   the authoritative branch head before executing, and uses a durable per-
-   approval execution journal for at-most-once side effects. Guarantees and
-   caveats:
-   - completed journal results are reconciled/pushed without re-execution;
-     ambiguous in-flight claims fail closed with a deterministic error result
-     (no automatic replay, inspect external side effects before a new approval);
-   - a moved branch head, changed block/batch membership, non-executable
-     session status, or missing checkpoint/tree/epoch binding aborts without
-     execution;
-   - `ListSessionApprovals` is device-only, paginated, and ordinary turns work
-     against an older Hub (`Unimplemented`) because it is only queried for a
-     dangling `tool_use` head; a dangling head fails closed on an older Hub;
-   - keep the node state dir across restarts so the execution journal can
-     reconcile; an old daemon skips the unknown approval-resume work kind until
-     upgraded.
+   the authoritative branch head before executing, and uses a Hub-authoritative
+   per-approval execution claim (`approval_execution_claims`) for at-most-once
+   side effects independent of the node state dir. Guarantees and caveats:
+   - the assigned executing device must obtain a Hub claim before invoking the
+     tool, and persist completion/result to the Hub before pushing the
+     `tool_result`; no claim means no execution;
+   - completed claim results are reconciled/pushed without re-execution;
+     duplicate identical claims are idempotent; conflicting identity/argument
+     claims are rejected; ambiguous in-flight claims fail closed with a
+     deterministic error result (no automatic replay, inspect external side
+     effects before a new approval);
+   - a moved branch head, same-id block payload/tool-call mutation, changed
+     block/batch membership or binding, non-executable session status, or
+     missing checkpoint/tree/epoch binding aborts without execution in both
+     ordinary waits and restart recovery;
+   - deleting or rotating the node state dir no longer loses the execution
+     authority (it lives on the Hub); a local file journal is only a runtime
+     library/fallback fixture, not the production authority;
+   - `ListSessionApprovals` and the execution-claim RPCs are device-only,
+     paginated where applicable, and ordinary non-approval turns work against
+     an older Hub (`Unimplemented`); a dangling approval head or approved tool
+     execution fails closed on an older Hub. Roll out Hub before nodes; old
+     nodes keep their old local-journal behavior during the mixed window;
+   - an old daemon skips the unknown approval-resume work kind until upgraded.
 4. Client rendering of `role` on deltas plus session-list labels for
    `WAITING_INPUT` (Web/Desktop lane).

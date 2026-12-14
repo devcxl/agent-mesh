@@ -815,9 +815,12 @@ func TestResolveApprovalRecordsLatencyAndPending(t *testing.T) {
 	})
 
 	createResp, err := svc.CreateApprovalBatch(principalCtx, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
-		WorkspaceId: wsID.String(),
-		SessionId:   sessID.String(),
-		TtlSeconds:  600,
+		WorkspaceId:          wsID.String(),
+		SessionId:            sessID.String(),
+		CheckpointId:         uuid.NewString(),
+		ExpectedGitTreeSha:   "tree-1",
+		ExpectedFencingToken: 7,
+		TtlSeconds:           600,
 		Items: []*hubv1.ApprovalItemInput{{
 			MessageBlockId:        uuid.NewString(),
 			ToolName:              "bash",
@@ -1047,8 +1050,11 @@ func TestConcurrentResolveApprovalCASOnlyOneWinner(t *testing.T) {
 	ctx := approval.WithScope(context.Background(), db.Scope{UserID: &userID, WorkspaceID: &wsID})
 
 	created, err := svc.CreateApprovalBatch(ctx, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
-		WorkspaceId: wsID.String(),
-		SessionId:   sessID.String(),
+		WorkspaceId:          wsID.String(),
+		SessionId:            sessID.String(),
+		CheckpointId:         uuid.NewString(),
+		ExpectedGitTreeSha:   "tree-1",
+		ExpectedFencingToken: 7,
 		Items: []*hubv1.ApprovalItemInput{{
 			MessageBlockId:        uuid.NewString(),
 			ToolName:              "bash",
@@ -1204,8 +1210,11 @@ func TestModifiedApprovedSchemaAndHardConstraintRejection(t *testing.T) {
 
 	ctx := approval.WithScope(context.Background(), db.Scope{UserID: &userID, WorkspaceID: &wsID})
 	created, err := svc.CreateApprovalBatch(ctx, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
-		WorkspaceId: wsID.String(),
-		SessionId:   sessID.String(),
+		WorkspaceId:          wsID.String(),
+		SessionId:            sessID.String(),
+		CheckpointId:         uuid.NewString(),
+		ExpectedGitTreeSha:   "tree-1",
+		ExpectedFencingToken: 7,
 		Items: []*hubv1.ApprovalItemInput{{
 			MessageBlockId:        uuid.NewString(),
 			ToolId:                toolID.String(),
@@ -1940,8 +1949,11 @@ func TestApprovalAndNotificationNOBYPASSRLSIntegration(t *testing.T) {
 
 	// read_only device cannot create approval batch under agent_mesh_app.
 	if _, err := svc.CreateApprovalBatch(roDevWsACtx, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
-		WorkspaceId: f.wsAID.String(),
-		SessionId:   f.sessAID.String(),
+		WorkspaceId:          f.wsAID.String(),
+		SessionId:            f.sessAID.String(),
+		CheckpointId:         f.cpAID.String(),
+		ExpectedGitTreeSha:   "abc123tree",
+		ExpectedFencingToken: 7,
 		Items: []*hubv1.ApprovalItemInput{{
 			MessageBlockId:        f.blkA1.String(),
 			ToolName:              "bash",

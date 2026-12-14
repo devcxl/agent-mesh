@@ -298,6 +298,8 @@ func TestCreateApprovalBatchBindsToPersistedToolUseBlock(t *testing.T) {
 		return &hubv1.CreateApprovalBatchRequest{
 			WorkspaceId:          f.wsAID.String(),
 			SessionId:            f.sessAID.String(),
+			CheckpointId:         f.cpAID.String(),
+			ExpectedGitTreeSha:   "abc123tree",
 			ExpectedFencingToken: 7,
 			Items: []*hubv1.ApprovalItemInput{{
 				MessageBlockId:        bindBlockID.String(),

@@ -157,6 +157,15 @@ const (
 	// ApprovalServiceListSessionApprovalsProcedure is the fully-qualified name of the ApprovalService's
 	// ListSessionApprovals RPC.
 	ApprovalServiceListSessionApprovalsProcedure = "/hub.v1.ApprovalService/ListSessionApprovals"
+	// ApprovalServiceGetApprovalExecutionProcedure is the fully-qualified name of the ApprovalService's
+	// GetApprovalExecution RPC.
+	ApprovalServiceGetApprovalExecutionProcedure = "/hub.v1.ApprovalService/GetApprovalExecution"
+	// ApprovalServiceClaimApprovalExecutionProcedure is the fully-qualified name of the
+	// ApprovalService's ClaimApprovalExecution RPC.
+	ApprovalServiceClaimApprovalExecutionProcedure = "/hub.v1.ApprovalService/ClaimApprovalExecution"
+	// ApprovalServiceCompleteApprovalExecutionProcedure is the fully-qualified name of the
+	// ApprovalService's CompleteApprovalExecution RPC.
+	ApprovalServiceCompleteApprovalExecutionProcedure = "/hub.v1.ApprovalService/CompleteApprovalExecution"
 	// CheckpointServiceCreateCheckpointProcedure is the fully-qualified name of the CheckpointService's
 	// CreateCheckpoint RPC.
 	CheckpointServiceCreateCheckpointProcedure = "/hub.v1.CheckpointService/CreateCheckpoint"
@@ -1241,6 +1250,13 @@ type ApprovalServiceClient interface {
 	// projection: only the assigned executing device with an execute grant may
 	// read it. Arguments are redacted at read time.
 	ListSessionApprovals(context.Context, *connect.Request[v1.ListSessionApprovalsRequest]) (*connect.Response[v1.ListSessionApprovalsResponse], error)
+	// Hub-authoritative at-most-once execution claims for approved tools. The
+	// assigned executing device must durably claim an approval execution on the
+	// Hub before invoking the tool, and persist completion + result before the
+	// tool_result message is pushed. Claims survive node state-dir loss.
+	GetApprovalExecution(context.Context, *connect.Request[v1.GetApprovalExecutionRequest]) (*connect.Response[v1.GetApprovalExecutionResponse], error)
+	ClaimApprovalExecution(context.Context, *connect.Request[v1.ClaimApprovalExecutionRequest]) (*connect.Response[v1.ClaimApprovalExecutionResponse], error)
+	CompleteApprovalExecution(context.Context, *connect.Request[v1.CompleteApprovalExecutionRequest]) (*connect.Response[v1.CompleteApprovalExecutionResponse], error)
 }
 
 // NewApprovalServiceClient constructs a client for the hub.v1.ApprovalService service. By default,
@@ -1284,16 +1300,37 @@ func NewApprovalServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(approvalServiceMethods.ByName("ListSessionApprovals")),
 			connect.WithClientOptions(opts...),
 		),
+		getApprovalExecution: connect.NewClient[v1.GetApprovalExecutionRequest, v1.GetApprovalExecutionResponse](
+			httpClient,
+			baseURL+ApprovalServiceGetApprovalExecutionProcedure,
+			connect.WithSchema(approvalServiceMethods.ByName("GetApprovalExecution")),
+			connect.WithClientOptions(opts...),
+		),
+		claimApprovalExecution: connect.NewClient[v1.ClaimApprovalExecutionRequest, v1.ClaimApprovalExecutionResponse](
+			httpClient,
+			baseURL+ApprovalServiceClaimApprovalExecutionProcedure,
+			connect.WithSchema(approvalServiceMethods.ByName("ClaimApprovalExecution")),
+			connect.WithClientOptions(opts...),
+		),
+		completeApprovalExecution: connect.NewClient[v1.CompleteApprovalExecutionRequest, v1.CompleteApprovalExecutionResponse](
+			httpClient,
+			baseURL+ApprovalServiceCompleteApprovalExecutionProcedure,
+			connect.WithSchema(approvalServiceMethods.ByName("CompleteApprovalExecution")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // approvalServiceClient implements ApprovalServiceClient.
 type approvalServiceClient struct {
-	createApprovalBatch  *connect.Client[v1.CreateApprovalBatchRequest, v1.CreateApprovalBatchResponse]
-	listPendingApprovals *connect.Client[v1.ListPendingApprovalsRequest, v1.ListPendingApprovalsResponse]
-	getApproval          *connect.Client[v1.GetApprovalRequest, v1.GetApprovalResponse]
-	resolveApproval      *connect.Client[v1.ResolveApprovalRequest, v1.ResolveApprovalResponse]
-	listSessionApprovals *connect.Client[v1.ListSessionApprovalsRequest, v1.ListSessionApprovalsResponse]
+	createApprovalBatch       *connect.Client[v1.CreateApprovalBatchRequest, v1.CreateApprovalBatchResponse]
+	listPendingApprovals      *connect.Client[v1.ListPendingApprovalsRequest, v1.ListPendingApprovalsResponse]
+	getApproval               *connect.Client[v1.GetApprovalRequest, v1.GetApprovalResponse]
+	resolveApproval           *connect.Client[v1.ResolveApprovalRequest, v1.ResolveApprovalResponse]
+	listSessionApprovals      *connect.Client[v1.ListSessionApprovalsRequest, v1.ListSessionApprovalsResponse]
+	getApprovalExecution      *connect.Client[v1.GetApprovalExecutionRequest, v1.GetApprovalExecutionResponse]
+	claimApprovalExecution    *connect.Client[v1.ClaimApprovalExecutionRequest, v1.ClaimApprovalExecutionResponse]
+	completeApprovalExecution *connect.Client[v1.CompleteApprovalExecutionRequest, v1.CompleteApprovalExecutionResponse]
 }
 
 // CreateApprovalBatch calls hub.v1.ApprovalService.CreateApprovalBatch.
@@ -1321,6 +1358,21 @@ func (c *approvalServiceClient) ListSessionApprovals(ctx context.Context, req *c
 	return c.listSessionApprovals.CallUnary(ctx, req)
 }
 
+// GetApprovalExecution calls hub.v1.ApprovalService.GetApprovalExecution.
+func (c *approvalServiceClient) GetApprovalExecution(ctx context.Context, req *connect.Request[v1.GetApprovalExecutionRequest]) (*connect.Response[v1.GetApprovalExecutionResponse], error) {
+	return c.getApprovalExecution.CallUnary(ctx, req)
+}
+
+// ClaimApprovalExecution calls hub.v1.ApprovalService.ClaimApprovalExecution.
+func (c *approvalServiceClient) ClaimApprovalExecution(ctx context.Context, req *connect.Request[v1.ClaimApprovalExecutionRequest]) (*connect.Response[v1.ClaimApprovalExecutionResponse], error) {
+	return c.claimApprovalExecution.CallUnary(ctx, req)
+}
+
+// CompleteApprovalExecution calls hub.v1.ApprovalService.CompleteApprovalExecution.
+func (c *approvalServiceClient) CompleteApprovalExecution(ctx context.Context, req *connect.Request[v1.CompleteApprovalExecutionRequest]) (*connect.Response[v1.CompleteApprovalExecutionResponse], error) {
+	return c.completeApprovalExecution.CallUnary(ctx, req)
+}
+
 // ApprovalServiceHandler is an implementation of the hub.v1.ApprovalService service.
 type ApprovalServiceHandler interface {
 	CreateApprovalBatch(context.Context, *connect.Request[v1.CreateApprovalBatchRequest]) (*connect.Response[v1.CreateApprovalBatchResponse], error)
@@ -1333,6 +1385,13 @@ type ApprovalServiceHandler interface {
 	// projection: only the assigned executing device with an execute grant may
 	// read it. Arguments are redacted at read time.
 	ListSessionApprovals(context.Context, *connect.Request[v1.ListSessionApprovalsRequest]) (*connect.Response[v1.ListSessionApprovalsResponse], error)
+	// Hub-authoritative at-most-once execution claims for approved tools. The
+	// assigned executing device must durably claim an approval execution on the
+	// Hub before invoking the tool, and persist completion + result before the
+	// tool_result message is pushed. Claims survive node state-dir loss.
+	GetApprovalExecution(context.Context, *connect.Request[v1.GetApprovalExecutionRequest]) (*connect.Response[v1.GetApprovalExecutionResponse], error)
+	ClaimApprovalExecution(context.Context, *connect.Request[v1.ClaimApprovalExecutionRequest]) (*connect.Response[v1.ClaimApprovalExecutionResponse], error)
+	CompleteApprovalExecution(context.Context, *connect.Request[v1.CompleteApprovalExecutionRequest]) (*connect.Response[v1.CompleteApprovalExecutionResponse], error)
 }
 
 // NewApprovalServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1372,6 +1431,24 @@ func NewApprovalServiceHandler(svc ApprovalServiceHandler, opts ...connect.Handl
 		connect.WithSchema(approvalServiceMethods.ByName("ListSessionApprovals")),
 		connect.WithHandlerOptions(opts...),
 	)
+	approvalServiceGetApprovalExecutionHandler := connect.NewUnaryHandler(
+		ApprovalServiceGetApprovalExecutionProcedure,
+		svc.GetApprovalExecution,
+		connect.WithSchema(approvalServiceMethods.ByName("GetApprovalExecution")),
+		connect.WithHandlerOptions(opts...),
+	)
+	approvalServiceClaimApprovalExecutionHandler := connect.NewUnaryHandler(
+		ApprovalServiceClaimApprovalExecutionProcedure,
+		svc.ClaimApprovalExecution,
+		connect.WithSchema(approvalServiceMethods.ByName("ClaimApprovalExecution")),
+		connect.WithHandlerOptions(opts...),
+	)
+	approvalServiceCompleteApprovalExecutionHandler := connect.NewUnaryHandler(
+		ApprovalServiceCompleteApprovalExecutionProcedure,
+		svc.CompleteApprovalExecution,
+		connect.WithSchema(approvalServiceMethods.ByName("CompleteApprovalExecution")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/hub.v1.ApprovalService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ApprovalServiceCreateApprovalBatchProcedure:
@@ -1384,6 +1461,12 @@ func NewApprovalServiceHandler(svc ApprovalServiceHandler, opts ...connect.Handl
 			approvalServiceResolveApprovalHandler.ServeHTTP(w, r)
 		case ApprovalServiceListSessionApprovalsProcedure:
 			approvalServiceListSessionApprovalsHandler.ServeHTTP(w, r)
+		case ApprovalServiceGetApprovalExecutionProcedure:
+			approvalServiceGetApprovalExecutionHandler.ServeHTTP(w, r)
+		case ApprovalServiceClaimApprovalExecutionProcedure:
+			approvalServiceClaimApprovalExecutionHandler.ServeHTTP(w, r)
+		case ApprovalServiceCompleteApprovalExecutionProcedure:
+			approvalServiceCompleteApprovalExecutionHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1411,6 +1494,18 @@ func (UnimplementedApprovalServiceHandler) ResolveApproval(context.Context, *con
 
 func (UnimplementedApprovalServiceHandler) ListSessionApprovals(context.Context, *connect.Request[v1.ListSessionApprovalsRequest]) (*connect.Response[v1.ListSessionApprovalsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.ApprovalService.ListSessionApprovals is not implemented"))
+}
+
+func (UnimplementedApprovalServiceHandler) GetApprovalExecution(context.Context, *connect.Request[v1.GetApprovalExecutionRequest]) (*connect.Response[v1.GetApprovalExecutionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.ApprovalService.GetApprovalExecution is not implemented"))
+}
+
+func (UnimplementedApprovalServiceHandler) ClaimApprovalExecution(context.Context, *connect.Request[v1.ClaimApprovalExecutionRequest]) (*connect.Response[v1.ClaimApprovalExecutionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.ApprovalService.ClaimApprovalExecution is not implemented"))
+}
+
+func (UnimplementedApprovalServiceHandler) CompleteApprovalExecution(context.Context, *connect.Request[v1.CompleteApprovalExecutionRequest]) (*connect.Response[v1.CompleteApprovalExecutionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.ApprovalService.CompleteApprovalExecution is not implemented"))
 }
 
 // CheckpointServiceClient is a client for the hub.v1.CheckpointService service.

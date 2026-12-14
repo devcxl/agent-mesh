@@ -187,14 +187,17 @@ func ConvertBlocks(blocks []Block) []Block {
 }
 
 // DetectDanglingToolUses finds assistant tool_use blocks without a matching
-// tool_result on the same branch. Tool uses and results are paired in branch
-// order (FIFO per tool_call_id), so an earlier result cannot satisfy a later
-// tool_use that reuses the same call ID, and the assistant message identity is
-// preserved for each unpaired use.
+// tool_result on the same branch. Pairing prefers the explicit result-message
+// parent assistant identity (and an optional explicit tool_use block id carried
+// in a result payload), falling back to branch-order FIFO per tool_call_id for
+// legacy/sequential transcripts. This keeps overlapping repeated call IDs from
+// pairing a result with the wrong assistant message.
 func DetectDanglingToolUses(branch []HistoryMessage) []DanglingToolUse {
 	var uses []DanglingToolUse
-	paired := make([]bool, 0)
-	open := make(map[string][]int)
+	matched := make([]bool, 0)
+	byAssistantCall := make(map[string][]int)
+	byCall := make(map[string][]int)
+	byBlock := make(map[string]int)
 	for _, m := range branch {
 		for _, b := range m.Blocks {
 			switch b.Type {
@@ -210,29 +213,69 @@ func DetectDanglingToolUses(branch []HistoryMessage) []DanglingToolUse {
 					ToolName:           ToolNameForBlock(b),
 					ArgumentsJSON:      ArgumentsForBlock(b),
 				})
-				paired = append(paired, false)
-				open[b.ToolCallID] = append(open[b.ToolCallID], idx)
+				matched = append(matched, false)
+				key := m.ID.String() + "\x00" + b.ToolCallID
+				byAssistantCall[key] = append(byAssistantCall[key], idx)
+				byCall[b.ToolCallID] = append(byCall[b.ToolCallID], idx)
+				if b.BlockID != "" {
+					byBlock[b.BlockID] = idx
+				}
 			case protocol.BlockTypeToolResult:
 				if b.ToolCallID == "" {
 					continue
 				}
-				queue := open[b.ToolCallID]
-				if len(queue) == 0 {
+				if refID := resultToolUseBlockID(b); refID != "" {
+					if idx, ok := byBlock[refID]; ok && !matched[idx] && uses[idx].ToolCallID == b.ToolCallID {
+						matched[idx] = true
+						continue
+					}
+				}
+				parentKey := m.ParentID.String() + "\x00" + b.ToolCallID
+				if idx := firstUnmatched(byAssistantCall[parentKey], matched); idx >= 0 {
+					matched[idx] = true
 					continue
 				}
-				idx := queue[0]
-				open[b.ToolCallID] = queue[1:]
-				paired[idx] = true
+				if idx := firstUnmatched(byCall[b.ToolCallID], matched); idx >= 0 {
+					matched[idx] = true
+				}
 			}
 		}
 	}
 	dangling := make([]DanglingToolUse, 0, len(uses))
 	for i, use := range uses {
-		if !paired[i] {
+		if !matched[i] {
 			dangling = append(dangling, use)
 		}
 	}
 	return dangling
+}
+
+func firstUnmatched(indices []int, matched []bool) int {
+	for _, idx := range indices {
+		if idx >= 0 && idx < len(matched) && !matched[idx] {
+			return idx
+		}
+	}
+	return -1
+}
+
+// resultToolUseBlockID extracts an optional explicit tool_use block reference
+// from a tool_result payload. Older transcripts omit it and rely on the parent
+// assistant message identity + tool_call_id.
+func resultToolUseBlockID(b Block) string {
+	if len(b.Payload) == 0 {
+		return ""
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(b.Payload, &payload); err != nil {
+		return ""
+	}
+	for _, key := range []string{"tool_use_block_id", "tool_block_id", "block_id"} {
+		if v, ok := payload[key].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 // SynthesizeInterruptedResults creates one TOOL message per assistant message

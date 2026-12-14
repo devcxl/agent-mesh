@@ -69,6 +69,7 @@ func (f *fakeLLM) Stream(_ context.Context, req ChatRequest) (Stream, error) {
 type fakeSink struct {
 	mu       sync.Mutex
 	batches  [][]OutboundBlock
+	history  *fakeHistory
 	fail     bool
 	failNext int
 	// failFinalNext rejects the next N pushes that carry a final block. It lets
@@ -100,7 +101,102 @@ func (f *fakeSink) Push(_ context.Context, blocks []OutboundBlock) error {
 		return errors.New("sink unavailable")
 	}
 	f.batches = append(f.batches, append([]OutboundBlock(nil), blocks...))
+	if f.history != nil {
+		f.history.applyOutbound(blocks)
+	}
 	return nil
+}
+
+// applyOutbound mirrors the Hub's persisted message/block/head state so runtime
+// tests that reload the authoritative snapshot after an approval wait observe
+// the assistant tool_use block that was pushed during the turn.
+func (h *fakeHistory) applyOutbound(blocks []OutboundBlock) {
+	if h == nil || len(blocks) == 0 {
+		return
+	}
+	if h.snap == nil {
+		h.snap = &SessionSnapshot{}
+	}
+	snap := h.snap
+	byMsg := make(map[uuid.UUID]int, len(snap.Messages))
+	for i := range snap.Messages {
+		byMsg[snap.Messages[i].ID] = i
+	}
+	for _, ob := range blocks {
+		msgID := ob.MessageID
+		if msgID == uuid.Nil {
+			continue
+		}
+		role := ob.Role
+		if role == "" {
+			role = RoleAssistant
+		}
+		status := ob.Status
+		if status == "" {
+			if ob.Final {
+				status = MessageStatusCompleted
+			} else {
+				status = MessageStatusStreaming
+			}
+		}
+		idx, ok := byMsg[msgID]
+		if !ok {
+			snap.Messages = append(snap.Messages, HistoryMessage{
+				ID:       msgID,
+				ParentID: ob.ParentMessageID,
+				Role:     role,
+				Status:   status,
+			})
+			idx = len(snap.Messages) - 1
+			byMsg[msgID] = idx
+		}
+		msg := &snap.Messages[idx]
+		msg.ParentID = ob.ParentMessageID
+		msg.Role = role
+		msg.Status = status
+		block := Block{
+			Type:          ob.BlockType,
+			Content:       ob.Content,
+			Payload:       append(json.RawMessage(nil), ob.Payload...),
+			Thinking:      ob.Thinking,
+			ToolCallID:    ob.ToolCallID,
+			ToolName:      ob.ToolName,
+			ArgumentsJSON: ob.InputJSON,
+		}
+		if ob.BlockType == protocol.BlockTypeToolUse && ob.ToolCallID != "" {
+			block.BlockID = uuid.NewSHA1(uuid.NameSpaceOID, []byte("tool-block:"+ob.ToolCallID)).String()
+			if block.ToolName == "" {
+				block.ToolName = "write_file"
+			}
+			if block.ArgumentsJSON == "" {
+				block.ArgumentsJSON = "{}"
+			}
+		}
+		// Replace by seq index (streaming partial vs final) or append.
+		replaced := false
+		for i := range msg.Blocks {
+			if int32(i) == ob.SeqIndex {
+				msg.Blocks[i] = block
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			if int(ob.SeqIndex) == len(msg.Blocks) {
+				msg.Blocks = append(msg.Blocks, block)
+			} else if int(ob.SeqIndex) < len(msg.Blocks) {
+				msg.Blocks[ob.SeqIndex] = block
+			} else {
+				for len(msg.Blocks) <= int(ob.SeqIndex) {
+					msg.Blocks = append(msg.Blocks, Block{})
+				}
+				msg.Blocks[ob.SeqIndex] = block
+			}
+		}
+		if role == RoleAssistant || role == RoleTool || role == RoleUser {
+			snap.HeadMessageID = msgID
+		}
+	}
 }
 
 // finalBatches counts successful batches that carried a final block.
@@ -285,10 +381,35 @@ func (f *fakeApprovals) CreateBatch(_ context.Context, req ApprovalBatchRequest)
 	if hook != nil {
 		hook()
 	}
-	if f.batch.BatchID == "" {
-		return ApprovalBatchResult{BatchID: "batch-1"}, nil
+	result := f.batch
+	if result.BatchID == "" {
+		result = ApprovalBatchResult{BatchID: "batch-1", ApprovalIDs: f.batch.ApprovalIDs}
 	}
-	return f.batch, nil
+	if fi := f; len(f.records) == 0 && len(req.Items) > 0 {
+		if result.ApprovalIDs == nil {
+			result.ApprovalIDs = make(map[string]string)
+		}
+		for i, item := range req.Items {
+			apprID := result.ApprovalIDs[item.ToolCallID]
+			if apprID == "" {
+				apprID = "appr-" + string(rune('1'+i))
+				result.ApprovalIDs[item.ToolCallID] = apprID
+			}
+			fi.records = append(fi.records, ApprovalRecord{
+				ApprovalID:            apprID,
+				BatchID:               result.BatchID,
+				MessageBlockID:        item.MessageBlockID,
+				ToolName:              item.ToolName,
+				ArgumentsSnapshotJSON: item.ArgumentsSnapshotJSON,
+				Status:                ApprovalStatusPending,
+				CheckpointID:          req.CheckpointID,
+				ExpectedTreeSHA:       req.ExpectedTreeSHA,
+				ExpectedFencingToken:  req.ExpectedFencingToken,
+				CreatedAt:             time.Now().UTC(),
+			})
+		}
+	}
+	return result, nil
 }
 
 func (f *fakeApprovals) Wait(_ context.Context, batchID string) ([]ApprovalResolution, error) {
@@ -296,6 +417,41 @@ func (f *fakeApprovals) Wait(_ context.Context, batchID string) ([]ApprovalResol
 	f.waitBatch = batchID
 	res := append([]ApprovalResolution(nil), f.res...)
 	err := f.waitErr
+	if err == nil {
+		for i := range f.records {
+			for _, r := range res {
+				matchBlock := r.MessageBlockID != "" && r.MessageBlockID == f.records[i].MessageBlockID
+				matchID := r.ApprovalID != "" && r.ApprovalID == f.records[i].ApprovalID
+				if !matchBlock && !matchID {
+					continue
+				}
+				if f.records[i].Status == ApprovalStatusPending {
+					switch {
+					case r.Rejected:
+						f.records[i].Status = ApprovalStatusRejected
+						if !strings.HasPrefix(r.Note, "approval expired") && !strings.HasPrefix(r.Note, "approval cancelled") {
+							f.records[i].DecisionNote = r.Note
+						}
+					case r.Approved && r.Modified:
+						f.records[i].Status = ApprovalStatusModifiedApproved
+						f.records[i].ModifiedArgumentsJSON = r.ModifiedArgumentsJSON
+						f.records[i].DecisionNote = r.Note
+					case r.Approved:
+						f.records[i].Status = ApprovalStatusApproved
+					default:
+						// malformed/unresolved resolution: keep pending so fail-closed paths exercise
+					}
+				} else if r.Approved && r.Modified {
+					if f.records[i].ModifiedArgumentsJSON == "" {
+						f.records[i].ModifiedArgumentsJSON = r.ModifiedArgumentsJSON
+					}
+					if f.records[i].DecisionNote == "" {
+						f.records[i].DecisionNote = r.Note
+					}
+				}
+			}
+		}
+	}
 	hook := f.onWait
 	f.mu.Unlock()
 	if hook != nil {
@@ -364,6 +520,11 @@ func assistantHistory(id, parent uuid.UUID, blocks ...Block) HistoryMessage {
 
 func baseConfig(t *testing.T, hist SessionHistorySource, llm LLMClient, sink BlockSink, lease LeaseGuard, policy PolicyEvaluator, tools ToolExecutor) Config {
 	t.Helper()
+	if h, ok := hist.(*fakeHistory); ok {
+		if s, ok := sink.(*fakeSink); ok {
+			s.history = h
+		}
+	}
 	return Config{
 		SessionID:         uuid.MustParse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
 		WorkspaceID:       uuid.MustParse("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),

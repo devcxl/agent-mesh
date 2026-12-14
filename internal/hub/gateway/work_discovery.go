@@ -88,12 +88,20 @@ func (s *Server) WaitForWork(
 		}
 		excludePG = append(excludePG, sessionUUIDToPG(excluded))
 	}
+	excludeWorktreesPG := make([]pgtype.UUID, 0, len(req.Msg.GetExcludeWorktreeIds()))
+	for _, raw := range req.Msg.GetExcludeWorktreeIds() {
+		excluded, err := uuid.Parse(strings.TrimSpace(raw))
+		if err != nil || excluded == uuid.Nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid exclude_worktree_ids entry %q", raw))
+		}
+		excludeWorktreesPG = append(excludeWorktreesPG, sessionUUIDToPG(excluded))
+	}
 
 	// The long-poll reuses the request context so a client disconnect or server
 	// shutdown ends the loop immediately.
 	deadline := time.Now().Add(time.Duration(timeout) * time.Second)
 	for {
-		work, err := s.listDeviceWork(ctx, deviceID, excludePG, int(limit))
+		work, err := s.listDeviceWork(ctx, deviceID, excludePG, excludeWorktreesPG, int(limit))
 		if err != nil {
 			return nil, err
 		}
@@ -123,22 +131,32 @@ func (s *Server) WaitForWork(
 // transaction so the long-poll never pins a connection or a snapshot while
 // waiting. The device identity is a bound parameter; the queries themselves
 // enforce the `execute` grant, workspace boundary, online status and capacity.
-func (s *Server) listDeviceWork(ctx context.Context, deviceID uuid.UUID, exclude []pgtype.UUID, limit int) ([]*hubv1.SessionWork, error) {
+func (s *Server) listDeviceWork(ctx context.Context, deviceID uuid.UUID, exclude []pgtype.UUID, excludeWorktrees []pgtype.UUID, limit int) ([]*hubv1.SessionWork, error) {
 	out := make([]*hubv1.SessionWork, 0, limit)
 	devicePG := sessionUUIDToPG(deviceID)
 	if exclude == nil {
 		exclude = make([]pgtype.UUID, 0)
 	}
+	if excludeWorktrees == nil {
+		excludeWorktrees = make([]pgtype.UUID, 0)
+	}
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		// Reconcile permanently stale approval epochs before discovery. A session
+		// whose worktree epoch advanced past its own token can never re-acquire;
+		// leaving it in waiting_approval would make it win discovery forever.
+		if err := reconcileStaleApprovalEpochsTx(ctx, tx, deviceID); err != nil {
+			return fmt.Errorf("reconcile stale approval epochs: %w", err)
+		}
 		q := db.New(tx)
 
 		// Approval resume first: a session stranded in waiting_approval (or whose
 		// decision landed while no node was running) already holds an active slot
 		// and must be reattached before any new work is started.
 		approvals, err := q.DaemonListApprovalResumeWork(ctx, db.DaemonListApprovalResumeWorkParams{
-			DeviceID:          devicePG,
-			ExcludeSessionIds: exclude,
-			RowLimit:          int32(limit),
+			DeviceID:           devicePG,
+			ExcludeSessionIds:  exclude,
+			ExcludeWorktreeIds: excludeWorktrees,
+			RowLimit:           int32(limit),
 		})
 		if err != nil {
 			return fmt.Errorf("list approval resume work: %w", err)
@@ -158,9 +176,10 @@ func (s *Server) listDeviceWork(ctx context.Context, deviceID uuid.UUID, exclude
 		// Pending turns next: they are user-visible follow-ups on an idle
 		// session and should not queue behind a deep task backlog.
 		pending, err := q.DaemonListPendingTurnWork(ctx, db.DaemonListPendingTurnWorkParams{
-			DeviceID:          devicePG,
-			ExcludeSessionIds: exclude,
-			RowLimit:          int32(limit - len(out)),
+			DeviceID:           devicePG,
+			ExcludeSessionIds:  exclude,
+			ExcludeWorktreeIds: excludeWorktrees,
+			RowLimit:           int32(limit - len(out)),
 		})
 		if err != nil {
 			return fmt.Errorf("list pending turn work: %w", err)
@@ -175,9 +194,10 @@ func (s *Server) listDeviceWork(ctx context.Context, deviceID uuid.UUID, exclude
 		}
 
 		queued, err := q.DaemonListQueuedWork(ctx, db.DaemonListQueuedWorkParams{
-			DeviceID:          devicePG,
-			ExcludeSessionIds: exclude,
-			RowLimit:          int32(limit - len(out)),
+			DeviceID:           devicePG,
+			ExcludeSessionIds:  exclude,
+			ExcludeWorktreeIds: excludeWorktrees,
+			RowLimit:           int32(limit - len(out)),
 		})
 		if err != nil {
 			return fmt.Errorf("list queued work: %w", err)
@@ -194,6 +214,90 @@ func (s *Server) listDeviceWork(ctx context.Context, deviceID uuid.UUID, exclude
 	}
 	return out, nil
 }
+
+// reconcileStaleApprovalEpochsTx terminates sessions whose approval pause can
+// never be resumed: their worktree fencing epoch advanced past the session's
+// recorded epoch after another session acquired/released the worktree. The
+// session is deterministically failed with a clear reason, its pending/approved
+// approvals are cancelled (not executed), and its waiter row is removed so
+// discovery stops offering it and other work proceeds.
+func reconcileStaleApprovalEpochsTx(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID) error {
+	rows, err := tx.Query(ctx, `
+		SELECT s.id
+		FROM sessions s
+		JOIN worktrees w
+		  ON w.id = s.worktree_id
+		 AND w.workspace_id = s.workspace_id
+		WHERE s.device_id = $1
+		  AND s.status IN ('waiting_approval', 'active')
+		  AND s.execution_fencing_token IS NOT NULL
+		  AND s.worktree_id IS NOT NULL
+		  AND w.fencing_token > s.execution_fencing_token
+		  AND EXISTS (
+		      SELECT 1
+		      FROM tool_approvals ta
+		      JOIN message_blocks mb
+		        ON mb.id = ta.message_block_id
+		       AND mb.session_id = ta.session_id
+		      JOIN messages m
+		        ON m.id = mb.message_id
+		       AND m.session_id = s.id
+		      WHERE ta.workspace_id = s.workspace_id
+		        AND ta.session_id = s.id
+		        AND mb.block_type = 'tool_use'
+		        AND mb.tool_call_id IS NOT NULL
+		        AND mb.message_id = s.head_message_id
+		        AND ta.status IN ('pending', 'approved', 'modified_approved')
+		  )
+		ORDER BY s.updated_at ASC, s.id ASC
+		FOR UPDATE OF s SKIP LOCKED
+		LIMIT 100`,
+		devicePG(deviceID),
+	)
+	if err != nil {
+		return err
+	}
+	var sessionIDs []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		sessionIDs = append(sessionIDs, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	const staleReason = "approval_execution_epoch_stale: worktree fencing epoch advanced past the session epoch after another session acquired the worktree"
+	for _, sessionID := range sessionIDs {
+		var transitioned bool
+		if err := tx.QueryRow(ctx, `
+			SELECT transitioned FROM session_execution_finish($1, 'failed', $2, NULL, NULL)`,
+			sessionID, staleReason,
+		).Scan(&transitioned); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE tool_approvals
+			SET status = 'cancelled',
+			    decided_at = COALESCE(decided_at, clock_timestamp()),
+			    decision_note = COALESCE(decision_note, $2)
+			WHERE session_id = $1
+			  AND status IN ('pending', 'approved', 'modified_approved')`,
+			sessionID, staleReason,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM approval_waiters WHERE session_id = $1`, sessionID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func devicePG(id uuid.UUID) pgtype.UUID { return sessionUUIDToPG(id) }
 
 // newSessionWork maps the shared queued/pending projection into the RPC DTO.
 // Nullable ids degrade to empty strings so the daemon can detect missing

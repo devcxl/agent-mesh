@@ -461,8 +461,18 @@ func TestDaemonWorkerLocalLockContentionDefers(t *testing.T) {
 	if entry := h.lastSessionState(t, work); entry.State != "retry" {
 		t.Fatalf("session status = %+v, want retry", entry)
 	}
-	if len(h.sleeps) == 0 {
-		t.Fatal("busy worktree did not back off")
+	if len(h.sleeps) != 0 {
+		t.Fatalf("busy worktree slept in the worker slot instead of excluding it: %v", h.sleeps)
+	}
+	blocked := h.worker.busyWorktrees.Unavailable()
+	found := false
+	for _, id := range blocked {
+		if id == work.WorktreeID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("busy worktree %s was not excluded from discovery: %v", work.WorktreeID, blocked)
 	}
 }
 

@@ -103,10 +103,11 @@ device-authenticated: the device comes from the request scope, never from the
 body, and a user-only caller is rejected with `PermissionDenied`.
 
 Request: `timeout_seconds` (default 30, capped at 60), `limit` (default 1,
-max 16), and `exclude_session_ids` (sessions the daemon already has in flight
-locally). The server polls PostgreSQL every ~500 ms, returns as soon as work
-exists, honours context cancellation, and never holds a transaction between
-polls. Response: `repeated SessionWork work`, where each item carries
+max 16), `exclude_session_ids` (sessions the daemon already has in flight
+locally), and `exclude_worktree_ids` (worktrees whose local flock this daemon
+currently holds or has recently found busy). The server polls PostgreSQL every
+~500 ms, returns as soon as work exists, honours context cancellation, and never
+holds a transaction between polls. Response: `repeated SessionWork work`, where each item carries
 `session_id`, `task_id`, `workspace_id`, `worktree_id`, `worktree_path`,
 `agent_id`, `model_id`, `system_prompt`, `kind`, `head_message_id`,
 `execution_timeout_seconds` (300 today), `title`, plus
@@ -121,7 +122,7 @@ Three work kinds, ordered by priority:
 
 | Kind | Eligibility |
 | --- | --- |
-| `APPROVAL_RESUME` | `sessions.status IN ('waiting_approval','active')`, assigned to the caller device, with a tool_use block on the assistant branch head tied to a `tool_approvals` row and no paired `tool_result` on the active branch (pairing uses assistant-message/block identity and branch ancestry, not a session-wide call-id set). No live waiter lease row, no unexpired worktree lease on the session worktree (even if held by another session), and not in `exclude_session_ids`. Arguments are bound to the persisted block: creation derives/validates tool name and canonical arguments, and recovery rejects mismatches. |
+| `APPROVAL_RESUME` | `sessions.status IN ('waiting_approval','active')`, assigned to the caller device, with a tool_use block on the assistant branch head tied to a `tool_approvals` row and no paired `tool_result` on the active branch (pairing uses assistant-message/block identity and branch ancestry, not a session-wide call-id set). No live waiter lease row for the same device and current approval batch, no unexpired worktree lease on the session worktree (even if held by another session), not in `exclude_session_ids` or `exclude_worktree_ids`, and the session's fencing epoch has not been permanently overtaken by the worktree epoch. Arguments are bound to the persisted block: creation requires checkpoint/tree/epoch bindings and derives/validates tool name and canonical arguments; recovery rejects mismatches. |
 | `PENDING_TURN` | `sessions.status = 'waiting_input'`, `pending_turn_at IS NOT NULL`, `sessions.device_id` equals the caller. |
 | `QUEUED` | `sessions.status = 'queued'`, task not archived, `tasks.active_session_id IS NULL`, column not `done`, dependencies complete. Assigned rows require `sessions.device_id = caller`; unassigned rows are offered to any device with an `execute` grant. |
 
@@ -138,14 +139,30 @@ A healthy node intentionally releases its worktree lease while blocked in
 `ApprovalService.Wait`. To avoid handing that session out as orphaned duplicate
 work, the node refreshes a short-TTL durable waiter lease
 (`approval_waiters`) through `SessionHeartbeat(approval_batch_id=...)` every
-five seconds while waiting; the Hub treats a row with
-`expires_at > clock_timestamp()` as a live waiter. On a crash the refreshes stop,
-the row expires within seconds, and discovery offers the session as
-`APPROVAL_RESUME`. In addition, the daemon sends its local in-flight session ids
-in `exclude_session_ids`, so an already-active worker never receives the same
-session again and other sessions keep running with `MaxSessions > 1`. Any live
+five seconds while waiting. The Hub validates that the caller is the session's
+assigned executing device and that the batch still has a pending approval tied
+to the current branch head, stores `device_id` and `approval_batch_id` on the
+row, and discovery only treats a row as live when it matches the session's
+device and current approval batch (`expires_at > clock_timestamp()`). A stale
+heartbeat from an old batch can therefore never suppress a newer pause. On a
+crash the refreshes stop, the row expires within seconds, and discovery offers
+the session as `APPROVAL_RESUME`. Expired rows are swept in bounded batches;
+waiter rows are also removed when the session parks or finishes, while a
+concurrently renewed row is left intact. Repeated node-side heartbeat errors are
+surfaced as structured warnings (first failure and periodically) and through the
+adapter error hook. In addition, the daemon sends its local in-flight session ids
+in `exclude_session_ids` and active/busy worktrees in `exclude_worktree_ids`, so
+an already-active worker or locally busy checkout never receives the same work
+again and other sessions/worktrees keep running with `MaxSessions > 1`. Any live
 worktree lease (this session resuming or another session holding the worktree)
 also suppresses the item.
+
+If another session acquires and releases the worktree while an approval is
+paused, the worktree fencing epoch advances past the stranded session's epoch.
+Discovery detects this permanently stale epoch, fails the session
+deterministically (`approval_execution_epoch_stale`), cancels its unexecuted
+approvals, removes its waiter row, and stops offering it so other work
+proceeds.
 
 `model_id` and `system_prompt` come from the session's agent. An empty model id
 means the agent/model row is missing and the worker must fail explicitly.
@@ -155,10 +172,12 @@ caller, so a daemon can never read another device's local path. A session with n
 worktree, or one hosted by another device, returns an empty path and the worker
 must fail explicitly instead of guessing.
 
-**The RPC performs no writes and takes no claim/lease.** The daemon calls the
+**The RPC takes no claim/lease for normal work.** The daemon calls the
 existing `SessionClaim` and `AcquireWorktreeLease` after receiving work; those
 calls own the capacity gate and resolve concurrent daemons (`FOR UPDATE SKIP
-LOCKED`/fencing), which is why discovery can stay a cheap read.
+LOCKED`/fencing). The only write discovery may perform is the bounded
+reconciliation of permanently stale approval epochs described above; all other
+polling is read-only.
 
 ### Daemon claim must promote `queued → active`
 
@@ -187,8 +206,10 @@ long-polls `WaitForWork` with one free local worker slot, and runs at most
 `--max-sessions` workers (`AGENT_MESH_MAX_SESSIONS`, default 4, 1–64). Per work
 item it:
 
-1. takes the same per-worktree local flock as a manual node, deferring a busy
-   worktree instead of failing the session;
+1. takes the same per-worktree local flock as a manual node; a busy worktree
+   is excluded from discovery for a short cooldown (and active workers exclude
+   their worktree ids) instead of sleeping in a worker slot and re-polling the
+   same checkout forever;
 2. claims queued work (or skips the claim for a pending turn), retrying
    capacity/busy/expired outcomes on a later poll without terminalizing;
 3. acquires the fenced Hub worktree lease with a per-worker owner id and runs
@@ -216,40 +237,59 @@ cancels workers, waits for leases/locks to release, and exits. The daemon expose
 The one-shot, follow and daemon node paths share the same runtime recovery
 contract:
 
-- **Binding:** `CreateApprovalBatch` validates every item against its
-  authoritative persisted `tool_use` block (session/workspace ownership,
-  `tool_call_id`, tool name, canonical/redacted arguments) and rejects
-  mismatches; a batch is limited to 200 items so listing cannot silently
-  truncate. Recovery re-checks the approval record against the persisted block
-  and requires checkpoint, tree and fencing-epoch bindings when those services
-  are configured, emitting a deterministic non-execution `tool_result` on
-  mismatch.
-- **Revalidation after wait:** after re-acquiring the lease and immediately
-  before executing approved tools, recovery reloads the authoritative session
-  snapshot and branch. A moved head/branch, changed block membership, already
-  persisted `tool_result`, non-executable session status, or changed batch
-  membership aborts with no execution.
-- **At-most-once side effects:** every approved execution first persists a
-  durable claim (`approval-journal/<session>/<approval>.json` under the node
-  state dir: approval id, tool call, block id, tool name, canonical argument
-  fingerprint), then executes, then persists the completed result before the
-  `tool_result` is pushed. A completed claim is reconciled/pushed on restart
-  without re-executing. An in-flight claim left by a crash is ambiguous and
-  fails closed with a deterministic error `tool_result` explaining how to
-  recover (no automatic replay). Stable idempotency keys are propagated to MCP
-  servers (`_meta`) and Hub builtin tools where supported. The state dir must be
-  preserved across a node restart for reconciliation; a lost journal degrades to
-  fail-closed ambiguity only if the claim itself is lost.
-- **Read path and compatibility:** `ListSessionApprovals` is a device-only
-  recovery projection requiring an execute grant and the session's assigned
-  device; ordinary workspace readers get no live epoch or full history. It is
-  paginated (`page_size`/`page_token`/`next_page_token`). Ordinary turns skip
-  this RPC when the head has no dangling `tool_use`, so a new node keeps working
-  against an older Hub where the RPC is `Unimplemented`; a dangling head fails
-  closed rather than synthesizing a result. Reverse rollout: an older daemon
-  ignores the unknown `APPROVAL_RESUME` work kind (safe, but it will not resume
-  an orphaned approval until upgraded), so upgrade nodes alongside or before
-  relying on Hub-side orphan recovery.
+- **Binding:** `CreateApprovalBatch` requires a checkpoint id, expected git
+  tree SHA and positive expected fencing epoch for every new batch, verifies
+  the checkpoint belongs to the session and its tree matches, and validates
+  every item against its authoritative persisted `tool_use` block
+  (session/workspace ownership, `tool_call_id`, tool name, canonical/redacted
+  arguments); a batch is limited to 200 items so listing cannot silently
+  truncate. Legacy rows created by older Hubs without one of these bindings
+  remain readable through the recovery projection but fail closed for new
+  execution (both the runtime batch selector and the Hub claim reject them).
+  Every batch member must carry equal bindings; one unbound sibling cannot be
+  masked by another member.
+- **Revalidation after wait (ordinary path and restart recovery):** after
+  re-acquiring the lease and immediately before executing approved tools, both
+  the in-process wait and recovery reload the authoritative session
+  snapshot/branch and durable approval batch. A moved head/branch, changed
+  block payload/tool name/tool-call identity at the same block id, already
+  persisted `tool_result`, non-executable session status, changed batch
+  membership or checkpoint/tree/epoch/tool/argument binding aborts without
+  execution. Tool results are built from the freshly loaded, revalidated
+  block and approval decision, never pre-wait copies.
+- **At-most-once side effects (Hub-authoritative claim):** before invoking any
+  approved tool the node obtains an atomic durable claim from the Hub
+  (`ClaimApprovalExecution`, schema table `approval_execution_claims`) bound to
+  approval id, workspace/session/block, tool call id, tool name and canonical
+  redacted-argument fingerprint, and validated against the assigned executing
+  device, session status and live fencing/worktree epoch. No claim means no
+  execution. After execution the node persists completion plus its bounded
+  result/error to the Hub (`CompleteApprovalExecution`) before pushing the
+  `tool_result`. The claim is independent of the node `state_dir`, so deleting
+  or rotating the state directory cannot allow a duplicate replay. A completed
+  claim is reconciled/pushed on recovery without re-executing; a duplicate
+  identical claim is idempotent (`in_flight`/`completed`); a conflicting
+  identity/argument claim is rejected. An in-flight claim left by a crash after
+  the external side effect is ambiguous and fails closed with a deterministic
+  error `tool_result` explaining how to recover (no automatic replay). Stable
+  idempotency keys are still propagated to MCP servers (`_meta`) and Hub
+  builtin tools where supported. A local file journal (`approval-journal/...`)
+  remains available as a runtime library/test fixture (with file+directory
+  fsync) but is not the authority for production node executions.
+- **Read path and mixed-version compatibility:** `ListSessionApprovals` and the
+  approval execution claim RPCs are device-only projections requiring an
+  execute grant and the session's assigned device; ordinary workspace readers
+  get no live epoch or full history. Listing is paginated
+  (`page_size`/`page_token`/`next_page_token`). Ordinary non-approval turns skip
+  these RPCs when the head has no dangling `tool_use`, so they keep working
+  against an older Hub where the RPCs are `Unimplemented`. A dangling approval
+  head or an approved tool execution against an older Hub fails closed
+  deterministically without executing (claim unavailable). Rollout order is
+  Hub first, then executing nodes; an old node on a new Hub continues its old
+  local-journal execution behavior during the mixed window, so upgrade nodes
+  before relying on state-dir-loss at-most-once. An older daemon ignores the
+  unknown `APPROVAL_RESUME` work kind (safe, but it will not resume an orphaned
+  approval until upgraded).
 
 Limitations: recovery verifies the frozen tree/checkpoint and branch head, not
 arbitrary external side effects; after an ambiguous in-flight claim an operator

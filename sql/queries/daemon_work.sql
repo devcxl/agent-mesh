@@ -53,6 +53,7 @@ WHERE s.status = 'queued'
   -- claimed by any device holding an execute grant (the claim resolves races).
   AND (s.device_id IS NULL OR s.device_id = d.id)
   AND NOT (s.id = ANY(sqlc.arg(exclude_session_ids)::uuid[]))
+  AND (s.worktree_id IS NULL OR NOT (s.worktree_id = ANY(sqlc.arg(exclude_worktree_ids)::uuid[])))
   AND NOT EXISTS (
       SELECT 1
       FROM task_dependencies dep
@@ -175,6 +176,7 @@ WHERE s.status IN ('waiting_approval', 'active')
   AND s.device_id = d.id
   AND d.status IN ('online', 'busy')
   AND NOT (s.id = ANY(sqlc.arg(exclude_session_ids)::uuid[]))
+  AND (s.worktree_id IS NULL OR NOT (s.worktree_id = ANY(sqlc.arg(exclude_worktree_ids)::uuid[])))
   -- A healthy waiter releases the worktree lease while blocked in approval
   -- wait; its short-TTL waiter heartbeat distinguishes it from an orphaned
   -- session. A crashed waiter's row expires quickly and becomes resumable.
@@ -183,6 +185,9 @@ WHERE s.status IN ('waiting_approval', 'active')
       FROM approval_waiters aw
       WHERE aw.session_id = s.id
         AND aw.expires_at > clock_timestamp()
+        AND aw.device_id = s.device_id
+        AND ta.approval_batch_id IS NOT NULL
+        AND aw.approval_batch_id = ta.approval_batch_id
   )
   -- Any live worktree lease (this session resuming/executing, or another
   -- session holding the worktree) makes worktree execution unavailable.
@@ -242,6 +247,7 @@ WHERE s.status = 'waiting_input'
   AND s.device_id = d.id
   AND d.status IN ('online', 'busy')
   AND NOT (s.id = ANY(sqlc.arg(exclude_session_ids)::uuid[]))
+  AND (s.worktree_id IS NULL OR NOT (s.worktree_id = ANY(sqlc.arg(exclude_worktree_ids)::uuid[])))
   AND (
       SELECT count(*)
       FROM sessions x

@@ -66,11 +66,13 @@ func seedApprovalBlocks(t *testing.T, sysPool *pgxpool.Pool, sessionID uuid.UUID
 	return blocks
 }
 
-func createApprovalWithKey(t *testing.T, svc *approval.Service, ctx context.Context, wsID, sessionID, blockID uuid.UUID, key string) *hubv1.CreateApprovalBatchResponse {
+func createApprovalWithKey(t *testing.T, svc *approval.Service, ctx context.Context, wsID, sessionID, blockID, checkpointID uuid.UUID, treeSHA, key string) *hubv1.CreateApprovalBatchResponse {
 	t.Helper()
 	resp, err := svc.CreateApprovalBatch(ctx, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
 		WorkspaceId:          wsID.String(),
 		SessionId:            sessionID.String(),
+		CheckpointId:         checkpointID.String(),
+		ExpectedGitTreeSha:   treeSHA,
 		ExpectedFencingToken: 7,
 		TtlSeconds:           300,
 		IdempotencyKey:       key,
@@ -149,11 +151,11 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 	}
 
 	// --- CreateApprovalBatch: first use executes, replay is byte-identical. ---
-	created := createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[0], "idem-create")
+	created := createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[0], f.cpAID, "abc123tree", "idem-create")
 	if got := keyStatus(t, "idem-create"); got != "completed" {
 		t.Fatalf("create key status = %q, want completed", got)
 	}
-	replayedCreate := createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[0], "idem-create")
+	replayedCreate := createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[0], f.cpAID, "abc123tree", "idem-create")
 	if replayedCreate.GetApprovalBatchId() != created.GetApprovalBatchId() ||
 		replayedCreate.GetApprovals()[0].GetId() != created.GetApprovals()[0].GetId() {
 		t.Fatalf("create replay diverged: first=%s/%s replay=%s/%s",
@@ -198,7 +200,7 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 	}
 
 	// --- Same key + different request hash is a conflict. ---
-	conflictApproval := createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[1], "idem-create-conflict").GetApprovals()[0].GetId()
+	conflictApproval := createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[1], f.cpAID, "abc123tree", "idem-create-conflict").GetApprovals()[0].GetId()
 	if _, err := resolveWithKey(bobWsA, svc, f.wsAID, uuid.MustParse(conflictApproval),
 		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "idem-resolve-conflict"); err != nil {
 		t.Fatalf("resolve before conflict: %v", err)
@@ -211,7 +213,7 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 
 	// --- Concurrent same-key requests: exactly one decision, both observe it. ---
 	concurrentApproval := uuid.MustParse(
-		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[2], "idem-create-concurrent").GetApprovals()[0].GetId())
+		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[2], f.cpAID, "abc123tree", "idem-create-concurrent").GetApprovals()[0].GetId())
 	before := len(wakeup.Events())
 	type outcome struct {
 		resp *hubv1.ResolveApprovalResponse
@@ -255,13 +257,13 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 
 	// --- Expiry reclaims the key for a new request. ---
 	expiryFirst := uuid.MustParse(
-		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[3], "idem-create-expiry-a").GetApprovals()[0].GetId())
+		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[3], f.cpAID, "abc123tree", "idem-create-expiry-a").GetApprovals()[0].GetId())
 	if _, err := resolveWithKey(bobWsA, svc, f.wsAID, expiryFirst,
 		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "idem-resolve-expiry"); err != nil {
 		t.Fatalf("resolve before expiry: %v", err)
 	}
 	expirySecond := uuid.MustParse(
-		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[4], "idem-create-expiry-b").GetApprovals()[0].GetId())
+		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[4], f.cpAID, "abc123tree", "idem-create-expiry-b").GetApprovals()[0].GetId())
 	clock.Advance(2 * time.Minute)
 	reclaimed, err := resolveWithKey(bobWsA, svc, f.wsAID, expirySecond,
 		hubv1.ApprovalDecision_APPROVAL_DECISION_REJECTED, "idem-resolve-expiry")
@@ -281,7 +283,7 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 		t.Fatal("failed request left a durable idempotency claim")
 	}
 	retryApproval := uuid.MustParse(
-		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[5], "idem-create-retry").GetApprovals()[0].GetId())
+		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[5], f.cpAID, "abc123tree", "idem-create-retry").GetApprovals()[0].GetId())
 	retried, err := resolveWithKey(bobWsA, svc, f.wsAID, retryApproval,
 		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "idem-resolve-retry")
 	if err != nil {
@@ -293,7 +295,7 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 
 	// --- An observed committed in-progress claim yields a bounded Aborted. ---
 	inProgressApproval := uuid.MustParse(
-		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[6], "idem-create-in-progress").GetApprovals()[0].GetId())
+		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[6], f.cpAID, "abc123tree", "idem-create-in-progress").GetApprovals()[0].GetId())
 	inProgressHash := resolveRequestHash(f.wsAID, inProgressApproval, "approved", "", "")
 	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO hub_idempotency_keys

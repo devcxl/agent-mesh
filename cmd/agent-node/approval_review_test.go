@@ -189,7 +189,7 @@ func TestDaemonDiscoveryPassesActiveSessionExclusionAndRunsOtherWork(t *testing.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	doneSecond := make(chan struct{})
-	discovery := funcDiscovery(func(_ context.Context, _, _ int32, exclude []string) ([]sessionWork, error) {
+	discovery := funcDiscovery(func(_ context.Context, _, _ int32, exclude, _ []string) ([]sessionWork, error) {
 		mu.Lock()
 		calls++
 		call := calls
@@ -340,7 +340,7 @@ func TestHubWorkDiscoverySkipsUnknownWorkKindSafely(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 	discovery := &hubWorkDiscovery{client: hubv1connect.NewHubControlServiceClient(ts.Client(), ts.URL)}
-	work, err := discovery.WaitForWork(context.Background(), 1, 1, nil)
+	work, err := discovery.WaitForWork(context.Background(), 1, 1, nil, nil)
 	if err != nil {
 		t.Fatalf("WaitForWork unknown kind error: %v", err)
 	}
