@@ -2,7 +2,9 @@ package approval_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +28,10 @@ type claimApprovalSeed struct {
 	checkpointID  *uuid.UUID
 	treeSHA       *string
 	expectedFence *int64
+	// noClaim simulates a legacy/pre-cutover approval without any claim row.
+	noClaim bool
+	// claimStatus overrides the seeded claim status (default authorized).
+	claimStatus string
 }
 
 func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures, opts claimApprovalSeed) (approvalID, blockID uuid.UUID, fingerprint string) {
@@ -52,8 +58,35 @@ func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures, opts c
 	}
 	ctx := context.Background()
 	err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE sessions SET device_id = $2, status = 'active', execution_fencing_token = $3 WHERE id = $1`,
-			f.sessAID, f.execDevID, opts.fencing); err != nil {
+		var existingWorktree *uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT worktree_id FROM sessions WHERE id = $1`, f.sessAID).Scan(&existingWorktree); err != nil {
+			return err
+		}
+		if existingWorktree == nil {
+			wtID := uuid.New()
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO worktrees (id, workspace_id, device_id, name, local_path, branch_name, base_branch, base_commit_sha, status)
+				VALUES ($1,$2,$3,$4,$5,'agent/claim','main',repeat('a',40),'active')`,
+				wtID, f.wsAID, f.execDevID, "claim-wt-"+wtID.String(), "/tmp/claim-"+wtID.String()); err != nil {
+				return err
+			}
+			existingWorktree = &wtID
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE sessions
+			SET device_id = $2, status = 'active', execution_fencing_token = $3,
+			    worktree_id = $4, execution_deadline_at = clock_timestamp() + interval '15 minutes',
+			    execution_started_at = COALESCE(execution_started_at, clock_timestamp())
+			WHERE id = $1`,
+			f.sessAID, f.execDevID, opts.fencing, *existingWorktree); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE worktrees
+			SET status = 'active', device_id = $2, lease_session_id = $1, lease_device_id = $2,
+			    lease_expires_at = clock_timestamp() + interval '15 minutes', fencing_token = $3
+			WHERE id = $4 AND workspace_id = $5`,
+			f.sessAID, f.execDevID, opts.fencing, *existingWorktree, f.wsAID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, workspace_id, role, status) VALUES ($1,$2,$3,'assistant','completed')`,
@@ -74,6 +107,7 @@ func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures, opts c
 		if opts.modifiedArgs != "" {
 			modified = opts.modifiedArgs
 		}
+		batchID := uuid.New()
 		_, err := tx.Exec(ctx, `
 			INSERT INTO tool_approvals (
 				id, workspace_id, session_id, message_block_id, tool_name,
@@ -82,8 +116,47 @@ func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures, opts c
 				approval_batch_id, expires_at
 			) VALUES ($1,$2,$3,$4,'bash',$5::jsonb,$6,$7::jsonb,$8,$9,$10,$11, now() + interval '15 minutes')`,
 			approvalID, f.wsAID, f.sessAID, blockID, opts.args, opts.status, modified,
-			opts.checkpointID, opts.treeSHA, opts.expectedFence, uuid.New())
-		return err
+			opts.checkpointID, opts.treeSHA, opts.expectedFence, batchID)
+		if err != nil {
+			return err
+		}
+		if !opts.noClaim {
+			claimStatus := opts.claimStatus
+			if claimStatus == "" {
+				claimStatus = "authorized"
+			}
+			effectiveArgs := opts.args
+			if opts.status == "modified_approved" {
+				effectiveArgs = opts.modifiedArgs
+			}
+			claimFP, fpErr := protocol.RedactedJSONFingerprint([]byte(effectiveArgs))
+			if fpErr != nil {
+				return fpErr
+			}
+			var result any
+			if claimStatus == "completed" {
+				result = `{"content":"prior","truncated":false,"is_error":false,"metadata_json":""}`
+			}
+			if claimStatus == "completed" {
+				_, err = tx.Exec(ctx, `
+					INSERT INTO approval_execution_claims (
+						approval_id, workspace_id, session_id, device_id, message_block_id,
+						tool_call_id, tool_name, arguments_fingerprint, status, result, completed_at
+					) VALUES ($1,$2,$3,$4,$5,$6,'bash',$7,'completed',$8::jsonb, now())`,
+					approvalID, f.wsAID, f.sessAID, f.execDevID, blockID, opts.callID, claimFP, result)
+			} else {
+				_, err = tx.Exec(ctx, `
+					INSERT INTO approval_execution_claims (
+						approval_id, workspace_id, session_id, device_id, message_block_id,
+						tool_call_id, tool_name, arguments_fingerprint, status
+					) VALUES ($1,$2,$3,$4,$5,$6,'bash',$7,$8)`,
+					approvalID, f.wsAID, f.sessAID, f.execDevID, blockID, opts.callID, claimFP, claimStatus)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("seed claim approval: %v", err)
@@ -156,12 +229,13 @@ func TestApprovalExecutionClaimLifecycleIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Get before any claim.
+	// Get before any execution claim reports the batch-creation authorized row.
 	getResp, err := svc.GetApprovalExecution(execScope, connect.NewRequest(&hubv1.GetApprovalExecutionRequest{
 		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(), FencingToken: 7,
 	}))
-	if err != nil || getResp.Msg.GetFound() {
-		t.Fatalf("Get before claim = %+v err=%v, want not found", getResp, err)
+	if err != nil || !getResp.Msg.GetFound() ||
+		getResp.Msg.GetExecution().GetStatus() != hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_AUTHORIZED {
+		t.Fatalf("Get before claim = %+v err=%v, want authorized row", getResp, err)
 	}
 
 	// Conflicting identity/fingerprint requests are rejected before creating a claim.
@@ -482,5 +556,480 @@ func TestCreateApprovalBatchRequiresBindingsIntegration(t *testing.T) {
 		ArgumentsFingerprint: fp, FencingToken: 7,
 	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("legacy unbound claim error = %v, want FailedPrecondition", err)
+	}
+}
+
+func queryClaimStatus(t *testing.T, pool *pgxpool.Pool, approvalID uuid.UUID) (string, bool) {
+	t.Helper()
+	var status string
+	err := pool.QueryRow(context.Background(), `SELECT status FROM approval_execution_claims WHERE approval_id=$1`, approvalID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status, true
+}
+
+func TestClaimRejectsSupersededBranchHead(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedPGFixtures(t, sysPool)
+	ctx := context.Background()
+	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+
+	approvalID, blockID, fp := seedClaimApproval(t, sysPool, f, claimApprovalSeed{})
+	var callID string
+	if err := sysPool.QueryRow(ctx, `SELECT tool_call_id FROM message_blocks WHERE id=$1`, blockID).Scan(&callID); err != nil {
+		t.Fatal(err)
+	}
+	// Head moves between node revalidation and claim.
+	newHead := uuid.New()
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, workspace_id, role, status) VALUES ($1,$2,$3,'user','completed')`, newHead, f.sessAID, f.wsAID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2 WHERE id=$1`, f.sessAID, newHead)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
+		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+		MessageBlockId: blockID.String(), ToolCallId: callID, ToolName: "bash",
+		ArgumentsFingerprint: fp, FencingToken: 7,
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "stale_branch_head") {
+		t.Fatalf("moved-head claim error = %v, want FailedPrecondition stale_branch_head", err)
+	}
+	if status, found := queryClaimStatus(t, sysPool, approvalID); !found || status != "authorized" {
+		t.Fatalf("moved-head claim mutated claim row: status=%q found=%v, want authorized", status, found)
+	}
+
+	// Between two claims of one multi-tool batch: first succeeds, head moves,
+	// second must be rejected without being created/claimed.
+	headerMsg := uuid.New()
+	var firstBlock, secondBlock, firstApproval, secondApproval uuid.UUID
+	fpBoth, _ := protocol.RedactedJSONFingerprint([]byte(`{"command":"git status"}`))
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		// Restore the session to a worktree lease/epoch matching the fixture.
+		var wtID uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT worktree_id FROM sessions WHERE id=$1`, f.sessAID).Scan(&wtID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, workspace_id, role, status) VALUES ($1,$2,$3,'assistant','completed')`, headerMsg, f.sessAID, f.wsAID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2, device_id=$3, execution_fencing_token=7, execution_deadline_at=clock_timestamp()+interval '15 minutes' WHERE id=$1`, f.sessAID, headerMsg, f.execDevID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE worktrees SET status='active', lease_session_id=$2, lease_device_id=$3, lease_expires_at=clock_timestamp()+interval '15 minutes', fencing_token=7 WHERE id=$1 AND workspace_id=$4`, wtID, f.sessAID, f.execDevID, f.wsAID); err != nil {
+			return err
+		}
+		firstBlock, secondBlock = uuid.New(), uuid.New()
+		firstApproval, secondApproval = uuid.New(), uuid.New()
+		batchID := uuid.New()
+		for i, item := range []struct {
+			block, appr uuid.UUID
+			call        string
+		}{{firstBlock, firstApproval, "multi-1"}, {secondBlock, secondApproval, "multi-2"}} {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO message_blocks (id, message_id, session_id, workspace_id, seq_index, block_type, tool_call_id, payload)
+				VALUES ($1,$2,$3,$4,$5,'tool_use',$6,'{"tool_name":"bash","arguments":{"command":"git status"}}'::jsonb)`,
+				item.block, headerMsg, f.sessAID, f.wsAID, i, item.call); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO tool_approvals (
+					id, workspace_id, session_id, message_block_id, tool_name, arguments_snapshot, status,
+					checkpoint_id, expected_git_tree_sha, expected_fencing_token, approval_batch_id, expires_at
+				) VALUES ($1,$2,$3,$4,'bash','{"command":"git status"}'::jsonb,'approved',$5,'abc123tree',5,$6, now()+interval '15 minutes')`,
+				item.appr, f.wsAID, f.sessAID, item.block, f.cpAID, batchID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO approval_execution_claims (
+					approval_id, workspace_id, session_id, device_id, message_block_id,
+					tool_call_id, tool_name, arguments_fingerprint, status
+				) VALUES ($1,$2,$3,$4,$5,$6,'bash',$7,'authorized')`,
+				item.appr, f.wsAID, f.sessAID, f.execDevID, item.block, item.call, fpBoth); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed multi-tool batch: %v", err)
+	}
+	firstResp, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
+		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: firstApproval.String(),
+		MessageBlockId: firstBlock.String(), ToolCallId: "multi-1", ToolName: "bash",
+		ArgumentsFingerprint: fpBoth, FencingToken: 7,
+	}))
+	if err != nil || firstResp.Msg.GetState() != hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED {
+		t.Fatalf("first batch claim = %+v err=%v, want CREATED", firstResp, err)
+	}
+	movedHead := uuid.New()
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, workspace_id, role, status) VALUES ($1,$2,$3,'tool','completed')`, movedHead, f.sessAID, f.wsAID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2 WHERE id=$1`, f.sessAID, movedHead)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
+		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: secondApproval.String(),
+		MessageBlockId: secondBlock.String(), ToolCallId: "multi-2", ToolName: "bash",
+		ArgumentsFingerprint: fpBoth, FencingToken: 7,
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "stale_branch_head") {
+		t.Fatalf("second claim after head move error = %v, want FailedPrecondition stale_branch_head", err)
+	}
+	if status, found := queryClaimStatus(t, sysPool, secondApproval); !found || status != "authorized" {
+		t.Fatalf("second approval claim mutated: status=%q found=%v, want authorized", status, found)
+	}
+}
+
+func TestClaimRequiresLiveWorktreeLease(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures)
+	}{
+		{
+			name: "released lease retaining fencing number",
+			mutate: func(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures) {
+				if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `UPDATE worktrees SET lease_session_id=NULL, lease_device_id=NULL, lease_expires_at=NULL WHERE id=(SELECT worktree_id FROM sessions WHERE id=$1)`, f.sessAID)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "expired lease without new acquisition",
+			mutate: func(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures) {
+				if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `UPDATE worktrees SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=(SELECT worktree_id FROM sessions WHERE id=$1)`, f.sessAID)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "wrong holder session",
+			mutate: func(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures) {
+				if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+					other := uuid.New()
+					if _, err := tx.Exec(ctx, `INSERT INTO sessions (id, workspace_id, agent_id, status) VALUES ($1,$2,$3,'active')`, other, f.wsAID, f.agentAID); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, `UPDATE worktrees SET lease_session_id=$2 WHERE id=(SELECT worktree_id FROM sessions WHERE id=$1)`, f.sessAID, other)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "concurrent takeover advanced epoch",
+			mutate: func(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures) {
+				if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+					other := uuid.New()
+					var wtID uuid.UUID
+					if err := tx.QueryRow(ctx, `SELECT worktree_id FROM sessions WHERE id=$1`, f.sessAID).Scan(&wtID); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, `INSERT INTO sessions (id, workspace_id, agent_id, device_id, worktree_id, status) VALUES ($1,$2,$3,$4,$5,'active')`,
+						other, f.wsAID, f.agentAID, f.execDevID, wtID); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, `UPDATE worktrees SET lease_session_id=NULL, lease_device_id=NULL, lease_expires_at=NULL WHERE id=$1`, wtID); err != nil {
+						return err
+					}
+					var acquired bool
+					var token int64
+					if err := tx.QueryRow(ctx, `
+						SELECT acquired, fencing_token FROM worktree_lease_acquire($1,$2,$3,NULL,60,120)`,
+						wtID, other, f.execDevID).Scan(&acquired, &token); err != nil {
+						return err
+					}
+					if !acquired || token != 8 {
+						return fmt.Errorf("takeover acquire = %v token %d, want token 8", acquired, token)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sysPool, appPool := db.OpenTestPools(t)
+			f := seedPGFixtures(t, sysPool)
+			ctx := context.Background()
+			svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
+			if err != nil {
+				t.Fatal(err)
+			}
+			execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+			approvalID, blockID, fp := seedClaimApproval(t, sysPool, f, claimApprovalSeed{})
+			var callID string
+			if err := sysPool.QueryRow(ctx, `SELECT tool_call_id FROM message_blocks WHERE id=$1`, blockID).Scan(&callID); err != nil {
+				t.Fatal(err)
+			}
+			tc.mutate(t, sysPool, f)
+			if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
+				WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+				MessageBlockId: blockID.String(), ToolCallId: callID, ToolName: "bash",
+				ArgumentsFingerprint: fp, FencingToken: 7,
+			})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+				t.Fatalf("stale lease claim error = %v, want FailedPrecondition", err)
+			}
+			if status, found := queryClaimStatus(t, sysPool, approvalID); !found || status != "authorized" {
+				t.Fatalf("stale lease claim mutated row: status=%q found=%v, want authorized", status, found)
+			}
+		})
+	}
+}
+
+func TestLegacyCutoverApprovalFailsClosedWithoutClaim(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedPGFixtures(t, sysPool)
+	ctx := context.Background()
+	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+	approvalID, blockID, fp := seedClaimApproval(t, sysPool, f, claimApprovalSeed{noClaim: true})
+	var callID string
+	if err := sysPool.QueryRow(ctx, `SELECT tool_call_id FROM message_blocks WHERE id=$1`, blockID).Scan(&callID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
+		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+		MessageBlockId: blockID.String(), ToolCallId: callID, ToolName: "bash",
+		ArgumentsFingerprint: fp, FencingToken: 7,
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "legacy_cutover") {
+		t.Fatalf("legacy claim error = %v, want FailedPrecondition legacy_cutover", err)
+	}
+	if _, found := queryClaimStatus(t, sysPool, approvalID); found {
+		t.Fatal("legacy approval claim request created a claim row")
+	}
+	getResp, err := svc.GetApprovalExecution(execScope, connect.NewRequest(&hubv1.GetApprovalExecutionRequest{
+		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(), FencingToken: 7,
+	}))
+	if err != nil || getResp.Msg.GetFound() {
+		t.Fatalf("legacy GetApprovalExecution = %+v err=%v, want not found", getResp, err)
+	}
+}
+
+func TestCreateApprovalBatchClaimProtocolCutover(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedPGFixtures(t, sysPool)
+	ctx := context.Background()
+	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE sessions SET device_id=$2 WHERE id=$1`, f.sessAID, f.execDevID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+
+	// Version 1 creates authorized claim rows atomically with the batch.
+	resp, err := svc.CreateApprovalBatch(execScope, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
+		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(),
+		CheckpointId: f.cpAID.String(), ExpectedGitTreeSha: "abc123tree", ExpectedFencingToken: 7,
+		ExecutionClaimProtocolVersion: approval.ExecutionClaimProtocolVersion,
+		Items: []*hubv1.ApprovalItemInput{{
+			MessageBlockId: f.blkA2.String(), ToolName: "bash",
+			ArgumentsSnapshotJson: `{"command":"git status"}`,
+		}},
+	}))
+	if err != nil {
+		t.Fatalf("CreateApprovalBatch protocol v1: %v", err)
+	}
+	if len(resp.Msg.GetApprovals()) != 1 {
+		t.Fatalf("approvals = %d, want 1", len(resp.Msg.GetApprovals()))
+	}
+	approvedID, _ := uuid.Parse(resp.Msg.GetApprovals()[0].GetId())
+	status, found := queryClaimStatus(t, sysPool, approvedID)
+	if !found || status != "authorized" {
+		t.Fatalf("protocol batch claim = status %q found=%v, want authorized", status, found)
+	}
+	var claimBlock, claimCall, claimTool, claimFP string
+	var claimDevice uuid.UUID
+	if err := sysPool.QueryRow(ctx, `
+		SELECT message_block_id::text, tool_call_id, tool_name, arguments_fingerprint, device_id
+		FROM approval_execution_claims WHERE approval_id=$1`, approvedID,
+	).Scan(&claimBlock, &claimCall, &claimTool, &claimFP, &claimDevice); err != nil {
+		t.Fatal(err)
+	}
+	wantFP, _ := protocol.RedactedJSONFingerprint([]byte(`{"command":"git status"}`))
+	if claimBlock != f.blkA2.String() || claimCall != "call-a2" || claimTool != "bash" || claimFP != wantFP || claimDevice != f.execDevID {
+		t.Fatalf("authorized claim identity = block=%s call=%s tool=%s fp=%s dev=%s", claimBlock, claimCall, claimTool, claimFP, claimDevice)
+	}
+
+	// Version 0 (old node) creates a legacy batch with no claim rows.
+	legacyBlock := uuid.New()
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		var msgID uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT id FROM messages WHERE session_id=$1 LIMIT 1`, f.sessAID).Scan(&msgID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (id, message_id, session_id, workspace_id, seq_index, block_type, tool_call_id, payload)
+			VALUES ($1,$2,$3,$4,7,'tool_use','legacy-cutover','{"tool_name":"bash","arguments":{"command":"echo legacy"}}'::jsonb)`,
+			legacyBlock, msgID, f.sessAID, f.wsAID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2 WHERE id=$1`, f.sessAID, msgID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legacyResp, err := svc.CreateApprovalBatch(execScope, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
+		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(),
+		CheckpointId: f.cpAID.String(), ExpectedGitTreeSha: "abc123tree", ExpectedFencingToken: 7,
+		ExecutionClaimProtocolVersion: 0,
+		Items: []*hubv1.ApprovalItemInput{{
+			MessageBlockId: legacyBlock.String(), ToolName: "bash",
+			ArgumentsSnapshotJson: `{"command":"echo legacy"}`,
+		}},
+	}))
+	if err != nil {
+		t.Fatalf("CreateApprovalBatch legacy: %v", err)
+	}
+	legacyID, _ := uuid.Parse(legacyResp.Msg.GetApprovals()[0].GetId())
+	if status, found := queryClaimStatus(t, sysPool, legacyID); found {
+		t.Fatalf("legacy batch unexpectedly created claim row status %q", status)
+	}
+	if _, err := sysPool.Exec(ctx, `UPDATE tool_approvals SET status='approved', decided_at=now() WHERE id=$1`, legacyID); err != nil {
+		t.Fatal(err)
+	}
+	// Advance the session/worktree epoch as a real node re-acquiring after
+	// approval would, then attempt the claim; the missing claim row is the
+	// sole reason for fail-closed rejection.
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		var wtID *uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT worktree_id FROM sessions WHERE id=$1`, f.sessAID).Scan(&wtID); err != nil {
+			return err
+		}
+		if wtID == nil {
+			id := uuid.New()
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO worktrees (id, workspace_id, device_id, name, local_path, branch_name, base_branch, base_commit_sha, status)
+				VALUES ($1,$2,$3,$4,$5,'agent/legacy','main',repeat('b',40),'active')`,
+				id, f.wsAID, f.execDevID, "legacy-wt-"+id.String(), "/tmp/legacy-"+id.String()); err != nil {
+				return err
+			}
+			wtID = &id
+		}
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET execution_fencing_token=8, device_id=$2, worktree_id=$3, execution_deadline_at=clock_timestamp()+interval '15 minutes' WHERE id=$1`, f.sessAID, f.execDevID, *wtID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE worktrees SET status='active', device_id=$2, lease_session_id=$1, lease_device_id=$2, lease_expires_at=clock_timestamp()+interval '15 minutes', fencing_token=8 WHERE id=$3 AND workspace_id=$4`, f.sessAID, f.execDevID, *wtID, f.wsAID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
+		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: legacyID.String(),
+		MessageBlockId: legacyBlock.String(), ToolCallId: "legacy-cutover", ToolName: "bash",
+		ArgumentsFingerprint: mustFingerprint(t, `{"command":"echo legacy"}`), FencingToken: 8,
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "legacy_cutover") {
+		t.Fatalf("legacy batch claim error = %v, want legacy_cutover", err)
+	}
+}
+
+func mustFingerprint(t *testing.T, raw string) string {
+	t.Helper()
+	fp, err := protocol.RedactedJSONFingerprint([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fp
+}
+
+func TestCompleteApprovalExecutionRedactsAndBoundsPayload(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedPGFixtures(t, sysPool)
+	ctx := context.Background()
+	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+
+	approvalID, blockID, fp := seedClaimApproval(t, sysPool, f, claimApprovalSeed{})
+	var callID string
+	if err := sysPool.QueryRow(ctx, `SELECT tool_call_id FROM message_blocks WHERE id=$1`, blockID).Scan(&callID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
+		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+		MessageBlockId: blockID.String(), ToolCallId: callID, ToolName: "bash",
+		ArgumentsFingerprint: fp, FencingToken: 7,
+	})); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	completeReq := func(content, full, meta string) *connect.Request[hubv1.CompleteApprovalExecutionRequest] {
+		return connect.NewRequest(&hubv1.CompleteApprovalExecutionRequest{
+			WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+			FencingToken: 7, ResultContent: content, ResultFullOutput: full,
+			ResultIsError: true, ResultMetadataJson: meta,
+		})
+	}
+	secret := "sk-ant-api03-secretvalue1234567890"
+	completed, err := svc.CompleteApprovalExecution(execScope, completeReq(
+		"error: "+secret, "full "+secret, `{"detail":"`+secret+`"}`,
+	))
+	if err != nil {
+		t.Fatalf("complete secret-bearing result: %v", err)
+	}
+	ex := completed.Msg.GetExecution()
+	if strings.Contains(ex.GetResultContent(), secret) || strings.Contains(ex.GetResultFullOutput(), secret) ||
+		strings.Contains(ex.GetResultMetadataJson(), secret) {
+		t.Fatalf("completion response leaked secret: %+v", ex)
+	}
+	if !strings.Contains(ex.GetResultContent(), "[REDACTED]") || !strings.Contains(ex.GetResultMetadataJson(), "[REDACTED]") {
+		t.Fatalf("completion response not redacted as expected: %+v", ex)
+	}
+	var rawResult string
+	if err := sysPool.QueryRow(ctx, `SELECT result::text FROM approval_execution_claims WHERE approval_id=$1`, approvalID).Scan(&rawResult); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rawResult, secret) {
+		t.Fatalf("persisted claim result leaked secret: %s", rawResult)
+	}
+
+	// Non-object metadata is rejected.
+	for _, meta := range []string{`[1,2]`, `"str"`, `null`, `42`} {
+		if _, err := svc.CompleteApprovalExecution(execScope, completeReq("ok", "", meta)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("metadata %s error = %v, want InvalidArgument", meta, err)
+		}
+	}
+	// Per-field and aggregate byte limits are enforced.
+	if _, err := svc.CompleteApprovalExecution(execScope, completeReq(strings.Repeat("a", (64<<10)+1), "", "")); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("oversized content error = %v, want InvalidArgument", err)
+	}
+	if _, err := svc.CompleteApprovalExecution(execScope, completeReq("ok", strings.Repeat("a", (1<<20)+1), "")); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("oversized full output error = %v, want InvalidArgument", err)
+	}
+	if _, err := svc.CompleteApprovalExecution(execScope, completeReq("ok", "", `{"x":"`+strings.Repeat("a", 16<<10)+`"}`)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("oversized metadata error = %v, want InvalidArgument", err)
+	}
+	if _, err := svc.CompleteApprovalExecution(execScope, completeReq(strings.Repeat("a", 64<<10), strings.Repeat("b", 1<<20), "")); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("oversized aggregate result error = %v, want InvalidArgument", err)
 	}
 }

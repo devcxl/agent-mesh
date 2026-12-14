@@ -23,6 +23,7 @@ import (
 	toolv1 "github.com/devcxl/agent-mesh/gen/proto/tool/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/tool/v1/toolv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
+	hubapproval "github.com/devcxl/agent-mesh/internal/hub/approval"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -425,7 +426,7 @@ func (e *Executor) ExecuteBuiltin(
 		// Verify tool catalog entry, agent_tools authorization and approval
 		// BEFORE consulting the idempotency cache so cached responses cannot
 		// bypass current session/device/fencing/authorization checks.
-		approvalID, err := validateBuiltinToolAuthorizationTx(ctx, tx, sess.WorkspaceID, sess.ID, sess.AgentID, builtinKey, redactedArgs, msgBlockID, allowedTools)
+		approvalID, err := validateBuiltinToolAuthorizationTx(ctx, tx, sess, scope, builtinKey, redactedArgs, msgBlockID, allowedTools)
 		if err != nil {
 			return err
 		}
@@ -582,14 +583,14 @@ func loadAgentToolsTx(ctx context.Context, tx pgx.Tx, agentID uuid.UUID) (map[uu
 func validateBuiltinToolAuthorizationTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	workspaceID uuid.UUID,
-	sessionID uuid.UUID,
-	agentID uuid.UUID,
+	sess sessionExecRow,
+	scope db.Scope,
 	builtinKey string,
 	argsJSON []byte,
 	msgBlockID *uuid.UUID,
 	allowedTools map[uuid.UUID]AgentToolGrant,
 ) (*uuid.UUID, error) {
+	agentID := sess.AgentID
 	var (
 		toolID     uuid.UUID
 		execTarget string
@@ -627,7 +628,7 @@ func validateBuiltinToolAuthorizationTx(
 		if msgBlockID == nil {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("builtin tool %q requires approval and message_block_id", builtinKey))
 		}
-		approvalID, err := validateApprovalTx(ctx, tx, workspaceID, sessionID, builtinKey, argsJSON, *msgBlockID)
+		approvalID, err := validateApprovalTx(ctx, tx, sess, scope, builtinKey, argsJSON, *msgBlockID)
 		if err != nil {
 			return nil, err
 		}
@@ -637,37 +638,55 @@ func validateBuiltinToolAuthorizationTx(
 }
 
 // validateApprovalTx verifies an approval matches the exact tool and redacted
-// arguments being executed (including human-modified arguments).
+// arguments being executed (including human-modified arguments), shares the
+// executable-approval checkpoint/tree/epoch binding checks with the Hub
+// execution-claim validator, and requires a durable claimed/completed Hub
+// execution claim for approval-gated execution. The claim requirement applies
+// to device-driven execution and also prevents legacy/unbound approvals from
+// being executed directly. Cached idempotency replays validate without
+// consuming the approval marker twice.
 func validateApprovalTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	workspaceID uuid.UUID,
-	sessionID uuid.UUID,
+	sess sessionExecRow,
+	scope db.Scope,
 	builtinKey string,
 	argsJSON []byte,
 	msgBlockID uuid.UUID,
 ) (uuid.UUID, error) {
 	var (
-		approvalID   uuid.UUID
-		toolName     string
-		status       string
-		snapshot     []byte
-		modified     []byte
-		approvedArgs []byte
+		approvalID      uuid.UUID
+		blockID         uuid.UUID
+		toolName        string
+		status          string
+		expiresAt       time.Time
+		snapshot        []byte
+		modified        []byte
+		checkpointID    *uuid.UUID
+		expectedTreeSHA *string
+		expectedFencing *int64
 	)
+	workspaceID := sess.WorkspaceID
+	sessionID := sess.ID
 	err := tx.QueryRow(ctx, `
-		SELECT id, tool_name, status, arguments_snapshot, COALESCE(modified_arguments, 'null'::jsonb)
+		SELECT id, message_block_id, tool_name, status, expires_at,
+		       arguments_snapshot, COALESCE(modified_arguments, 'null'::jsonb),
+		       checkpoint_id, expected_git_tree_sha, expected_fencing_token
 		FROM tool_approvals
 		WHERE workspace_id = $1 AND session_id = $2 AND message_block_id = $3
 		  AND expires_at > now()
 		FOR UPDATE`,
 		workspaceID, sessionID, msgBlockID,
-	).Scan(&approvalID, &toolName, &status, &snapshot, &modified)
+	).Scan(&approvalID, &blockID, &toolName, &status, &expiresAt, &snapshot, &modified,
+		&checkpointID, &expectedTreeSHA, &expectedFencing)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("builtin tool %q lacks an unexpired tool_approvals record", builtinKey))
 	}
 	if err != nil {
 		return uuid.Nil, err
+	}
+	if blockID != msgBlockID {
+		return uuid.Nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("approval %s block binding mismatch", approvalID))
 	}
 	if status != "approved" && status != "modified_approved" {
 		return uuid.Nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("builtin tool %q approval status is %q", builtinKey, status))
@@ -676,16 +695,118 @@ func validateApprovalTx(
 		return uuid.Nil, connect.NewError(connect.CodePermissionDenied,
 			fmt.Errorf("approval %s is for tool %q, not %q", approvalID, toolName, builtinKey))
 	}
-	approvedArgs = snapshot
-	if status == "modified_approved" {
-		if !json.Valid(modified) || string(bytes.TrimSpace(modified)) == "null" {
-			return uuid.Nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("approval %s is missing modified arguments", approvalID))
-		}
-		approvedArgs = modified
+	if !expiresAt.After(time.Now().UTC()) {
+		return uuid.Nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("approval %s has expired", approvalID))
 	}
-	if !jsonArgumentsEqual(approvedArgs, argsJSON) {
+	if sess.ExecutionFencingToken == nil || *sess.ExecutionFencingToken <= 0 {
+		return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
+			errors.New("approval execution requires a live session fencing epoch"))
+	}
+	if err := hubapproval.ValidateApprovalExecutionBindings(checkpointID, expectedTreeSHA, expectedFencing, *sess.ExecutionFencingToken); err != nil {
+		return uuid.Nil, err
+	}
+	// Verify the checkpoint row is the session's and pins the expected tree.
+	var (
+		cpSessionID uuid.UUID
+		cpTreeSHA   *string
+	)
+	if err := tx.QueryRow(ctx, `
+		SELECT session_id, git_tree_sha
+		FROM checkpoints
+		WHERE id = $1 AND workspace_id = $2`,
+		*checkpointID, workspaceID,
+	).Scan(&cpSessionID, &cpTreeSHA); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("approval checkpoint not found"))
+		}
+		return uuid.Nil, err
+	}
+	if cpSessionID != sessionID || cpTreeSHA == nil || strings.TrimSpace(*cpTreeSHA) == "" || strings.TrimSpace(*cpTreeSHA) != strings.TrimSpace(*expectedTreeSHA) {
+		return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
+			errors.New("approval checkpoint/tree binding does not match this session"))
+	}
+	if sess.WorktreeID != nil {
+		var (
+			worktreeFence int64
+			leaseSession  *uuid.UUID
+			leaseDevice   *uuid.UUID
+			leaseLive     bool
+			worktreeState string
+		)
+		if err := tx.QueryRow(ctx, `
+			SELECT fencing_token, status, lease_session_id, lease_device_id,
+			       (lease_expires_at IS NOT NULL AND lease_expires_at > clock_timestamp())
+			FROM worktrees
+			WHERE id = $1 AND workspace_id = $2
+			FOR UPDATE`,
+			*sess.WorktreeID, workspaceID,
+		).Scan(&worktreeFence, &worktreeState, &leaseSession, &leaseDevice, &leaseLive); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("session worktree not found"))
+			}
+			return uuid.Nil, err
+		}
+		if worktreeFence != *sess.ExecutionFencingToken {
+			return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("stale_fencing_token: worktree epoch advanced"))
+		}
+		if worktreeState != "active" || leaseSession == nil || *leaseSession != sessionID || !leaseLive {
+			return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
+				errors.New("worktree lease is not active for this session"))
+		}
+		if leaseDevice == nil || sess.DeviceID == nil || *leaseDevice != *sess.DeviceID {
+			return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
+				errors.New("worktree lease is held by another device"))
+		}
+	}
+	effectiveArgs, effErr := hubapproval.EffectiveApprovedArguments(status, snapshot, modified)
+	if effErr != nil {
+		return uuid.Nil, effErr
+	}
+	if !jsonArgumentsEqual(effectiveArgs, argsJSON) {
 		return uuid.Nil, connect.NewError(connect.CodePermissionDenied,
 			fmt.Errorf("arguments do not match approval %s", approvalID))
+	}
+	fingerprint, fpErr := protocol.RedactedJSONFingerprint(effectiveArgs)
+	if fpErr != nil {
+		return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("approved arguments invalid: %w", fpErr))
+	}
+	var (
+		claimDevice   uuid.UUID
+		claimBlock    uuid.UUID
+		claimToolCall string
+		claimToolName string
+		claimFP       string
+		claimStatus   string
+	)
+	if err := tx.QueryRow(ctx, `
+		SELECT device_id, message_block_id, tool_call_id, tool_name, arguments_fingerprint, status
+		FROM approval_execution_claims
+		WHERE approval_id = $1 AND workspace_id = $2 AND session_id = $3
+		FOR UPDATE`,
+		approvalID, workspaceID, sessionID,
+	).Scan(&claimDevice, &claimBlock, &claimToolCall, &claimToolName, &claimFP, &claimStatus); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
+				errors.New("approval_execution_legacy_cutover: approval has no Hub execution claim; refusing to execute without claim-protocol authority"))
+		}
+		return uuid.Nil, err
+	}
+	if claimStatus != "claimed" && claimStatus != "completed" {
+		return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
+			fmt.Errorf("approval execution claim status %q is not executable; the executing node must claim it first", claimStatus))
+	}
+	if claimBlock != msgBlockID || claimToolName != builtinKey || claimFP != fingerprint {
+		return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
+			errors.New("approval execution claim identity does not match the approval/block/tool/arguments"))
+	}
+	_ = claimToolCall
+	if scope.DeviceID != nil && claimDevice != *scope.DeviceID {
+		return uuid.Nil, connect.NewError(connect.CodePermissionDenied,
+			errors.New("approval execution claim belongs to another device"))
+	}
+	if sess.DeviceID != nil && claimDevice != *sess.DeviceID {
+		return uuid.Nil, connect.NewError(connect.CodePermissionDenied,
+			errors.New("approval execution claim belongs to another device than the session"))
 	}
 	return approvalID, nil
 }

@@ -14,6 +14,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	hubv1connect "github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
@@ -110,17 +111,19 @@ func TestApprovalWaiterSurfacesRepeatedHeartbeatErrors(t *testing.T) {
 
 type fakeExecutionClaimHandler struct {
 	hubv1connect.UnimplementedApprovalServiceHandler
-	mu         sync.Mutex
-	getFound   bool
-	getExec    *hubv1.ApprovalExecution
-	claimState hubv1.ApprovalExecutionClaimState
-	claimExec  *hubv1.ApprovalExecution
-	claimWhy   string
-	lastClaim  *hubv1.ClaimApprovalExecutionRequest
-	lastGet    *hubv1.GetApprovalExecutionRequest
-	lastDone   *hubv1.CompleteApprovalExecutionRequest
-	doneExec   *hubv1.ApprovalExecution
-	err        error
+	mu               sync.Mutex
+	getFound         bool
+	getExec          *hubv1.ApprovalExecution
+	claimState       hubv1.ApprovalExecutionClaimState
+	claimExec        *hubv1.ApprovalExecution
+	claimWhy         string
+	lastClaim        *hubv1.ClaimApprovalExecutionRequest
+	lastGet          *hubv1.GetApprovalExecutionRequest
+	lastDone         *hubv1.CompleteApprovalExecutionRequest
+	doneExec         *hubv1.ApprovalExecution
+	err              error
+	completeDropNext int
+	completeCalls    int
 }
 
 func (h *fakeExecutionClaimHandler) GetApprovalExecution(_ context.Context, req *connect.Request[hubv1.GetApprovalExecutionRequest]) (*connect.Response[hubv1.GetApprovalExecutionResponse], error) {
@@ -149,8 +152,24 @@ func (h *fakeExecutionClaimHandler) CompleteApprovalExecution(_ context.Context,
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.lastDone = req.Msg
+	h.completeCalls++
 	if h.err != nil {
 		return nil, h.err
+	}
+	if h.completeDropNext > 0 {
+		// Simulate Hub committing the completion then losing the response.
+		h.completeDropNext--
+		if h.doneExec == nil {
+			h.doneExec = &hubv1.ApprovalExecution{
+				ApprovalId: req.Msg.GetApprovalId(), WorkspaceId: req.Msg.GetWorkspaceId(),
+				SessionId: req.Msg.GetSessionId(), Status: hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED,
+				ResultContent: req.Msg.GetResultContent(), ResultFullOutput: req.Msg.GetResultFullOutput(),
+				ResultTruncated: req.Msg.GetResultTruncated(), ResultIsError: req.Msg.GetResultIsError(),
+				ResultMetadataJson: req.Msg.GetResultMetadataJson(),
+				CompletedAt:        timestamppb.New(time.Now().UTC()),
+			}
+		}
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("response lost after commit"))
 	}
 	return connect.NewResponse(&hubv1.CompleteApprovalExecutionResponse{Execution: h.doneExec}), nil
 }
@@ -161,7 +180,8 @@ func TestHubExecutionJournalAdapterMapsStatesAndResults(t *testing.T) {
 	handler := &fakeExecutionClaimHandler{
 		getFound: true,
 		getExec: &hubv1.ApprovalExecution{
-			ApprovalId: approvalID, MessageBlockId: blockID, ToolCallId: "call_1",
+			ApprovalId: approvalID, WorkspaceId: "ws-1", SessionId: "sess-1",
+			MessageBlockId: blockID, ToolCallId: "call_1",
 			ToolName: "write_file", ArgumentsFingerprint: strings.Repeat("a", 64),
 			Status: hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_CLAIMED,
 		},
@@ -180,20 +200,27 @@ func TestHubExecutionJournalAdapterMapsStatesAndResults(t *testing.T) {
 		ToolName: "write_file", ArgumentsFingerprint: strings.Repeat("b", 64),
 	}
 	for _, tc := range []struct {
-		state hubv1.ApprovalExecutionClaimState
-		want  runtime.ClaimState
+		state       hubv1.ApprovalExecutionClaimState
+		recordState hubv1.ApprovalExecutionStatus
+		want        runtime.ClaimState
 	}{
-		{hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED, runtime.ClaimCreated},
-		{hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_IN_FLIGHT, runtime.ClaimInFlight},
-		{hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_COMPLETED, runtime.ClaimCompleted},
+		{hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED, hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_CLAIMED, runtime.ClaimCreated},
+		{hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_IN_FLIGHT, hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_CLAIMED, runtime.ClaimInFlight},
+		{hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_COMPLETED, hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED, runtime.ClaimCompleted},
 	} {
 		handler.claimState = tc.state
 		handler.claimExec = &hubv1.ApprovalExecution{
-			ApprovalId: approvalID, MessageBlockId: blockID, ToolCallId: "call_1",
+			ApprovalId: approvalID, WorkspaceId: "ws-1", SessionId: "sess-1",
+			MessageBlockId: blockID, ToolCallId: "call_1",
 			ToolName: "write_file", ArgumentsFingerprint: strings.Repeat("b", 64),
-			Status:        hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED,
-			ResultContent: "done", ResultFullOutput: "done-full", ResultIsError: true,
-			ResultMetadataJson: `{"k":"v"}`,
+			Status: tc.recordState,
+		}
+		if tc.want == runtime.ClaimCompleted {
+			handler.claimExec.ResultContent = "done"
+			handler.claimExec.ResultFullOutput = "done-full"
+			handler.claimExec.ResultIsError = true
+			handler.claimExec.ResultMetadataJson = `{"k":"v"}`
+			handler.claimExec.CompletedAt = timestamppb.New(time.Now().UTC())
 		}
 		got, state, err := adapter.ClaimExecution(context.Background(), claim)
 		if err != nil || state != tc.want {
@@ -217,14 +244,24 @@ func TestHubExecutionJournalAdapterMapsStatesAndResults(t *testing.T) {
 		t.Fatalf("conflict claim state=%v err=%v", state, err)
 	}
 
-	var doneErr error
 	handler.err = nil
+	handler.doneExec = &hubv1.ApprovalExecution{
+		ApprovalId: approvalID, WorkspaceId: "ws-1", SessionId: "sess-1",
+		MessageBlockId: blockID, ToolCallId: "call_1", ToolName: "write_file",
+		ArgumentsFingerprint: strings.Repeat("b", 64),
+		Status:               hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED,
+		ResultContent:        "out", ResultFullOutput: "full", ResultTruncated: true,
+		ResultMetadataJson: `{"rows":2}`, CompletedAt: timestamppb.New(time.Now().UTC()),
+	}
 	meta := map[string]any{"rows": float64(2)}
-	doneErr = adapter.CompleteExecution(context.Background(), approvalID, runtime.ToolResult{
+	persisted, doneErr := adapter.CompleteExecution(context.Background(), approvalID, runtime.ToolResult{
 		Content: "out", FullOutput: "full", Truncated: true, IsError: false, Metadata: meta,
 	})
 	if doneErr != nil {
 		t.Fatalf("CompleteExecution: %v", doneErr)
+	}
+	if persisted.Content != "out" || persisted.FullOutput != "full" || !persisted.Truncated {
+		t.Fatalf("authoritative completion result = %+v", persisted)
 	}
 	if handler.lastDone.GetFencingToken() != 9 || handler.lastDone.GetResultContent() != "out" ||
 		!handler.lastDone.GetResultTruncated() || handler.lastDone.GetResultMetadataJson() == "" {
@@ -234,6 +271,141 @@ func TestHubExecutionJournalAdapterMapsStatesAndResults(t *testing.T) {
 	if err := json.Unmarshal([]byte(handler.lastDone.GetResultMetadataJson()), &decoded); err != nil || decoded["rows"] != float64(2) {
 		t.Fatalf("metadata json = %q err=%v", handler.lastDone.GetResultMetadataJson(), err)
 	}
+}
+
+func TestHubExecutionJournalClaimResponseIdentityAndStatusValidated(t *testing.T) {
+	blockID := uuid.NewString()
+	approvalID := uuid.NewString()
+	claim := runtime.ExecutionClaim{
+		ApprovalID: approvalID, ToolCallID: "call_1", BlockID: blockID,
+		ToolName: "write_file", ArgumentsFingerprint: strings.Repeat("b", 64),
+	}
+	valid := func() *hubv1.ApprovalExecution {
+		return &hubv1.ApprovalExecution{
+			ApprovalId: approvalID, WorkspaceId: "ws-1", SessionId: "sess-1",
+			MessageBlockId: blockID, ToolCallId: "call_1",
+			ToolName: "write_file", ArgumentsFingerprint: strings.Repeat("b", 64),
+			Status: hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_CLAIMED,
+		}
+	}
+	cases := []struct {
+		name  string
+		state hubv1.ApprovalExecutionClaimState
+		exec  func() *hubv1.ApprovalExecution
+	}{
+		{name: "missing record", state: hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED, exec: func() *hubv1.ApprovalExecution { return nil }},
+		{name: "created conflicting completed", state: hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED, exec: func() *hubv1.ApprovalExecution {
+			e := valid()
+			e.Status = hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED
+			return e
+		}},
+		{name: "in flight wrong status", state: hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_IN_FLIGHT, exec: func() *hubv1.ApprovalExecution {
+			e := valid()
+			e.Status = hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED
+			return e
+		}},
+		{name: "completed missing result record", state: hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_COMPLETED, exec: func() *hubv1.ApprovalExecution {
+			e := valid()
+			e.Status = hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED
+			return e
+		}},
+		{name: "wrong workspace", state: hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED, exec: func() *hubv1.ApprovalExecution {
+			e := valid()
+			e.WorkspaceId = "other"
+			return e
+		}},
+		{name: "wrong session", state: hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED, exec: func() *hubv1.ApprovalExecution {
+			e := valid()
+			e.SessionId = "other"
+			return e
+		}},
+		{name: "wrong approval", state: hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED, exec: func() *hubv1.ApprovalExecution {
+			e := valid()
+			e.ApprovalId = uuid.NewString()
+			return e
+		}},
+		{name: "wrong block", state: hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED, exec: func() *hubv1.ApprovalExecution {
+			e := valid()
+			e.MessageBlockId = uuid.NewString()
+			return e
+		}},
+		{name: "wrong call", state: hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED, exec: func() *hubv1.ApprovalExecution {
+			e := valid()
+			e.ToolCallId = "other"
+			return e
+		}},
+		{name: "wrong tool", state: hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED, exec: func() *hubv1.ApprovalExecution {
+			e := valid()
+			e.ToolName = "bash"
+			return e
+		}},
+		{name: "wrong fingerprint", state: hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED, exec: func() *hubv1.ApprovalExecution {
+			e := valid()
+			e.ArgumentsFingerprint = strings.Repeat("c", 64)
+			return e
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := &fakeExecutionClaimHandler{claimState: tc.state, claimExec: tc.exec()}
+			adapter := newHubExecutionJournal(startApprovalClient(t, handler), "ws-1", "sess-1", func() int64 { return 9 })
+			if _, state, err := adapter.ClaimExecution(context.Background(), claim); err == nil {
+				t.Fatalf("ClaimExecution accepted invalid response state=%v", state)
+			}
+		})
+	}
+}
+
+func TestHubExecutionJournalCompletionResponseLossReconcilesAuthoritativeResult(t *testing.T) {
+	approvalID := uuid.NewString()
+	blockID := uuid.NewString()
+	stored := &hubv1.ApprovalExecution{
+		ApprovalId: approvalID, WorkspaceId: "ws-1", SessionId: "sess-1",
+		MessageBlockId: blockID, ToolCallId: "call_1", ToolName: "write_file",
+		ArgumentsFingerprint: strings.Repeat("a", 64),
+		Status:               hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED,
+		ResultContent:        "authoritative-stored", ResultFullOutput: "full",
+		ResultMetadataJson: `{"k":"v"}`, CompletedAt: timestamppb.New(time.Now().UTC()),
+	}
+
+	// Case 1: response lost after commit; bounded retry returns the stored record.
+	handler := &fakeExecutionClaimHandler{doneExec: stored, completeDropNext: 1}
+	adapter := newHubExecutionJournal(startApprovalClient(t, handler), "ws-1", "sess-1", func() int64 { return 9 })
+	persisted, err := adapter.CompleteExecution(context.Background(), approvalID, runtime.ToolResult{Content: "local-result"})
+	if err != nil {
+		t.Fatalf("CompleteExecution with dropped response: %v", err)
+	}
+	if persisted.Content != "authoritative-stored" || handler.completeCalls != 2 {
+		t.Fatalf("persisted=%+v calls=%d, want authoritative stored after one retry", persisted, handler.completeCalls)
+	}
+
+	// Case 2: completion stays unavailable, but authoritative lookup succeeds.
+	combo := &completionFailsLookupWorks{stored: stored}
+	adapter2 := newHubExecutionJournal(startApprovalClient(t, combo), "ws-1", "sess-1", func() int64 { return 9 })
+	persisted2, err := adapter2.CompleteExecution(context.Background(), approvalID, runtime.ToolResult{Content: "local-result"})
+	if err != nil || persisted2.Content != "authoritative-stored" {
+		t.Fatalf("CompleteExecution lookup reconciliation = %+v err=%v", persisted2, err)
+	}
+
+	// Case 3: both completion and lookup unavailable -> explicit ambiguous error.
+	ambiguity := newHubExecutionJournal(startApprovalClient(t, &hubv1connect.UnimplementedApprovalServiceHandler{}), "ws-1", "sess-1", func() int64 { return 9 })
+	if _, err := ambiguity.CompleteExecution(context.Background(), approvalID, runtime.ToolResult{Content: "local-result"}); err == nil ||
+		!strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("ambiguous completion error = %v", err)
+	}
+}
+
+type completionFailsLookupWorks struct {
+	hubv1connect.UnimplementedApprovalServiceHandler
+	stored *hubv1.ApprovalExecution
+}
+
+func (h *completionFailsLookupWorks) GetApprovalExecution(context.Context, *connect.Request[hubv1.GetApprovalExecutionRequest]) (*connect.Response[hubv1.GetApprovalExecutionResponse], error) {
+	return connect.NewResponse(&hubv1.GetApprovalExecutionResponse{Found: true, Execution: h.stored}), nil
+}
+
+func (h *completionFailsLookupWorks) CompleteApprovalExecution(context.Context, *connect.Request[hubv1.CompleteApprovalExecutionRequest]) (*connect.Response[hubv1.CompleteApprovalExecutionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnavailable, errors.New("hub unavailable"))
 }
 
 func TestHubExecutionJournalFailsClosedOnUnimplementedHub(t *testing.T) {
@@ -248,7 +420,7 @@ func TestHubExecutionJournalFailsClosedOnUnimplementedHub(t *testing.T) {
 	if _, _, err := adapter.LookupExecution(context.Background(), claim.ApprovalID); err == nil || !strings.Contains(err.Error(), "failed closed") {
 		t.Fatalf("unimplemented LookupExecution err=%v", err)
 	}
-	if err := adapter.CompleteExecution(context.Background(), claim.ApprovalID, runtime.ToolResult{Content: "x"}); err == nil {
+	if _, err := adapter.CompleteExecution(context.Background(), claim.ApprovalID, runtime.ToolResult{Content: "x"}); err == nil {
 		t.Fatal("unimplemented CompleteExecution succeeded")
 	}
 }

@@ -94,13 +94,14 @@ type leaseAdapter struct {
 
 func (a *leaseAdapter) AcquireWorktreeLease(ctx context.Context, req lease.AcquireRequest) (lease.AcquireResult, error) {
 	pb := &hubv1.AcquireWorktreeLeaseRequest{
-		WorktreeId:              req.WorktreeID,
-		SessionId:               req.SessionID,
-		ExpectedFencingToken:    req.ExpectedFencingToken,
-		LeaseSeconds:            req.LeaseSeconds,
-		ExecutionTimeoutSeconds: req.ExecutionTimeoutSecond,
-		LeaseOwnerId:            req.LeaseOwnerID,
-		IdempotencyKey:          req.IdempotencyKey,
+		WorktreeId:                    req.WorktreeID,
+		SessionId:                     req.SessionID,
+		ExpectedFencingToken:          req.ExpectedFencingToken,
+		LeaseSeconds:                  req.LeaseSeconds,
+		ExecutionTimeoutSeconds:       req.ExecutionTimeoutSecond,
+		LeaseOwnerId:                  req.LeaseOwnerID,
+		IdempotencyKey:                req.IdempotencyKey,
+		ExecutionClaimProtocolVersion: 1,
 	}
 	resp, err := a.client.AcquireWorktreeLease(ctx, connect.NewRequest(pb))
 	if err != nil {

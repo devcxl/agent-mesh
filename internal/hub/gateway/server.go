@@ -246,6 +246,27 @@ func (s *Server) AcquireWorktreeLease(
 			}
 		}
 
+		// Mixed-version cutover guard: a session that has claim-protocol
+		// approval rows must only be acquired by a node that advertises the
+		// claim protocol. Old nodes send version 0 and could otherwise resume
+		// and execute a claim-protocol approval without ever updating its
+		// claim, allowing a later new-node replay.
+		if req.Msg.GetExecutionClaimProtocolVersion() < 1 {
+			var sessionUsesClaims bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM approval_execution_claims
+					WHERE session_id = $1 AND workspace_id = $2
+				)`, sessionID, *scope.WorkspaceID,
+			).Scan(&sessionUsesClaims); err != nil {
+				return err
+			}
+			if sessionUsesClaims {
+				return connect.NewError(connect.CodeFailedPrecondition,
+					errors.New("approval_claim_protocol_required: this session has claim-protocol approvals and requires a claim-capable node"))
+			}
+		}
+
 		// A waiting_input session with a pending turn (or a queued row that a
 		// node starts directly) becomes active here. It must pass the same
 		// workspace/device capacity gate as a fresh start; otherwise two idle
@@ -662,10 +683,77 @@ func (s *Server) SessionHeartbeat(
 	}
 
 	var resp *hubv1.SessionHeartbeatResponse
+	if err := s.sweepExpiredApprovalWaiters(ctx); err != nil {
+		return nil, mapGatewayDBError(err, "sweep expired approval waiters")
+	}
 	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
-		if err := sweepExpiredApprovalWaitersTx(ctx, tx); err != nil {
-			return err
+		if waiterBatchID != nil {
+			// Lock the session and validate the assigned device, waiting
+			// status and current pending batch BEFORE any heartbeat metadata
+			// mutation. A rejected waiter heartbeat must not extend the
+			// deadline, assign an unassigned session or update lease metadata.
+			var (
+				sessStatus string
+				sessDevice *uuid.UUID
+			)
+			if err := tx.QueryRow(ctx, `
+				SELECT status, device_id
+				FROM sessions
+				WHERE id = $1
+				FOR UPDATE`,
+				sessionID,
+			).Scan(&sessStatus, &sessDevice); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return connect.NewError(connect.CodeNotFound, errors.New("session_not_found"))
+				}
+				return err
+			}
+			if sessDevice == nil || *sessDevice != *scope.DeviceID {
+				return connect.NewError(connect.CodePermissionDenied,
+					errors.New("approval waiter heartbeat requires the session's assigned executing device"))
+			}
+			var batchPending bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1
+					FROM tool_approvals ta
+					JOIN message_blocks mb
+					  ON mb.id = ta.message_block_id
+					 AND mb.session_id = ta.session_id
+					JOIN sessions s ON s.id = ta.session_id
+					WHERE ta.session_id = $1
+					  AND ta.approval_batch_id = $2
+					  AND ta.status = 'pending'
+					  AND ta.expires_at > clock_timestamp()
+					  AND mb.block_type = 'tool_use'
+					  AND mb.message_id = s.head_message_id
+				)`, sessionID, *waiterBatchID,
+			).Scan(&batchPending); err != nil {
+				return err
+			}
+			if sessStatus != "waiting_approval" || !batchPending {
+				// A stale heartbeat from an old/non-current batch must not
+				// suppress a newer pause. Remove only the matching stale row
+				// and report the non-acceptance without touching session state.
+				if _, err := tx.Exec(ctx, `
+					DELETE FROM approval_waiters
+					WHERE session_id = $1 AND approval_batch_id = $2`,
+					sessionID, *waiterBatchID,
+				); err != nil {
+					return err
+				}
+				reason := "approval_batch_not_current"
+				if sessStatus != "waiting_approval" {
+					reason = "session_not_waiting_approval"
+				}
+				resp = &hubv1.SessionHeartbeatResponse{
+					Accepted: false,
+					Reason:   reason,
+				}
+				return nil
+			}
 		}
+
 		var (
 			accepted   bool
 			deadlineAt *time.Time
@@ -694,80 +782,26 @@ func (s *Server) SessionHeartbeat(
 				return err
 			}
 			if waiterBatchID != nil {
-				var (
-					sessStatus string
-					sessDevice *uuid.UUID
-				)
-				if err := tx.QueryRow(ctx, `
-					SELECT status, device_id
-					FROM sessions
-					WHERE id = $1`,
-					sessionID,
-				).Scan(&sessStatus, &sessDevice); err != nil {
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO approval_waiters (
+						session_id, workspace_id, device_id, approval_batch_id, expires_at, updated_at
+					)
+					SELECT s.id, s.workspace_id, $2, $3,
+					       clock_timestamp() + make_interval(secs => $4),
+					       clock_timestamp()
+					FROM sessions s
+					WHERE s.id = $1
+					  AND s.status = 'waiting_approval'
+					  AND s.device_id = $2
+					ON CONFLICT (session_id) DO UPDATE
+					SET workspace_id = EXCLUDED.workspace_id,
+					    device_id = EXCLUDED.device_id,
+					    approval_batch_id = EXCLUDED.approval_batch_id,
+					    expires_at = EXCLUDED.expires_at,
+					    updated_at = clock_timestamp()`,
+					sessionID, scope.DeviceID, *waiterBatchID, approvalWaiterTTLSeconds,
+				); err != nil {
 					return err
-				}
-				if sessDevice == nil || *sessDevice != *scope.DeviceID {
-					return connect.NewError(connect.CodePermissionDenied,
-						errors.New("approval waiter heartbeat requires the session's assigned executing device"))
-				}
-				var batchPending bool
-				if err := tx.QueryRow(ctx, `
-					SELECT EXISTS (
-						SELECT 1
-						FROM tool_approvals ta
-						JOIN message_blocks mb
-						  ON mb.id = ta.message_block_id
-						 AND mb.session_id = ta.session_id
-						JOIN sessions s ON s.id = ta.session_id
-						WHERE ta.session_id = $1
-						  AND ta.approval_batch_id = $2
-						  AND ta.status = 'pending'
-						  AND ta.expires_at > clock_timestamp()
-						  AND mb.block_type = 'tool_use'
-						  AND mb.message_id = s.head_message_id
-					)`, sessionID, *waiterBatchID,
-				).Scan(&batchPending); err != nil {
-					return err
-				}
-				if sessStatus != "waiting_approval" || !batchPending {
-					// A stale heartbeat from an old/non-current batch must not
-					// suppress a newer pause. Remove only the matching stale row
-					// and report the non-acceptance to the caller.
-					if _, err := tx.Exec(ctx, `
-						DELETE FROM approval_waiters
-						WHERE session_id = $1 AND approval_batch_id = $2`,
-						sessionID, *waiterBatchID,
-					); err != nil {
-						return err
-					}
-					accepted = false
-					if sessStatus != "waiting_approval" {
-						reason = "session_not_waiting_approval"
-					} else {
-						reason = "approval_batch_not_current"
-					}
-				} else {
-					if _, err := tx.Exec(ctx, `
-						INSERT INTO approval_waiters (
-							session_id, workspace_id, device_id, approval_batch_id, expires_at, updated_at
-						)
-						SELECT s.id, s.workspace_id, $2, $3,
-						       clock_timestamp() + make_interval(secs => $4),
-						       clock_timestamp()
-						FROM sessions s
-						WHERE s.id = $1
-						  AND s.status = 'waiting_approval'
-						  AND s.device_id = $2
-						ON CONFLICT (session_id) DO UPDATE
-						SET workspace_id = EXCLUDED.workspace_id,
-						    device_id = EXCLUDED.device_id,
-						    approval_batch_id = EXCLUDED.approval_batch_id,
-						    expires_at = EXCLUDED.expires_at,
-						    updated_at = clock_timestamp()`,
-						sessionID, scope.DeviceID, *waiterBatchID, approvalWaiterTTLSeconds,
-					); err != nil {
-						return err
-					}
 				}
 			}
 		}
@@ -1299,10 +1333,20 @@ func (s *Server) PushMessageBlocks(
 		pbBlockType     hubv1.BlockType
 	}
 
+	var expectedHeadID *uuid.UUID
+	if raw := strings.TrimSpace(req.Msg.GetExpectedHeadMessageId()); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil || parsed == uuid.Nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid expected_head_message_id"))
+		}
+		expectedHeadID = &parsed
+	}
+
 	parsedBlocks := make([]parsedBlock, 0, len(blocks))
 	hashBuilder := strings.Builder{}
 	hashBuilder.WriteString(sessionID.String())
 	hashBuilder.WriteString(fmt.Sprintf("|%d|", req.Msg.GetFencingToken()))
+	hashBuilder.WriteString("|expected-head:" + strings.TrimSpace(req.Msg.GetExpectedHeadMessageId()) + "|")
 
 	for idx, b := range blocks {
 		msgID, err := uuid.Parse(strings.TrimSpace(b.GetMessageId()))
@@ -1451,6 +1495,12 @@ func (s *Server) PushMessageBlocks(
 			}
 			if scope.DeviceID != nil && worktreeID != nil {
 				return connect.NewError(connect.CodeFailedPrecondition, errors.New("worktree lease fencing_token required"))
+			}
+		}
+		if expectedHeadID != nil {
+			if headMsgID == nil || *headMsgID != *expectedHeadID {
+				return connect.NewError(connect.CodeFailedPrecondition,
+					errors.New("conversation_head_moved: session head no longer matches expected_head_message_id"))
 			}
 		}
 

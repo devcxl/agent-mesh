@@ -107,6 +107,13 @@ type BlockIDSource interface {
 	BlockIDForToolCall(toolCallID string) (string, bool)
 }
 
+// ExpectedHeadSink is optionally implemented by a BlockSink that supports a
+// Hub-side compare-and-swap on the session head when publishing results. The
+// approval path uses it so stale tool results can never overwrite a newer head.
+type ExpectedHeadSink interface {
+	PushExpectedHead(ctx context.Context, blocks []OutboundBlock, expectedHead uuid.UUID) error
+}
+
 // ToolExecutor runs one policy-approved local or MCP tool.
 type ToolExecutor interface {
 	Execute(ctx context.Context, call ToolCall) (ToolResult, error)

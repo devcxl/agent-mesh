@@ -799,3 +799,189 @@ func testApprovalCrashAfterSideEffectDifferentStateDir(t *testing.T, f *e2eFixtu
 	assertApprovalRestartMessages(t, f, sessionID, "refusing to replay")
 	assertCompletedState(t, f.h.readSessionState(sessionID, f.worktree))
 }
+
+// testApprovalLegacyCutoverIntactStateDir proves a pre-cutover/legacy approval
+// (no Hub execution claim row) with a dangling approved tool_use head cannot
+// be auto-executed by an upgraded node even when the old node state directory
+// (including a legacy local journal file) is intact. The new node publishes a
+// deterministic non-executing fail-closed tool_result and never executes the
+// side effect.
+func testApprovalLegacyCutoverIntactStateDir(t *testing.T, f *e2eFixture) {
+	testApprovalLegacyCutover(t, f, true)
+}
+
+// testApprovalLegacyCutoverEmptyStateDir is the same legacy cutover proof with
+// an empty/new node state directory, showing intact vs missing state dirs are
+// indistinguishable and both fail closed without execution.
+func testApprovalLegacyCutoverEmptyStateDir(t *testing.T, f *e2eFixture) {
+	testApprovalLegacyCutover(t, f, false)
+}
+
+func testApprovalLegacyCutover(t *testing.T, f *e2eFixture, intactStateDir bool) {
+	counterPath := prepareApprovalRestartCounter(t, f)
+	beforeToolCalls := f.stub.Count(stubKindApprovalRestartToolCall)
+	beforePostTool := f.stub.Count(stubKindPostToolText)
+	_, sessionID := f.newSession(t, "Approval legacy cutover", realE2EApprovalRestartPrompt)
+	sharedDir := filepath.Join(f.h.tempDir, "node-state-legacy-cutover-"+uuid.NewString())
+
+	firstArgs := f.nodeArgs(sessionID, "legacy-cutover-first-"+uuid.NewString())
+	firstArgs.stateDir = sharedDir
+	first := f.startNode(t, firstArgs)
+	approval := waitPendingApproval(t, f, sessionID)
+	waitFor(t, 30*time.Second, 100*time.Millisecond, "lease released during legacy approval pause", func() (bool, error) {
+		state := f.h.readSessionState(sessionID, f.worktree)
+		return state.status == "waiting_approval" && state.leaseSessionID == nil, nil
+	})
+	killNodeProcess(t, f, first)
+
+	// Simulate a pre-cutover/old-node approval: delete the claim-protocol row
+	// so no durable Hub claim proves execution authority. Legacy approvals are
+	// never backfilled.
+	if _, err := f.h.adminPool.Exec(context.Background(),
+		`DELETE FROM approval_execution_claims WHERE approval_id = $1`, approval.GetId()); err != nil {
+		t.Fatalf("delete claim row to simulate legacy approval: %v", err)
+	}
+	var claimsAfterDelete int
+	if err := f.h.adminPool.QueryRow(context.Background(),
+		`SELECT count(*) FROM approval_execution_claims WHERE approval_id = $1`, approval.GetId()).Scan(&claimsAfterDelete); err != nil {
+		t.Fatal(err)
+	}
+	if claimsAfterDelete != 0 {
+		t.Fatalf("legacy approval still has %d claim rows", claimsAfterDelete)
+	}
+
+	secondStateDir := filepath.Join(f.h.tempDir, "node-state-legacy-cutover-empty-"+uuid.NewString())
+	if intactStateDir {
+		// Seed a legacy local-journal file from the old node. Production code
+		// must ignore it in favour of the Hub claim protocol and fail closed.
+		legacyDir := filepath.Join(sharedDir, "approval-journal", sessionID)
+		if err := os.MkdirAll(legacyDir, 0o700); err != nil {
+			t.Fatalf("mkdir legacy journal: %v", err)
+		}
+		legacyJournal := `{"approval_id":"` + approval.GetId() + `","tool_call_id":"legacy-call","block_id":"` +
+			approval.GetMessageBlockId() + `","tool_name":"edit_file","arguments_fingerprint":"` +
+			strings.Repeat("a", 64) + `","status":"claimed","created_at":"2026-01-01T00:00:00Z"}`
+		if err := os.WriteFile(filepath.Join(legacyDir, approval.GetId()+".json"), []byte(legacyJournal), 0o600); err != nil {
+			t.Fatalf("write legacy local journal: %v", err)
+		}
+		secondStateDir = sharedDir
+	}
+
+	resolved := resolveApprovalAfterRestart(t, f, approval.GetId(),
+		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "approved legacy cutover")
+	if resolved.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED {
+		t.Fatalf("resolved status = %s, want APPROVED", resolved.GetApproval().GetStatus())
+	}
+
+	secondArgs := f.nodeArgs(sessionID, "legacy-cutover-second-"+uuid.NewString())
+	secondArgs.stateDir = secondStateDir
+	second := f.startNode(t, secondArgs)
+	if err := second.wait(2 * time.Minute); err != nil {
+		t.Fatalf("legacy cutover restarted node failed: %v\n%s", err, f.h.logTail(second.name))
+	}
+
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartBefore {
+		t.Fatalf("legacy approval executed side effect: counter=%q, want unchanged %q", got, realE2EApprovalRestartBefore)
+	}
+	if got := f.stub.Count(stubKindApprovalRestartToolCall) - beforeToolCalls; got != 1 {
+		t.Fatalf("approval tool-call model requests = %d, want 1", got)
+	}
+	if got := f.stub.Count(stubKindPostToolText) - beforePostTool; got != 1 {
+		t.Fatalf("post-tool model requests = %d, want 1", got)
+	}
+	if err := f.stub.LastError(); err != "" {
+		t.Fatalf("model stub rejected a request: %s", err)
+	}
+	assertApprovalRestartMessages(t, f, sessionID, "no Hub claim-protocol authority")
+	final := f.h.readSessionState(sessionID, f.worktree)
+	assertCompletedState(t, final)
+	var remainingClaims int
+	if err := f.h.adminPool.QueryRow(context.Background(),
+		`SELECT count(*) FROM approval_execution_claims WHERE approval_id = $1`, approval.GetId()).Scan(&remainingClaims); err != nil {
+		t.Fatal(err)
+	}
+	if remainingClaims != 0 {
+		t.Fatalf("legacy cutover execution created %d claim rows; want 0 (no auto-execution)", remainingClaims)
+	}
+}
+
+// testApprovalOrdinaryHeadChangeCAS moves the conversation head while an
+// ordinary in-process approval wait is parked, then resolves the approval. The
+// node must treat head movement as a turn-aborting condition: no approved tool
+// executes, no stale tool_result is published, no second model request is made,
+// and the newer head remains authoritative (also guarded by Hub push CAS).
+func testApprovalOrdinaryHeadChangeCAS(t *testing.T, f *e2eFixture) {
+	counterPath := prepareApprovalRestartCounter(t, f)
+	beforeToolCalls := f.stub.Count(stubKindApprovalRestartToolCall)
+	beforePostTool := f.stub.Count(stubKindPostToolText)
+	_, sessionID := f.newSession(t, "Approval ordinary head change CAS", realE2EApprovalRestartPrompt)
+
+	node := f.startNode(t, f.nodeArgs(sessionID, "approval-head-cas"))
+	approval := waitPendingApproval(t, f, sessionID)
+	waitFor(t, 30*time.Second, 100*time.Millisecond, "lease released during ordinary approval wait", func() (bool, error) {
+		state := f.h.readSessionState(sessionID, f.worktree)
+		return state.status == "waiting_approval" && state.leaseSessionID == nil, nil
+	})
+
+	// Move the authoritative branch head while the node is still blocked in
+	// the ordinary approval wait.
+	newHead := uuid.NewString()
+	if _, err := f.h.adminPool.Exec(context.Background(), `
+		INSERT INTO messages (id, session_id, workspace_id, parent_id, role, status)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, (SELECT head_message_id FROM sessions WHERE id=$2::uuid), 'user', 'completed')`,
+		newHead, sessionID, f.boot.WorkspaceID); err != nil {
+		t.Fatalf("insert moved head message: %v", err)
+	}
+	if _, err := f.h.adminPool.Exec(context.Background(),
+		`UPDATE sessions SET head_message_id = $1::uuid WHERE id = $2::uuid`, newHead, sessionID); err != nil {
+		t.Fatalf("move session head: %v", err)
+	}
+
+	resolved := resolveApprovalAfterRestart(t, f, approval.GetId(),
+		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "approved after head move")
+	if resolved.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED {
+		t.Fatalf("resolved status = %s, want APPROVED", resolved.GetApproval().GetStatus())
+	}
+	if err := node.wait(2 * time.Minute); err == nil {
+		t.Fatalf("node succeeded despite head moving during approval wait\n%s", f.h.logTail(node.name))
+	}
+	if got := readCounter(t, counterPath); got != realE2EApprovalRestartBefore {
+		t.Fatalf("stale approval executed side effect after head move: counter=%q", got)
+	}
+	if got := f.stub.Count(stubKindApprovalRestartToolCall) - beforeToolCalls; got != 1 {
+		t.Fatalf("approval tool-call model requests = %d, want 1", got)
+	}
+	if got := f.stub.Count(stubKindPostToolText) - beforePostTool; got != 0 {
+		t.Fatalf("post-tool model requests = %d, want 0 after turn-aborting head move", got)
+	}
+	messages := listMessages(t, f.clients.hub, sessionID)
+	for _, msg := range messages {
+		if msg.GetId() == newHead {
+			continue
+		}
+		for _, block := range msg.GetBlocks() {
+			if block.GetBlockType() == hubv1.BlockType_BLOCK_TYPE_TOOL_RESULT {
+				t.Fatalf("stale tool_result published after head move: %+v", block)
+			}
+		}
+	}
+	// Newer head must remain preserved: no message published onto the old
+	// assistant parent overwrote it.
+	var headID string
+	if err := f.h.adminPool.QueryRow(context.Background(),
+		`SELECT head_message_id::text FROM sessions WHERE id=$1`, sessionID).Scan(&headID); err != nil {
+		t.Fatal(err)
+	}
+	if headID != newHead {
+		t.Fatalf("session head = %s, want moved head %s preserved", headID, newHead)
+	}
+	// No execution claim was made for the obsolete branch head.
+	var claimStatus string
+	if err := f.h.adminPool.QueryRow(context.Background(),
+		`SELECT status FROM approval_execution_claims WHERE approval_id=$1`, approval.GetId()).Scan(&claimStatus); err != nil {
+		t.Fatal(err)
+	}
+	if claimStatus != "authorized" {
+		t.Fatalf("claim status = %q, want authorized (no execution claim after abort)", claimStatus)
+	}
+}

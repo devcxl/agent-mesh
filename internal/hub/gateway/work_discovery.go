@@ -33,20 +33,28 @@ const (
 // WaitForWork is the internal, device-authenticated work-discovery long-poll for
 // a resident node daemon.
 //
-// It answers "what should this device execute next?" without claiming anything:
+// It answers "what should this device execute next?" without claiming the
+// offered work:
 //
+//   - WORK_KIND_APPROVAL_RESUME: a session stranded in waiting_approval/active
+//     with a dangling approval-gated tool_use head (decision may already have
+//     landed).
 //   - WORK_KIND_PENDING_TURN: a follow-up turn on a `waiting_input` session that
 //     is already bound to the caller's device.
 //   - WORK_KIND_QUEUED: a queued task session the caller may start. Assigned
 //     rows match the device exactly; unassigned rows are offered to any device
 //     with an `execute` grant, and the later claim resolves the race.
 //
-// Both lanes require the device to be online/busy and to have workspace and
+// All lanes require the device to be online/busy and to have workspace and
 // device `max_concurrent_sessions` headroom, so a daemon never claims work it
 // cannot start. Worktree paths are projected only for worktrees hosted by the
-// caller. The RPC performs no writes and holds no transaction across the wait;
-// the daemon follows up with SessionClaim/AcquireWorktreeLease, which own the
-// mutation and the race resolution.
+// caller. Before projecting work, discovery may run a bounded, current-device-
+// authorized reconciliation of permanently stale approval epochs (marking the
+// stranded session failed, cancelling only never-started current-batch
+// approvals, annotating ambiguous claims, removing its waiter row). The
+// offered work itself is never claimed or leased here; the daemon follows up
+// with SessionClaim/AcquireWorktreeLease, which own that mutation and race
+// resolution. No transaction is held across the long-poll wait.
 //
 // Authorization is device-only: a user-scoped caller is rejected with
 // PermissionDenied. The RPC is internal-plane only (also reachable through the
@@ -127,10 +135,12 @@ func (s *Server) WaitForWork(
 	}
 }
 
-// listDeviceWork runs one read-only poll. Each call opens its own system-scoped
+// listDeviceWork runs one poll. Each call opens its own system-scoped
 // transaction so the long-poll never pins a connection or a snapshot while
 // waiting. The device identity is a bound parameter; the queries themselves
 // enforce the `execute` grant, workspace boundary, online status and capacity.
+// The only writes in the transaction are the bounded stale-approval
+// reconciliation for that same currently authorized device.
 func (s *Server) listDeviceWork(ctx context.Context, deviceID uuid.UUID, exclude []pgtype.UUID, excludeWorktrees []pgtype.UUID, limit int) ([]*hubv1.SessionWork, error) {
 	out := make([]*hubv1.SessionWork, 0, limit)
 	devicePG := sessionUUIDToPG(deviceID)
@@ -218,17 +228,37 @@ func (s *Server) listDeviceWork(ctx context.Context, deviceID uuid.UUID, exclude
 // reconcileStaleApprovalEpochsTx terminates sessions whose approval pause can
 // never be resumed: their worktree fencing epoch advanced past the session's
 // recorded epoch after another session acquired/released the worktree. The
-// session is deterministically failed with a clear reason, its pending/approved
-// approvals are cancelled (not executed), and its waiter row is removed so
-// discovery stops offering it and other work proceeds.
+// reconciler is scoped to the authenticated requester and re-validates that
+// device is online/busy, still holds a workspace execute grant, owns the
+// worktree host, and is the session's assigned device; a revoked/downgraded
+// caller cannot mutate anything.
+//
+// For each stranded session it deterministically fails the session, cancels
+// ONLY never-started approvals of the current head batch (no claim row or only
+// an `authorized` claim), preserves completed claims and all historical turn
+// decisions, annotates ambiguous in-flight claims without rewriting their
+// decision, and removes its waiter row. Resolved non-executable decisions on
+// the dangling head are reconciled too (the session fails; the decided row is
+// preserved). The offering query independently excludes stale epochs so a
+// skipped/locked/overflow session can never win discovery and starve work.
 func reconcileStaleApprovalEpochsTx(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID) error {
 	rows, err := tx.Query(ctx, `
-		SELECT s.id
+		SELECT s.id, s.head_message_id, s.workspace_id
 		FROM sessions s
+		JOIN devices d
+		  ON d.id = $1
+		 AND d.id = s.device_id
+		 AND d.status IN ('online', 'busy')
+		JOIN device_workspaces dw
+		  ON dw.device_id = d.id
+		 AND dw.workspace_id = s.workspace_id
+		 AND dw.access_mode = 'execute'
 		JOIN worktrees w
 		  ON w.id = s.worktree_id
 		 AND w.workspace_id = s.workspace_id
+		 AND w.device_id = d.id
 		WHERE s.device_id = $1
+		  AND s.workspace_id = dw.workspace_id
 		  AND s.status IN ('waiting_approval', 'active')
 		  AND s.execution_fencing_token IS NOT NULL
 		  AND s.worktree_id IS NOT NULL
@@ -247,7 +277,6 @@ func reconcileStaleApprovalEpochsTx(ctx context.Context, tx pgx.Tx, deviceID uui
 		        AND mb.block_type = 'tool_use'
 		        AND mb.tool_call_id IS NOT NULL
 		        AND mb.message_id = s.head_message_id
-		        AND ta.status IN ('pending', 'approved', 'modified_approved')
 		  )
 		ORDER BY s.updated_at ASC, s.id ASC
 		FOR UPDATE OF s SKIP LOCKED
@@ -257,40 +286,97 @@ func reconcileStaleApprovalEpochsTx(ctx context.Context, tx pgx.Tx, deviceID uui
 	if err != nil {
 		return err
 	}
-	var sessionIDs []uuid.UUID
+	type strandedSession struct {
+		id        uuid.UUID
+		headID    *uuid.UUID
+		workspace uuid.UUID
+	}
+	var sessions []strandedSession
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var row strandedSession
+		if err := rows.Scan(&row.id, &row.headID, &row.workspace); err != nil {
 			rows.Close()
 			return err
 		}
-		sessionIDs = append(sessionIDs, id)
+		sessions = append(sessions, row)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	const staleReason = "approval_execution_epoch_stale: worktree fencing epoch advanced past the session epoch after another session acquired the worktree"
-	for _, sessionID := range sessionIDs {
+	const (
+		staleReason          = "approval_execution_epoch_stale: worktree fencing epoch advanced past the session epoch after another session acquired the worktree"
+		ambiguousClaimReason = "approval_execution_ambiguous_claim: in-flight execution claim for stale epoch requires manual reconciliation"
+	)
+	for _, sess := range sessions {
 		var transitioned bool
 		if err := tx.QueryRow(ctx, `
 			SELECT transitioned FROM session_execution_finish($1, 'failed', $2, NULL, NULL)`,
-			sessionID, staleReason,
+			sess.id, staleReason,
 		).Scan(&transitioned); err != nil {
 			return err
 		}
+		if sess.headID == nil {
+			continue
+		}
+		// Cancel only current-head batch members that never started execution.
 		if _, err := tx.Exec(ctx, `
-			UPDATE tool_approvals
+			UPDATE tool_approvals ta
 			SET status = 'cancelled',
-			    decided_at = COALESCE(decided_at, clock_timestamp()),
-			    decision_note = COALESCE(decision_note, $2)
-			WHERE session_id = $1
-			  AND status IN ('pending', 'approved', 'modified_approved')`,
-			sessionID, staleReason,
+			    decided_at = COALESCE(ta.decided_at, clock_timestamp()),
+			    decision_note = CASE
+			        WHEN ta.decision_note IS NULL OR btrim(ta.decision_note) = '' THEN $3
+			        ELSE ta.decision_note
+			    END
+			FROM message_blocks mb, messages m
+			WHERE ta.workspace_id = $4
+			  AND ta.session_id = $1
+			  AND mb.id = ta.message_block_id
+			  AND mb.session_id = ta.session_id
+			  AND mb.workspace_id = ta.workspace_id
+			  AND m.id = mb.message_id
+			  AND m.session_id = ta.session_id
+			  AND mb.block_type = 'tool_use'
+			  AND mb.message_id = $2
+			  AND ta.status IN ('pending', 'approved', 'modified_approved')
+			  AND NOT EXISTS (
+			      SELECT 1 FROM approval_execution_claims c
+			      WHERE c.approval_id = ta.id
+			        AND c.status IN ('claimed', 'completed')
+			  )`,
+			sess.id, *sess.headID, staleReason, sess.workspace,
 		); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM approval_waiters WHERE session_id = $1`, sessionID); err != nil {
+		// Preserve ambiguous in-flight claims (may have side effects) but make
+		// the manual-reconciliation requirement explicit on the decision note.
+		if _, err := tx.Exec(ctx, `
+			UPDATE tool_approvals ta
+			SET decision_note = CASE
+			        WHEN ta.decision_note IS NULL OR btrim(ta.decision_note) = '' THEN $3
+			        ELSE ta.decision_note || ' | ' || $3
+			    END
+			FROM message_blocks mb, messages m
+			WHERE ta.workspace_id = $4
+			  AND ta.session_id = $1
+			  AND mb.id = ta.message_block_id
+			  AND mb.session_id = ta.session_id
+			  AND mb.workspace_id = ta.workspace_id
+			  AND m.id = mb.message_id
+			  AND m.session_id = ta.session_id
+			  AND mb.block_type = 'tool_use'
+			  AND mb.message_id = $2
+			  AND ta.status IN ('approved', 'modified_approved')
+			  AND EXISTS (
+			      SELECT 1 FROM approval_execution_claims c
+			      WHERE c.approval_id = ta.id
+			        AND c.status = 'claimed'
+			  )`,
+			sess.id, *sess.headID, ambiguousClaimReason, sess.workspace,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM approval_waiters WHERE session_id = $1`, sess.id); err != nil {
 			return err
 		}
 	}

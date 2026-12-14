@@ -187,11 +187,13 @@ func ConvertBlocks(blocks []Block) []Block {
 }
 
 // DetectDanglingToolUses finds assistant tool_use blocks without a matching
-// tool_result on the same branch. Pairing prefers the explicit result-message
-// parent assistant identity (and an optional explicit tool_use block id carried
-// in a result payload), falling back to branch-order FIFO per tool_call_id for
-// legacy/sequential transcripts. This keeps overlapping repeated call IDs from
-// pairing a result with the wrong assistant message.
+// tool_result on the same branch. Pairing prefers an optional explicit tool_use
+// block id carried in a result payload, then the explicit result-message parent
+// assistant identity; only when both authoritative identities are unavailable
+// (legacy transcript with no parent) does it fall back to branch-order FIFO per
+// tool_call_id. Explicit conflicting/already-consumed identities never fall
+// through, so duplicate results cannot consume another assistant's dangling
+// call with the same call id.
 func DetectDanglingToolUses(branch []HistoryMessage) []DanglingToolUse {
 	var uses []DanglingToolUse
 	matched := make([]bool, 0)
@@ -225,16 +227,27 @@ func DetectDanglingToolUses(branch []HistoryMessage) []DanglingToolUse {
 					continue
 				}
 				if refID := resultToolUseBlockID(b); refID != "" {
+					// Explicit block identity is authoritative: an unmatched,
+					// conflicting or already-consumed reference must not fall
+					// through to FIFO pairing that could consume another
+					// assistant's dangling call with the same call id.
 					if idx, ok := byBlock[refID]; ok && !matched[idx] && uses[idx].ToolCallID == b.ToolCallID {
 						matched[idx] = true
-						continue
 					}
-				}
-				parentKey := m.ParentID.String() + "\x00" + b.ToolCallID
-				if idx := firstUnmatched(byAssistantCall[parentKey], matched); idx >= 0 {
-					matched[idx] = true
 					continue
 				}
+				if m.ParentID != uuid.Nil {
+					// Explicit parent assistant identity is authoritative too.
+					// Duplicate/conflicting results referencing the same
+					// assistant must not reinterpret an earlier dangling use.
+					parentKey := m.ParentID.String() + "\x00" + b.ToolCallID
+					if idx := firstUnmatched(byAssistantCall[parentKey], matched); idx >= 0 {
+						matched[idx] = true
+					}
+					continue
+				}
+				// Legacy/sequential transcripts with no explicit identity fall
+				// back to branch-order FIFO per tool_call_id.
 				if idx := firstUnmatched(byCall[b.ToolCallID], matched); idx >= 0 {
 					matched[idx] = true
 				}

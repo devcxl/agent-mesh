@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -280,6 +281,7 @@ func (e *Engine) executeToolRounds(
 		if err != nil {
 			return nil, e.fail(err)
 		}
+		approvalHandled := false
 		if len(pending) > 0 {
 			if err := e.ReplayUnacked(ctx); err != nil {
 				return nil, e.fail(err)
@@ -289,12 +291,22 @@ func (e *Engine) executeToolRounds(
 			if approvalErr != nil {
 				return nil, e.fail(approvalErr)
 			}
+			approvalHandled = true
 			results = append(results, approvalResults...)
 		}
 		toolMsgID := uuid.New()
 		if len(results) > 0 {
-			if err := e.push(ctx, BlocksToOutbound(toolMsgID, RoleTool, t.MessageID, results)); err != nil {
-				return nil, e.fail(fmt.Errorf("push tool results: %w", err))
+			var pushErr error
+			if approvalHandled {
+				// CAS against the assistant parent: if the branch head moved
+				// while approval was pending/executing, do not publish stale
+				// tool results onto the newer head.
+				pushErr = e.pushWithExpectedHead(ctx, BlocksToOutbound(toolMsgID, RoleTool, t.MessageID, results), t.MessageID)
+			} else {
+				pushErr = e.push(ctx, BlocksToOutbound(toolMsgID, RoleTool, t.MessageID, results))
+			}
+			if pushErr != nil {
+				return nil, e.fail(fmt.Errorf("push tool results: %w", pushErr))
 			}
 			e.setHead(toolMsgID)
 		}
@@ -590,6 +602,61 @@ func (e *Engine) push(ctx context.Context, blocks []OutboundBlock) error {
 	}
 	e.ring.Ack(blockKeys(blocks))
 	return nil
+}
+
+// pushWithExpectedHead publishes blocks with a Hub-side compare-and-swap on
+// the current session head. Unlike the generic push path it never replays
+// unacked blocks without the CAS guard: a head conflict or exhausted retry
+// drops the stale blocks from the ring and surfaces the error so the turn
+// aborts instead of overwriting a newer branch head.
+func (e *Engine) pushWithExpectedHead(ctx context.Context, blocks []OutboundBlock, expectedHead uuid.UUID) error {
+	if len(blocks) == 0 {
+		return nil
+	}
+	for _, b := range blocks {
+		e.ring.Record(b)
+	}
+	pushFn := func() error {
+		if expectedHead != uuid.Nil {
+			if sink, ok := e.cfg.Sink.(ExpectedHeadSink); ok {
+				return sink.PushExpectedHead(ctx, blocks, expectedHead)
+			}
+		}
+		return e.cfg.Sink.Push(ctx, blocks)
+	}
+	err := pushFn()
+	if err == nil {
+		e.ring.Ack(blockKeys(blocks))
+		return nil
+	}
+	if !isRetryablePushError(err) {
+		e.ring.Ack(blockKeys(blocks))
+		return err
+	}
+	if retryErr := pushFn(); retryErr != nil {
+		e.ring.Ack(blockKeys(blocks))
+		return fmt.Errorf("push message blocks with expected head: %w (retry: %v)", err, retryErr)
+	}
+	e.ring.Ack(blockKeys(blocks))
+	return nil
+}
+
+func isRetryablePushError(err error) bool {
+	if err == nil {
+		return false
+	}
+	code := connect.CodeOf(err)
+	if code == connect.CodeUnknown && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		// Non-connect errors (local fake/transport) are retried once; connect
+		// errors with an explicit non-retryable code fail closed immediately.
+		return true
+	}
+	switch code {
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeResourceExhausted, connect.CodeAborted:
+		return true
+	default:
+		return false
+	}
 }
 
 func (e *Engine) idempotencyPrefix() string {

@@ -208,6 +208,13 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 		ExpectedFencingToken: token,
 	})
 	if err != nil {
+		if isApprovalTurnAbort(err) {
+			// Head/branch movement or a non-executable session is a
+			// turn-aborting condition: publishing a tool_result against the
+			// old parent would advance/overwrite the newer head and trigger a
+			// stale model call.
+			return nil, fmt.Errorf("post-wait approval verification failed: %w", err)
+		}
 		return approvalErrorResults(pending, fmt.Errorf("post-wait approval verification failed: %v", err)), nil
 	}
 	if err := e.verifyRecoveredApproval(ctx, verified.Batch); err != nil {
@@ -325,23 +332,45 @@ func approvedToolExecution(tool Block, res ApprovalResolution) (toolName, args, 
 	return toolName, args, fingerprint, idempotencyKey, ""
 }
 
-func journalPreflight(tool Block, res ApprovalResolution, record ExecutionRecord, claim ExecutionClaim) Block {
+// journalPreflight classifies a previously persisted Hub claim before any
+// execution. It returns (resultBlock, proceed): proceed=true only for the
+// durable `authorized` state (claim row exists, no execution started), which
+// must then transition through ClaimExecution. A completed result is returned
+// for reconciliation; claimed/in-flight/unknown states fail closed.
+func journalPreflight(tool Block, res ApprovalResolution, record ExecutionRecord, claim ExecutionClaim) (Block, bool) {
 	if record.ExecutionClaim != claim {
-		return errorResult(tool, "approval execution journal rejected a conflicting execution identity; tool not executed")
+		return errorResult(tool, "approval execution journal rejected a conflicting execution identity; tool not executed"), false
 	}
 	switch record.Status {
 	case "completed":
 		if record.Result == nil {
-			return errorResult(tool, "approval execution journal has a completed claim without a result; refusing to re-execute")
+			return errorResult(tool, "approval execution journal has a completed claim without a result; refusing to re-execute"), false
 		}
-		return toolResultBlock(tool, *record.Result)
+		return toolResultBlock(tool, *record.Result), false
+	case "authorized":
+		return Block{}, true
 	case "claimed", "":
 		return errorResult(tool,
 			"approval tool execution was interrupted after it may have started (approval "+res.ApprovalID+
-				"); refusing to replay and cause duplicate side effects. Inspect external side effects and create a new approval to recover if needed")
+				"); refusing to replay and cause duplicate side effects. Inspect external side effects and create a new approval to recover if needed"), false
 	default:
-		return errorResult(tool, "approval execution journal has an unknown claim status; refusing to re-execute")
+		return errorResult(tool, "approval execution journal has an unknown claim status; refusing to re-execute"), false
 	}
+}
+
+// redactedToolError bounds and redacts a tool/MCP error string before it is
+// persisted in a Hub claim or published as a tool_result. MCP JSON-RPC error
+// text can carry credentials or oversized payloads.
+func redactedToolError(err error) string {
+	if err == nil {
+		return ""
+	}
+	redacted, _ := protocol.RedactText(err.Error())
+	const maxToolErrorBytes = 32 * 1024
+	if len(redacted) > maxToolErrorBytes {
+		redacted = redacted[:maxToolErrorBytes] + "\n...[truncated: error exceeded 32KB]"
+	}
+	return redacted
 }
 
 func (e *Engine) executeApprovedTool(ctx context.Context, tool Block, res ApprovalResolution) Block {
@@ -360,7 +389,7 @@ func (e *Engine) executeApprovedTool(ctx context.Context, tool Block, res Approv
 		}
 		record, state, claimErr := e.cfg.Journal.ClaimExecution(ctx, claim)
 		if claimErr != nil && state != ClaimConflict && state != ClaimInFlight {
-			return errorResult(tool, "approval execution journal failed closed: "+claimErr.Error())
+			return errorResult(tool, "approval execution journal failed closed: "+redactedToolError(claimErr))
 		}
 		switch state {
 		case ClaimCompleted:
@@ -369,11 +398,12 @@ func (e *Engine) executeApprovedTool(ctx context.Context, tool Block, res Approv
 			}
 			return toolResultBlock(tool, *record.Result)
 		case ClaimInFlight:
-			return journalPreflight(tool, res, record, claim)
+			block, _ := journalPreflight(tool, res, record, claim)
+			return block
 		case ClaimConflict:
 			msg := "approval execution journal rejected a conflicting execution identity"
 			if claimErr != nil {
-				msg += ": " + claimErr.Error()
+				msg += ": " + redactedToolError(claimErr)
 			}
 			return errorResult(tool, msg+"; tool not executed")
 		case ClaimCreated:
@@ -396,22 +426,27 @@ func (e *Engine) executeApprovedTool(ctx context.Context, tool Block, res Approv
 		if execErr != nil {
 			// Persist an errored completion too: a crash after this point must
 			// not replay a tool that may have produced partial side effects.
-			result := ToolResult{Content: execErr.Error(), IsError: true}
-			if completeErr := e.cfg.Journal.CompleteExecution(ctx, res.ApprovalID, result); completeErr != nil {
+			result := ToolResult{Content: redactedToolError(execErr), IsError: true}
+			persisted, completeErr := e.cfg.Journal.CompleteExecution(ctx, res.ApprovalID, result)
+			if completeErr != nil {
 				return errorResult(tool, fmt.Sprintf(
-					"approval tool execution failed (%v) and its completion claim could not be persisted; not retrying: %v",
-					execErr, completeErr))
+					"approval tool execution failed (%s) and its completion claim outcome is ambiguous; manual reconciliation required and the tool will not be retried: %s",
+					result.Content, redactedToolError(completeErr)))
 			}
-			return toolResultBlock(tool, result)
+			return toolResultBlock(tool, persisted)
 		}
-		if completeErr := e.cfg.Journal.CompleteExecution(ctx, res.ApprovalID, toolRes); completeErr != nil {
+		persisted, completeErr := e.cfg.Journal.CompleteExecution(ctx, res.ApprovalID, toolRes)
+		if completeErr != nil {
 			return errorResult(tool, fmt.Sprintf(
-				"approval tool executed but its completion claim could not be persisted; refusing to retry: %v",
-				completeErr))
+				"approval tool executed but its completion claim outcome is ambiguous; manual reconciliation required and the tool will not be retried: %s",
+				redactedToolError(completeErr)))
 		}
+		// Publish the authoritative Hub completion record (which may differ
+		// from the local result if a prior completion won an ambiguous RPC).
+		return toolResultBlock(tool, persisted)
 	}
 	if execErr != nil {
-		return errorResult(tool, execErr.Error())
+		return errorResult(tool, redactedToolError(execErr))
 	}
 	return toolResultBlock(tool, toolRes)
 }

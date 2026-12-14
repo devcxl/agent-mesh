@@ -1,9 +1,17 @@
 -- ============================================================================
 -- Resident node daemon work discovery (HubControlService.WaitForWork).
 --
--- Both queries are read-only polls. They never claim, lease or mutate: the
--- daemon calls SessionClaim/AcquireWorktreeLease afterwards and those calls
--- resolve concurrent daemons.
+-- The three projections are read-only polls: they never claim or lease the
+-- offered work, and the daemon calls SessionClaim/AcquireWorktreeLease
+-- afterwards to resolve concurrent daemons. WaitForWork may separately run a
+-- bounded, device-authorized reconciliation of permanently stale approval
+-- epochs before querying these projections; that reconciliation is supported
+-- only for an online/busy device with a current workspace execute grant and
+-- worktree ownership, and is independently excluded from these queries so
+-- skipped/overflow rows can never starve runnable work.
+--
+-- Approval batches without an execution-claim protocol authority are still
+-- readable here for drain/manual reconciliation; execution itself fails closed.
 --
 -- The caller is always one authenticated device (`device_id` comes from the
 -- request scope, never from the body), so every row is filtered by:
@@ -177,6 +185,22 @@ WHERE s.status IN ('waiting_approval', 'active')
   AND d.status IN ('online', 'busy')
   AND NOT (s.id = ANY(sqlc.arg(exclude_session_ids)::uuid[]))
   AND (s.worktree_id IS NULL OR NOT (s.worktree_id = ANY(sqlc.arg(exclude_worktree_ids)::uuid[])))
+  -- Independently exclude permanently stale approval epochs from being
+  -- offered, even if the bounded reconciler skipped a locked row or hit its
+  -- limit: such a session can never re-acquire the worktree at its old epoch
+  -- and must not win discovery forever. Zero/empty epoch is allowed for
+  -- unfenced sessions (worktree_id NULL), not for a bound worktree.
+  AND NOT (
+      s.worktree_id IS NOT NULL
+      AND s.execution_fencing_token IS NOT NULL
+      AND EXISTS (
+          SELECT 1
+          FROM worktrees sw
+          WHERE sw.id = s.worktree_id
+            AND sw.workspace_id = s.workspace_id
+            AND sw.fencing_token > s.execution_fencing_token
+      )
+  )
   -- A healthy waiter releases the worktree lease while blocked in approval
   -- wait; its short-TTL waiter heartbeat distinguishes it from an orphaned
   -- session. A crashed waiter's row expires quickly and becomes resumable.

@@ -57,12 +57,15 @@ func (j *hubExecutionJournal) LookupExecution(ctx context.Context, approvalID st
 	if err != nil {
 		return runtime.ExecutionRecord{}, false, fmt.Errorf("agent-node: hub approval execution lookup failed closed: %w", err)
 	}
-	if !resp.Msg.GetFound() || resp.Msg.GetExecution() == nil {
+	if !resp.Msg.GetFound() {
 		return runtime.ExecutionRecord{}, false, nil
 	}
-	rec, err := executionRecordFromProto(resp.Msg.GetExecution())
+	if resp.Msg.GetExecution() == nil {
+		return runtime.ExecutionRecord{}, false, fmt.Errorf("agent-node: hub approval execution lookup returned found without an execution record; failed closed")
+	}
+	rec, err := j.validatedRecord(resp.Msg.GetExecution(), runtime.ExecutionClaim{ApprovalID: approvalID}, false)
 	if err != nil {
-		return runtime.ExecutionRecord{}, false, err
+		return runtime.ExecutionRecord{}, false, fmt.Errorf("agent-node: hub approval execution lookup identity rejected: %w", err)
 	}
 	return rec, true, nil
 }
@@ -87,45 +90,51 @@ func (j *hubExecutionJournal) ClaimExecution(ctx context.Context, claim runtime.
 	if err != nil {
 		return runtime.ExecutionRecord{}, 0, fmt.Errorf("agent-node: hub approval execution claim failed closed: %w", err)
 	}
-	var rec runtime.ExecutionRecord
-	if pb := resp.Msg.GetExecution(); pb != nil {
-		converted, convErr := executionRecordFromProto(pb)
-		if convErr != nil {
-			return runtime.ExecutionRecord{}, 0, convErr
-		}
-		rec = converted
-	}
-	switch resp.Msg.GetState() {
-	case hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED:
-		rec.Status = "claimed"
-		return rec, runtime.ClaimCreated, nil
-	case hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_IN_FLIGHT:
-		rec.Status = "claimed"
-		return rec, runtime.ClaimInFlight, nil
-	case hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_COMPLETED:
-		rec.Status = "completed"
-		return rec, runtime.ClaimCompleted, nil
-	case hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CONFLICT:
+	state := resp.Msg.GetState()
+	if state == hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CONFLICT {
 		msg := strings.TrimSpace(resp.Msg.GetReason())
 		if msg == "" {
 			msg = "approval execution claim conflicts with a persisted identity"
 		}
 		return runtime.ExecutionRecord{}, runtime.ClaimConflict, errors.New(msg)
+	}
+	if resp.Msg.GetExecution() == nil {
+		return runtime.ExecutionRecord{}, 0, fmt.Errorf("agent-node: hub approval execution claim state %v returned no execution record; failed closed", state)
+	}
+	rec, recErr := j.validatedRecord(resp.Msg.GetExecution(), claim, true)
+	if recErr != nil {
+		return runtime.ExecutionRecord{}, 0, fmt.Errorf("agent-node: hub approval execution claim response rejected: %w", recErr)
+	}
+	switch state {
+	case hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED,
+		hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_IN_FLIGHT:
+		if rec.Status != "claimed" {
+			return runtime.ExecutionRecord{}, 0, fmt.Errorf("agent-node: hub approval execution claim state %v contradicts returned status %q; failed closed", state, rec.Status)
+		}
+		if state == hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED {
+			return rec, runtime.ClaimCreated, nil
+		}
+		return rec, runtime.ClaimInFlight, nil
+	case hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_COMPLETED:
+		if rec.Status != "completed" || rec.Result == nil {
+			return runtime.ExecutionRecord{}, 0, fmt.Errorf("agent-node: hub approval execution completed claim is missing a completed result/record; failed closed")
+		}
+		return rec, runtime.ClaimCompleted, nil
 	default:
-		return runtime.ExecutionRecord{}, 0, fmt.Errorf("agent-node: hub returned unknown approval execution claim state %v", resp.Msg.GetState())
+		return runtime.ExecutionRecord{}, 0, fmt.Errorf("agent-node: hub returned unknown approval execution claim state %v", state)
 	}
 }
 
-func (j *hubExecutionJournal) CompleteExecution(ctx context.Context, approvalID string, result runtime.ToolResult) error {
+func (j *hubExecutionJournal) CompleteExecution(ctx context.Context, approvalID string, result runtime.ToolResult) (runtime.ToolResult, error) {
 	meta := ""
 	if len(result.Metadata) > 0 {
 		raw, err := json.Marshal(result.Metadata)
 		if err != nil {
-			return fmt.Errorf("agent-node: encode approval execution metadata: %w", err)
+			return runtime.ToolResult{}, fmt.Errorf("agent-node: encode approval execution metadata: %w", err)
 		}
 		meta = string(raw)
 	}
-	_, err := j.client.CompleteApprovalExecution(ctx, connect.NewRequest(&hubv1.CompleteApprovalExecutionRequest{
+	req := &hubv1.CompleteApprovalExecutionRequest{
 		WorkspaceId:        j.workspaceID,
 		SessionId:          j.sessionID,
 		ApprovalId:         approvalID,
@@ -135,11 +144,111 @@ func (j *hubExecutionJournal) CompleteExecution(ctx context.Context, approvalID 
 		ResultTruncated:    result.Truncated,
 		ResultIsError:      result.IsError,
 		ResultMetadataJson: meta,
-	}))
-	if err != nil {
-		return fmt.Errorf("agent-node: hub approval execution completion failed: %w", err)
 	}
-	return nil
+	const maxCompleteAttempts = 3
+	var lastErr error
+	for attempt := 0; attempt < maxCompleteAttempts; attempt++ {
+		resp, err := j.client.CompleteApprovalExecution(ctx, connect.NewRequest(req))
+		if err == nil {
+			pb := resp.Msg.GetExecution()
+			if pb == nil {
+				return runtime.ToolResult{}, fmt.Errorf("agent-node: hub approval execution completion returned no execution record; failed closed")
+			}
+			rec, convErr := j.validatedRecord(pb, runtime.ExecutionClaim{ApprovalID: approvalID}, false)
+			if convErr != nil {
+				return runtime.ToolResult{}, fmt.Errorf("agent-node: hub approval execution completion identity rejected: %w", convErr)
+			}
+			if rec.Status != "completed" || rec.Result == nil {
+				return runtime.ToolResult{}, fmt.Errorf("agent-node: hub approval execution completion returned status %q without a completed result; failed closed", rec.Status)
+			}
+			return *rec.Result, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	// The completion RPC may have committed on the Hub even though the response
+	// was lost. Reconcile with a bounded authoritative read before reporting an
+	// ambiguous failure; publish exactly the stored record, never a local copy.
+	rec, found, lookupErr := j.LookupExecution(ctx, approvalID)
+	if lookupErr == nil && found && rec.Status == "completed" && rec.Result != nil {
+		return *rec.Result, nil
+	}
+	detail := ""
+	if lookupErr != nil {
+		detail = "; lookup failed: " + lookupErr.Error()
+	} else if !found {
+		detail = "; lookup found no durable claim"
+	} else {
+		detail = fmt.Sprintf("; lookup status %q has no completed result", rec.Status)
+	}
+	return runtime.ToolResult{}, fmt.Errorf(
+		"agent-node: approval execution completion outcome is ambiguous (completion and lookup unavailable)%s: %w; manual reconciliation required and the tool will not be retried",
+		detail, lastErr)
+}
+
+func (j *hubExecutionJournal) validatedRecord(pb *hubv1.ApprovalExecution, want runtime.ExecutionClaim, requireFullIdentity bool) (runtime.ExecutionRecord, error) {
+	rec, err := executionRecordFromProto(pb)
+	if err != nil {
+		return runtime.ExecutionRecord{}, err
+	}
+	if pb.GetWorkspaceId() != j.workspaceID {
+		return runtime.ExecutionRecord{}, fmt.Errorf("workspace_id %q does not match expected %q", pb.GetWorkspaceId(), j.workspaceID)
+	}
+	if pb.GetSessionId() != j.sessionID {
+		return runtime.ExecutionRecord{}, fmt.Errorf("session_id %q does not match expected %q", pb.GetSessionId(), j.sessionID)
+	}
+	if strings.TrimSpace(pb.GetApprovalId()) == "" || pb.GetApprovalId() != want.ApprovalID {
+		return runtime.ExecutionRecord{}, fmt.Errorf("approval_id %q does not match expected %q", pb.GetApprovalId(), want.ApprovalID)
+	}
+	if requireFullIdentity {
+		if pb.GetMessageBlockId() != want.BlockID {
+			return runtime.ExecutionRecord{}, fmt.Errorf("message_block_id %q does not match expected %q", pb.GetMessageBlockId(), want.BlockID)
+		}
+		if pb.GetToolCallId() != want.ToolCallID {
+			return runtime.ExecutionRecord{}, fmt.Errorf("tool_call_id %q does not match expected %q", pb.GetToolCallId(), want.ToolCallID)
+		}
+		if pb.GetToolName() != want.ToolName {
+			return runtime.ExecutionRecord{}, fmt.Errorf("tool_name %q does not match expected %q", pb.GetToolName(), want.ToolName)
+		}
+		if pb.GetArgumentsFingerprint() != want.ArgumentsFingerprint {
+			return runtime.ExecutionRecord{}, fmt.Errorf("arguments_fingerprint does not match expected identity")
+		}
+	} else {
+		if want.BlockID != "" && pb.GetMessageBlockId() != want.BlockID {
+			return runtime.ExecutionRecord{}, fmt.Errorf("message_block_id %q does not match expected %q", pb.GetMessageBlockId(), want.BlockID)
+		}
+		if want.ToolCallID != "" && pb.GetToolCallId() != want.ToolCallID {
+			return runtime.ExecutionRecord{}, fmt.Errorf("tool_call_id %q does not match expected %q", pb.GetToolCallId(), want.ToolCallID)
+		}
+		if want.ToolName != "" && pb.GetToolName() != want.ToolName {
+			return runtime.ExecutionRecord{}, fmt.Errorf("tool_name %q does not match expected %q", pb.GetToolName(), want.ToolName)
+		}
+		if want.ArgumentsFingerprint != "" && pb.GetArgumentsFingerprint() != want.ArgumentsFingerprint {
+			return runtime.ExecutionRecord{}, fmt.Errorf("arguments_fingerprint does not match expected identity")
+		}
+	}
+	if rec.Status == "" {
+		return runtime.ExecutionRecord{}, fmt.Errorf("unknown approval execution status %v", pb.GetStatus())
+	}
+	if rec.Status == "completed" && rec.Result == nil {
+		// A completed claim must carry a completed result record.
+		out := &runtime.ToolResult{
+			Content:    pb.GetResultContent(),
+			FullOutput: pb.GetResultFullOutput(),
+			Truncated:  pb.GetResultTruncated(),
+			IsError:    pb.GetResultIsError(),
+		}
+		rec.Result = out
+	}
+	if rec.Status == "completed" && pb.GetCompletedAt() == nil {
+		return runtime.ExecutionRecord{}, fmt.Errorf("completed claim is missing completed_at")
+	}
+	if rec.Status != "completed" && pb.GetCompletedAt() != nil {
+		return runtime.ExecutionRecord{}, fmt.Errorf("non-completed claim carries completed_at")
+	}
+	return rec, nil
 }
 
 func executionRecordFromProto(pb *hubv1.ApprovalExecution) (runtime.ExecutionRecord, error) {
@@ -153,6 +262,8 @@ func executionRecordFromProto(pb *hubv1.ApprovalExecution) (runtime.ExecutionRec
 		},
 	}
 	switch pb.GetStatus() {
+	case hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_AUTHORIZED:
+		rec.Status = "authorized"
 	case hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_CLAIMED:
 		rec.Status = "claimed"
 	case hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED:
@@ -167,21 +278,23 @@ func executionRecordFromProto(pb *hubv1.ApprovalExecution) (runtime.ExecutionRec
 		t := pb.GetCompletedAt().AsTime()
 		rec.CompletedAt = &t
 	}
-	if rec.Status == "completed" {
-		out := runtime.ToolResult{
-			Content:    pb.GetResultContent(),
-			FullOutput: pb.GetResultFullOutput(),
-			Truncated:  pb.GetResultTruncated(),
-			IsError:    pb.GetResultIsError(),
-		}
-		if meta := strings.TrimSpace(pb.GetResultMetadataJson()); meta != "" {
-			var metadata map[string]any
-			if err := json.Unmarshal([]byte(meta), &metadata); err != nil {
-				return runtime.ExecutionRecord{}, fmt.Errorf("agent-node: decode approval execution result metadata: %w", err)
+	if rec.Status == "completed" || rec.Status == "claimed" || rec.Status == "authorized" {
+		if rec.Status == "completed" {
+			out := runtime.ToolResult{
+				Content:    pb.GetResultContent(),
+				FullOutput: pb.GetResultFullOutput(),
+				Truncated:  pb.GetResultTruncated(),
+				IsError:    pb.GetResultIsError(),
 			}
-			out.Metadata = metadata
+			if meta := strings.TrimSpace(pb.GetResultMetadataJson()); meta != "" {
+				var metadata map[string]any
+				if err := json.Unmarshal([]byte(meta), &metadata); err != nil {
+					return runtime.ExecutionRecord{}, fmt.Errorf("agent-node: decode approval execution result metadata: %w", err)
+				}
+				out.Metadata = metadata
+			}
+			rec.Result = &out
 		}
-		rec.Result = &out
 	}
 	return rec, nil
 }
