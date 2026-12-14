@@ -194,6 +194,13 @@ type CheckpointStore interface {
 	CreateCheckpoint(ctx context.Context, req CheckpointRequest) (CheckpointResult, error)
 }
 
+// CheckpointVerifier is optionally implemented by CheckpointStore so a
+// restarted node can verify the safety checkpoint pinned by an approval batch
+// still exists and matches the expected tree before executing a tool.
+type CheckpointVerifier interface {
+	VerifyCheckpoint(ctx context.Context, checkpointID, treeSHA string) error
+}
+
 // ApprovalItem is one tool approval request.
 type ApprovalItem struct {
 	MessageBlockID        string
@@ -223,12 +230,45 @@ type ApprovalBatchResult struct {
 // ApprovalResolution is a human decision returned when the batch is resolved.
 type ApprovalResolution struct {
 	ApprovalID            string
+	MessageBlockID        string
 	ToolCallID            string
 	Approved              bool
 	Modified              bool
 	ModifiedArgumentsJSON string
 	Rejected              bool
 	Note                  string
+}
+
+// ApprovalRecord is one durable approval row read back from the Hub. It lets a
+// restarted node reconstruct a batch and the turn state that created it.
+type ApprovalRecord struct {
+	ApprovalID            string
+	BatchID               string
+	MessageBlockID        string
+	ToolName              string
+	ArgumentsSnapshotJSON string
+	Status                string // pending, approved, modified_approved, rejected, expired, cancelled
+	ModifiedArgumentsJSON string
+	DecisionNote          string
+	CheckpointID          string
+	ExpectedTreeSHA       string
+	ExpectedFencingToken  int64
+	CreatedAt             time.Time
+}
+
+const (
+	ApprovalStatusPending          = "pending"
+	ApprovalStatusApproved         = "approved"
+	ApprovalStatusModifiedApproved = "modified_approved"
+	ApprovalStatusRejected         = "rejected"
+	ApprovalStatusExpired          = "expired"
+	ApprovalStatusCancelled        = "cancelled"
+)
+
+// ApprovalRecovery is optionally implemented by ApprovalService so the runtime
+// can reattach to durable batches after a process restart.
+type ApprovalRecovery interface {
+	ListSessionApprovals(ctx context.Context) ([]ApprovalRecord, error)
 }
 
 // ApprovalService creates batches and waits for their resolution.

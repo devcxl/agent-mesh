@@ -297,6 +297,52 @@ func (m *memStore) GetApproval(_ context.Context, p approval.GetApprovalParams) 
 	}, nil
 }
 
+func (m *memStore) ListSessionApprovals(_ context.Context, p approval.ListSessionApprovalsParams) (*approval.ListSessionApprovalsResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var list []*memApproval
+	for _, a := range m.approvals {
+		if a.workspaceID != p.WorkspaceID || a.sessionID != p.SessionID {
+			continue
+		}
+		if p.BatchID != nil && (a.batchID == nil || *a.batchID != *p.BatchID) {
+			continue
+		}
+		list = append(list, a)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].createdAt.Equal(list[j].createdAt) {
+			return list[i].createdAt.After(list[j].createdAt)
+		}
+		return list[i].proto.Id > list[j].proto.Id
+	})
+	out := make([]*hubv1.ToolApproval, 0, len(list))
+	for _, item := range list {
+		cp := proto.Clone(item.proto).(*hubv1.ToolApproval)
+		if sess, ok := m.sessions[item.sessionID]; ok && sess.taskID != nil {
+			cp.TaskId = sess.taskID.String()
+		}
+		switch item.status {
+		case "approved":
+			cp.Decision = hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED
+		case "modified_approved":
+			cp.Decision = hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED
+		case "rejected":
+			cp.Decision = hubv1.ApprovalDecision_APPROVAL_DECISION_REJECTED
+		}
+		out = append(out, cp)
+	}
+	res := &approval.ListSessionApprovalsResult{Approvals: out}
+	if sess, ok := m.sessions[p.SessionID]; ok {
+		res.SessionStatus = sess.status
+		if sess.fencingToken != nil {
+			res.ExecutionFence = *sess.fencingToken
+		}
+	}
+	return res, nil
+}
+
 func (m *memStore) ResolveApproval(_ context.Context, p approval.ResolveParams) (*approval.ResolveResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

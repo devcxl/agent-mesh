@@ -96,6 +96,7 @@ type ToolDefinition struct {
 // DanglingToolUse describes a tool_use block without a matching tool_result.
 type DanglingToolUse struct {
 	AssistantMessageID uuid.UUID
+	BlockID            string
 	ToolCallID         string
 	ToolName           string
 	ArgumentsJSON      string
@@ -204,6 +205,7 @@ func DetectDanglingToolUses(branch []HistoryMessage) []DanglingToolUse {
 			}
 			dangling = append(dangling, DanglingToolUse{
 				AssistantMessageID: m.ID,
+				BlockID:            b.BlockID,
 				ToolCallID:         b.ToolCallID,
 				ToolName:           ToolNameForBlock(b),
 				ArgumentsJSON:      ArgumentsForBlock(b),

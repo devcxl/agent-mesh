@@ -192,6 +192,27 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: init lease guard: %v\n", err)
 		return 1
 	}
+	// If this process is restarting while a durable approval batch is pending
+	// (or its decision landed while no node was running), prime the guard with
+	// the session's current epoch so the fenced acquire reattaches instead of
+	// failing stale_fencing_token.
+	resumeCtx, cancelResume := context.WithTimeout(ctx, 30*time.Second)
+	resumeEpoch, err := approvalResumeEpoch(resumeCtx,
+		&historyAdapter{client: streamHubClient, sessionID: cfg.SessionID},
+		newApprovalAdapter(approvalClient, cfg.Workspace, cfg.SessionID),
+	)
+	cancelResume()
+	if err != nil {
+		fmt.Fprintf(stderr, "error: inspect approval resume state: %v\n", err)
+		return 1
+	}
+	if resumeEpoch > 0 {
+		if err := guard.ExpectFencingToken(resumeEpoch); err != nil {
+			fmt.Fprintf(stderr, "error: prime approval resume epoch: %v\n", err)
+			return 1
+		}
+		logger.Info("reattaching to durable approval pause", "fencing_token", resumeEpoch)
+	}
 	// Acquire starts the heartbeat automatically; re-acquisition after an
 	// approval pause therefore resumes renewals.
 	if _, err := guard.Acquire(ctx); err != nil {

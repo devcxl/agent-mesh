@@ -188,6 +188,41 @@ func TestGuard_TokenMonotonicityAcrossRelease(t *testing.T) {
 	}
 }
 
+func TestGuard_ExpectFencingTokenAdvancesAcquire(t *testing.T) {
+	hub := &fakeHub{nextToken: 4}
+	g := newTestGuard(t, hub)
+	if err := g.ExpectFencingToken(4); err != nil {
+		t.Fatalf("ExpectFencingToken: %v", err)
+	}
+	tok, err := g.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	if tok != 5 {
+		t.Fatalf("token = %d, want 5", tok)
+	}
+	hub.mu.Lock()
+	expected := hub.lastAcquire.ExpectedFencingToken
+	hub.mu.Unlock()
+	if expected == nil || *expected != 4 {
+		t.Fatalf("acquire expected token = %v, want 4", expected)
+	}
+}
+
+func TestGuard_ExpectFencingTokenValidation(t *testing.T) {
+	hub := &fakeHub{}
+	g := newTestGuard(t, hub)
+	if err := g.ExpectFencingToken(0); err == nil {
+		t.Fatal("expected error for zero token")
+	}
+	if err := g.ExpectFencingToken(3); err != nil {
+		t.Fatalf("ExpectFencingToken(3): %v", err)
+	}
+	if err := g.ExpectFencingToken(4); !errors.Is(err, ErrStaleFencingToken) {
+		t.Fatalf("ExpectFencingToken(4) error = %v, want stale", err)
+	}
+}
+
 func TestGuard_RejectsNonMonotonicToken(t *testing.T) {
 	hub := &fakeHub{}
 	g := newTestGuard(t, hub)

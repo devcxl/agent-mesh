@@ -27,8 +27,9 @@ import (
 type sessionWorkKind string
 
 const (
-	workKindQueued      sessionWorkKind = "queued"
-	workKindPendingTurn sessionWorkKind = "pending_turn"
+	workKindQueued         sessionWorkKind = "queued"
+	workKindPendingTurn    sessionWorkKind = "pending_turn"
+	workKindApprovalResume sessionWorkKind = "approval_resume"
 )
 
 // sessionWork is one unit of work returned by WaitForWork.
@@ -45,6 +46,10 @@ type sessionWork struct {
 	Title                   string
 	Kind                    sessionWorkKind
 	ExecutionTimeoutSeconds int32
+
+	// Set for workKindApprovalResume.
+	ApprovalBatchID              string
+	ApprovalExpectedFencingToken int64
 }
 
 // workDiscovery is the resident node's discovery surface.
@@ -68,23 +73,27 @@ func (d *hubWorkDiscovery) WaitForWork(ctx context.Context, timeoutSeconds, limi
 	out := make([]sessionWork, 0, len(resp.Msg.GetWork()))
 	for _, item := range resp.Msg.GetWork() {
 		work := sessionWork{
-			SessionID:               item.GetSessionId(),
-			TaskID:                  item.GetTaskId(),
-			WorkspaceID:             item.GetWorkspaceId(),
-			WorktreeID:              item.GetWorktreeId(),
-			WorktreePath:            item.GetWorktreePath(),
-			AgentID:                 item.GetAgentId(),
-			ModelID:                 item.GetModelId(),
-			SystemPrompt:            item.GetSystemPrompt(),
-			HeadMessageID:           item.GetHeadMessageId(),
-			Title:                   item.GetTitle(),
-			ExecutionTimeoutSeconds: item.GetExecutionTimeoutSeconds(),
+			SessionID:                    item.GetSessionId(),
+			TaskID:                       item.GetTaskId(),
+			WorkspaceID:                  item.GetWorkspaceId(),
+			WorktreeID:                   item.GetWorktreeId(),
+			WorktreePath:                 item.GetWorktreePath(),
+			AgentID:                      item.GetAgentId(),
+			ModelID:                      item.GetModelId(),
+			SystemPrompt:                 item.GetSystemPrompt(),
+			HeadMessageID:                item.GetHeadMessageId(),
+			Title:                        item.GetTitle(),
+			ExecutionTimeoutSeconds:      item.GetExecutionTimeoutSeconds(),
+			ApprovalBatchID:              item.GetApprovalBatchId(),
+			ApprovalExpectedFencingToken: item.GetApprovalExpectedFencingToken(),
 		}
 		switch item.GetKind() {
 		case hubv1.WorkKind_WORK_KIND_QUEUED:
 			work.Kind = workKindQueued
 		case hubv1.WorkKind_WORK_KIND_PENDING_TURN:
 			work.Kind = workKindPendingTurn
+		case hubv1.WorkKind_WORK_KIND_APPROVAL_RESUME:
+			work.Kind = workKindApprovalResume
 		default:
 			continue
 		}
@@ -252,6 +261,13 @@ discovery:
 				d.status.SetState("discovering")
 			}
 			continue
+		}
+		// A long-poll can return just as shutdown is requested (or a worker
+		// completed while the response was in flight). Never launch new work
+		// after cancellation.
+		if ctx.Err() != nil {
+			<-sem
+			break discovery
 		}
 
 		item := work[0]

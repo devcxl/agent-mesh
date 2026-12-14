@@ -78,6 +78,93 @@ WHERE s.status = 'queued'
 ORDER BY s.created_at ASC, s.id ASC
 LIMIT sqlc.arg(row_limit)::integer;
 
+-- name: DaemonListApprovalResumeWork :many
+SELECT
+    s.id            AS session_id,
+    s.task_id,
+    s.workspace_id,
+    s.agent_id,
+    s.worktree_id,
+    s.head_message_id,
+    s.title,
+    a.model_id,
+    a.system_prompt,
+    w.local_path    AS worktree_path,
+    ta.approval_batch_id,
+    -- Use the session's current epoch (not the epoch frozen on the approval
+    -- row) so repeated restarts while still waiting can each re-acquire.
+    COALESCE(s.execution_fencing_token, ta.expected_fencing_token, 0)::bigint AS approval_expected_fencing_token
+FROM sessions s
+JOIN agents a ON a.id = s.agent_id
+JOIN workspaces ws ON ws.id = s.workspace_id
+JOIN devices d ON d.id = sqlc.arg(device_id)::uuid
+JOIN device_workspaces dw
+    ON dw.device_id = d.id
+   AND dw.workspace_id = s.workspace_id
+   AND dw.access_mode = 'execute'
+LEFT JOIN worktrees w
+    ON w.id = s.worktree_id
+   AND w.device_id = d.id
+   AND w.workspace_id = s.workspace_id
+JOIN LATERAL (
+    SELECT ta.approval_batch_id, ta.expected_fencing_token
+    FROM tool_approvals ta
+    JOIN message_blocks mb
+        ON mb.id = ta.message_block_id
+       AND mb.session_id = ta.session_id
+    JOIN messages m
+        ON m.id = mb.message_id
+       AND m.session_id = s.id
+    WHERE ta.workspace_id = s.workspace_id
+      AND ta.session_id = s.id
+      AND mb.block_type = 'tool_use'
+      AND mb.tool_call_id IS NOT NULL
+      -- The approval batch belongs to the assistant message that is still the
+      -- branch head: the tool result was never persisted before the crash.
+      AND mb.message_id = s.head_message_id
+      AND NOT EXISTS (
+          SELECT 1
+          FROM message_blocks tr
+          JOIN messages tm
+              ON tm.id = tr.message_id
+             AND tm.session_id = s.id
+          WHERE tr.session_id = s.id
+            AND tr.block_type = 'tool_result'
+            AND tr.tool_call_id = mb.tool_call_id
+            AND tm.created_at >= m.created_at
+      )
+    ORDER BY ta.created_at DESC, ta.id DESC
+    LIMIT 1
+) ta ON TRUE
+WHERE s.status IN ('waiting_approval', 'active')
+  AND s.device_id = d.id
+  AND d.status IN ('online', 'busy')
+  -- A live node holding the worktree lease is actively executing/resuming this
+  -- session; only an orphaned approval pause is offered to the daemon.
+  AND NOT EXISTS (
+      SELECT 1
+      FROM worktrees lw
+      WHERE lw.id = s.worktree_id
+        AND lw.lease_session_id = s.id
+        AND lw.lease_expires_at > clock_timestamp()
+  )
+  AND (
+      SELECT count(*)
+      FROM sessions x
+      WHERE x.workspace_id = s.workspace_id
+        AND x.id <> s.id
+        AND x.status IN ('active', 'waiting_approval', 'paused')
+  ) < ws.max_concurrent_sessions
+  AND (
+      SELECT count(*)
+      FROM sessions y
+      WHERE y.device_id = d.id
+        AND y.id <> s.id
+        AND y.status IN ('active', 'waiting_approval', 'paused')
+  ) < d.max_concurrent_sessions
+ORDER BY s.updated_at ASC, s.id ASC
+LIMIT sqlc.arg(row_limit)::integer;
+
 -- name: DaemonListPendingTurnWork :many
 SELECT
     s.id            AS session_id,

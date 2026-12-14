@@ -197,6 +197,21 @@ type GetApprovalResult struct {
 	BatchTotalCount   int32
 }
 
+// ListSessionApprovalsParams holds parameters for Store.ListSessionApprovals.
+type ListSessionApprovalsParams struct {
+	Scope       db.Scope
+	WorkspaceID uuid.UUID
+	SessionID   uuid.UUID
+	BatchID     *uuid.UUID
+}
+
+// ListSessionApprovalsResult is returned by Store.ListSessionApprovals.
+type ListSessionApprovalsResult struct {
+	Approvals      []*hubv1.ToolApproval
+	ExecutionFence int64
+	SessionStatus  string
+}
+
 // ResolveParams holds parameters for Store.ResolveApproval.
 type ResolveParams struct {
 	Scope             db.Scope
@@ -248,6 +263,7 @@ type Store interface {
 	CreateApprovalBatch(ctx context.Context, params CreateBatchParams) (*CreateBatchResult, error)
 	ListPendingApprovals(ctx context.Context, params ListPendingParams) (*ListPendingResult, error)
 	GetApproval(ctx context.Context, params GetApprovalParams) (*GetApprovalResult, error)
+	ListSessionApprovals(ctx context.Context, params ListSessionApprovalsParams) (*ListSessionApprovalsResult, error)
 	ResolveApproval(ctx context.Context, params ResolveParams) (*ResolveResult, error)
 	CreateNotificationChannel(ctx context.Context, params CreateChannelParams, v ChannelVault) (*ChannelRecord, bool, error)
 	ListNotificationChannels(ctx context.Context, userID uuid.UUID, filterWS *uuid.UUID) ([]ChannelRecord, error)
@@ -691,6 +707,52 @@ func (s *Service) GetApproval(
 		Approval:          res.Approval,
 		BatchPendingCount: res.BatchPendingCount,
 		BatchTotalCount:   res.BatchTotalCount,
+	}), nil
+}
+
+// ListSessionApprovals returns one session's approvals regardless of status.
+// It is the restart-continuity read path: a node that restarted during
+// waiting_approval reconstructs the durable batch even if the user decision
+// landed while no node process was running.
+func (s *Service) ListSessionApprovals(
+	ctx context.Context,
+	req *connect.Request[hubv1.ListSessionApprovalsRequest],
+) (*connect.Response[hubv1.ListSessionApprovalsResponse], error) {
+	if req == nil || req.Msg == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request is required"))
+	}
+	msg := req.Msg
+
+	scope, wsID, err := s.resolveRequiredWorkspaceScope(ctx, msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
+	}
+	sessionID, err := parseNonNilUUID(msg.GetSessionId(), "session_id")
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	var batchID *uuid.UUID
+	if msg.ApprovalBatchId != nil && strings.TrimSpace(*msg.ApprovalBatchId) != "" {
+		parsed, err := parseNonNilUUID(*msg.ApprovalBatchId, "approval_batch_id")
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
+		batchID = &parsed
+	}
+
+	res, err := s.store.ListSessionApprovals(ctx, ListSessionApprovalsParams{
+		Scope:       scope,
+		WorkspaceID: wsID,
+		SessionID:   sessionID,
+		BatchID:     batchID,
+	})
+	if err != nil {
+		return nil, mapPGToConnectError(err)
+	}
+	return connect.NewResponse(&hubv1.ListSessionApprovalsResponse{
+		Approvals:                    res.Approvals,
+		SessionExecutionFencingToken: res.ExecutionFence,
+		SessionStatus:                res.SessionStatus,
 	}), nil
 }
 
@@ -1356,6 +1418,80 @@ func (s *pgxStore) GetApproval(ctx context.Context, p GetApprovalParams) (*GetAp
 		return nil, err
 	}
 	return result, nil
+}
+
+func (s *pgxStore) ListSessionApprovals(ctx context.Context, p ListSessionApprovalsParams) (*ListSessionApprovalsResult, error) {
+	var (
+		results    []*hubv1.ToolApproval
+		fence      *int64
+		sessStatus string
+	)
+	err := db.WithScopeReadOnlyTx(ctx, s.pool, p.Scope, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			SELECT status, execution_fencing_token
+			FROM sessions
+			WHERE workspace_id = $1 AND id = $2`,
+			p.WorkspaceID, p.SessionID,
+		).Scan(&sessStatus, &fence); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return connect.NewError(connect.CodeNotFound, errors.New("session not found"))
+			}
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+			SELECT
+				ta.id, ta.workspace_id, ta.session_id, ta.message_block_id, ta.tool_id,
+				ta.requested_by_device_id, ta.requested_by_user_id,
+				ta.tool_name, ta.arguments_snapshot, ta.risk_reason, ta.status,
+				ta.modified_arguments, ta.decision_note,
+				ta.decided_by_device_id, ta.decided_by_user_id,
+				ta.checkpoint_id, ta.expected_git_tree_sha, ta.expected_fencing_token,
+				ta.approval_batch_id, ta.expires_at, ta.created_at, ta.decided_at,
+				s.task_id
+			FROM tool_approvals ta
+			LEFT JOIN sessions s
+				ON s.id = ta.session_id AND s.workspace_id = ta.workspace_id
+			WHERE ta.workspace_id = $1
+			  AND ta.session_id = $2
+			  AND ($3::uuid IS NULL OR ta.approval_batch_id = $3::uuid)
+			ORDER BY ta.created_at DESC, ta.id DESC
+			LIMIT $4`,
+			p.WorkspaceID, p.SessionID, p.BatchID, maxPageSize,
+		)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			row, taskID, err := scanApprovalRowTask(rows)
+			if err != nil {
+				return err
+			}
+			approval := row.toProto()
+			approval.TaskId = uuidPtrString(taskID)
+			approval.Decision = approvalDecisionFromDB(row.status)
+			redactedArgs, _ := protocol.DefaultRedactor.RedactJSON([]byte(approval.GetArgumentsSnapshotJson()))
+			approval.ArgumentsSnapshotJson = string(redactedArgs)
+			if approval.GetModifiedArgumentsJson() != "" {
+				redactedMod, _ := protocol.DefaultRedactor.RedactJSON([]byte(approval.GetModifiedArgumentsJson()))
+				approval.ModifiedArgumentsJson = string(redactedMod)
+			}
+			results = append(results, approval)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	var fenceValue int64
+	if fence != nil {
+		fenceValue = *fence
+	}
+	return &ListSessionApprovalsResult{
+		Approvals:      results,
+		ExecutionFence: fenceValue,
+		SessionStatus:  sessStatus,
+	}, nil
 }
 
 func (s *pgxStore) ResolveApproval(ctx context.Context, p ResolveParams) (*ResolveResult, error) {

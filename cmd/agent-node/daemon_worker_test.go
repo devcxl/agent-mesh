@@ -82,6 +82,15 @@ type fakeWorkLease struct {
 	acquireHits int
 	releaseHits int
 	stopHits    int
+	primed      []int64
+	primeErr    error
+}
+
+func (l *fakeWorkLease) ExpectFencingToken(token int64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.primed = append(l.primed, token)
+	return l.primeErr
 }
 
 func (l *fakeWorkLease) Acquire(context.Context) (int64, error) {
@@ -332,6 +341,54 @@ func TestDaemonWorkerPendingTurnSkipsClaim(t *testing.T) {
 	if entry := h.lastSessionState(t, work); entry.State != "parked" {
 		t.Fatalf("session status = %+v, want parked", entry)
 	}
+}
+
+func TestDaemonWorkerApprovalResumePrimesEpochAndParks(t *testing.T) {
+	h := newWorkerHarness(t)
+	h.lease.nextToken = 8
+	work := testWorker("abababab-abab-4bab-8bab-abababababab")
+	work.Kind = workKindApprovalResume
+	work.ApprovalBatchID = "batch-1"
+	work.ApprovalExpectedFencingToken = 7
+	msg := uuid.New()
+	h.engine.runFn = func(context.Context) (*runtime.TurnResult, error) {
+		return &runtime.TurnResult{MessageID: msg, State: runtime.StateDone}, nil
+	}
+	h.runWork(work)
+
+	if len(h.lease.primed) != 1 || h.lease.primed[0] != 7 {
+		t.Fatalf("primed epochs = %v, want [7]", h.lease.primed)
+	}
+	if len(h.control.claimCalls) != 0 {
+		t.Fatalf("approval resume called SessionClaim: %+v", h.control.claimCalls)
+	}
+	if h.lease.acquireHits != 1 || h.engine.runCalls != 1 {
+		t.Fatalf("acquire/run = %d/%d, want 1/1", h.lease.acquireHits, h.engine.runCalls)
+	}
+	if len(h.control.endCalls) != 1 || h.control.endCalls[0].token != 8 {
+		t.Fatalf("end turn calls = %+v, want token 8", h.control.endCalls)
+	}
+	if entry := h.lastSessionState(t, work); entry.State != "parked" {
+		t.Fatalf("session status = %+v, want parked", entry)
+	}
+}
+
+func TestDaemonWorkerApprovalResumePrimingFailureRetriesWithoutLease(t *testing.T) {
+	h := newWorkerHarness(t)
+	h.lease.primeErr = errors.New("stale_fencing_token")
+	work := testWorker("acacacac-acac-4cac-8cac-acacacacacac")
+	work.Kind = workKindApprovalResume
+	work.ApprovalBatchID = "batch-1"
+	work.ApprovalExpectedFencingToken = 7
+	h.runWork(work)
+
+	if len(h.lease.primed) != 1 || h.lease.acquireHits != 0 {
+		t.Fatalf("failed resume epoch primed/acquired: primed=%v acquire=%d", h.lease.primed, h.lease.acquireHits)
+	}
+	if entry := h.lastSessionState(t, work); entry.State != "retry" {
+		t.Fatalf("session status = %+v, want retry", entry)
+	}
+	h.assertNoTerminalOutcome(t)
 }
 
 func TestDaemonWorkerTurnFailureFinishesFailed(t *testing.T) {

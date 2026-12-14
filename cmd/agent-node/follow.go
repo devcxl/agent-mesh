@@ -205,6 +205,12 @@ func (r *sessionRunner) runFollow(ctx context.Context) error {
 			return fmt.Errorf("run turn: %w", err)
 		}
 		turns++
+		// An approval pause releases and re-acquires the lease, advancing the
+		// epoch; always report the guard's current token when ending the turn.
+		token = r.lease.FencingToken()
+		if token <= 0 {
+			return r.finishWithError(ctx, errors.New("follow turn finished without a held fencing token"))
+		}
 		lastMessageID = result.MessageID.String()
 		r.store.SetFencing(token)
 		r.store.SetState(string(result.State), nil)

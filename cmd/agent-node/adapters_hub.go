@@ -217,6 +217,48 @@ func (a *checkpointAdapter) CreateCheckpoint(ctx context.Context, req runtime.Ch
 	return runtime.CheckpointResult{ID: cp.GetId(), TreeSHA: cp.GetGitTreeSha()}, nil
 }
 
+// VerifyCheckpoint confirms the safety checkpoint pinned by an approval batch
+// still exists in the Hub and, when expectedTreeSHA is set, matches the frozen
+// worktree tree before a restarted node executes the approved tool.
+func (a *checkpointAdapter) VerifyCheckpoint(ctx context.Context, checkpointID, expectedTreeSHA string) error {
+	if strings.TrimSpace(checkpointID) == "" {
+		return nil
+	}
+	pageToken := ""
+	for page := 0; page < 10; page++ {
+		req := &hubv1.ListCheckpointsRequest{
+			WorkspaceId:            a.workspaceID,
+			SessionId:              a.sessionID,
+			WorktreeId:             a.worktreeID,
+			PageSize:               100,
+			PageToken:              pageToken,
+			IncludeSafetySnapshots: true,
+		}
+		resp, err := a.client.ListCheckpoints(ctx, connect.NewRequest(req))
+		if err != nil {
+			return err
+		}
+		for _, cp := range resp.Msg.GetCheckpoints() {
+			if cp.GetId() != checkpointID {
+				continue
+			}
+			if cp.GetSessionId() != "" && cp.GetSessionId() != a.sessionID {
+				return fmt.Errorf("checkpoint %s belongs to another session", checkpointID)
+			}
+			if expectedTreeSHA != "" && cp.GetGitTreeSha() != expectedTreeSHA {
+				return fmt.Errorf("checkpoint %s tree %s does not match expected %s",
+					checkpointID, cp.GetGitTreeSha(), expectedTreeSHA)
+			}
+			return nil
+		}
+		pageToken = resp.Msg.GetNextPageToken()
+		if pageToken == "" {
+			break
+		}
+	}
+	return fmt.Errorf("checkpoint %s not found", checkpointID)
+}
+
 type approvalAdapter struct {
 	client    hubv1connect.ApprovalServiceClient
 	workspace string
@@ -228,8 +270,9 @@ type approvalAdapter struct {
 }
 
 type approvalRef struct {
-	approvalID string
-	toolCallID string
+	approvalID     string
+	messageBlockID string
+	toolCallID     string
 }
 
 func newApprovalAdapter(client hubv1connect.ApprovalServiceClient, workspace, session string) *approvalAdapter {
@@ -275,9 +318,14 @@ func (a *approvalAdapter) CreateBatch(ctx context.Context, req runtime.ApprovalB
 		if i >= len(resp.Msg.GetApprovals()) {
 			break
 		}
-		approvalID := resp.Msg.GetApprovals()[i].GetId()
+		approval := resp.Msg.GetApprovals()[i]
+		approvalID := approval.GetId()
+		blockID := approval.GetMessageBlockId()
+		if blockID == "" {
+			blockID = item.MessageBlockID
+		}
 		result.ApprovalIDs[item.ToolCallID] = approvalID
-		refs = append(refs, approvalRef{approvalID: approvalID, toolCallID: item.ToolCallID})
+		refs = append(refs, approvalRef{approvalID: approvalID, messageBlockID: blockID, toolCallID: item.ToolCallID})
 	}
 	if batchID := result.BatchID; batchID != "" {
 		a.mu.Lock()
@@ -302,10 +350,13 @@ func (a *approvalAdapter) Wait(ctx context.Context, batchID string) ([]runtime.A
 	}()
 
 	if len(refs) == 0 {
-		// The batch was created by another process (or the adapter restarted), so
-		// the approval ids are unknown. We can still detect completion, but not
-		// reconstruct decisions from ListPendingApprovals.
-		return nil, fmt.Errorf("agent-node: approval batch %s state unavailable in this adapter", batchID)
+		// The batch was created by another process (or this adapter restarted).
+		// Reconstruct the durable refs from the Hub instead of losing the batch.
+		recovered, err := a.recoverBatchRefs(ctx, batchID)
+		if err != nil {
+			return nil, err
+		}
+		refs = recovered
 	}
 
 	sleep := a.interval
@@ -330,18 +381,24 @@ func (a *approvalAdapter) Wait(ctx context.Context, batchID string) ([]runtime.A
 				return nil, err
 			}
 			approval := resp.Msg.GetApproval()
+			blockID := ref.messageBlockID
+			if approval.GetMessageBlockId() != "" {
+				blockID = approval.GetMessageBlockId()
+			}
 			switch approval.GetStatus() {
 			case hubv1.ApprovalStatus_APPROVAL_STATUS_PENDING, hubv1.ApprovalStatus_APPROVAL_STATUS_UNSPECIFIED:
 				pending++
 			case hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED:
 				resolutions = append(resolutions, runtime.ApprovalResolution{
-					ApprovalID: ref.approvalID,
-					ToolCallID: ref.toolCallID,
-					Approved:   true,
+					ApprovalID:     ref.approvalID,
+					MessageBlockID: blockID,
+					ToolCallID:     ref.toolCallID,
+					Approved:       true,
 				})
 			case hubv1.ApprovalStatus_APPROVAL_STATUS_MODIFIED_APPROVED:
 				resolutions = append(resolutions, runtime.ApprovalResolution{
 					ApprovalID:            ref.approvalID,
+					MessageBlockID:        blockID,
 					ToolCallID:            ref.toolCallID,
 					Approved:              true,
 					Modified:              true,
@@ -350,24 +407,27 @@ func (a *approvalAdapter) Wait(ctx context.Context, batchID string) ([]runtime.A
 				})
 			case hubv1.ApprovalStatus_APPROVAL_STATUS_REJECTED:
 				resolutions = append(resolutions, runtime.ApprovalResolution{
-					ApprovalID: ref.approvalID,
-					ToolCallID: ref.toolCallID,
-					Rejected:   true,
-					Note:       approval.GetDecisionNote(),
+					ApprovalID:     ref.approvalID,
+					MessageBlockID: blockID,
+					ToolCallID:     ref.toolCallID,
+					Rejected:       true,
+					Note:           approval.GetDecisionNote(),
 				})
 			case hubv1.ApprovalStatus_APPROVAL_STATUS_EXPIRED:
 				resolutions = append(resolutions, runtime.ApprovalResolution{
-					ApprovalID: ref.approvalID,
-					ToolCallID: ref.toolCallID,
-					Rejected:   true,
-					Note:       "approval expired before a decision was made",
+					ApprovalID:     ref.approvalID,
+					MessageBlockID: blockID,
+					ToolCallID:     ref.toolCallID,
+					Rejected:       true,
+					Note:           "approval expired before a decision was made",
 				})
 			case hubv1.ApprovalStatus_APPROVAL_STATUS_CANCELLED:
 				resolutions = append(resolutions, runtime.ApprovalResolution{
-					ApprovalID: ref.approvalID,
-					ToolCallID: ref.toolCallID,
-					Rejected:   true,
-					Note:       "approval cancelled",
+					ApprovalID:     ref.approvalID,
+					MessageBlockID: blockID,
+					ToolCallID:     ref.toolCallID,
+					Rejected:       true,
+					Note:           "approval cancelled",
 				})
 			default:
 				pending++
@@ -388,6 +448,95 @@ func (a *approvalAdapter) Wait(ctx context.Context, batchID string) ([]runtime.A
 				sleep = maxSleep
 			}
 		}
+	}
+}
+
+func (a *approvalAdapter) recoverBatchRefs(ctx context.Context, batchID string) ([]approvalRef, error) {
+	approvals, _, _, err := a.listSessionApprovalState(ctx, batchID)
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]approvalRef, 0, len(approvals))
+	for _, approval := range approvals {
+		if approval.GetApprovalBatchId() != batchID || approval.GetId() == "" {
+			continue
+		}
+		refs = append(refs, approvalRef{
+			approvalID:     approval.GetId(),
+			messageBlockID: approval.GetMessageBlockId(),
+		})
+	}
+	if len(refs) == 0 {
+		return nil, fmt.Errorf("agent-node: approval batch %s has no durable approvals", batchID)
+	}
+	return refs, nil
+}
+
+// ListSessionApprovals implements runtime.ApprovalRecovery for restart
+// continuity by reading the durable approval rows from the Hub.
+func (a *approvalAdapter) ListSessionApprovals(ctx context.Context) ([]runtime.ApprovalRecord, error) {
+	approvals, _, _, err := a.listSessionApprovalState(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	return approvalRecordsFromProto(approvals), nil
+}
+
+func approvalRecordsFromProto(approvals []*hubv1.ToolApproval) []runtime.ApprovalRecord {
+	out := make([]runtime.ApprovalRecord, 0, len(approvals))
+	for _, approval := range approvals {
+		rec := runtime.ApprovalRecord{
+			ApprovalID:            approval.GetId(),
+			BatchID:               approval.GetApprovalBatchId(),
+			MessageBlockID:        approval.GetMessageBlockId(),
+			ToolName:              approval.GetToolName(),
+			ArgumentsSnapshotJSON: approval.GetArgumentsSnapshotJson(),
+			Status:                approvalStatusValue(approval.GetStatus()),
+			ModifiedArgumentsJSON: approval.GetModifiedArgumentsJson(),
+			DecisionNote:          approval.GetDecisionNote(),
+			CheckpointID:          approval.GetCheckpointId(),
+			ExpectedTreeSHA:       approval.GetExpectedGitTreeSha(),
+			ExpectedFencingToken:  approval.GetExpectedFencingToken(),
+		}
+		if approval.GetCreatedAt() != nil {
+			rec.CreatedAt = approval.GetCreatedAt().AsTime()
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
+func (a *approvalAdapter) listSessionApprovalState(ctx context.Context, batchID string) ([]*hubv1.ToolApproval, int64, string, error) {
+	req := &hubv1.ListSessionApprovalsRequest{
+		WorkspaceId: a.workspace,
+		SessionId:   a.session,
+	}
+	if batchID != "" {
+		req.ApprovalBatchId = strPtr(batchID)
+	}
+	resp, err := a.client.ListSessionApprovals(ctx, connect.NewRequest(req))
+	if err != nil {
+		return nil, 0, "", err
+	}
+	return resp.Msg.GetApprovals(), resp.Msg.GetSessionExecutionFencingToken(), resp.Msg.GetSessionStatus(), nil
+}
+
+func approvalStatusValue(status hubv1.ApprovalStatus) string {
+	switch status {
+	case hubv1.ApprovalStatus_APPROVAL_STATUS_PENDING:
+		return runtime.ApprovalStatusPending
+	case hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED:
+		return runtime.ApprovalStatusApproved
+	case hubv1.ApprovalStatus_APPROVAL_STATUS_MODIFIED_APPROVED:
+		return runtime.ApprovalStatusModifiedApproved
+	case hubv1.ApprovalStatus_APPROVAL_STATUS_REJECTED:
+		return runtime.ApprovalStatusRejected
+	case hubv1.ApprovalStatus_APPROVAL_STATUS_EXPIRED:
+		return runtime.ApprovalStatusExpired
+	case hubv1.ApprovalStatus_APPROVAL_STATUS_CANCELLED:
+		return runtime.ApprovalStatusCancelled
+	default:
+		return ""
 	}
 }
 

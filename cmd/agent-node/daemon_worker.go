@@ -216,6 +216,13 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 		}
 		w.logger.Info("daemon claimed queued session",
 			"session_id", work.SessionID, "task_id", work.TaskID, "worktree_id", work.WorktreeID)
+	} else if work.Kind == workKindApprovalResume {
+		w.logger.Info("daemon picked up approval resume",
+			"session_id", work.SessionID,
+			"worktree_id", work.WorktreeID,
+			"approval_batch_id", work.ApprovalBatchID,
+			"fencing_token", work.ApprovalExpectedFencingToken,
+		)
 	} else {
 		w.logger.Info("daemon picked up pending turn",
 			"session_id", work.SessionID, "worktree_id", work.WorktreeID, "head_message_id", work.HeadMessageID)
@@ -253,6 +260,22 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 		w.status.Finish(work.SessionID, "failed", err)
 		w.finishWithoutEngine(ctx, work, "failed", err)
 		return
+	}
+
+	if work.Kind == workKindApprovalResume && work.ApprovalExpectedFencingToken > 0 {
+		primer, ok := guard.(interface{ ExpectFencingToken(int64) error })
+		if !ok {
+			err := errors.New("daemon worker lease guard cannot resume an approval epoch")
+			w.logger.Error("approval resume guard unsupported", "session_id", work.SessionID, "err", err)
+			w.status.Finish(work.SessionID, "failed", err)
+			w.finishWithoutEngine(ctx, work, "failed", err)
+			return
+		}
+		if err := primer.ExpectFencingToken(work.ApprovalExpectedFencingToken); err != nil {
+			w.logger.Warn("approval resume epoch could not be primed", "session_id", work.SessionID, "err", err)
+			w.deferOrSkip(ctx, work, err)
+			return
+		}
 	}
 
 	w.status.Update(work.SessionID, "leasing", nil)
@@ -586,7 +609,7 @@ func validateSessionWork(work sessionWork) error {
 		if strings.TrimSpace(work.TaskID) == "" {
 			return errors.New("queued work is missing task_id")
 		}
-	case workKindPendingTurn:
+	case workKindPendingTurn, workKindApprovalResume:
 	default:
 		return fmt.Errorf("unknown work kind %q", work.Kind)
 	}

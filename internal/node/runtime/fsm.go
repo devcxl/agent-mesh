@@ -112,6 +112,21 @@ func (e *Engine) ReplayUnacked(ctx context.Context) error {
 	return nil
 }
 
+type turnProgress struct {
+	turn      int
+	usage     TokenUsage
+	rounds    int
+	allBlocks []OutboundBlock
+}
+
+type turnOptions struct {
+	Temperature       float64
+	MaxOutputTokens   int32
+	EnablePromptCache bool
+	EnableThinking    bool
+	ThinkingBudget    int32
+}
+
 // RunTurn drives the FSM until the model produces a final answer or the tool
 // iteration budget is exhausted.
 func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error) {
@@ -121,9 +136,29 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 	e.mu.Unlock()
 
 	e.setState(StatePrepareContext)
-	branch, err := e.prepare(ctx)
+	snap, branch, err := e.loadBranch(ctx)
 	if err != nil {
 		return nil, e.fail(fmt.Errorf("prepare context: %w", err))
+	}
+
+	// A node that restarted during waiting_approval has a durable approval
+	// batch but no persisted tool_result. Reattach and resume that turn before
+	// the generic crash-recovery path would synthesize an interrupted result.
+	if len(in.Message.Blocks) == 0 && in.MessageID == uuid.Nil {
+		if res, handled, resumeErr := e.resumeApprovalBatch(ctx, snap, branch, turn); handled {
+			if resumeErr != nil {
+				return nil, e.fail(resumeErr)
+			}
+			return res, nil
+		}
+	}
+
+	synthetic := e.filterNewSynthetic(SynthesizeInterruptedResults(branch))
+	if len(synthetic) > 0 {
+		branch, _, err = e.persistSynthetics(ctx, branch, synthetic)
+		if err != nil {
+			return nil, e.fail(err)
+		}
 	}
 
 	parentID := in.ParentMessageID
@@ -162,31 +197,43 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 		return nil, e.fail(err)
 	}
 
-	var (
-		usage      TokenUsage
-		rounds     int
-		allBlocks  []OutboundBlock
-		turnParent = userMsgID
-	)
+	prog := &turnProgress{turn: turn}
+	opts := turnOptions{
+		Temperature:       in.Temperature,
+		MaxOutputTokens:   in.MaxOutputTokens,
+		EnablePromptCache: in.EnablePromptCache,
+		EnableThinking:    in.EnableThinking,
+		ThinkingBudget:    in.ThinkingBudget,
+	}
+	return e.executeToolRounds(ctx, &branch, userMsgID, prog, opts)
+}
 
-	for round := 0; round < e.cfg.MaxToolIterations; round++ {
-		rounds++
+func (e *Engine) executeToolRounds(
+	ctx context.Context,
+	branch *[]HistoryMessage,
+	turnParent uuid.UUID,
+	prog *turnProgress,
+	opts turnOptions,
+) (*TurnResult, error) {
+	for prog.rounds < e.cfg.MaxToolIterations {
+		round := prog.rounds
+		prog.rounds++
 		e.setState(StateCallLLM)
-		messages := BuildChatMessages(branch, e.Summary())
+		messages := BuildChatMessages(*branch, e.Summary())
 		req := ChatRequest{
 			SessionID:         e.cfg.SessionID,
 			MessageID:         uuid.New(),
 			ParentMessageID:   turnParent,
 			ModelID:           e.cfg.ModelID,
-			IdempotencyKey:    e.idempotencyKey(turn, round),
+			IdempotencyKey:    e.idempotencyKey(prog.turn, round),
 			SystemPrompt:      e.cfg.SystemPrompt,
 			Messages:          messages,
 			Tools:             e.cfg.ToolDefs,
-			Temperature:       in.Temperature,
-			MaxOutputTokens:   in.MaxOutputTokens,
-			EnablePromptCache: in.EnablePromptCache,
-			EnableThinking:    in.EnableThinking,
-			ThinkingBudget:    in.ThinkingBudget,
+			Temperature:       opts.Temperature,
+			MaxOutputTokens:   opts.MaxOutputTokens,
+			EnablePromptCache: opts.EnablePromptCache,
+			EnableThinking:    opts.EnableThinking,
+			ThinkingBudget:    opts.ThinkingBudget,
 		}
 		if e.cfg.Lease != nil {
 			req.FencingToken = e.cfg.Lease.FencingToken()
@@ -197,14 +244,14 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 		if err != nil {
 			return nil, e.fail(fmt.Errorf("llm turn: %w", err))
 		}
-		usage = t.Usage
-		allBlocks = append(allBlocks, t.Assembled...)
+		prog.usage = t.Usage
+		prog.allBlocks = append(prog.allBlocks, t.Assembled...)
 		// The assistant message is now durable; advance the head before any
 		// approval checkpoint or follow-up message is parented on it.
 		e.setHead(t.MessageID)
 
 		if len(t.ToolUses) == 0 {
-			plan, commitErr := e.commit(ctx, branch, turnParent, t)
+			plan, commitErr := e.commit(ctx, *branch, turnParent, t)
 			if commitErr != nil {
 				return nil, e.fail(commitErr)
 			}
@@ -213,9 +260,9 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 				MessageID:  t.MessageID,
 				Text:       t.Text,
 				Thinking:   t.Thinking,
-				Blocks:     allBlocks,
-				Usage:      usage,
-				Rounds:     rounds,
+				Blocks:     prog.allBlocks,
+				Usage:      prog.usage,
+				Rounds:     prog.rounds,
 				State:      StateDone,
 				Compaction: plan,
 				Summary:    e.Summary(),
@@ -253,7 +300,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 		}
 		assistantMsg := t.AsHistoryMessage()
 		assistantMsg.ParentID = turnParent
-		branch = append(branch, assistantMsg, HistoryMessage{
+		*branch = append(*branch, assistantMsg, HistoryMessage{
 			ID:       toolMsgID,
 			ParentID: t.MessageID,
 			Role:     RoleTool,
@@ -264,11 +311,24 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput) (*TurnResult, error)
 
 		// Evaluate compaction before the next tool loop turn so a 16-round tool
 		// cascade is compacted while it is still in flight, not only at commit.
-		if _, err := e.compactBranch(ctx, &branch); err != nil {
+		if _, err := e.compactBranch(ctx, branch); err != nil {
 			return nil, e.fail(err)
 		}
 	}
 	return nil, e.fail(fmt.Errorf("runtime: exceeded %d tool iterations", e.cfg.MaxToolIterations))
+}
+
+func (e *Engine) loadBranch(ctx context.Context) (*SessionSnapshot, []HistoryMessage, error) {
+	snap, err := e.cfg.History.Snapshot(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	e.installSnapshot(snap)
+	branch, err := ActiveBranch(snap)
+	if err != nil {
+		return nil, nil, err
+	}
+	return snap, branch, nil
 }
 
 // Recover performs crash recovery only: it injects synthetic interrupted

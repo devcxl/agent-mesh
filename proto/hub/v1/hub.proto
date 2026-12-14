@@ -75,6 +75,11 @@ service ApprovalService {
   rpc ListPendingApprovals(ListPendingApprovalsRequest) returns (ListPendingApprovalsResponse);
   rpc GetApproval(GetApprovalRequest) returns (GetApprovalResponse);
   rpc ResolveApproval(ResolveApprovalRequest) returns (ResolveApprovalResponse);
+  // ListSessionApprovals returns approvals for one session regardless of
+  // status so a restarted node can reattach to an approval batch whose
+  // decision landed while the process was down. Reading requires workspace
+  // membership/device access; arguments are redacted at read time.
+  rpc ListSessionApprovals(ListSessionApprovalsRequest) returns (ListSessionApprovalsResponse);
 }
 
 service CheckpointService {
@@ -575,6 +580,10 @@ enum WorkKind {
   WORK_KIND_QUEUED = 1;
   // A follow-up turn already bound to the authenticated device.
   WORK_KIND_PENDING_TURN = 2;
+  // A session with a durable approval batch whose tool_use has no persisted
+  // tool_result (node restarted while `waiting_approval` or after a decision
+  // landed while no node was running).
+  WORK_KIND_APPROVAL_RESUME = 3;
 }
 
 message WaitForWorkRequest {
@@ -617,6 +626,12 @@ message SessionWork {
   // AcquireWorktreeLease.
   int32 execution_timeout_seconds = 11;
   string title = 12;
+  // Set for WORK_KIND_APPROVAL_RESUME: the approval batch to reattach to and
+  // the session's current fenced execution epoch. The worker primes its lease
+  // guard with this epoch so the Hub's fenced acquire is the single atomic
+  // executor claim after a restart.
+  string approval_batch_id = 13;
+  int64 approval_expected_fencing_token = 14;
 }
 
 message CloseSessionRequest {
@@ -1222,6 +1237,23 @@ message GetApprovalResponse {
   int32 batch_pending_count = 2;
   // Total approvals in the same batch.
   int32 batch_total_count = 3;
+}
+
+message ListSessionApprovalsRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  // Optional; restricts the response to one approval batch.
+  optional string approval_batch_id = 3;
+}
+
+message ListSessionApprovalsResponse {
+  // Ordered newest first (created_at DESC, id DESC).
+  repeated ToolApproval approvals = 1;
+  // Current fenced execution epoch of the session, if any. A restarted node
+  // primes its lease guard with this epoch so Acquire remains the atomic claim.
+  int64 session_execution_fencing_token = 2;
+  // Current persisted session status (e.g. waiting_approval, active).
+  string session_status = 3;
 }
 
 message ResolveApprovalRequest {

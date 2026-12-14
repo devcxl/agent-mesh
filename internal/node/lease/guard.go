@@ -237,6 +237,26 @@ func (g *Guard) LastError() error {
 	return g.lastErr
 }
 
+// ExpectFencingToken primes the next Acquire with the fencing epoch that a
+// restarted process learned from durable Hub state (the approval batch). The
+// Hub still enforces that the session token matches this expected epoch, so the
+// fenced Acquire remains the single atomic executor claim.
+func (g *Guard) ExpectFencingToken(token int64) error {
+	if token <= 0 {
+		return fmt.Errorf("lease: expected fencing token must be positive, got %d", token)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.held {
+		return ErrLeaseHeld
+	}
+	if g.fencingToken != 0 && g.fencingToken != token {
+		return fmt.Errorf("%w: local=%d expected=%d", ErrStaleFencingToken, g.fencingToken, token)
+	}
+	g.fencingToken = token
+	return nil
+}
+
 // Acquire acquires a fresh lease epoch. It rejects a second acquire from the same
 // process and never accepts a fencing token that does not advance the epoch.
 func (g *Guard) Acquire(ctx context.Context) (int64, error) {
