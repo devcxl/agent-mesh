@@ -37,6 +37,7 @@ type fakeActions struct {
 	followEnd          *bool
 	restoreRequests    []string
 	restoreConfirms    int
+	restoreRetries     int
 	checkpointOpened   int
 	checkpointRefresh  int
 	checkpointSelected []app.CheckpointRef
@@ -251,6 +252,7 @@ func (f *fakeActions) RequestRestoreCheckpoint(id string) {
 	f.restoreRequests = append(f.restoreRequests, id)
 }
 func (f *fakeActions) ConfirmRestoreCheckpoint() { f.restoreConfirms++ }
+func (f *fakeActions) RetryRestoreCheckpoint()   { f.restoreRetries++ }
 func (f *fakeActions) CancelRestoreCheckpoint()  {}
 
 func (f *fakeActions) SetSessionDraft(text string) { f.composerDraft = text }

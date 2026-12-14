@@ -80,7 +80,7 @@ internal/node/
 
 **安全回滚（非破坏性）的设计目标**：先自动创建 `is_safety_snapshot = true` 的安全快照 → 中止 merge/rebase → 恢复 `git_branch_name`/`HEAD` → `git read-tree --reset -u <tree_sha>` → 仅清理相对目标树**新增的非 ignored 未跟踪文件** → Hub 切换 `sessions.head_message_id`（不物理删除 `messages`），早于压缩水位线时同步恢复 `session_summary_snapshot`。
 
-> **实现状态**：`gitops.RestoreSnapshot` 已具备上述行为，但生产调用入口尚未接通；Desktop 当前只能恢复 Hub 对话分支。工作树恢复由 [#84](https://github.com/devcxl/agent-mesh/issues/84) 跟踪。
+> **实现状态（#84）**：工作树恢复已通过本地服务接通。`POST /v1/worktree/restore`（Bearer token）接收 `worktree_id`、`session_id`、`checkpoint_id`、目标 tree/head/branch/detached、`fencing_token` 与 `idempotency_key`；节点校验宿主工作树与租约 fencing 后调用 `gitops.RestoreSnapshot`，创建 Git 安全快照并按阶段持久化记录（`pending → safety_snapshot → restoring_git → switching_branch → awaiting_hub → done|failed`，失败时可回滚到安全快照）。同一幂等键重复请求返回已存结果且不再次恢复；记录写入 state dir，节点重启后仍可通过 `GET /v1/worktree/restore?idempotency_key=...` 查询「磁盘已恢复，Hub 待确认」状态，并由 Desktop 在 Hub 成功后调用 `POST /v1/worktree/restore/complete` 收尾。单会话/`--follow` 模式校验 `/v1/status` 的当前 fencing token；daemon 模式按工作树维护活动 worker 的租约 token（并持久化工作树路径），不匹配或已过期分别返回可识别错误，拒绝请求不会写盘。
 
 **跨机双向 Git 同步**：
 

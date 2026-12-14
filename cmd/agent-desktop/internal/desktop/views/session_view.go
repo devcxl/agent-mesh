@@ -84,6 +84,9 @@ func (s *Shell) sessionView(c *ui.Context, st app.State) {
 				ui.Text(c, session.Err).FontSize(10).TextColor(c.Theme().Danger).Wrap()
 			})
 		}
+		if session.RestoreStatus != nil {
+			s.restoreStatus(c, st, session)
+		}
 		s.sessionBlocks(c, st, session)
 		s.sessionComposer(c, st, session)
 	})
@@ -253,6 +256,61 @@ func (s *Shell) restoreDialog(c *ui.Context, st app.State, session app.SessionSt
 			})
 		})
 	})
+}
+
+// restoreStatus renders the durable/partial result of a combined worktree +
+// conversation restore. A partial state (disk restored, Hub pending) is never
+// shown as full success and offers an idempotent retry.
+func (s *Shell) restoreStatus(c *ui.Context, st app.State, session app.SessionState) {
+	status := session.RestoreStatus
+	if status == nil {
+		return
+	}
+	t := c.Theme()
+	checkpoint := status.CheckpointID
+	if status.Selected.Label != "" {
+		checkpoint = status.Selected.Label
+	}
+	body := ""
+	accent := t.Accent
+	switch {
+	case status.InProgress:
+		body = i18n.T("session.restore.statusProgress", checkpointDisplay(status.CheckpointID, status.Selected), status.Stage)
+	case status.Partial:
+		body = i18n.T("session.restore.statusPartial", checkpoint, status.Error)
+		accent = t.Warning
+	case status.Complete:
+		body = i18n.T("session.restore.statusDone", checkpoint)
+		accent = t.Success
+	case status.Error != "":
+		body = i18n.T("session.restore.statusFailed", status.Error)
+		accent = t.Danger
+	default:
+		return
+	}
+	ui.Box(c).FillWidth().Padding(8, 10).Radius(6).Background(t.Surface).Border(1, accent).Children(func() {
+		ui.Column(c).Gap(4).Children(func() {
+			ui.Text(c, i18n.T("session.restore.statusTitle")).FontSize(11).Bold().TextColor(accent)
+			ui.Text(c, body).FontSize(10).Wrap()
+			if status.Partial && status.SafetyRef != "" {
+				ui.Text(c, i18n.T("session.checkpoint.safetyBadge")+": "+status.SafetyRef).FontSize(9).TextColor(t.TextMuted).Wrap()
+			}
+			if status.Retryable && !status.InProgress && !st.SessionRestoreBlocked() {
+				ui.PrimaryButton(c, i18n.T("session.restore.retry")).OnClick(func() {
+					if s.Actions != nil {
+						s.Actions.RetryRestoreCheckpoint()
+					}
+				})
+			}
+		})
+	})
+}
+
+func checkpointDisplay(id string, ref app.CheckpointRef) string {
+	if ref.Label != "" {
+		return ref.Label + " (" + shortID(id) + ")"
+	}
+	return shortID(id)
 }
 
 // checkpointPicker renders the selectable checkpoint list with a refresh

@@ -81,6 +81,7 @@ type daemonWorkerConfig struct {
 	BuildEngine  func(ctx context.Context, work sessionWork, guard workLease) (turnEngine, func(), error)
 	Control      func(workspaceID, sessionID string) daemonSessionControl
 	Sleep        func(ctx context.Context, d time.Duration) error
+	Worktrees    *daemonWorktreeRegistry
 
 	ClaimAttempts int
 	LeaseAttempts int
@@ -105,6 +106,7 @@ type daemonWorker struct {
 	buildEngine  func(ctx context.Context, work sessionWork, guard workLease) (turnEngine, func(), error)
 	control      func(workspaceID, sessionID string) daemonSessionControl
 	sleep        func(context.Context, time.Duration) error
+	worktrees    *daemonWorktreeRegistry
 
 	claimAttempts int
 	leaseAttempts int
@@ -127,6 +129,7 @@ func newDaemonWorker(cfg daemonWorkerConfig) *daemonWorker {
 		buildEngine:   cfg.BuildEngine,
 		control:       cfg.Control,
 		sleep:         cfg.Sleep,
+		worktrees:     cfg.Worktrees,
 		claimAttempts: cfg.ClaimAttempts,
 		leaseAttempts: cfg.LeaseAttempts,
 		retryInitial:  cfg.RetryInitial,
@@ -180,6 +183,12 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 		w.status.Finish(work.SessionID, "failed", err)
 		w.finishWithoutEngine(ctx, work, "failed", err)
 		return
+	}
+
+	if w.worktrees != nil {
+		if err := w.worktrees.RegisterPath(work.WorktreeID, work.WorktreePath); err != nil {
+			w.logger.Warn("persist worktree path failed", "worktree_id", work.WorktreeID, "err", err)
+		}
 	}
 
 	lock, err := w.acquireLocal(w.cfg.LocalLockPath(work.WorktreeID))
@@ -252,6 +261,13 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 		// worktree is busy or capacity moved. Never terminalize it here.
 		w.deferOrSkip(ctx, work, err)
 		return
+	}
+	if w.worktrees != nil {
+		token := guard.FencingToken()
+		if err := w.worktrees.AcquireLease(work.WorktreeID, work.SessionID, work.WorktreePath, token); err != nil {
+			w.logger.Warn("record daemon worktree lease failed", "worktree_id", work.WorktreeID, "err", err)
+		}
+		defer w.worktrees.ReleaseLease(work.WorktreeID, token)
 	}
 	defer func() {
 		guard.StopHeartbeat()

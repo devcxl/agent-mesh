@@ -110,6 +110,7 @@ type Actions interface {
 	SelectCheckpointForRestore(ref app.CheckpointRef)
 	RequestRestoreCheckpoint(checkpointID string)
 	ConfirmRestoreCheckpoint()
+	RetryRestoreCheckpoint()
 	CancelRestoreCheckpoint()
 
 	// Multi-turn composer and terminal close.

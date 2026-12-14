@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -22,6 +23,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/runtime"
 	"github.com/devcxl/agent-mesh/internal/node/sandbox"
+	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
 )
 
 // version is injected at build time: -ldflags "-X main.version=<version>".
@@ -216,12 +218,23 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		State:           string(runtime.StatePrepareContext),
 		StartedAt:       startedAt,
 	}, time.Now)
+	restoreStore, err := worktreerestore.OpenStore(filepath.Join(cfg.StateDir, "restore-state"))
+	if err != nil {
+		fmt.Fprintf(stderr, "error: worktree restore state: %v\n", err)
+		return 1
+	}
+	restoreService := newWorktreeRestoreService(worktreeRestoreConfig{
+		Store:    restoreStore,
+		Resolver: newSingleWorktreeResolver(cfg.WorktreeID, cfg.WorktreeDir, store),
+		Logger:   logger,
+	})
 	listener, err := ListenLocal(cfg.SocketPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: local service listener: %v\n", err)
 		return 1
 	}
 	service := newLocalService(listener, localToken, store)
+	service.SetRestoreService(restoreService)
 	service.Start()
 	defer func() { _ = service.Close() }()
 	stopWGReporter := startWGHandshakeReporter(ctx, newHandshakeProbe(cfg), store, logger)

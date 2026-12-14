@@ -132,6 +132,7 @@ type localService struct {
 	listener net.Listener
 	token    string
 	snapshot func() any
+	restores *worktreeRestoreService
 	srv      *http.Server
 	once     sync.Once
 }
@@ -169,11 +170,18 @@ func newLocalServiceWithSnapshot(listener net.Listener, token string, snapshot f
 		}
 		writeJSON(w, http.StatusOK, s.snapshot())
 	})
+	mux.HandleFunc("/v1/worktree/restore", s.handleWorktreeRestore)
+	mux.HandleFunc("/v1/worktree/restore/complete", s.handleWorktreeRestoreComplete)
 	s.srv = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	return s
+}
+
+// SetRestoreService attaches the worktree restore service before Start.
+func (s *localService) SetRestoreService(rs *worktreeRestoreService) {
+	s.restores = rs
 }
 
 func (s *localService) authorized(r *http.Request) bool {

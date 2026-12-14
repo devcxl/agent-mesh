@@ -145,7 +145,7 @@ cmd/agent-desktop/internal/desktop/
 
 - 按 `seq_index` 顺序渲染文本 / thinking / tool_use / tool_result / attachment 块；
 - 工具块展示审批状态（pending / approved / modified_approved / rejected），可直接跳转审批；
-- 支持从 Checkpoint 回滚对话分支（需二次确认）；本地工作区文件暂不修改，工作树恢复见 [#84](https://github.com/devcxl/agent-mesh/issues/84)。
+- 支持从 Checkpoint 联合恢复对话分支与目标机器工作树（需二次确认）：Desktop 先调用同机 `agent-node` 本地服务的 `/v1/worktree/restore`（包含 fencing 校验、Git 安全快照、幂等键与阶段状态），再调用 Hub `RestoreCheckpoint`。任一阶段失败都在会话面板明确展示；工作树已恢复但 Hub 对话分支暂时失败时显示「磁盘已恢复，对话分支待恢复」并支持使用同一幂等键重试。
 
 ## 6. 数据流与离线策略
 

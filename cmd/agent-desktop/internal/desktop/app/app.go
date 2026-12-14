@@ -14,6 +14,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/kanban"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
+	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -169,6 +170,14 @@ type NodeAPI interface {
 	Status(ctx context.Context) (nodeclient.Status, error)
 }
 
+// NodeRestoreAPI is the node-local worktree restore surface. It is separate
+// from NodeAPI so test/offline apps that only supervise status keep compiling;
+// production passes the same *nodeclient.Client for both.
+type NodeRestoreAPI interface {
+	RestoreWorktree(ctx context.Context, req worktreerestore.Request) (worktreerestore.Result, error)
+	CompleteWorktreeRestore(ctx context.Context, idempotencyKey string) (worktreerestore.Result, error)
+}
+
 // FilesAPI is the StorageService surface the Files view and attachment
 // metadata need. Object transfer methods use presigned URLs and are separate
 // from the Connect client so no Hub credentials leak to a storage host.
@@ -247,6 +256,7 @@ type Options struct {
 	Composer        SessionComposerAPI
 	Dialogs         FileDialogs
 	Node            NodeAPI
+	NodeRestore     NodeRestoreAPI
 	// NodeRunner/NodeLaunch enable optional agent-node autostart. Both are
 	// inert unless NodeLaunch.Enabled is set explicitly.
 	NodeRunner         NodeRunner
@@ -281,6 +291,7 @@ type App struct {
 	taskGraph          TaskGraphAPI
 	streams            StreamAPI
 	node               NodeAPI
+	nodeRestore        NodeRestoreAPI
 	nodeRunner         NodeRunner
 	nodeLaunch         NodeLaunchConfig
 	nodeExitCh         chan nodeExit
@@ -418,6 +429,7 @@ func New(opts Options) *App {
 		composer:           opts.Composer,
 		dialogs:            opts.Dialogs,
 		node:               opts.Node,
+		nodeRestore:        opts.NodeRestore,
 		nodeRunner:         opts.NodeRunner,
 		nodeLaunch:         opts.NodeLaunch.normalized(),
 		nodeExitCh:         make(chan nodeExit, 1),

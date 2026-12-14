@@ -215,8 +215,9 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 		ctx:     ctx,
 	}
 	opts := app.Options{
-		Node:       node,
-		NodeRunner: app.NewExecNodeRunner(),
+		Node:        node,
+		NodeRestore: node,
+		NodeRunner:  app.NewExecNodeRunner(),
 		NodeLaunch: app.NodeLaunchConfig{
 			Enabled:     cfg.NodeAutostart,
 			Path:        cfg.NodeBin,
@@ -472,6 +473,7 @@ func (s *shellActions) SelectCheckpointForRestore(ref app.CheckpointRef) {
 }
 func (s *shellActions) RequestRestoreCheckpoint(id string) { s.app.RequestRestoreCheckpoint(id) }
 func (s *shellActions) ConfirmRestoreCheckpoint()          { s.app.ConfirmRestoreCheckpoint() }
+func (s *shellActions) RetryRestoreCheckpoint()            { s.app.RetryRestoreCheckpoint() }
 func (s *shellActions) CancelRestoreCheckpoint()           { s.app.CancelRestoreCheckpoint() }
 
 func (s *shellActions) SetSessionDraft(text string) { s.app.SetSessionDraft(text) }
