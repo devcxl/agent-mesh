@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
+	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
 )
 
 type fakeStreams struct {
@@ -188,6 +190,54 @@ func (f *fakeCheckpoints) snapshot() (int, int64, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls, f.args.fencing, f.args.checkpoint
+}
+
+type fakeNodeRestore struct {
+	mu            sync.Mutex
+	calls         []worktreerestore.Request
+	result        worktreerestore.Result
+	err           error
+	completeCalls []string
+	completeErr   error
+}
+
+func (f *fakeNodeRestore) RestoreWorktree(_ context.Context, req worktreerestore.Request) (worktreerestore.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, req)
+	if f.err != nil {
+		return worktreerestore.Result{}, f.err
+	}
+	res := f.result
+	if res.Stage == "" {
+		res = worktreerestore.Result{
+			IdempotencyKey: req.IdempotencyKey,
+			WorktreeID:     req.WorktreeID,
+			SessionID:      req.SessionID,
+			CheckpointID:   req.CheckpointID,
+			Stage:          worktreerestore.StageAwaitingHub,
+			DiskRestored:   true,
+			HubPending:     true,
+			SafetySnapshot: &worktreerestore.SafetySnapshot{RefName: "refs/agent-checkpoints/safety-1", TreeSHA: "safety-tree"},
+		}
+	}
+	return res, nil
+}
+
+func (f *fakeNodeRestore) CompleteWorktreeRestore(_ context.Context, key string) (worktreerestore.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.completeCalls = append(f.completeCalls, key)
+	if f.completeErr != nil {
+		return worktreerestore.Result{}, f.completeErr
+	}
+	return worktreerestore.Result{IdempotencyKey: key, Stage: worktreerestore.StageDone, DiskRestored: true, HubCompleted: true}, nil
+}
+
+func (f *fakeNodeRestore) snapshot() ([]worktreerestore.Request, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]worktreerestore.Request(nil), f.calls...), append([]string(nil), f.completeCalls...)
 }
 
 func newSessionApp(streams *fakeStreams) *App {
@@ -372,11 +422,12 @@ func TestCheckpointPickerLoadsAndSelects(t *testing.T) {
 	created := time.Unix(1700000000, 0).UTC()
 	checkpoints := &fakeCheckpoints{list: hubclient.ListCheckpointsResult{
 		Checkpoints: []hubclient.Checkpoint{
-			{ID: "cp-2", Label: "after fix", GitBranchName: "feat/x", GitTreeSHA: "tree2", CreatedAt: created},
+			{ID: "cp-2", Label: "after fix", WorktreeID: "wt-1", GitBranchName: "feat/x", GitTreeSHA: "tree2", GitHeadSHA: "head2", CreatedAt: created},
 			{ID: "cp-1", Label: "auto-safety", IsSafetySnapshot: true, CreatedAt: created.Add(-time.Minute)},
 		},
 		NextPageToken: "next",
 	}}
+	nodeRestore := &fakeNodeRestore{}
 	streams := &fakeStreams{}
 	a := New(Options{
 		Auth:        &fakeAuth{workspaces: []hubclient.Workspace{{ID: "ws-1"}}},
@@ -384,6 +435,7 @@ func TestCheckpointPickerLoadsAndSelects(t *testing.T) {
 		Approvals:   &fakeApprovals{},
 		Streams:     streams,
 		Checkpoints: checkpoints,
+		NodeRestore: nodeRestore,
 		Cache:       newFakeCache(),
 		Now:         func() time.Time { return time.Unix(1000, 0) },
 	})
@@ -464,6 +516,204 @@ func TestCheckpointPickerManualIDFallback(t *testing.T) {
 	}
 	if st.Session.Restore.CheckpointID != "manual-cp" {
 		t.Fatalf("manual id = %q", st.Session.Restore.CheckpointID)
+	}
+}
+
+func restoreListFixture() hubclient.ListCheckpointsResult {
+	return hubclient.ListCheckpointsResult{Checkpoints: []hubclient.Checkpoint{{
+		ID: "cp-1", Label: "before edit", WorktreeID: "wt-1",
+		GitTreeSHA: "target-tree", GitHeadSHA: "target-head",
+		GitBranchName: "main", GitHeadDetached: false, MessageID: "m1",
+	}}}
+}
+
+func newRestoreTestApp(t *testing.T, checkpoints *fakeCheckpoints, nodeRestore *fakeNodeRestore) *App {
+	t.Helper()
+	a := New(Options{
+		Auth:        &fakeAuth{workspaces: []hubclient.Workspace{{ID: "ws-1"}}},
+		Board:       &fakeBoard{},
+		Approvals:   &fakeApprovals{},
+		Streams:     &fakeStreams{},
+		Checkpoints: checkpoints,
+		NodeRestore: nodeRestore,
+		Cache:       newFakeCache(),
+		Now:         func() time.Time { return time.Unix(1000, 0) },
+	})
+	a.Start(context.Background())
+	t.Cleanup(a.Stop)
+	if err := a.Login(context.Background(), "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	a.FocusSession("s1")
+	a.update(func(s *State) { s.Node.FencingToken = 7 })
+	return a
+}
+
+func TestCheckpointRestoreCombinedSuccess(t *testing.T) {
+	checkpoints := &fakeCheckpoints{
+		list: restoreListFixture(),
+		req:  hubclient.RestoreCheckpointResult{NewHeadMessageID: "m-restored"},
+	}
+	nodeRestore := &fakeNodeRestore{}
+	a := newRestoreTestApp(t, checkpoints, nodeRestore)
+
+	a.RequestRestoreCheckpoint("cp-1")
+	a.ConfirmRestoreCheckpoint() // warn -> confirm
+	a.ConfirmRestoreCheckpoint() // execute
+	waitFor(t, "combined restore complete", func() bool {
+		st := a.State().Session.RestoreStatus
+		return st != nil && st.Complete && !st.InProgress
+	})
+	st := a.State()
+	if st.Session.HeadMessageID != "m-restored" || st.Session.RestoreStatus.Stage != worktreerestore.StageDone {
+		t.Fatalf("restored session/status = %+v / %+v", st.Session.HeadMessageID, st.Session.RestoreStatus)
+	}
+	if st.Session.RestoreStatus.Partial || !st.Session.RestoreStatus.DiskRestored {
+		t.Fatalf("combined restore status = %+v", st.Session.RestoreStatus)
+	}
+	if !strings.Contains(st.Banner, "Restored checkpoint") {
+		t.Fatalf("banner = %q, want combined restored", st.Banner)
+	}
+	nodeCalls, completeCalls := nodeRestore.snapshot()
+	if len(nodeCalls) != 1 {
+		t.Fatalf("node restore calls = %d, want 1", len(nodeCalls))
+	}
+	nodeReq := nodeCalls[0]
+	if nodeReq.WorktreeID != "wt-1" || nodeReq.SessionID != "s1" || nodeReq.CheckpointID != "cp-1" ||
+		nodeReq.TargetTreeSHA != "target-tree" || nodeReq.TargetHeadSHA != "target-head" ||
+		nodeReq.TargetBranchName != "main" || nodeReq.TargetHeadDetached || nodeReq.FencingToken != 7 {
+		t.Fatalf("node request = %+v", nodeReq)
+	}
+	if nodeReq.IdempotencyKey == "" || len(completeCalls) != 1 || completeCalls[0] != nodeReq.IdempotencyKey {
+		t.Fatalf("key/complete calls = %q %v", nodeReq.IdempotencyKey, completeCalls)
+	}
+	calls, fencing, checkpoint := checkpoints.snapshot()
+	if calls != 1 || fencing != 7 || checkpoint != "cp-1" {
+		t.Fatalf("hub restore calls=%d fencing=%d checkpoint=%q", calls, fencing, checkpoint)
+	}
+	checkpoints.mu.Lock()
+	hubKey := checkpoints.args.key
+	checkpoints.mu.Unlock()
+	if hubKey != "hub-restore-"+nodeReq.IdempotencyKey {
+		t.Fatalf("hub idempotency key = %q, want derived from %q", hubKey, nodeReq.IdempotencyKey)
+	}
+}
+
+func TestCheckpointRestorePartialHubFailureAndRetry(t *testing.T) {
+	checkpoints := &fakeCheckpoints{
+		list: restoreListFixture(),
+		req:  hubclient.RestoreCheckpointResult{NewHeadMessageID: "m-restored"},
+		err:  errors.New("hub temporarily unavailable"),
+	}
+	nodeRestore := &fakeNodeRestore{}
+	a := newRestoreTestApp(t, checkpoints, nodeRestore)
+
+	a.RequestRestoreCheckpoint("cp-1")
+	a.ConfirmRestoreCheckpoint()
+	a.ConfirmRestoreCheckpoint()
+	waitFor(t, "partial hub failure state", func() bool {
+		st := a.State().Session.RestoreStatus
+		return st != nil && st.Partial && st.Retryable && !st.InProgress
+	})
+	st := a.State()
+	if st.Session.RestoreStatus.Stage != worktreerestore.StageAwaitingHub || !st.Session.RestoreStatus.DiskRestored {
+		t.Fatalf("partial status = %+v", st.Session.RestoreStatus)
+	}
+	if !strings.Contains(st.Session.Err, "Disk restored to checkpoint cp-1") || !strings.Contains(st.Session.Err, "pending") {
+		t.Fatalf("partial error = %q", st.Session.Err)
+	}
+	if strings.Contains(st.Banner, "Restored checkpoint") {
+		t.Fatalf("partial failure must not show full success banner: %q", st.Banner)
+	}
+	calls, _, _ := checkpoints.snapshot()
+	if calls != 1 {
+		t.Fatalf("first hub calls = %d, want 1", calls)
+	}
+	nodeCallsBefore, completeBefore := nodeRestore.snapshot()
+	if len(nodeCallsBefore) != 1 || len(completeBefore) != 0 {
+		t.Fatalf("node calls/complete before retry = %d/%d", len(nodeCallsBefore), len(completeBefore))
+	}
+	firstNodeKey := nodeCallsBefore[0].IdempotencyKey
+	checkpoints.mu.Lock()
+	firstHubKey := checkpoints.args.key
+	checkpoints.err = nil
+	checkpoints.mu.Unlock()
+
+	a.RetryRestoreCheckpoint()
+	waitFor(t, "retry restores conversation branch", func() bool {
+		st := a.State()
+		return st.Session.RestoreStatus != nil && st.Session.RestoreStatus.Complete &&
+			!st.Session.RestoreStatus.Partial && !st.Session.RestoreStatus.InProgress &&
+			st.Session.HeadMessageID == "m-restored"
+	})
+	calls, _, _ = checkpoints.snapshot()
+	if calls != 2 {
+		t.Fatalf("hub calls after retry = %d, want 2", calls)
+	}
+	checkpoints.mu.Lock()
+	secondHubKey := checkpoints.args.key
+	checkpoints.mu.Unlock()
+	if secondHubKey != firstHubKey {
+		t.Fatalf("retry changed hub idempotency key: %q -> %q", firstHubKey, secondHubKey)
+	}
+	nodeCallsAfter, completeAfter := nodeRestore.snapshot()
+	if len(nodeCallsAfter) != 2 || nodeCallsAfter[1].IdempotencyKey != firstNodeKey || nodeCallsAfter[1] != nodeCallsAfter[0] {
+		t.Fatalf("retry node requests = %+v", nodeCallsAfter)
+	}
+	if len(completeAfter) != 1 || completeAfter[0] != firstNodeKey {
+		t.Fatalf("complete calls = %v, want %q", completeAfter, firstNodeKey)
+	}
+	if a.State().Session.HeadMessageID != "m-restored" || !strings.Contains(a.State().Banner, "Restored checkpoint") {
+		t.Fatalf("retried session head/banner = %q / %q", a.State().Session.HeadMessageID, a.State().Banner)
+	}
+}
+
+func TestCheckpointRestoreNodeOfflineFailureAndRetry(t *testing.T) {
+	checkpoints := &fakeCheckpoints{list: restoreListFixture()}
+	nodeRestore := &fakeNodeRestore{err: nodeclient.ErrOffline}
+	a := newRestoreTestApp(t, checkpoints, nodeRestore)
+
+	a.RequestRestoreCheckpoint("cp-1")
+	a.ConfirmRestoreCheckpoint()
+	a.ConfirmRestoreCheckpoint()
+	waitFor(t, "node offline failure", func() bool {
+		st := a.State().Session.RestoreStatus
+		return st != nil && st.Stage == worktreerestore.StageFailed && !st.InProgress
+	})
+	st := a.State()
+	if st.Session.RestoreStatus.Partial || !st.Session.RestoreStatus.Retryable {
+		t.Fatalf("offline status = %+v", st.Session.RestoreStatus)
+	}
+	if !strings.Contains(st.Session.RestoreStatus.Error, "offline/unreachable") {
+		t.Fatalf("offline error = %q", st.Session.RestoreStatus.Error)
+	}
+	if calls, _, _ := checkpoints.snapshot(); calls != 0 {
+		t.Fatalf("hub restore called %d times while node offline, want 0", calls)
+	}
+	if strings.Contains(st.Banner, "Restored checkpoint") {
+		t.Fatalf("offline restore falsely claimed success: %q", st.Banner)
+	}
+	nodeCalls, _ := nodeRestore.snapshot()
+	if len(nodeCalls) != 1 {
+		t.Fatalf("node calls = %d, want 1", len(nodeCalls))
+	}
+	key := nodeCalls[0].IdempotencyKey
+
+	nodeRestore.mu.Lock()
+	nodeRestore.err = nil
+	nodeRestore.mu.Unlock()
+	a.RetryRestoreCheckpoint()
+	waitFor(t, "offline retry succeeds", func() bool {
+		st := a.State().Session.RestoreStatus
+		return st != nil && st.Complete
+	})
+	calls, _, _ := checkpoints.snapshot()
+	if calls != 1 {
+		t.Fatalf("hub calls after retry = %d, want 1", calls)
+	}
+	nodeCalls, _ = nodeRestore.snapshot()
+	if len(nodeCalls) != 2 || nodeCalls[1].IdempotencyKey != key {
+		t.Fatalf("retry reused node key? calls=%+v", nodeCalls)
 	}
 }
 

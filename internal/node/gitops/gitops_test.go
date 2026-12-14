@@ -370,3 +370,114 @@ func TestRestoreSnapshot_NonDestructiveAndAbortsMerge(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoreSnapshotStagesAndSafetyRecovery(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestRepo(t)
+	baseHead := strings.TrimSpace(mustGit(t, repo, "rev-parse", "HEAD"))
+	baseTree := strings.TrimSpace(mustGit(t, repo, "rev-parse", "HEAD^{tree}"))
+
+	// Move HEAD forward and leave uncommitted user data that the safety
+	// snapshot must preserve.
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("later-commit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "add", "tracked.txt")
+	mustGit(t, repo, "-c", "user.name=Test User", "-c", "user.email=test@example.com", "commit", "-m", "later")
+	laterHead := strings.TrimSpace(mustGit(t, repo, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("pre-restore-work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "untracked-pre-restore.txt"), []byte("keep me recoverable\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stages []string
+	res, err := RestoreSnapshot(ctx, repo, RestoreOptions{
+		TargetTreeSHA:      baseTree,
+		TargetBranchName:   "main",
+		TargetHeadDetached: false,
+		TargetHeadSHA:      baseHead,
+		SafetyCheckpointID: "safety-stage-test",
+		OnStage:            func(stage string) { stages = append(stages, stage) },
+	})
+	if err != nil {
+		t.Fatalf("RestoreSnapshot: %v", err)
+	}
+	wantStages := []string{"safety_snapshot", "restoring_git", "switching_branch"}
+	if !slices.Equal(stages, wantStages) {
+		t.Fatalf("stages = %v, want %v", stages, wantStages)
+	}
+	if res.SafetySnapshot == nil || res.SafetySnapshot.RefName != "refs/agent-checkpoints/safety-stage-test" {
+		t.Fatalf("safety snapshot = %+v", res.SafetySnapshot)
+	}
+	if res.SafetySnapshot.HeadSHA != laterHead || res.SafetySnapshot.BranchName != "main" {
+		t.Fatalf("safety head/branch = %+v", res.SafetySnapshot)
+	}
+	// Target state restored.
+	gotTracked, err := os.ReadFile(filepath.Join(repo, "tracked.txt"))
+	if err != nil || string(gotTracked) != "v1\n" {
+		t.Fatalf("tracked.txt = %q err=%v, want v1", gotTracked, err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "untracked-pre-restore.txt")); !os.IsNotExist(err) {
+		t.Fatalf("untracked pre-restore file was not removed: %v", err)
+	}
+	if got := strings.TrimSpace(mustGit(t, repo, "rev-parse", "HEAD")); got != baseHead {
+		t.Fatalf("HEAD = %s, want %s", got, baseHead)
+	}
+	// Safety snapshot stores the pre-restore working tree and can recover it.
+	if got := strings.TrimSpace(mustGit(t, repo, "show", res.SafetySnapshot.RefName+":tracked.txt")); got != "pre-restore-work" {
+		t.Fatalf("safety tracked.txt = %q", got)
+	}
+	if got := strings.TrimSpace(mustGit(t, repo, "show", res.SafetySnapshot.RefName+":untracked-pre-restore.txt")); got != "keep me recoverable" {
+		t.Fatalf("safety untracked = %q", got)
+	}
+	if _, err := RestoreSnapshot(ctx, repo, RestoreOptions{
+		TargetTreeSHA:      res.SafetySnapshot.TreeSHA,
+		TargetBranchName:   res.SafetySnapshot.BranchName,
+		TargetHeadDetached: res.SafetySnapshot.HeadDetached,
+		TargetHeadSHA:      res.SafetySnapshot.HeadSHA,
+		SkipSafetySnapshot: true,
+	}); err != nil {
+		t.Fatalf("restore from safety snapshot: %v", err)
+	}
+	recovered, err := os.ReadFile(filepath.Join(repo, "tracked.txt"))
+	if err != nil || string(recovered) != "pre-restore-work\n" {
+		t.Fatalf("recovered tracked.txt = %q err=%v", recovered, err)
+	}
+	recoveredUntracked, err := os.ReadFile(filepath.Join(repo, "untracked-pre-restore.txt"))
+	if err != nil || string(recoveredUntracked) != "keep me recoverable\n" {
+		t.Fatalf("recovered untracked = %q err=%v", recoveredUntracked, err)
+	}
+	if got := strings.TrimSpace(mustGit(t, repo, "rev-parse", "HEAD")); got != laterHead {
+		t.Fatalf("recovered HEAD = %s, want %s", got, laterHead)
+	}
+}
+
+func TestValidateWorktreeRejectsNonRepo(t *testing.T) {
+	dir := t.TempDir()
+	if err := ValidateWorktree(context.Background(), dir); err == nil {
+		t.Fatal("ValidateWorktree accepted a non-git directory")
+	}
+	repo := initTestRepo(t)
+	if err := ValidateWorktree(context.Background(), repo); err != nil {
+		t.Fatalf("ValidateWorktree(%q): %v", repo, err)
+	}
+}
+
+func mustGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test User",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test User",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}

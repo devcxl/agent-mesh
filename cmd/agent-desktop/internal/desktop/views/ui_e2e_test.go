@@ -41,6 +41,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
 	"github.com/devcxl/agent-mesh/internal/testhub"
 )
 
@@ -154,6 +155,7 @@ func (a *liveActions) SelectCheckpointForRestore(ref app.CheckpointRef) {
 }
 func (a *liveActions) RequestRestoreCheckpoint(id string) { a.app.RequestRestoreCheckpoint(id) }
 func (a *liveActions) ConfirmRestoreCheckpoint()          { a.app.ConfirmRestoreCheckpoint() }
+func (a *liveActions) RetryRestoreCheckpoint()            { a.app.RetryRestoreCheckpoint() }
 func (a *liveActions) CancelRestoreCheckpoint()           { a.app.CancelRestoreCheckpoint() }
 
 func (a *liveActions) SetSessionDraft(text string) { a.app.SetSessionDraft(text) }
@@ -508,6 +510,19 @@ func newUIFixtureWithHub(t *testing.T, hub *testhub.Hub) *uiFixture {
 // a restart test can reuse the persisted cursors of a previous process.
 func newUIFixtureWithHubCache(t *testing.T, hub *testhub.Hub, cache *uiCache) *uiFixture {
 	t.Helper()
+	return newUIFixtureWithHubCacheNodeRestore(t, hub, cache, nil)
+}
+
+func newUIFixtureWithNodeRestore(t *testing.T, nodeRestore app.NodeRestoreAPI) *uiFixture {
+	t.Helper()
+	if os.Getenv("AGENT_MESH_DESKTOP_UI_E2E") != "1" {
+		t.Skip("set AGENT_MESH_DESKTOP_UI_E2E=1 to run the real desktop UI/Hub gate")
+	}
+	return newUIFixtureWithHubCacheNodeRestore(t, testhub.New(t, testhub.Options{}), nil, nodeRestore)
+}
+
+func newUIFixtureWithHubCacheNodeRestore(t *testing.T, hub *testhub.Hub, cache *uiCache, nodeRestore app.NodeRestoreAPI) *uiFixture {
+	t.Helper()
 	client, err := hubclient.New(hubclient.Config{
 		BaseURL:  hub.PublicURL,
 		Store:    &hubclient.MemoryTokenStore{},
@@ -545,6 +560,9 @@ func newUIFixtureWithHubCache(t *testing.T, hub *testhub.Hub, cache *uiCache) *u
 	opts.Composer = client
 	if cache != nil {
 		opts.Cache = cache
+	}
+	if nodeRestore != nil {
+		opts.NodeRestore = nodeRestore
 	}
 	dialogs := newUIFileDialogs(t)
 	opts.Dialogs = dialogs
@@ -1073,6 +1091,102 @@ func seedUICheckpointSession(t *testing.T, f *uiFixture) (sessionID, messageID, 
 		t.Fatalf("seed checkpoint session: %v", err)
 	}
 	return sessionID, messageID, worktreeID
+}
+
+type uiFakeNodeRestore struct {
+	mu            sync.Mutex
+	calls         []worktreerestore.Request
+	completeCalls []string
+	err           error
+}
+
+func (f *uiFakeNodeRestore) RestoreWorktree(_ context.Context, req worktreerestore.Request) (worktreerestore.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, req)
+	if f.err != nil {
+		return worktreerestore.Result{}, f.err
+	}
+	return worktreerestore.Result{
+		IdempotencyKey: req.IdempotencyKey,
+		WorktreeID:     req.WorktreeID,
+		SessionID:      req.SessionID,
+		CheckpointID:   req.CheckpointID,
+		Stage:          worktreerestore.StageAwaitingHub,
+		DiskRestored:   true,
+		HubPending:     true,
+		SafetySnapshot: &worktreerestore.SafetySnapshot{RefName: "refs/agent-checkpoints/ui-safety", TreeSHA: "safety-tree"},
+	}, nil
+}
+
+func (f *uiFakeNodeRestore) CompleteWorktreeRestore(_ context.Context, key string) (worktreerestore.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.completeCalls = append(f.completeCalls, key)
+	return worktreerestore.Result{IdempotencyKey: key, Stage: worktreerestore.StageDone, DiskRestored: true, HubCompleted: true}, nil
+}
+
+func (f *uiFakeNodeRestore) snapshot() ([]worktreerestore.Request, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]worktreerestore.Request(nil), f.calls...), append([]string(nil), f.completeCalls...)
+}
+
+// seedWorktreeCheckpointSession inserts a real session + worktree + two-message
+// branch + a Hub checkpoint carrying Git tree/head/branch metadata so the real
+// desktop restore flow has a worktree target.
+func seedWorktreeCheckpointSession(t *testing.T, f *uiFixture, title, firstContent, secondContent, status, label string) (sessionID, firstID, secondID, worktreeID, checkpointID uuid.UUID) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	sessionID, firstID, secondID, worktreeID, checkpointID = uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	now := time.Now().UTC()
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO worktrees (id, workspace_id, device_id, name, local_path, branch_name, base_branch, base_commit_sha)
+			VALUES ($1, $2, $3, $4, $5, 'main', 'main', '0000000000000000000000000000000000000000')`,
+			worktreeID, f.hub.Bootstrap.WorkspaceID, f.hub.DeviceID,
+			"ui-restore-wt-"+worktreeID.String(), filepath.Join(t.TempDir(), "worktree")); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO sessions (
+				id, workspace_id, worktree_id, agent_id, title, max_budget_usd, spent_usd,
+				reserved_budget_usd, status, session_depth, call_chain, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, 5.000000, 0.000000, 0.000000, $6, 0, '{}', $7, $7)`,
+			sessionID, f.hub.Bootstrap.WorkspaceID, worktreeID, f.hub.AgentID, title, status, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO messages (id, session_id, parent_id, role, status, created_at)
+			VALUES ($1, $3, NULL, 'user', 'completed', $4),
+			       ($2, $3, $1, 'assistant', 'completed', $5)`,
+			firstID, secondID, sessionID, now.Add(-4*time.Minute), now.Add(-3*time.Minute)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (id, message_id, seq_index, block_type, content, payload, created_at)
+			VALUES ($1, $3, 0, 'text', $4, '{}'::jsonb, $5),
+			       ($2, $6, 0, 'text', $7, '{}'::jsonb, $8)`,
+			uuid.New(), uuid.New(), firstID, firstContent, now.Add(-4*time.Minute),
+			secondID, secondContent, now.Add(-3*time.Minute)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id = $2 WHERE id = $1`, sessionID, secondID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO checkpoints (
+				id, workspace_id, session_id, message_id, worktree_id, label,
+				git_head_sha, git_tree_sha, git_branch_name, git_head_detached,
+				agent_state, is_safety_snapshot, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, 'head-target', 'tree-target', 'main', false, '{}'::jsonb, false, $7)`,
+			checkpointID, f.hub.Bootstrap.WorkspaceID, sessionID, firstID, worktreeID, label, now)
+		return err
+	}); err != nil {
+		t.Fatalf("seed worktree checkpoint session: %v", err)
+	}
+	return sessionID, firstID, secondID, worktreeID, checkpointID
 }
 
 // seedTwoMessageSession inserts an active session with a two-message branch
@@ -1911,10 +2025,21 @@ func openSeededSession(t *testing.T, f *uiFixture, sessionID uuid.UUID, title st
 		}
 		return false
 	})
-	frameUntil(t, f.tt, 10*time.Second, "session row rendered", func() bool {
-		_, ok := f.tt.AccessByRole(ui.RoleButton, title)
-		return ok
-	})
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		f.tt.Frame()
+		if _, ok := f.tt.AccessByRole(ui.RoleButton, title); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			titles := make([]string, 0, len(f.app.State().Sessions.Items))
+			for _, item := range f.app.State().Sessions.Items {
+				titles = append(titles, item.Title)
+			}
+			t.Fatalf("session row %q not rendered; titles=%v accessible=%v texts=%v", title, titles, accessibleNames(f.tt), f.tt.Texts())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	clickRole(t, f.tt, ui.RoleButton, title)
 	frameUntil(t, f.tt, 30*time.Second, "session transcript loaded", func() bool {
 		st := f.app.State()
@@ -3382,6 +3507,171 @@ func TestUIE2ESessionReopenKeepsTranscript(t *testing.T) {
 		if block.Content == "reopen B second" {
 			t.Fatalf("B branch leaked into the reopened A transcript: %+v", st.Session.Blocks)
 		}
+	}
+}
+
+// TestUIE2ECheckpointWorktreeRestore drives the combined Desktop restore over
+// the real Hub and UI: the agent-node worktree restore is confirmed before the
+// Hub conversation branch switch, and a Hub-side rejection leaves an explicit
+// retriable "disk restored, conversation branch pending" state in the UI
+// instead of claiming full success.
+func TestUIE2ECheckpointWorktreeRestore(t *testing.T) {
+	nodeRestore := &uiFakeNodeRestore{}
+	f := newUIFixtureWithNodeRestore(t, nodeRestore)
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+	ctx := context.Background()
+
+	const title = "E2E Combined Restore"
+	sessionID, firstID, _, worktreeID, checkpointID := seedWorktreeCheckpointSession(
+		t, f, title, "restore branch one", "restore branch two", "waiting_input", "worktree target")
+	openSeededSession(t, f, sessionID, title)
+	frameUntil(t, f.tt, 30*time.Second, "mutated branch loaded", func() bool {
+		st := f.app.State()
+		return st.Session.SessionID == sessionID.String() && st.Session.HeadMessageID != firstID.String()
+	})
+
+	// Open the real picker, select the checkpoint, and run both confirmations.
+	if err := f.tt.Click("Choose checkpoint"); err != nil {
+		t.Fatalf("open checkpoint picker: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "checkpoint listed", func() bool {
+		for _, ref := range f.app.State().Session.Checkpoints {
+			if ref.ID == checkpointID.String() {
+				return true
+			}
+		}
+		return false
+	})
+	if err := f.tt.Click("worktree target"); err != nil {
+		t.Fatalf("select checkpoint row: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "restore warning", func() bool {
+		d := f.app.State().Session.Restore
+		return d != nil && d.Step == app.RestoreStepWarn && d.CheckpointID == checkpointID.String()
+	})
+	if err := f.tt.Click("Continue"); err != nil {
+		t.Fatalf("continue restore warning: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "restore final confirmation", func() bool {
+		d := f.app.State().Session.Restore
+		return d != nil && d.Step == app.RestoreStepConfirm
+	})
+	if err := f.tt.Click("Confirm restore"); err != nil {
+		t.Fatalf("confirm restore: %v", err)
+	}
+	frameUntil(t, f.tt, 30*time.Second, "combined restore complete", func() bool {
+		st := f.app.State()
+		return st.Session.RestoreStatus != nil && st.Session.RestoreStatus.Complete &&
+			!st.Session.RestoreStatus.InProgress && st.Session.HeadMessageID == firstID.String()
+	})
+	if !strings.Contains(f.app.State().Banner, "Restored checkpoint") {
+		t.Fatalf("combined restore banner = %q", f.app.State().Banner)
+	}
+	if f.tt.HasText("Disk restored to checkpoint") && !f.tt.HasText("Restored checkpoint") {
+		t.Fatalf("combined success rendered as partial: %v", f.tt.Texts())
+	}
+	nodeCalls, completeCalls := nodeRestore.snapshot()
+	if len(nodeCalls) != 1 || len(completeCalls) != 1 || completeCalls[0] != nodeCalls[0].IdempotencyKey {
+		t.Fatalf("node restore calls/complete = %d/%v", len(nodeCalls), completeCalls)
+	}
+	req := nodeCalls[0]
+	if req.WorktreeID != worktreeID.String() || req.SessionID != sessionID.String() ||
+		req.CheckpointID != checkpointID.String() || req.TargetTreeSHA != "tree-target" ||
+		req.TargetHeadSHA != "head-target" || req.TargetBranchName != "main" || req.IdempotencyKey == "" {
+		t.Fatalf("node restore request = %+v", req)
+	}
+	// Real Hub truth: the active branch head is the checkpoint message.
+	var hubHead uuid.UUID
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT head_message_id FROM sessions WHERE id = $1`, sessionID).Scan(&hubHead)
+	}); err != nil {
+		t.Fatalf("read restored head: %v", err)
+	}
+	if hubHead != firstID {
+		t.Fatalf("Hub head after combined restore = %s, want %s", hubHead, firstID)
+	}
+	f.tt.Advance(2 * time.Second)
+	f.tt.Frame()
+	if !f.tt.HasText("restore branch one") {
+		t.Fatalf("restored branch not rendered; texts=%v", f.tt.Texts())
+	}
+
+	// Partial failure: a terminal session makes the real Hub reject
+	// RestoreCheckpoint after the node already restored disk. The UI must show
+	// the explicit pending-conversation state and a Retry action.
+	partialTitle := "E2E Partial Restore"
+	partialSession, partialFirst, _, _, partialCP := seedWorktreeCheckpointSession(
+		t, f, partialTitle, "partial branch one", "partial branch two", "active", "partial target")
+	// Give the Hub session an active execution epoch that the desktop (with no
+	// live local node fence) cannot satisfy; the Hub RestoreCheckpoint rejects
+	// after the node already restored the disk.
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE sessions SET execution_fencing_token = 123 WHERE id = $1`, partialSession)
+		return err
+	}); err != nil {
+		t.Fatalf("seed active execution fence: %v", err)
+	}
+	openSeededSession(t, f, partialSession, partialTitle)
+	frameUntil(t, f.tt, 30*time.Second, "terminal branch loaded", func() bool {
+		st := f.app.State()
+		return st.Session.SessionID == partialSession.String() && st.Session.Source == app.SourceLive
+	})
+	if err := f.tt.Click("Choose checkpoint"); err != nil {
+		t.Fatalf("open partial checkpoint picker: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "partial checkpoint listed", func() bool {
+		for _, ref := range f.app.State().Session.Checkpoints {
+			if ref.ID == partialCP.String() {
+				return true
+			}
+		}
+		return false
+	})
+	if err := f.tt.Click("partial target"); err != nil {
+		t.Fatalf("select partial checkpoint: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "partial restore warning", func() bool {
+		d := f.app.State().Session.Restore
+		return d != nil && d.Step == app.RestoreStepWarn
+	})
+	if err := f.tt.Click("Continue"); err != nil {
+		t.Fatalf("continue partial restore: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "partial restore confirmation", func() bool {
+		d := f.app.State().Session.Restore
+		return d != nil && d.Step == app.RestoreStepConfirm
+	})
+	if err := f.tt.Click("Confirm restore"); err != nil {
+		t.Fatalf("confirm partial restore: %v", err)
+	}
+	frameUntil(t, f.tt, 30*time.Second, "partial restore pending visible", func() bool {
+		st := f.app.State()
+		return st.Session.SessionID == partialSession.String() &&
+			st.Session.RestoreStatus != nil && st.Session.RestoreStatus.Partial &&
+			st.Session.RestoreStatus.Retryable && !st.Session.RestoreStatus.InProgress
+	})
+	f.tt.Advance(time.Second)
+	f.tt.Frame()
+	partialTexts := strings.Join(f.tt.Texts(), " | ")
+	if !strings.Contains(partialTexts, "Disk restored to checkpoint partial target; conversation branch pending") {
+		t.Fatalf("partial pending message not visible: %v", f.tt.Texts())
+	}
+	if _, ok := f.tt.AccessByRole(ui.RoleButton, "Retry restore"); !ok {
+		t.Fatalf("retry button missing in partial state; accessible=%v", accessibleNames(f.tt))
+	}
+	if strings.Contains(f.app.State().Banner, "Restored checkpoint") {
+		t.Fatalf("partial failure showed full success banner: %q", f.app.State().Banner)
+	}
+	var partialHead uuid.UUID
+	if err := db.WithSystemTx(ctx, f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT head_message_id FROM sessions WHERE id = $1`, partialSession).Scan(&partialHead)
+	}); err != nil {
+		t.Fatalf("read partial head: %v", err)
+	}
+	if partialHead == partialFirst {
+		t.Fatal("terminal session conversation head unexpectedly changed")
 	}
 }
 

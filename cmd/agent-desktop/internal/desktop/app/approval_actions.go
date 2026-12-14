@@ -268,6 +268,7 @@ func (a *App) mirrorSessionApprovalsLocked() {
 	a.state.Session.FollowEnd = prev.FollowEnd
 	a.state.Session.LoadedAt = prev.LoadedAt
 	a.state.Session.Restore = prev.Restore
+	a.state.Session.RestoreStatus = prev.RestoreStatus
 	if prev.Err != "" && a.state.Session.Err == "" {
 		a.state.Session.Err = prev.Err
 	}

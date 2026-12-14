@@ -8,15 +8,19 @@
 package nodeclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
 )
 
 // ErrNoToken reports that the node token file is missing or unreadable.
@@ -24,6 +28,52 @@ var ErrNoToken = errors.New("nodeclient: node token unavailable")
 
 // ErrOffline reports that the node service is not reachable.
 var ErrOffline = errors.New("nodeclient: node service offline")
+
+// Worktree restore rejections mapped from the node's machine-readable codes.
+var (
+	ErrStaleFencing        = errors.New("nodeclient: stale fencing token")
+	ErrFencingExpired      = errors.New("nodeclient: fencing token expired")
+	ErrWrongWorktree       = errors.New("nodeclient: worktree not hosted by node")
+	ErrIdempotencyConflict = errors.New("nodeclient: idempotency conflict")
+	ErrRestoreFailed       = errors.New("nodeclient: worktree restore failed")
+	ErrRestoreNotFound     = errors.New("nodeclient: restore record not found")
+)
+
+// RemoteError preserves the HTTP status and machine code from a local service
+// rejection. Unwrap maps the node's code to a sentinel so callers can use
+// errors.Is without string matching.
+type RemoteError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *RemoteError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("nodeclient: %s: %s", e.Code, e.Message)
+	}
+	return fmt.Sprintf("nodeclient: node returned HTTP %d: %s", e.Status, e.Message)
+}
+
+// Unwrap exposes the sentinel matching Code.
+func (e *RemoteError) Unwrap() error {
+	switch e.Code {
+	case worktreerestore.CodeStaleFencing:
+		return ErrStaleFencing
+	case worktreerestore.CodeFencingExpired:
+		return ErrFencingExpired
+	case worktreerestore.CodeWrongWorktree:
+		return ErrWrongWorktree
+	case worktreerestore.CodeIdempotencyConflict:
+		return ErrIdempotencyConflict
+	case worktreerestore.CodeNotFound:
+		return ErrRestoreNotFound
+	case worktreerestore.CodeRestoreFailed, worktreerestore.CodeInvalidRequest:
+		return ErrRestoreFailed
+	default:
+		return nil
+	}
+}
 
 // Config configures the node client.
 type Config struct {
@@ -100,9 +150,10 @@ type Health struct {
 
 // Client is a local agent-node client.
 type Client struct {
-	socket    string
-	tokenFile string
-	http      *http.Client
+	socket      string
+	tokenFile   string
+	http        *http.Client
+	restoreHTTP *http.Client
 }
 
 // New validates cfg and builds a client.
@@ -115,17 +166,22 @@ func New(cfg Config) (*Client, error) {
 		return nil, errors.New("nodeclient: socket path is required")
 	}
 	hc := cfg.HTTPClient
+	restoreHC := cfg.HTTPClient
 	if hc == nil {
 		timeout := cfg.Timeout
 		if timeout <= 0 {
 			timeout = 2 * time.Second
 		}
-		hc = &http.Client{
-			Timeout:   timeout,
-			Transport: newTransport(socket),
+		transport := newTransport(socket)
+		hc = &http.Client{Timeout: timeout, Transport: transport}
+		// Git restore can legitimately take longer than a status probe.
+		restoreTimeout := timeout
+		if restoreTimeout < 2*time.Minute {
+			restoreTimeout = 2 * time.Minute
 		}
+		restoreHC = &http.Client{Timeout: restoreTimeout, Transport: newTransport(socket)}
 	}
-	return &Client{socket: socket, tokenFile: cfg.TokenFile, http: hc}, nil
+	return &Client{socket: socket, tokenFile: cfg.TokenFile, http: hc, restoreHTTP: restoreHC}, nil
 }
 
 // SocketPath is the configured local socket.
@@ -179,6 +235,94 @@ func (c *Client) get(ctx context.Context, path string, auth bool, out any) error
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return fmt.Errorf("nodeclient: decode %s: %w", path, err)
+	}
+	return nil
+}
+
+// RestoreWorktree asks the local agent-node to restore its worktree to the
+// checkpoint's Git tree/head. The node creates a safety snapshot first and
+// returns stage awaiting_hub (disk restored, Hub branch pending) until
+// CompleteWorktreeRestore is called. Replaying the same idempotency key
+// returns the stored result without a second restore.
+func (c *Client) RestoreWorktree(ctx context.Context, req worktreerestore.Request) (worktreerestore.Result, error) {
+	var out worktreerestore.Result
+	if err := c.doJSON(ctx, c.restoreHTTP, http.MethodPost, "/v1/worktree/restore", req, &out); err != nil {
+		return worktreerestore.Result{}, err
+	}
+	return out, nil
+}
+
+// CompleteWorktreeRestore marks the Hub conversation branch restored for an
+// idempotency key already accepted by RestoreWorktree.
+func (c *Client) CompleteWorktreeRestore(ctx context.Context, idempotencyKey string) (worktreerestore.Result, error) {
+	var out worktreerestore.Result
+	body := map[string]string{"idempotency_key": strings.TrimSpace(idempotencyKey)}
+	if err := c.doJSON(ctx, c.restoreHTTP, http.MethodPost, "/v1/worktree/restore/complete", body, &out); err != nil {
+		return worktreerestore.Result{}, err
+	}
+	return out, nil
+}
+
+// WorktreeRestoreStatus reads the durable restore record for an idempotency
+// key. It survives a node restart, so Desktop can inspect a pending partial
+// restore without replaying it.
+func (c *Client) WorktreeRestoreStatus(ctx context.Context, idempotencyKey string) (worktreerestore.Result, error) {
+	var out worktreerestore.Result
+	path := "/v1/worktree/restore?idempotency_key=" + url.QueryEscape(strings.TrimSpace(idempotencyKey))
+	if err := c.doJSON(ctx, c.restoreHTTP, http.MethodGet, path, nil, &out); err != nil {
+		return worktreerestore.Result{}, err
+	}
+	return out, nil
+}
+
+func (c *Client) doJSON(ctx context.Context, hc *http.Client, method, path string, input, out any) error {
+	if hc == nil {
+		hc = c.http
+	}
+	var body io.Reader
+	if input != nil {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return fmt.Errorf("nodeclient: encode %s %s: %w", method, path, err)
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://agent-node"+path, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	if input != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	token, err := c.readToken()
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := hc.Do(req)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		return fmt.Errorf("%w: %v", ErrOffline, err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w: node rejected the local token", ErrNoToken)
+	}
+	if resp.StatusCode != http.StatusOK {
+		var remote worktreerestore.ErrorBody
+		if json.Unmarshal(data, &remote) == nil && (remote.Code != "" || remote.Message != "") {
+			return &RemoteError{Status: resp.StatusCode, Code: remote.Code, Message: remote.Message}
+		}
+		return &RemoteError{Status: resp.StatusCode, Message: strings.TrimSpace(string(data))}
+	}
+	if out != nil {
+		if err := json.Unmarshal(data, out); err != nil {
+			return fmt.Errorf("nodeclient: decode %s %s: %w", method, path, err)
+		}
 	}
 	return nil
 }

@@ -202,8 +202,8 @@ func TestCheckpointRestoreDoubleConfirmation(t *testing.T) {
 	if !tt.HasText("irreversible") || !tt.HasText("Fencing token: 7") {
 		t.Fatalf("warning missing: %v", tt.Texts())
 	}
-	if !tt.HasText("Local workspace files are not modified") {
-		t.Fatalf("conversation-only restore scope missing: %v", tt.Texts())
+	if !tt.HasText("This restores the worktree files, Git ref/HEAD and the conversation branch") {
+		t.Fatalf("combined restore scope missing: %v", tt.Texts())
 	}
 	if err := tt.Click("Continue"); err != nil {
 		t.Fatalf("click continue: %v", err)
@@ -222,6 +222,53 @@ func TestCheckpointRestoreDoubleConfirmation(t *testing.T) {
 	}
 	if actions.restoreConfirms != 2 {
 		t.Fatalf("confirms = %d", actions.restoreConfirms)
+	}
+}
+
+func TestSessionRestoreStatusPartialAndRetry(t *testing.T) {
+	st := readyState()
+	st.Tab = app.TabSessions
+	st.Session = sessionState()
+	st.Session.RestoreStatus = &app.CheckpointRestoreStatus{
+		CheckpointID: "cp-1",
+		Selected:     app.CheckpointRef{ID: "cp-1", Label: "before fix"},
+		Stage:        "awaiting_hub",
+		DiskRestored: true,
+		Partial:      true,
+		Retryable:    true,
+		Error:        "hub unavailable",
+		SafetyRef:    "refs/agent-checkpoints/safety-1",
+	}
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	for _, want := range []string{
+		"Checkpoint restore",
+		"Disk restored to checkpoint before fix; conversation branch pending: hub unavailable",
+		"refs/agent-checkpoints/safety-1",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("missing partial restore status %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("Retry restore"); err != nil {
+		t.Fatalf("click retry restore: %v", err)
+	}
+	if actions.restoreRetries != 1 {
+		t.Fatalf("retry calls = %d, want 1", actions.restoreRetries)
+	}
+
+	st.Session.RestoreStatus.Partial = false
+	st.Session.RestoreStatus.Retryable = false
+	st.Session.RestoreStatus.Error = "node offline"
+	st.Session.RestoreStatus.Stage = "failed"
+	tt.Frame()
+	if !tt.HasText("Restore failed: node offline") {
+		t.Fatalf("missing failed restore status; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Retry restore"); ok {
+		t.Fatal("non-retryable failure must not show Retry restore")
 	}
 }
 

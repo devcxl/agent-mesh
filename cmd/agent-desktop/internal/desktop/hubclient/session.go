@@ -363,6 +363,7 @@ type Checkpoint struct {
 	GitTreeSHA                     string
 	GitRefName                     string
 	GitBranchName                  string
+	GitHeadDetached                bool
 	GitStageTreeSHA                string
 	DiffAttachmentID               string
 	IsSafetySnapshot               bool
@@ -381,15 +382,19 @@ type ListCheckpointsResult struct {
 // CreateCheckpointInput carries the minimal fields a manual desktop checkpoint
 // captures: the session's head message, its worktree identity and a label.
 type CreateCheckpointInput struct {
-	WorkspaceID    string
-	SessionID      string
-	MessageID      string
-	WorktreeID     string
-	Label          string
-	GitHeadSHA     string
-	GitBranchName  string
-	AgentStateJSON string
-	IdempotencyKey string
+	WorkspaceID      string
+	SessionID        string
+	MessageID        string
+	WorktreeID       string
+	Label            string
+	GitHeadSHA       string
+	GitTreeSHA       string
+	GitBranchName    string
+	GitHeadDetached  bool
+	GitStageTreeSHA  string
+	IsSafetySnapshot bool
+	AgentStateJSON   string
+	IdempotencyKey   string
 }
 
 // CreateCheckpoint snapshots a conversation branch. It does not touch worktree
@@ -402,15 +407,19 @@ func (c *Client) CreateCheckpoint(ctx context.Context, in CreateCheckpointInput)
 		return Checkpoint{}, err
 	}
 	req := &hubv1.CreateCheckpointRequest{
-		WorkspaceId:    in.WorkspaceID,
-		SessionId:      in.SessionID,
-		MessageId:      in.MessageID,
-		WorktreeId:     strings.TrimSpace(in.WorktreeID),
-		Label:          strings.TrimSpace(in.Label),
-		GitHeadSha:     strings.TrimSpace(in.GitHeadSHA),
-		GitBranchName:  strings.TrimSpace(in.GitBranchName),
-		AgentStateJson: strings.TrimSpace(in.AgentStateJSON),
-		IdempotencyKey: in.IdempotencyKey,
+		WorkspaceId:      in.WorkspaceID,
+		SessionId:        in.SessionID,
+		MessageId:        in.MessageID,
+		WorktreeId:       strings.TrimSpace(in.WorktreeID),
+		Label:            strings.TrimSpace(in.Label),
+		GitHeadSha:       strings.TrimSpace(in.GitHeadSHA),
+		GitTreeSha:       strings.TrimSpace(in.GitTreeSHA),
+		GitBranchName:    strings.TrimSpace(in.GitBranchName),
+		GitHeadDetached:  in.GitHeadDetached,
+		GitStageTreeSha:  strings.TrimSpace(in.GitStageTreeSHA),
+		IsSafetySnapshot: in.IsSafetySnapshot,
+		AgentStateJson:   strings.TrimSpace(in.AgentStateJSON),
+		IdempotencyKey:   in.IdempotencyKey,
 	}
 	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[hubv1.CreateCheckpointResponse], error) {
 		return c.checkpoint.CreateCheckpoint(ctx, c.withAuth(connect.NewRequest(req)))
@@ -510,6 +519,7 @@ func checkpointFromProto(cp *hubv1.Checkpoint) Checkpoint {
 		GitTreeSHA:                     cp.GetGitTreeSha(),
 		GitRefName:                     cp.GetGitRefName(),
 		GitBranchName:                  cp.GetGitBranchName(),
+		GitHeadDetached:                cp.GetGitHeadDetached(),
 		GitStageTreeSHA:                cp.GetGitStageTreeSha(),
 		DiffAttachmentID:               cp.GetDiffAttachmentId(),
 		IsSafetySnapshot:               cp.GetIsSafetySnapshot(),

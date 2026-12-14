@@ -74,7 +74,12 @@ sequenceDiagram
 
 非破坏性回滚的设计目标：先自动创建 `is_safety_snapshot = true` 的安全快照 → 恢复 `git_branch_name`/`HEAD` + `git read-tree --reset -u <tree_sha>` + 仅清理新增的非 ignored 未跟踪文件 → Hub 切换 `sessions.head_message_id`（不物理删除 `messages`，保留账单与 redo）；早于压缩水位线时同步恢复 `session_summary_snapshot`。
 
-> **当前实现状态**：生产路径只完成了 Hub 对话分支切换（`RestoreCheckpoint`）；`Node` 的 `gitops.RestoreSnapshot` 已实现但尚未从 Desktop 接线，因此恢复检查点**不会修改本地工作区文件**。工作树侧闭环由 [#84](https://github.com/devcxl/agent-mesh/issues/84) 跟踪。
+> **当前实现状态（#84 已接线）**：Desktop 的二次确认恢复先调用同机 `agent-node` 本地服务（UDS/Named Pipe，沿用 0600 token 的 Bearer 鉴权）的 `POST /v1/worktree/restore`，再调用 Hub `RestoreCheckpoint`。
+>
+> - **顺序**：Node 先校验工作树宿主与 fencing token，创建 Git 安全快照，执行 `gitops.RestoreSnapshot`（中止 merge/rebase → `read-tree --reset -u` → 清理新增未跟踪文件 → 恢复分支/HEAD），并按幂等键持久化阶段 `pending → safety_snapshot → restoring_git → switching_branch → awaiting_hub → done|failed`。Node 成功后返回 `awaiting_hub`（磁盘已恢复、Hub 对话分支待确认），Desktop 再用由同一确认幂等键派生的 Hub 幂等键调用 `RestoreCheckpoint`，成功后调用 `POST /v1/worktree/restore/complete` 将节点记录置为 `done`。
+> - **部分失败与重试**：Node 已恢复磁盘但 Hub 暂时不可用时，节点保留可重试的持久记录（重启不丢），Desktop 显示「磁盘已恢复，对话分支待恢复」而不是完整成功；重试沿用同一确认/ Hub 幂等键，Node 直接返回已存结果而不会再次执行 Git 恢复。
+> - **回滚**：Node 侧 Git 恢复中途失败时，若已创建安全快照则自动回滚到该快照并在记录中标注；Hub 侧失败则保留显式的持久部分状态，由 Desktop 展示并由用户重试。
+> - **fencing 与错误**：单会话/`--follow` 节点校验 `statusStore` 当前租约 token；常驻 daemon 为每个工作树记录运行中 worker 的租约 token 并持久化此前发现的工作树路径，活跃租约下必须匹配当前 token，否则返回可区分的 `stale_fencing_token` / `fencing_expired` / `wrong_worktree` 且不写盘。目标 Node 离线或不可达时 Desktop 明确报错，不声称工作树已恢复；仅无工作树快照的历史检查点才允许对话分支单独恢复。
 
 关键点：
 

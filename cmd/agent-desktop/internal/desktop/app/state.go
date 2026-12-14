@@ -785,6 +785,7 @@ type SessionState struct {
 	CheckpointsLoadedAt time.Time
 	CheckpointCreating  bool
 	Restore             *RestoreDialog
+	RestoreStatus       *CheckpointRestoreStatus
 	LoadedAt            time.Time
 	// Attachments maps attachment_id to metadata for the focused session. It is
 	// loaded from ListAttachments and lets transcript attachment blocks render
@@ -810,10 +811,34 @@ type CheckpointRef struct {
 	ID               string
 	Label            string
 	CreatedAt        time.Time
+	WorktreeID       string
 	GitBranchName    string
 	GitTreeSHA       string
+	GitHeadSHA       string
+	GitHeadDetached  bool
+	GitStageTreeSHA  string
 	IsSafetySnapshot bool
 	FromApproval     bool
+}
+
+// CheckpointRestoreStatus is the per-session desktop view of a combined
+// worktree + conversation restore. Partial means disk restoration succeeded
+// while the Hub conversation branch is still pending and retryable.
+type CheckpointRestoreStatus struct {
+	CheckpointID   string
+	WorktreeID     string
+	IdempotencyKey string
+	Stage          string
+	InProgress     bool
+	DiskRestored   bool
+	Partial        bool
+	Complete       bool
+	Retryable      bool
+	Error          string
+	SafetyRef      string
+	Selected       CheckpointRef
+	FencingToken   int64
+	SafetySnapshot bool
 }
 
 // RestoreStep is how far the checkpoint restore dialog has been confirmed.
@@ -1116,6 +1141,10 @@ func cloneState(s State) State {
 	if s.Session.Restore != nil {
 		restore := *s.Session.Restore
 		out.Session.Restore = &restore
+	}
+	if s.Session.RestoreStatus != nil {
+		status := *s.Session.RestoreStatus
+		out.Session.RestoreStatus = &status
 	}
 	out.Session.Composer.Attachments = append([]ComposerAttachment(nil), s.Session.Composer.Attachments...)
 	if s.Session.Composer.Pending != nil {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/sandbox"
 	"github.com/devcxl/agent-mesh/internal/node/toolhost/local"
+	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
 	"github.com/devcxl/agent-mesh/internal/obs"
 )
 
@@ -401,23 +403,40 @@ func runDaemon(
 	}
 
 	status := newDaemonStatusStore(cfg.NodeID, buildVersion(), cfg.ProtocolVersion, cfg.MaxSessions, time.Now)
+	registry, err := newDaemonWorktreeRegistry(cfg.StateDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: worktree registry: %v\n", err)
+		return 1
+	}
+	restoreStore, err := worktreerestore.OpenStore(filepath.Join(cfg.StateDir, "restore-state"))
+	if err != nil {
+		fmt.Fprintf(stderr, "error: worktree restore state: %v\n", err)
+		return 1
+	}
+	restoreService := newWorktreeRestoreService(worktreeRestoreConfig{
+		Store:    restoreStore,
+		Resolver: registry,
+		Logger:   logger,
+	})
 	listener, err := ListenLocal(cfg.SocketPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: local service listener: %v\n", err)
 		return 1
 	}
 	service := newLocalServiceWithSnapshot(listener, localToken, func() any { return status.Snapshot() })
+	service.SetRestoreService(restoreService)
 	service.Start()
 	defer func() { _ = service.Close() }()
 
 	worker := newDaemonWorker(daemonWorkerConfig{
-		Config:   cfg,
-		Logger:   logger,
-		Status:   status,
-		Clients:  factory,
-		Security: security,
-		MCP:      mcpCfg,
-		Metrics:  obsLeaseMetrics{instruments: provider.Instruments()},
+		Config:    cfg,
+		Logger:    logger,
+		Status:    status,
+		Clients:   factory,
+		Security:  security,
+		MCP:       mcpCfg,
+		Metrics:   obsLeaseMetrics{instruments: provider.Instruments()},
+		Worktrees: registry,
 	})
 	d, err := newDaemon(daemonConfig{
 		Logger:      logger,

@@ -8,7 +8,9 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
+	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/nodeclient"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/sessions"
+	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
 )
 
 // FocusSession opens a session and starts the live session stream. The
@@ -343,26 +345,69 @@ func (s State) SessionRestoreBlocked() bool {
 }
 
 func (a *App) restoreCheckpoint(dialog RestoreDialog) {
+	a.restoreCheckpointWithKey(dialog, "")
+}
+
+// RetryRestoreCheckpoint retries the last partial/failed restore with the same
+// confirmation idempotency key, so a disk-restored/Hub-pending node state and
+// an idempotent Hub RestoreCheckpoint converge without a second Git restore.
+func (a *App) RetryRestoreCheckpoint() {
+	a.mu.Lock()
+	sessionID := a.state.Session.SessionID
+	status := a.state.Session.RestoreStatus
+	offline := a.state.Offline
+	if sessionID == "" || status == nil || status.InProgress || !status.Retryable {
+		a.mu.Unlock()
+		return
+	}
+	if offline {
+		a.mu.Unlock()
+		a.update(func(s *State) { s.Session.Err = i18n.T("session.notice.offlineRestore") })
+		return
+	}
+	dialog := RestoreDialog{
+		CheckpointID:   status.CheckpointID,
+		Selected:       status.Selected,
+		Step:           RestoreStepConfirm,
+		FencingToken:   status.FencingToken,
+		SafetySnapshot: status.SafetySnapshot,
+	}
+	key := status.IdempotencyKey
+	a.mu.Unlock()
+	a.restoreCheckpointWithKey(dialog, key)
+}
+
+func (a *App) restoreCheckpointWithKey(dialog RestoreDialog, existingKey string) {
 	a.mu.Lock()
 	workspaceID := a.state.CurrentWorkspace
 	sessionID := a.state.Session.SessionID
+	sessionWorktreeID := a.state.Session.WorktreeID
 	fencing := dialog.FencingToken
 	if fencing == 0 {
 		fencing = a.state.Node.FencingToken
 	}
 	api := a.checkpoints
-	online := !a.state.Offline
+	nodeRestore := a.nodeRestore
+	offline := a.state.Offline
 	a.mu.Unlock()
 
 	if api == nil {
 		a.update(func(s *State) { s.Session.Err = i18n.T("session.notice.checkpointService") })
 		return
 	}
-	if !online {
+	if offline {
 		a.update(func(s *State) { s.Session.Err = i18n.T("session.notice.offlineRestore") })
 		return
 	}
-	key := newIdempotencyKey()
+	if sessionID == "" {
+		a.update(func(s *State) { s.Session.Err = i18n.T("session.notice.noSession") })
+		return
+	}
+	key := strings.TrimSpace(existingKey)
+	if key == "" {
+		key = newIdempotencyKey()
+	}
+	dialog.FencingToken = fencing
 	a.mu.Lock()
 	state := a.currentCheckpointRestoreLocked(sessionID)
 	// A new restore supersedes any marker from a previous one, so restoring
@@ -370,11 +415,129 @@ func (a *App) restoreCheckpoint(dialog RestoreDialog) {
 	state.pending = true
 	state.head = ""
 	state.eventID = ""
+	a.state.Session.RestoreStatus = &CheckpointRestoreStatus{
+		CheckpointID:   dialog.CheckpointID,
+		WorktreeID:     strings.TrimSpace(dialog.Selected.WorktreeID),
+		IdempotencyKey: key,
+		Stage:          worktreerestore.StagePending,
+		InProgress:     true,
+		Selected:       dialog.Selected,
+		FencingToken:   fencing,
+		SafetySnapshot: dialog.SafetySnapshot,
+	}
+	a.state.Session.Err = ""
+	a.state.Banner = ""
+	a.state.UpdatedAt = a.now()
 	a.mu.Unlock()
+	a.publish()
+
 	go func() {
-		ctx, cancel := a.actionContext(60 * time.Second)
+		ctx, cancel := a.actionContext(2 * time.Minute)
 		defer cancel()
-		res, err := api.RestoreCheckpoint(ctx, workspaceID, sessionID, dialog.CheckpointID, fencing, dialog.SafetySnapshot, key)
+
+		selected := dialog.Selected
+		found := selected.GitTreeSHA != "" || selected.GitHeadSHA != "" ||
+			selected.GitBranchName != "" || selected.WorktreeID != ""
+		if !found {
+			ref, ok, err := a.resolveCheckpointForRestore(ctx, api, workspaceID, sessionID, dialog.CheckpointID)
+			if err != nil {
+				a.finishRestoreFailure(sessionID, key, dialog.CheckpointID, dialog.Selected, fmtError("resolve checkpoint", err), true)
+				return
+			}
+			if ok {
+				selected = ref
+				found = true
+			}
+		}
+		hasWorktreeTarget := strings.TrimSpace(selected.GitTreeSHA) != ""
+		if !found && nodeRestore != nil {
+			a.finishRestoreFailure(sessionID, key, dialog.CheckpointID, selected,
+				errors.New(i18n.T("session.notice.checkpointMetadataMissing")), true)
+			return
+		}
+
+		if hasWorktreeTarget {
+			if nodeRestore == nil {
+				a.finishRestoreFailure(sessionID, key, dialog.CheckpointID, selected,
+					errors.New(i18n.T("session.notice.nodeRestoreUnavailable")), false)
+				return
+			}
+			worktreeID := strings.TrimSpace(selected.WorktreeID)
+			if worktreeID == "" {
+				worktreeID = strings.TrimSpace(sessionWorktreeID)
+			}
+			if worktreeID == "" {
+				a.finishRestoreFailure(sessionID, key, dialog.CheckpointID, selected,
+					errors.New(i18n.T("session.notice.wrongWorktree")), true)
+				return
+			}
+			a.update(func(s *State) {
+				if s.Session.SessionID != sessionID || s.Session.RestoreStatus == nil || s.Session.RestoreStatus.IdempotencyKey != key {
+					return
+				}
+				s.Session.RestoreStatus.WorktreeID = worktreeID
+				s.Session.RestoreStatus.Selected = selected
+			})
+			nodeReq := worktreerestore.Request{
+				WorktreeID:         worktreeID,
+				SessionID:          sessionID,
+				CheckpointID:       dialog.CheckpointID,
+				TargetTreeSHA:      strings.TrimSpace(selected.GitTreeSHA),
+				TargetHeadSHA:      strings.TrimSpace(selected.GitHeadSHA),
+				TargetBranchName:   strings.TrimSpace(selected.GitBranchName),
+				TargetHeadDetached: selected.GitHeadDetached,
+				FencingToken:       fencing,
+				IdempotencyKey:     key,
+			}
+			nodeRes, err := nodeRestore.RestoreWorktree(ctx, nodeReq)
+			if err != nil {
+				a.finishRestoreFailure(sessionID, key, dialog.CheckpointID, selected, err, true)
+				a.logger.Warn("node worktree restore failed", "session", sessionID, "checkpoint", dialog.CheckpointID, "err", err)
+				return
+			}
+			if nodeRes.Stage == worktreerestore.StageFailed || nodeRes.ErrorCode != "" ||
+				(nodeRes.Stage != worktreerestore.StageAwaitingHub && nodeRes.Stage != worktreerestore.StageDone) ||
+				!nodeRes.DiskRestored {
+				msg := nodeRes.Error
+				if msg == "" {
+					msg = i18n.T("session.notice.nodeRestoreIncomplete", nodeRes.Stage)
+				}
+				a.finishRestoreFailure(sessionID, key, dialog.CheckpointID, selected, errors.New(msg), true)
+				return
+			}
+			a.update(func(s *State) {
+				if s.Session.SessionID != sessionID || s.Session.RestoreStatus == nil || s.Session.RestoreStatus.IdempotencyKey != key {
+					return
+				}
+				st := s.Session.RestoreStatus
+				st.Stage = nodeRes.Stage
+				st.DiskRestored = nodeRes.DiskRestored
+				st.Partial = nodeRes.DiskRestored && nodeRes.HubPending
+				st.Retryable = nodeRes.HubPending
+				if nodeRes.SafetySnapshot != nil {
+					st.SafetyRef = nodeRes.SafetySnapshot.RefName
+				}
+			})
+			if nodeRes.Stage == worktreerestore.StageAwaitingHub {
+				a.update(func(s *State) {
+					if s.Session.SessionID == sessionID && s.Session.RestoreStatus != nil && s.Session.RestoreStatus.IdempotencyKey == key {
+						s.Session.RestoreStatus.Partial = true
+						s.Session.RestoreStatus.Retryable = true
+					}
+				})
+			}
+		} else {
+			a.update(func(s *State) {
+				if s.Session.SessionID != sessionID || s.Session.RestoreStatus == nil || s.Session.RestoreStatus.IdempotencyKey != key {
+					return
+				}
+				s.Session.RestoreStatus.Selected = selected
+				s.Session.RestoreStatus.WorktreeID = strings.TrimSpace(selected.WorktreeID)
+			})
+		}
+
+		hubKey := "hub-restore-" + key
+		res, err := api.RestoreCheckpoint(ctx, workspaceID, sessionID, dialog.CheckpointID, fencing, dialog.SafetySnapshot, hubKey)
 		a.mu.Lock()
 		state := a.currentCheckpointRestoreLocked(sessionID)
 		state.pending = false
@@ -382,11 +545,7 @@ func (a *App) restoreCheckpoint(dialog RestoreDialog) {
 		seenHead := state.head
 		a.mu.Unlock()
 		if err != nil {
-			a.update(func(s *State) {
-				if s.Session.SessionID == sessionID {
-					s.Session.Err = i18n.T("session.notice.restoreFailed", hubclient.DescribeError(err))
-				}
-			})
+			a.finishRestoreFailure(sessionID, key, dialog.CheckpointID, selected, err, true)
 			a.logger.Warn("restore checkpoint failed", "session", sessionID, "checkpoint", dialog.CheckpointID, "err", err)
 			if eventSeen {
 				// The Hub still published checkpoint_restored before the RPC
@@ -397,18 +556,45 @@ func (a *App) restoreCheckpoint(dialog RestoreDialog) {
 			}
 			return
 		}
+
+		if hasWorktreeTarget && nodeRestore != nil {
+			completeCtx, completeCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_, completeErr := nodeRestore.CompleteWorktreeRestore(completeCtx, key)
+			completeCancel()
+			if completeErr != nil {
+				a.logger.Warn("complete node worktree restore failed", "session", sessionID, "checkpoint", dialog.CheckpointID, "err", completeErr)
+			}
+		}
+
 		a.update(func(s *State) {
 			if s.Session.SessionID != sessionID {
 				return
 			}
 			s.Session.Err = ""
+			if s.Session.RestoreStatus != nil && s.Session.RestoreStatus.IdempotencyKey == key {
+				st := s.Session.RestoreStatus
+				st.InProgress = false
+				st.Partial = false
+				st.Retryable = false
+				st.Error = ""
+				st.Stage = worktreerestore.StageDone
+				st.Complete = true
+				st.Selected = selected
+				if hasWorktreeTarget {
+					st.DiskRestored = true
+				}
+			}
 			if res.NewHeadMessageID != "" {
 				s.Session.HeadMessageID = res.NewHeadMessageID
 			}
 			if res.SummaryRestored {
 				s.Session.Summary = res.RestoredSummary
 			}
-			s.Banner = i18n.T("session.notice.restored", dialog.CheckpointID)
+			if hasWorktreeTarget {
+				s.Banner = i18n.T("session.notice.restored", dialog.CheckpointID)
+			} else {
+				s.Banner = i18n.T("session.notice.restoredConversationOnly", dialog.CheckpointID)
+			}
 		})
 		// A restore rewrites the branch head; drop the old transcript and
 		// resubscribe with no cursor so the Hub sends a fresh snapshot. A
@@ -417,6 +603,86 @@ func (a *App) restoreCheckpoint(dialog RestoreDialog) {
 		a.reloadSessionFromSnapshotAt(sessionID, res.NewHeadMessageID)
 		a.noteCheckpointReload(sessionID, res.NewHeadMessageID, "")
 	}()
+}
+
+func fmtError(prefix string, err error) error {
+	return errors.New(prefix + ": " + err.Error())
+}
+
+// resolveCheckpointForRestore finds a checkpoint's Git metadata when the user
+// typed an id or picked an approval-pinned checkpoint without list metadata.
+// It walks ListCheckpoints pages including safety snapshots.
+func (a *App) resolveCheckpointForRestore(ctx context.Context, api CheckpointAPI, workspaceID, sessionID, checkpointID string) (CheckpointRef, bool, error) {
+	var pageToken string
+	for page := 0; page < 20; page++ {
+		res, err := api.ListCheckpoints(ctx, workspaceID, sessionID, "", true, 200, pageToken)
+		if err != nil {
+			return CheckpointRef{}, false, err
+		}
+		for _, cp := range res.Checkpoints {
+			if cp.ID == checkpointID {
+				return checkpointRefFromHub(cp), true, nil
+			}
+		}
+		if res.NextPageToken == "" || res.NextPageToken == pageToken {
+			break
+		}
+		pageToken = res.NextPageToken
+	}
+	return CheckpointRef{}, false, nil
+}
+
+func (a *App) finishRestoreFailure(sessionID, key, checkpointID string, selected CheckpointRef, cause error, retryable bool) {
+	text := restoreErrorText(cause)
+	a.update(func(s *State) {
+		if s.Session.SessionID != sessionID {
+			return
+		}
+		st := s.Session.RestoreStatus
+		if st == nil || st.IdempotencyKey != key {
+			st = &CheckpointRestoreStatus{
+				CheckpointID:   checkpointID,
+				IdempotencyKey: key,
+				Selected:       selected,
+			}
+			s.Session.RestoreStatus = st
+		}
+		st.InProgress = false
+		st.Error = text
+		st.Retryable = retryable
+		st.Partial = st.DiskRestored
+		if st.Partial {
+			if st.Stage == "" || st.Stage == worktreerestore.StageFailed {
+				st.Stage = worktreerestore.StageAwaitingHub
+			}
+			s.Session.Err = i18n.T("session.notice.restorePartial", checkpointID, text)
+		} else {
+			st.Stage = worktreerestore.StageFailed
+			s.Session.Err = i18n.T("session.notice.restoreFailed", text)
+		}
+	})
+}
+
+func restoreErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, nodeclient.ErrOffline):
+		return i18n.T("session.notice.nodeOffline")
+	case errors.Is(err, nodeclient.ErrStaleFencing):
+		return i18n.T("session.notice.fencingStale")
+	case errors.Is(err, nodeclient.ErrFencingExpired):
+		return i18n.T("session.notice.fencingExpired")
+	case errors.Is(err, nodeclient.ErrWrongWorktree):
+		return i18n.T("session.notice.wrongWorktree")
+	case errors.Is(err, nodeclient.ErrNoToken):
+		return i18n.T("session.notice.nodeUnauthorized")
+	case errors.Is(err, nodeclient.ErrIdempotencyConflict):
+		return i18n.T("session.notice.idempotencyConflict")
+	default:
+		return hubclient.DescribeError(err)
+	}
 }
 
 // reloadSessionFromSnapshot clears the transcript and reconnects with an empty
@@ -450,6 +716,7 @@ func (a *App) reloadSessionFromSnapshotAt(sessionID, headMessageID string) {
 	a.state.Session.Source = SourceNone
 	a.state.Session.FollowEnd = prev.FollowEnd
 	a.state.Session.WorktreeID = prev.WorktreeID
+	a.state.Session.RestoreStatus = prev.RestoreStatus
 	if head := strings.TrimSpace(headMessageID); head != "" {
 		a.state.Session.HeadMessageID = head
 	}
@@ -778,6 +1045,7 @@ func sessionStateFrom(model sessions.State, prev SessionState) SessionState {
 		CheckpointsLoadedAt:    prev.CheckpointsLoadedAt,
 		CheckpointCreating:     prev.CheckpointCreating,
 		Restore:                prev.Restore,
+		RestoreStatus:          prev.RestoreStatus,
 		LoadedAt:               prev.LoadedAt,
 		Attachments:            cloneAttachments(prev.Attachments),
 		AttachmentsSessionID:   prev.AttachmentsSessionID,
@@ -825,8 +1093,12 @@ func checkpointRefFromHub(cp hubclient.Checkpoint) CheckpointRef {
 		ID:               cp.ID,
 		Label:            label,
 		CreatedAt:        cp.CreatedAt,
+		WorktreeID:       cp.WorktreeID,
 		GitBranchName:    cp.GitBranchName,
 		GitTreeSHA:       cp.GitTreeSHA,
+		GitHeadSHA:       cp.GitHeadSHA,
+		GitHeadDetached:  cp.GitHeadDetached,
+		GitStageTreeSHA:  cp.GitStageTreeSHA,
 		IsSafetySnapshot: cp.IsSafetySnapshot,
 	}
 }
@@ -954,8 +1226,12 @@ func checkpointRefFrom(cp hubclient.Checkpoint) CheckpointRef {
 		ID:               cp.ID,
 		Label:            cp.Label,
 		CreatedAt:        cp.CreatedAt,
+		WorktreeID:       cp.WorktreeID,
 		GitBranchName:    cp.GitBranchName,
 		GitTreeSHA:       cp.GitTreeSHA,
+		GitHeadSHA:       cp.GitHeadSHA,
+		GitHeadDetached:  cp.GitHeadDetached,
+		GitStageTreeSHA:  cp.GitStageTreeSHA,
 		IsSafetySnapshot: cp.IsSafetySnapshot,
 	}
 }
