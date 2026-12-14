@@ -612,6 +612,11 @@ func (s *Server) SessionClaim(
 	return connect.NewResponse(resp), nil
 }
 
+// approvalWaiterTTLSeconds is the short lease a waiting node refreshes while
+// blocked on ApprovalService.Wait. A crash lets it lapse so orphaned approvals
+// become resumable quickly, while a healthy waiter is never offered as work.
+const approvalWaiterTTLSeconds = 15
+
 // SessionHeartbeat extends a session's execution_deadline_at when still active and unexpired.
 func (s *Server) SessionHeartbeat(
 	ctx context.Context,
@@ -644,6 +649,18 @@ func (s *Server) SessionHeartbeat(
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("lease_owner_id exceeds 128 characters"))
 	}
 
+	var waiterBatchID *uuid.UUID
+	if raw := strings.TrimSpace(req.Msg.GetApprovalBatchId()); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil || parsed == uuid.Nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid approval_batch_id"))
+		}
+		if scope.DeviceID == nil {
+			return nil, connect.NewError(connect.CodePermissionDenied, errors.New("approval waiter heartbeat requires a device"))
+		}
+		waiterBatchID = &parsed
+	}
+
 	var resp *hubv1.SessionHeartbeatResponse
 	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		var (
@@ -672,6 +689,28 @@ func (s *Server) SessionHeartbeat(
 				sessionID, leaseOwnerID,
 			); err != nil {
 				return err
+			}
+			if waiterBatchID != nil {
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO approval_waiters (
+						session_id, workspace_id, device_id, approval_batch_id, expires_at, updated_at
+					)
+					SELECT s.id, s.workspace_id, $2, $3,
+					       clock_timestamp() + make_interval(secs => $4),
+					       clock_timestamp()
+					FROM sessions s
+					WHERE s.id = $1
+					  AND s.status = 'waiting_approval'
+					ON CONFLICT (session_id) DO UPDATE
+					SET workspace_id = EXCLUDED.workspace_id,
+					    device_id = EXCLUDED.device_id,
+					    approval_batch_id = EXCLUDED.approval_batch_id,
+					    expires_at = EXCLUDED.expires_at,
+					    updated_at = clock_timestamp()`,
+					sessionID, scope.DeviceID, *waiterBatchID, approvalWaiterTTLSeconds,
+				); err != nil {
+					return err
+				}
 			}
 		}
 

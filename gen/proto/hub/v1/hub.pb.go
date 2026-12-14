@@ -1647,8 +1647,12 @@ type SessionHeartbeatRequest struct {
 	SessionId               string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	ExecutionTimeoutSeconds *int32                 `protobuf:"varint,2,opt,name=execution_timeout_seconds,json=executionTimeoutSeconds,proto3,oneof" json:"execution_timeout_seconds,omitempty"`
 	LeaseOwnerId            string                 `protobuf:"bytes,3,opt,name=lease_owner_id,json=leaseOwnerId,proto3" json:"lease_owner_id,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Set while this device is blocked waiting for an approval batch. The Hub
+	// refreshes a short-TTL durable waiter lease so work discovery distinguishes
+	// a live approval waiter from an orphaned session after a node crash.
+	ApprovalBatchId string `protobuf:"bytes,4,opt,name=approval_batch_id,json=approvalBatchId,proto3" json:"approval_batch_id,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SessionHeartbeatRequest) Reset() {
@@ -1698,6 +1702,13 @@ func (x *SessionHeartbeatRequest) GetExecutionTimeoutSeconds() int32 {
 func (x *SessionHeartbeatRequest) GetLeaseOwnerId() string {
 	if x != nil {
 		return x.LeaseOwnerId
+	}
+	return ""
+}
+
+func (x *SessionHeartbeatRequest) GetApprovalBatchId() string {
+	if x != nil {
+		return x.ApprovalBatchId
 	}
 	return ""
 }
@@ -4006,9 +4017,12 @@ type WaitForWorkRequest struct {
 	// Long-poll budget in seconds. Defaults to 30, values above 60 are clamped.
 	TimeoutSeconds int32 `protobuf:"varint,1,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
 	// Maximum work items to return. Defaults to 1, values above 16 are clamped.
-	Limit         int32 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Limit int32 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	// Sessions already owned by an in-flight worker in this daemon. Discovery
+	// must not return them again even if their waiter heartbeat/lease lapsed.
+	ExcludeSessionIds []string `protobuf:"bytes,3,rep,name=exclude_session_ids,json=excludeSessionIds,proto3" json:"exclude_session_ids,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *WaitForWorkRequest) Reset() {
@@ -4053,6 +4067,13 @@ func (x *WaitForWorkRequest) GetLimit() int32 {
 		return x.Limit
 	}
 	return 0
+}
+
+func (x *WaitForWorkRequest) GetExcludeSessionIds() []string {
+	if x != nil {
+		return x.ExcludeSessionIds
+	}
+	return nil
 }
 
 type WaitForWorkResponse struct {
@@ -9305,8 +9326,13 @@ type ListSessionApprovalsRequest struct {
 	SessionId   string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	// Optional; restricts the response to one approval batch.
 	ApprovalBatchId *string `protobuf:"bytes,3,opt,name=approval_batch_id,json=approvalBatchId,proto3,oneof" json:"approval_batch_id,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Page size (default 200, capped at 200). Pagination prevents silent
+	// truncation of long approval histories.
+	PageSize int32 `protobuf:"varint,4,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	// Opaque cursor from a previous response's next_page_token.
+	PageToken     string `protobuf:"bytes,5,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListSessionApprovalsRequest) Reset() {
@@ -9360,6 +9386,20 @@ func (x *ListSessionApprovalsRequest) GetApprovalBatchId() string {
 	return ""
 }
 
+func (x *ListSessionApprovalsRequest) GetPageSize() int32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
+func (x *ListSessionApprovalsRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
 type ListSessionApprovalsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Ordered newest first (created_at DESC, id DESC).
@@ -9369,6 +9409,8 @@ type ListSessionApprovalsResponse struct {
 	SessionExecutionFencingToken int64 `protobuf:"varint,2,opt,name=session_execution_fencing_token,json=sessionExecutionFencingToken,proto3" json:"session_execution_fencing_token,omitempty"`
 	// Current persisted session status (e.g. waiting_approval, active).
 	SessionStatus string `protobuf:"bytes,3,opt,name=session_status,json=sessionStatus,proto3" json:"session_status,omitempty"`
+	// Opaque cursor for the next page; empty when the listing is complete.
+	NextPageToken string `protobuf:"bytes,4,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -9420,6 +9462,13 @@ func (x *ListSessionApprovalsResponse) GetSessionExecutionFencingToken() int64 {
 func (x *ListSessionApprovalsResponse) GetSessionStatus() string {
 	if x != nil {
 		return x.SessionStatus
+	}
+	return ""
+}
+
+func (x *ListSessionApprovalsResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
 	}
 	return ""
 }
@@ -10379,12 +10428,13 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\aclaimed\x18\x01 \x01(\bR\aclaimed\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12N\n" +
 	"\x15execution_deadline_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x13executionDeadlineAt\x12\x16\n" +
-	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xbd\x01\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xe9\x01\n" +
 	"\x17SessionHeartbeatRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12?\n" +
 	"\x19execution_timeout_seconds\x18\x02 \x01(\x05H\x00R\x17executionTimeoutSeconds\x88\x01\x01\x12$\n" +
-	"\x0elease_owner_id\x18\x03 \x01(\tR\fleaseOwnerIdB\x1c\n" +
+	"\x0elease_owner_id\x18\x03 \x01(\tR\fleaseOwnerId\x12*\n" +
+	"\x11approval_batch_id\x18\x04 \x01(\tR\x0fapprovalBatchIdB\x1c\n" +
 	"\x1a_execution_timeout_seconds\"\x9e\x01\n" +
 	"\x18SessionHeartbeatResponse\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\bR\baccepted\x12N\n" +
@@ -10595,10 +10645,11 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\x06closed\x18\x02 \x01(\bR\x06closed\x12-\n" +
 	"\x06status\x18\x03 \x01(\x0e2\x15.hub.v1.SessionStatusR\x06status\x12&\n" +
 	"\x0fhead_message_id\x18\x04 \x01(\tR\rheadMessageId\x12B\n" +
-	"\x0fpending_turn_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\rpendingTurnAt\"S\n" +
+	"\x0fpending_turn_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\rpendingTurnAt\"\x83\x01\n" +
 	"\x12WaitForWorkRequest\x12'\n" +
 	"\x0ftimeout_seconds\x18\x01 \x01(\x05R\x0etimeoutSeconds\x12\x14\n" +
-	"\x05limit\x18\x02 \x01(\x05R\x05limit\">\n" +
+	"\x05limit\x18\x02 \x01(\x05R\x05limit\x12.\n" +
+	"\x13exclude_session_ids\x18\x03 \x03(\tR\x11excludeSessionIds\">\n" +
 	"\x13WaitForWorkResponse\x12'\n" +
 	"\x04work\x18\x01 \x03(\v2\x13.hub.v1.SessionWorkR\x04work\"\x9c\x04\n" +
 	"\vSessionWork\x12\x1d\n" +
@@ -11114,17 +11165,21 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\x13GetApprovalResponse\x120\n" +
 	"\bapproval\x18\x01 \x01(\v2\x14.hub.v1.ToolApprovalR\bapproval\x12.\n" +
 	"\x13batch_pending_count\x18\x02 \x01(\x05R\x11batchPendingCount\x12*\n" +
-	"\x11batch_total_count\x18\x03 \x01(\x05R\x0fbatchTotalCount\"\xa6\x01\n" +
+	"\x11batch_total_count\x18\x03 \x01(\x05R\x0fbatchTotalCount\"\xe2\x01\n" +
 	"\x1bListSessionApprovalsRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x02 \x01(\tR\tsessionId\x12/\n" +
-	"\x11approval_batch_id\x18\x03 \x01(\tH\x00R\x0fapprovalBatchId\x88\x01\x01B\x14\n" +
-	"\x12_approval_batch_id\"\xc0\x01\n" +
+	"\x11approval_batch_id\x18\x03 \x01(\tH\x00R\x0fapprovalBatchId\x88\x01\x01\x12\x1b\n" +
+	"\tpage_size\x18\x04 \x01(\x05R\bpageSize\x12\x1d\n" +
+	"\n" +
+	"page_token\x18\x05 \x01(\tR\tpageTokenB\x14\n" +
+	"\x12_approval_batch_id\"\xe8\x01\n" +
 	"\x1cListSessionApprovalsResponse\x122\n" +
 	"\tapprovals\x18\x01 \x03(\v2\x14.hub.v1.ToolApprovalR\tapprovals\x12E\n" +
 	"\x1fsession_execution_fencing_token\x18\x02 \x01(\x03R\x1csessionExecutionFencingToken\x12%\n" +
-	"\x0esession_status\x18\x03 \x01(\tR\rsessionStatus\"\x98\x02\n" +
+	"\x0esession_status\x18\x03 \x01(\tR\rsessionStatus\x12&\n" +
+	"\x0fnext_page_token\x18\x04 \x01(\tR\rnextPageToken\"\x98\x02\n" +
 	"\x16ResolveApprovalRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x1f\n" +
 	"\vapproval_id\x18\x02 \x01(\tR\n" +

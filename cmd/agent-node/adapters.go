@@ -272,6 +272,9 @@ func convertSnapshot(snap *hubv1.SessionSnapshot) (*runtime.SessionSnapshot, err
 	out := &runtime.SessionSnapshot{
 		Summary: snap.GetSummary(),
 	}
+	if status := snap.GetStatus(); status != hubv1.SessionStatus_SESSION_STATUS_UNSPECIFIED {
+		out.Status = strings.ToLower(strings.TrimPrefix(status.String(), "SESSION_STATUS_"))
+	}
 	var err error
 	if out.SessionID, err = parseOptionalUUID(snap.GetSessionId()); err != nil {
 		return nil, err

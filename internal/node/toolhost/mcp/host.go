@@ -167,6 +167,14 @@ func (h *Host) ListTools(ctx context.Context, name string) ([]Tool, error) {
 
 // CallTool invokes a tool after re-verifying the server's schema hash.
 func (h *Host) CallTool(ctx context.Context, serverName, toolName string, args json.RawMessage) (CallResult, error) {
+	return h.CallToolWithIdempotency(ctx, "", serverName, toolName, args)
+}
+
+// CallToolWithIdempotency invokes a tool and propagates a stable idempotency
+// key to MCP servers via the protocol's _meta extension when non-empty. Servers
+// that do not understand _meta ignore it; the node-side execution journal still
+// guarantees at-most-once execution.
+func (h *Host) CallToolWithIdempotency(ctx context.Context, idempotencyKey, serverName, toolName string, args json.RawMessage) (CallResult, error) {
 	s, err := h.lookup(serverName)
 	if err != nil {
 		return CallResult{}, err
@@ -177,7 +185,7 @@ func (h *Host) CallTool(ctx context.Context, serverName, toolName string, args j
 	if _, err := s.listTools(ctx); err != nil {
 		return CallResult{}, err
 	}
-	return s.callTool(ctx, toolName, args)
+	return s.callTool(ctx, toolName, args, idempotencyKey)
 }
 
 // Close terminates every server session and its process tree.
@@ -349,7 +357,7 @@ func (s *server) listTools(ctx context.Context) ([]Tool, error) {
 	return tools, nil
 }
 
-func (s *server) callTool(ctx context.Context, name string, args json.RawMessage) (CallResult, error) {
+func (s *server) callTool(ctx context.Context, name string, args json.RawMessage, idempotencyKey string) (CallResult, error) {
 	s.mu.Lock()
 	conn := s.conn
 	s.mu.Unlock()
@@ -365,10 +373,14 @@ func (s *server) callTool(ctx context.Context, name string, args json.RawMessage
 	callCtx, cancel := withTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
 
-	raw, err := conn.Request(callCtx, "tools/call", map[string]any{
+	params := map[string]any{
 		"name":      name,
 		"arguments": json.RawMessage(args),
-	})
+	}
+	if key := strings.TrimSpace(idempotencyKey); key != "" {
+		params["_meta"] = map[string]any{"agent_mesh/idempotency_key": key}
+	}
+	raw, err := conn.Request(callCtx, "tools/call", params)
 	if err != nil {
 		if isTransportFailure(err) {
 			s.markBroken(conn)

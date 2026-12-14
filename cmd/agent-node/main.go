@@ -174,6 +174,21 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	turnCtx, cancelTurn := context.WithCancel(ctx)
 	defer cancelTurn()
 
+	leaseStates := newLeaseStateTracker()
+	store := newStatusStore(StatusSnapshot{
+		NodeID:          cfg.NodeID,
+		Version:         buildVersion(),
+		Protocol:        cfg.ProtocolVersion,
+		ProtocolVersion: cfg.ProtocolVersion,
+		SessionID:       cfg.SessionID,
+		WorktreeID:      cfg.WorktreeID,
+		WorkspaceID:     cfg.Workspace,
+		LeaseOwnerID:    ownerID,
+		LeaseSessionID:  cfg.SessionID,
+		FencingToken:    0,
+		State:           string(runtime.StatePrepareContext),
+		StartedAt:       startedAt,
+	}, time.Now)
 	guard, err := lease.NewGuard(lease.Config{
 		Client:                  &leaseAdapter{client: hubClient},
 		WorktreeID:              cfg.WorktreeID,
@@ -187,6 +202,14 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		OnLeaseLost: func(err error) {
 			logger.Error("worktree lease lost; cancelling turn", "err", err)
 			cancelTurn()
+		},
+		OnLeaseChange: func(snapshot lease.Snapshot) {
+			leaseStates.Update(snapshot)
+			if snapshot.Held {
+				store.SetFencing(snapshot.FencingToken)
+			} else {
+				store.SetFencing(0)
+			}
 		},
 		Metrics: obsLeaseMetrics{instruments: provider.Instruments()},
 	})
@@ -227,20 +250,6 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	heartbeat.Start(ctx)
 	defer heartbeat.Stop()
 
-	store := newStatusStore(StatusSnapshot{
-		NodeID:          cfg.NodeID,
-		Version:         buildVersion(),
-		Protocol:        cfg.ProtocolVersion,
-		ProtocolVersion: cfg.ProtocolVersion,
-		SessionID:       cfg.SessionID,
-		WorktreeID:      cfg.WorktreeID,
-		WorkspaceID:     cfg.Workspace,
-		LeaseOwnerID:    ownerID,
-		LeaseSessionID:  cfg.SessionID,
-		FencingToken:    guard.FencingToken(),
-		State:           string(runtime.StatePrepareContext),
-		StartedAt:       startedAt,
-	}, time.Now)
 	restoreStore, err := worktreerestore.OpenStore(filepath.Join(cfg.StateDir, "restore-state"))
 	if err != nil {
 		fmt.Fprintf(stderr, "error: worktree restore state: %v\n", err)
@@ -248,7 +257,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	restoreService := newWorktreeRestoreService(worktreeRestoreConfig{
 		Store:    restoreStore,
-		Resolver: newSingleWorktreeResolver(cfg.WorktreeID, cfg.WorktreeDir, store),
+		Resolver: newLeaseAwareSingleResolver(cfg.WorktreeID, cfg.WorktreeDir, cfg.SessionID, leaseStates),
 		Logger:   logger,
 	})
 	listener, err := ListenLocal(cfg.SocketPath)
@@ -269,6 +278,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		WorktreeID:       uuid.MustParse(cfg.WorktreeID),
 		ModelID:          cfg.ModelID,
 		SystemPrompt:     cfg.SystemPrompt,
+		StateDir:         cfg.StateDir,
 		HubClient:        hubClient,
 		StreamHubClient:  streamHubClient,
 		ApprovalClient:   approvalClient,

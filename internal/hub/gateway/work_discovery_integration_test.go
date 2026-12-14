@@ -456,15 +456,17 @@ func TestWaitForWorkApprovalResumeLane(t *testing.T) {
 		t.Fatalf("resolved approval work = %+v", work)
 	}
 
-	// Once a tool_result is persisted the session is no longer a dangling
-	// approval and must not be offered again.
+	// Once a tool_result is persisted on the active branch and the head advances
+	// to it, the session is no longer a dangling approval and must not be
+	// offered again.
 	resultMsg := uuid.New()
-	wdExec(t, sysPool, `INSERT INTO messages (id, session_id, workspace_id, role, status)
-		VALUES ($1, $2, $3, 'tool', 'completed')`, resultMsg, sessionID, f.workspace)
+	wdExec(t, sysPool, `INSERT INTO messages (id, session_id, workspace_id, role, status, parent_id)
+		VALUES ($1, $2, $3, 'tool', 'completed', $4)`, resultMsg, sessionID, f.workspace, msgID)
 	wdExec(t, sysPool, `INSERT INTO message_blocks (
 		id, message_id, session_id, workspace_id, seq_index, block_type, tool_call_id
 	) VALUES ($1, $2, $3, $4, 0, 'tool_result', 'call_1')`,
 		uuid.New(), resultMsg, sessionID, f.workspace)
+	wdExec(t, sysPool, `UPDATE sessions SET head_message_id = $2 WHERE id = $1`, sessionID, resultMsg)
 	wdExpectNone(t, client)
 }
 

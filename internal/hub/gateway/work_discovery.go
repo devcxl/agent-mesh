@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -79,11 +80,20 @@ func (s *Server) WaitForWork(
 		limit = maxWorkDiscoveryLimit
 	}
 
+	excludePG := make([]pgtype.UUID, 0, len(req.Msg.GetExcludeSessionIds()))
+	for _, raw := range req.Msg.GetExcludeSessionIds() {
+		excluded, err := uuid.Parse(strings.TrimSpace(raw))
+		if err != nil || excluded == uuid.Nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid exclude_session_ids entry %q", raw))
+		}
+		excludePG = append(excludePG, sessionUUIDToPG(excluded))
+	}
+
 	// The long-poll reuses the request context so a client disconnect or server
 	// shutdown ends the loop immediately.
 	deadline := time.Now().Add(time.Duration(timeout) * time.Second)
 	for {
-		work, err := s.listDeviceWork(ctx, deviceID, int(limit))
+		work, err := s.listDeviceWork(ctx, deviceID, excludePG, int(limit))
 		if err != nil {
 			return nil, err
 		}
@@ -113,9 +123,12 @@ func (s *Server) WaitForWork(
 // transaction so the long-poll never pins a connection or a snapshot while
 // waiting. The device identity is a bound parameter; the queries themselves
 // enforce the `execute` grant, workspace boundary, online status and capacity.
-func (s *Server) listDeviceWork(ctx context.Context, deviceID uuid.UUID, limit int) ([]*hubv1.SessionWork, error) {
+func (s *Server) listDeviceWork(ctx context.Context, deviceID uuid.UUID, exclude []pgtype.UUID, limit int) ([]*hubv1.SessionWork, error) {
 	out := make([]*hubv1.SessionWork, 0, limit)
 	devicePG := sessionUUIDToPG(deviceID)
+	if exclude == nil {
+		exclude = make([]pgtype.UUID, 0)
+	}
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		q := db.New(tx)
 
@@ -123,8 +136,9 @@ func (s *Server) listDeviceWork(ctx context.Context, deviceID uuid.UUID, limit i
 		// decision landed while no node was running) already holds an active slot
 		// and must be reattached before any new work is started.
 		approvals, err := q.DaemonListApprovalResumeWork(ctx, db.DaemonListApprovalResumeWorkParams{
-			DeviceID: devicePG,
-			RowLimit: int32(limit),
+			DeviceID:          devicePG,
+			ExcludeSessionIds: exclude,
+			RowLimit:          int32(limit),
 		})
 		if err != nil {
 			return fmt.Errorf("list approval resume work: %w", err)
@@ -144,8 +158,9 @@ func (s *Server) listDeviceWork(ctx context.Context, deviceID uuid.UUID, limit i
 		// Pending turns next: they are user-visible follow-ups on an idle
 		// session and should not queue behind a deep task backlog.
 		pending, err := q.DaemonListPendingTurnWork(ctx, db.DaemonListPendingTurnWorkParams{
-			DeviceID: devicePG,
-			RowLimit: int32(limit - len(out)),
+			DeviceID:          devicePG,
+			ExcludeSessionIds: exclude,
+			RowLimit:          int32(limit - len(out)),
 		})
 		if err != nil {
 			return fmt.Errorf("list pending turn work: %w", err)
@@ -160,8 +175,9 @@ func (s *Server) listDeviceWork(ctx context.Context, deviceID uuid.UUID, limit i
 		}
 
 		queued, err := q.DaemonListQueuedWork(ctx, db.DaemonListQueuedWorkParams{
-			DeviceID: devicePG,
-			RowLimit: int32(limit - len(out)),
+			DeviceID:          devicePG,
+			ExcludeSessionIds: exclude,
+			RowLimit:          int32(limit - len(out)),
 		})
 		if err != nil {
 			return fmt.Errorf("list queued work: %w", err)

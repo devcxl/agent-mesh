@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -55,7 +56,7 @@ type sessionWork struct {
 
 // workDiscovery is the resident node's discovery surface.
 type workDiscovery interface {
-	WaitForWork(ctx context.Context, timeoutSeconds, limit int32) ([]sessionWork, error)
+	WaitForWork(ctx context.Context, timeoutSeconds, limit int32, excludeSessionIDs []string) ([]sessionWork, error)
 }
 
 // hubWorkDiscovery adapts HubControlService.WaitForWork.
@@ -63,10 +64,11 @@ type hubWorkDiscovery struct {
 	client hubv1connect.HubControlServiceClient
 }
 
-func (d *hubWorkDiscovery) WaitForWork(ctx context.Context, timeoutSeconds, limit int32) ([]sessionWork, error) {
+func (d *hubWorkDiscovery) WaitForWork(ctx context.Context, timeoutSeconds, limit int32, excludeSessionIDs []string) ([]sessionWork, error) {
 	resp, err := d.client.WaitForWork(ctx, connect.NewRequest(&hubv1.WaitForWorkRequest{
-		TimeoutSeconds: timeoutSeconds,
-		Limit:          limit,
+		TimeoutSeconds:    timeoutSeconds,
+		Limit:             limit,
+		ExcludeSessionIds: excludeSessionIDs,
 	}))
 	if err != nil {
 		return nil, err
@@ -234,7 +236,14 @@ discovery:
 			break discovery
 		}
 
-		work, err := d.discovery.WaitForWork(ctx, d.waitSeconds, 1)
+		mu.Lock()
+		excludeSessions := make([]string, 0, len(active))
+		for sessionID := range active {
+			excludeSessions = append(excludeSessions, sessionID)
+		}
+		mu.Unlock()
+		sort.Strings(excludeSessions)
+		work, err := d.discovery.WaitForWork(ctx, d.waitSeconds, 1, excludeSessions)
 		if err != nil {
 			<-sem
 			if ctx.Err() != nil {
@@ -427,6 +436,7 @@ func runDaemon(
 		fmt.Fprintf(stderr, "error: worktree registry: %v\n", err)
 		return 1
 	}
+	leaseStates := newLeaseStateTracker()
 	restoreStore, err := worktreerestore.OpenStore(filepath.Join(cfg.StateDir, "restore-state"))
 	if err != nil {
 		fmt.Fprintf(stderr, "error: worktree restore state: %v\n", err)
@@ -434,7 +444,7 @@ func runDaemon(
 	}
 	restoreService := newWorktreeRestoreService(worktreeRestoreConfig{
 		Store:    restoreStore,
-		Resolver: registry,
+		Resolver: newDaemonLeaseResolver(registry, leaseStates),
 		Logger:   logger,
 	})
 	listener, err := ListenLocal(cfg.SocketPath)
@@ -448,14 +458,15 @@ func runDaemon(
 	defer func() { _ = service.Close() }()
 
 	worker := newDaemonWorker(daemonWorkerConfig{
-		Config:    cfg,
-		Logger:    logger,
-		Status:    status,
-		Clients:   factory,
-		Security:  security,
-		MCP:       mcpCfg,
-		Metrics:   obsLeaseMetrics{instruments: provider.Instruments()},
-		Worktrees: registry,
+		Config:      cfg,
+		Logger:      logger,
+		Status:      status,
+		Clients:     factory,
+		Security:    security,
+		MCP:         mcpCfg,
+		Metrics:     obsLeaseMetrics{instruments: provider.Instruments()},
+		Worktrees:   registry,
+		LeaseStates: leaseStates,
 	})
 	d, err := newDaemon(daemonConfig{
 		Logger:      logger,

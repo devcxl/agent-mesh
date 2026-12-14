@@ -52,6 +52,7 @@ WHERE s.status = 'queued'
   -- An assigned queued row belongs to one device; an unassigned row may be
   -- claimed by any device holding an execute grant (the claim resolves races).
   AND (s.device_id IS NULL OR s.device_id = d.id)
+  AND NOT (s.id = ANY(sqlc.arg(exclude_session_ids)::uuid[]))
   AND NOT EXISTS (
       SELECT 1
       FROM task_dependencies dep
@@ -79,6 +80,29 @@ ORDER BY s.created_at ASC, s.id ASC
 LIMIT sqlc.arg(row_limit)::integer;
 
 -- name: DaemonListApprovalResumeWork :many
+WITH RECURSIVE approval_sessions AS (
+    SELECT s0.id, s0.head_message_id
+    FROM sessions s0
+    WHERE s0.status IN ('waiting_approval', 'active')
+      AND s0.device_id = sqlc.arg(device_id)::uuid
+),
+active_branch(session_id, id, depth) AS (
+    SELECT a.id, mh.id, 0
+    FROM approval_sessions a
+    JOIN messages mh
+      ON mh.id = a.head_message_id
+     AND mh.session_id = a.id
+    UNION ALL
+    SELECT ab.session_id, mp.id, ab.depth + 1
+    FROM active_branch ab
+    JOIN messages cur
+      ON cur.id = ab.id
+     AND cur.session_id = ab.session_id
+    JOIN messages mp
+      ON mp.id = cur.parent_id
+     AND mp.session_id = ab.session_id
+    WHERE ab.depth < 10000
+)
 SELECT
     s.id            AS session_id,
     s.task_id,
@@ -122,6 +146,10 @@ JOIN LATERAL (
       -- The approval batch belongs to the assistant message that is still the
       -- branch head: the tool result was never persisted before the crash.
       AND mb.message_id = s.head_message_id
+      -- Pair a tool_result with the exact assistant message + block that
+      -- produced the tool_use and require the result to be on the active
+      -- branch (ancestor path from head). Earlier results with the same
+      -- tool_call_id, or results on a forked branch, do not satisfy this use.
       AND NOT EXISTS (
           SELECT 1
           FROM message_blocks tr
@@ -131,7 +159,14 @@ JOIN LATERAL (
           WHERE tr.session_id = s.id
             AND tr.block_type = 'tool_result'
             AND tr.tool_call_id = mb.tool_call_id
-            AND tm.created_at >= m.created_at
+            AND tm.parent_id = mb.message_id
+            AND EXISTS (
+                SELECT 1
+                FROM active_branch ab
+                WHERE ab.session_id = s.id
+                  AND ab.id = tm.id
+                  AND ab.depth > 0
+            )
       )
     ORDER BY ta.created_at DESC, ta.id DESC
     LIMIT 1
@@ -139,13 +174,24 @@ JOIN LATERAL (
 WHERE s.status IN ('waiting_approval', 'active')
   AND s.device_id = d.id
   AND d.status IN ('online', 'busy')
-  -- A live node holding the worktree lease is actively executing/resuming this
-  -- session; only an orphaned approval pause is offered to the daemon.
+  AND NOT (s.id = ANY(sqlc.arg(exclude_session_ids)::uuid[]))
+  -- A healthy waiter releases the worktree lease while blocked in approval
+  -- wait; its short-TTL waiter heartbeat distinguishes it from an orphaned
+  -- session. A crashed waiter's row expires quickly and becomes resumable.
+  AND NOT EXISTS (
+      SELECT 1
+      FROM approval_waiters aw
+      WHERE aw.session_id = s.id
+        AND aw.expires_at > clock_timestamp()
+  )
+  -- Any live worktree lease (this session resuming/executing, or another
+  -- session holding the worktree) makes worktree execution unavailable.
   AND NOT EXISTS (
       SELECT 1
       FROM worktrees lw
       WHERE lw.id = s.worktree_id
-        AND lw.lease_session_id = s.id
+        AND lw.lease_session_id IS NOT NULL
+        AND lw.lease_expires_at IS NOT NULL
         AND lw.lease_expires_at > clock_timestamp()
   )
   AND (
@@ -195,6 +241,7 @@ WHERE s.status = 'waiting_input'
   -- A follow-up belongs to the executing device; never hand it to another node.
   AND s.device_id = d.id
   AND d.status IN ('online', 'busy')
+  AND NOT (s.id = ANY(sqlc.arg(exclude_session_ids)::uuid[]))
   AND (
       SELECT count(*)
       FROM sessions x

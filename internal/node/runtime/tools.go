@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
 func (e *Engine) guardPolicy(tools []Block) (map[string]PolicyDecision, error) {
@@ -225,30 +227,129 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 // shared by the in-process wait and restart recovery paths so both enforce the
 // same fail-closed rules (only an explicit APPROVED/MODIFIED_APPROVED with valid
 // arguments may execute).
-func (e *Engine) executeApprovedTool(ctx context.Context, tool Block, res ApprovalResolution) Block {
+// approvedToolExecution resolves the effective tool/arguments identity for an
+// approved invocation and its stable idempotency key. It returns a deterministic
+// non-execution error result for malformed resolutions.
+func approvedToolExecution(tool Block, res ApprovalResolution) (toolName, args, fingerprint, idempotencyKey string, rejectMsg string) {
 	if res.Rejected {
-		return errorResult(tool, "rejected by user: "+res.Note)
+		return "", "", "", "", "rejected by user: " + res.Note
 	}
 	if !res.Approved {
 		// A resolution that is neither approved nor rejected (e.g. a stale or
 		// malformed row) must never authorise execution.
-		return errorResult(tool, "approval was not granted")
+		return "", "", "", "", "approval was not granted"
 	}
-	args := ArgumentsForBlock(tool)
+	if strings.TrimSpace(res.ApprovalID) == "" {
+		return "", "", "", "", "approval resolution is missing its approval id; tool not executed"
+	}
+	if res.MessageBlockID != "" && tool.BlockID != "" && res.MessageBlockID != tool.BlockID {
+		return "", "", "", "", "approval resolution block does not match the persisted tool_use block; tool not executed"
+	}
+	args = ArgumentsForBlock(tool)
 	if res.Modified {
 		if strings.TrimSpace(res.ModifiedArgumentsJSON) == "" || !json.Valid([]byte(res.ModifiedArgumentsJSON)) {
-			return errorResult(tool, "approved with invalid modified arguments")
+			return "", "", "", "", "approved with invalid modified arguments"
 		}
 		args = res.ModifiedArgumentsJSON
 	}
+	toolName = strings.TrimSpace(ToolNameForBlock(tool))
+	if toolName == "" {
+		return "", "", "", "", "persisted tool_use block has no tool name; tool not executed"
+	}
+	fp, err := protocol.JSONFingerprint([]byte(args))
+	if err != nil {
+		return "", "", "", "", "approved arguments are not valid canonical JSON: " + err.Error()
+	}
+	fingerprint = fp
+	idempotencyKey = fmt.Sprintf("approval-%s-%s", res.ApprovalID, fingerprint[:16])
+	return toolName, args, fingerprint, idempotencyKey, ""
+}
+
+func journalPreflight(tool Block, res ApprovalResolution, record ExecutionRecord, claim ExecutionClaim) Block {
+	if record.ExecutionClaim != claim {
+		return errorResult(tool, "approval execution journal rejected a conflicting execution identity; tool not executed")
+	}
+	switch record.Status {
+	case "completed":
+		if record.Result == nil {
+			return errorResult(tool, "approval execution journal has a completed claim without a result; refusing to re-execute")
+		}
+		return toolResultBlock(tool, *record.Result)
+	case "claimed", "":
+		return errorResult(tool,
+			"approval tool execution was interrupted after it may have started (approval "+res.ApprovalID+
+				"); refusing to replay and cause duplicate side effects. Inspect external side effects and create a new approval to recover if needed")
+	default:
+		return errorResult(tool, "approval execution journal has an unknown claim status; refusing to re-execute")
+	}
+}
+
+func (e *Engine) executeApprovedTool(ctx context.Context, tool Block, res ApprovalResolution) Block {
+	toolName, args, fingerprint, idempotencyKey, rejectMsg := approvedToolExecution(tool, res)
+	if rejectMsg != "" {
+		return errorResult(tool, rejectMsg)
+	}
+
+	if e.cfg.Journal != nil {
+		claim := ExecutionClaim{
+			ApprovalID:           res.ApprovalID,
+			ToolCallID:           tool.ToolCallID,
+			BlockID:              e.messageBlockIDForTool(tool),
+			ToolName:             toolName,
+			ArgumentsFingerprint: fingerprint,
+		}
+		record, state, claimErr := e.cfg.Journal.ClaimExecution(ctx, claim)
+		if claimErr != nil && state != ClaimConflict && state != ClaimInFlight {
+			return errorResult(tool, "approval execution journal failed closed: "+claimErr.Error())
+		}
+		switch state {
+		case ClaimCompleted:
+			if record.Result == nil {
+				return errorResult(tool, "approval execution journal has a completed claim without a result; refusing to re-execute")
+			}
+			return toolResultBlock(tool, *record.Result)
+		case ClaimInFlight:
+			return journalPreflight(tool, res, record, claim)
+		case ClaimConflict:
+			msg := "approval execution journal rejected a conflicting execution identity"
+			if claimErr != nil {
+				msg += ": " + claimErr.Error()
+			}
+			return errorResult(tool, msg+"; tool not executed")
+		case ClaimCreated:
+			// Durable claim persisted before the external tool call.
+		default:
+			return errorResult(tool, "approval execution journal returned an unknown claim state; tool not executed")
+		}
+	}
+
 	toolRes, execErr := e.cfg.ToolExec.Execute(ctx, ToolCall{
 		ToolCallID:     tool.ToolCallID,
-		ToolName:       ToolNameForBlock(tool),
+		ToolName:       toolName,
 		ArgumentsJSON:  args,
 		MessageBlockID: e.messageBlockIDForTool(tool),
 		Approved:       true,
 		ApprovalID:     res.ApprovalID,
+		IdempotencyKey: idempotencyKey,
 	})
+	if e.cfg.Journal != nil {
+		if execErr != nil {
+			// Persist an errored completion too: a crash after this point must
+			// not replay a tool that may have produced partial side effects.
+			result := ToolResult{Content: execErr.Error(), IsError: true}
+			if completeErr := e.cfg.Journal.CompleteExecution(ctx, res.ApprovalID, result); completeErr != nil {
+				return errorResult(tool, fmt.Sprintf(
+					"approval tool execution failed (%v) and its completion claim could not be persisted; not retrying: %v",
+					execErr, completeErr))
+			}
+			return toolResultBlock(tool, result)
+		}
+		if completeErr := e.cfg.Journal.CompleteExecution(ctx, res.ApprovalID, toolRes); completeErr != nil {
+			return errorResult(tool, fmt.Sprintf(
+				"approval tool executed but its completion claim could not be persisted; refusing to retry: %v",
+				completeErr))
+		}
+	}
 	if execErr != nil {
 		return errorResult(tool, execErr.Error())
 	}

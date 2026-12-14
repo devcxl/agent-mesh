@@ -450,7 +450,7 @@ func TestServer_ResetsStateAfterTransportFailure(t *testing.T) {
 	s.started = true
 	s.conn = transportErr
 	s.mu.Unlock()
-	if _, err := s.callTool(context.Background(), "echo", nil); err == nil {
+	if _, err := s.callTool(context.Background(), "echo", nil, ""); err == nil {
 		t.Fatal("expected transport failure")
 	}
 	s.mu.Lock()
@@ -465,7 +465,7 @@ func TestServer_ResetsStateAfterTransportFailure(t *testing.T) {
 	s.started = true
 	s.conn = rpcErrConn
 	s.mu.Unlock()
-	if _, err := s.callTool(context.Background(), "echo", nil); err == nil {
+	if _, err := s.callTool(context.Background(), "echo", nil, ""); err == nil {
 		t.Fatal("expected rpc error")
 	}
 	s.mu.Lock()

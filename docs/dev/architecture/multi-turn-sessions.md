@@ -182,7 +182,24 @@ following remain future work:
    ([#140](https://github.com/devcxl/agent-mesh/issues/140)).
 2. Desktop/supervisor auto-follow wiring (`--follow` is opt-in; the desktop
    supervisor does not yet enable it automatically).
-3. Multi-turn approval continuity across a process restart: the approval adapter
-   keeps `batch_id -> approval_ids` in memory, so a restarted node fails closed.
+3. ~~Multi-turn approval continuity across a process restart~~ — now supported
+   (#154, approval-resume hardening): a restarted one-shot/follow/daemon node
+   discovers or reattaches to the durable approval batch, validates the
+   persisted block/tool/arguments binding and checkpoint/tree/epoch, reloads
+   the authoritative branch head before executing, and uses a durable per-
+   approval execution journal for at-most-once side effects. Guarantees and
+   caveats:
+   - completed journal results are reconciled/pushed without re-execution;
+     ambiguous in-flight claims fail closed with a deterministic error result
+     (no automatic replay, inspect external side effects before a new approval);
+   - a moved branch head, changed block/batch membership, non-executable
+     session status, or missing checkpoint/tree/epoch binding aborts without
+     execution;
+   - `ListSessionApprovals` is device-only, paginated, and ordinary turns work
+     against an older Hub (`Unimplemented`) because it is only queried for a
+     dangling `tool_use` head; a dangling head fails closed on an older Hub;
+   - keep the node state dir across restarts so the execution journal can
+     reconcile; an old daemon skips the unknown approval-resume work kind until
+     upgraded.
 4. Client rendering of `role` on deltas plus session-list labels for
    `WAITING_INPUT` (Web/Desktop lane).
