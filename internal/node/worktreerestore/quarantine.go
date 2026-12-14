@@ -95,9 +95,7 @@ func (s StateInspection) ActionableSummary() string {
 	if len(s.Issues) == 0 {
 		return ""
 	}
-	first := s.Issues[0]
-	return fmt.Sprintf("worktree restore state quarantined: %d unresolved/corrupt item(s) at %s (artifacts preserved): %s",
-		len(s.Issues), s.StateDir, first.String())
+	return quarantineMessage(s.StateDir, "", s.Issues)
 }
 
 // QuarantineError explains why execution for a worktree was blocked and how to
@@ -112,16 +110,25 @@ func (e *QuarantineError) Error() string {
 	if e == nil {
 		return ""
 	}
+	return quarantineMessage(e.StateDir, e.WorktreeID, e.Issues)
+}
+
+func quarantineMessage(stateDir, worktreeID string, issues []StateIssue) string {
 	scope := "all worktrees"
-	if strings.TrimSpace(e.WorktreeID) != "" {
-		scope = "worktree " + strings.TrimSpace(e.WorktreeID)
+	if strings.TrimSpace(worktreeID) != "" {
+		scope = "worktree " + strings.TrimSpace(worktreeID)
 	}
-	first := ""
-	if len(e.Issues) > 0 {
-		first = e.Issues[0].String()
+	const maxIssues = 8
+	rendered := make([]string, 0, min(len(issues), maxIssues)+1)
+	for i, issue := range issues {
+		if i >= maxIssues {
+			rendered = append(rendered, fmt.Sprintf("... (+%d more)", len(issues)-maxIssues))
+			break
+		}
+		rendered = append(rendered, issue.String())
 	}
 	return fmt.Sprintf("worktree restore state quarantined: production build has destructive restore disabled and will not reconcile; %d unresolved/corrupt item(s) at %s block %s (state/artifacts preserved): %s; inspect and resolve manually (or with a development build after backup) before resuming execution",
-		len(e.Issues), e.StateDir, scope, first)
+		len(issues), stateDir, scope, strings.Join(rendered, "; "))
 }
 
 // InspectState reads dir without mutating it and reports unresolved restores,

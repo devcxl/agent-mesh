@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -219,9 +218,9 @@ func seedConversationRestoreSession(
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO message_blocks (id, message_id, seq_index, block_type, content, payload, created_at)
 			VALUES ($1, $3, 0, 'text', 'conversation branch one', '{}'::jsonb, $5),
-			       ($2, $6, 0, 'text', 'conversation branch two', '{}'::jsonb, $8)`,
-			uuid.New(), uuid.New(), firstID, firstID, now.Add(-4*time.Minute),
-			secondID, secondID, now.Add(-3*time.Minute)); err != nil {
+			       ($2, $4, 0, 'text', 'conversation branch two', '{}'::jsonb, $6)`,
+			uuid.New(), uuid.New(), firstID, secondID, now.Add(-4*time.Minute),
+			now.Add(-3*time.Minute)); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id = $2 WHERE id = $1`, sessionID, secondID); err != nil {
@@ -391,5 +390,3 @@ func TestUIE2EConversationOnlyRestoreWithoutGitMetadataKeepsWorktreeUnchanged(t 
 	f := newUIFixtureWithNodeRestore(t, guard)
 	runConversationOnlyRestoreUIFlow(t, f, guard, repo, "E2E Conversation Restore No Git Metadata", "conversation plain target", false)
 }
-
-var _ = ui.RoleButton

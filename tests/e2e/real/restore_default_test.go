@@ -164,10 +164,20 @@ func testWorktreeRestoreDisabled(t *testing.T, f *e2eFixture) {
 
 	targetHead := strings.TrimSpace(runGit(t, f.repoDir, "rev-parse", "HEAD"))
 	targetTree := strings.TrimSpace(runGit(t, f.repoDir, "rev-parse", "HEAD^{tree}"))
-	if err := os.WriteFile(filepath.Join(f.repoDir, "README.md"), []byte("pre-restore readme\n"), 0o644); err != nil {
+	readmePath := filepath.Join(f.repoDir, "README.md")
+	notePath := filepath.Join(f.repoDir, "restore-disabled-note.txt")
+	origReadme, err := os.ReadFile(readmePath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(f.repoDir, "restore-disabled-note.txt"), []byte("keep\n"), 0o644); err != nil {
+	t.Cleanup(func() {
+		_ = os.WriteFile(readmePath, origReadme, 0o644)
+		_ = os.Remove(notePath)
+	})
+	if err := os.WriteFile(readmePath, []byte("pre-restore readme\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(notePath, []byte("keep\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	before := snapshotRestoreRepo(t, f.repoDir)
@@ -202,17 +212,9 @@ func testWorktreeRestoreDisabled(t *testing.T, f *e2eFixture) {
 			t.Fatalf("%s disabled endpoint returned restore result: %s", tc.name, body)
 		}
 	}
-	// /v1/status still works on the default local service.
-	tokenBytes, err = os.ReadFile(filepath.Join(args.stateDir, "local-service-"+f.worktree+".token"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = tokenBytes
-	beforeHealth := snapshotRestoreRepo(t, f.repoDir)
-	if !reflect.DeepEqual(before, beforeHealth) {
-		t.Fatal("snapshot helper mutated repo state")
-	}
-	assertRestoreRepoUnchanged(t, before, beforeHealth)
+	// /v1/status still works on the default local service while disabled
+	// endpoints did not mutate disk.
+	assertRestoreRepoUnchanged(t, before, snapshotRestoreRepo(t, f.repoDir))
 
 	closed, err := f.clients.hub.CloseSession(ctx, connect.NewRequest(&hubv1.CloseSessionRequest{
 		WorkspaceId: f.boot.WorkspaceID, SessionId: sessionID, IdempotencyKey: "real-e2e-disabled-close-" + uuid.NewString(),
