@@ -38,7 +38,24 @@ const (
 	// resolved through the real ApprovalService.
 	realE2EApprovalPath    = "approval-marker.txt"
 	realE2EApprovalContent = "approved by real e2e\n"
+
+	// Built-in control-plane prompt prefixes. The task session description
+	// carries the task id after the prefix so the stub can emit a deterministic
+	// task_update call targeting a real task row.
+	realE2EBuiltinAuthPromptPrefix     = "REAL-E2E-BUILTIN-AUTH-PROMPT:"
+	realE2EBuiltinDeniedPromptPrefix   = "REAL-E2E-BUILTIN-DENIED-PROMPT:"
+	realE2EBuiltinApprovalPromptPrefix = "REAL-E2E-BUILTIN-APPROVAL-PROMPT:"
+	realE2EBuiltinLocalPrompt          = "REAL-E2E-BUILTIN-LOCAL-PROMPT: read README.md"
+
+	builtinModeAuth     = "builtin_auth"
+	builtinModeDenied   = "builtin_denied"
+	builtinModeApproval = "builtin_approval"
+	builtinModeLocal    = "builtin_local"
 )
+
+func builtinUpdatedTitle(taskID string) string {
+	return "REAL-E2E-BUILTIN-UPDATED-" + taskID
+}
 
 const (
 	stubKindText                    = "text"
@@ -47,6 +64,10 @@ const (
 	stubKindPostToolText            = "post_tool_text"
 	stubKindClassifier              = "classifier"
 	stubKindImage                   = "image"
+	stubKindBuiltinToolCall         = "builtin_tool_call"
+	stubKindBuiltinDeniedToolCall   = "builtin_denied_tool_call"
+	stubKindBuiltinApprovalToolCall = "builtin_approval_tool_call"
+	stubKindBuiltinLocalToolCall    = "builtin_local_tool_call"
 )
 
 // stubMessageContent decodes an OpenAI message content field that may be a plain
@@ -237,6 +258,7 @@ func (s *modelStub) handleStreaming(w http.ResponseWriter, req stubRequest) {
 	}
 
 	var prompt string
+	var builtinMode, builtinTaskID string
 	hasToolResult := false
 	hasImage := false
 	for _, msg := range req.Messages {
@@ -250,6 +272,12 @@ func (s *modelStub) handleStreaming(w http.ResponseWriter, req stubRequest) {
 			hasImage = true
 		}
 		text := msg.Content.Text
+		if mode, taskID, ok := detectBuiltinPrompt(text); ok {
+			builtinMode = mode
+			builtinTaskID = taskID
+			prompt = mode
+			continue
+		}
 		switch {
 		case strings.Contains(text, realE2EAttachmentFollowPrompt):
 			prompt = realE2EAttachmentFollowPrompt
@@ -271,6 +299,7 @@ func (s *modelStub) handleStreaming(w http.ResponseWriter, req stubRequest) {
 	if hasImage {
 		s.record(stubKindImage)
 	}
+	toolNames := stubToolNames(req.Tools)
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -280,6 +309,8 @@ func (s *modelStub) handleStreaming(w http.ResponseWriter, req stubRequest) {
 	case hasToolResult:
 		s.record(stubKindPostToolText)
 		s.writeTextStream(w, realE2EReply)
+	case builtinMode != "":
+		s.handleBuiltinPrompt(w, builtinMode, builtinTaskID, toolNames)
 	case prompt == realE2EApprovalRestartPrompt:
 		s.record(stubKindApprovalRestartToolCall)
 		s.writeToolCallStreamFor(w, "edit_file", map[string]string{
@@ -299,6 +330,97 @@ func (s *modelStub) handleStreaming(w http.ResponseWriter, req stubRequest) {
 	default:
 		s.record(stubKindText)
 		s.writeTextStream(w, realE2EReply)
+	}
+}
+
+func detectBuiltinPrompt(text string) (mode, taskID string, ok bool) {
+	prefixes := []struct {
+		mode   string
+		prefix string
+	}{
+		{builtinModeAuth, realE2EBuiltinAuthPromptPrefix},
+		{builtinModeDenied, realE2EBuiltinDeniedPromptPrefix},
+		{builtinModeApproval, realE2EBuiltinApprovalPromptPrefix},
+		{builtinModeLocal, realE2EBuiltinLocalPrompt},
+	}
+	for _, p := range prefixes {
+		idx := strings.Index(text, p.prefix)
+		if idx < 0 {
+			continue
+		}
+		rest := strings.TrimSpace(text[idx+len(p.prefix):])
+		if fields := strings.Fields(rest); len(fields) > 0 {
+			taskID = fields[0]
+		}
+		return p.mode, taskID, true
+	}
+	return "", "", false
+}
+
+func stubToolNames(rawTools []json.RawMessage) map[string]bool {
+	names := make(map[string]bool, len(rawTools))
+	for _, raw := range rawTools {
+		var tool struct {
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		}
+		if err := json.Unmarshal(raw, &tool); err == nil && tool.Function.Name != "" {
+			names[tool.Function.Name] = true
+		}
+	}
+	return names
+}
+
+func (s *modelStub) handleBuiltinPrompt(w http.ResponseWriter, mode, taskID string, tools map[string]bool) {
+	fail := func(msg string) {
+		s.setError(msg)
+		http.Error(w, msg, http.StatusBadRequest)
+	}
+	switch mode {
+	case builtinModeAuth:
+		if !tools["task_update"] || !tools["read_file"] {
+			fail("authorized agent request missing task_update or local read_file tool")
+			return
+		}
+		s.record(stubKindBuiltinToolCall)
+		s.writeToolCallStreamFor(w, "task_update", map[string]string{
+			"task_id": taskID,
+			"title":   builtinUpdatedTitle(taskID),
+		})
+	case builtinModeDenied:
+		if tools["task_update"] {
+			fail("denied agent catalog unexpectedly exposed task_update")
+			return
+		}
+		if !tools["read_file"] {
+			fail("denied agent request missing local read_file tool")
+			return
+		}
+		s.record(stubKindBuiltinDeniedToolCall)
+		s.writeToolCallStreamFor(w, "task_update", map[string]string{
+			"task_id": taskID,
+			"title":   builtinUpdatedTitle(taskID),
+		})
+	case builtinModeApproval:
+		if !tools["task_update"] {
+			fail("approval agent request missing task_update tool")
+			return
+		}
+		s.record(stubKindBuiltinApprovalToolCall)
+		s.writeToolCallStreamFor(w, "task_update", map[string]string{
+			"task_id": taskID,
+			"title":   builtinUpdatedTitle(taskID),
+		})
+	case builtinModeLocal:
+		if !tools["read_file"] || !tools["task_update"] {
+			fail("local-tool request missing read_file or merged task_update tool")
+			return
+		}
+		s.record(stubKindBuiltinLocalToolCall)
+		s.writeToolCallStreamFor(w, "read_file", map[string]string{"path": "README.md"})
+	default:
+		fail("unknown builtin prompt mode " + mode)
 	}
 }
 

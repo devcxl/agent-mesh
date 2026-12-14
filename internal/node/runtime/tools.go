@@ -51,9 +51,10 @@ func (e *Engine) executeAllowed(
 			pending = append(pending, pendingApproval{tool: tool, decision: dec})
 		default:
 			res, err := e.cfg.ToolExec.Execute(ctx, ToolCall{
-				ToolCallID:    tool.ToolCallID,
-				ToolName:      ToolNameForBlock(tool),
-				ArgumentsJSON: ArgumentsForBlock(tool),
+				ToolCallID:     tool.ToolCallID,
+				ToolName:       ToolNameForBlock(tool),
+				ArgumentsJSON:  ArgumentsForBlock(tool),
+				MessageBlockID: e.messageBlockIDForTool(tool),
 			})
 			if err != nil {
 				results = append(results, errorResult(tool, err.Error()))
@@ -109,12 +110,7 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 	items := make([]ApprovalItem, 0, len(pending))
 	var missing []Block
 	for _, p := range pending {
-		blockID := p.tool.BlockID
-		if blockID == "" {
-			if src, ok := e.cfg.Sink.(BlockIDSource); ok {
-				blockID, _ = src.BlockIDForToolCall(p.tool.ToolCallID)
-			}
-		}
+		blockID := e.messageBlockIDForTool(p.tool)
 		if blockID == "" {
 			missing = append(missing, p.tool)
 			continue
@@ -246,16 +242,32 @@ func (e *Engine) executeApprovedTool(ctx context.Context, tool Block, res Approv
 		args = res.ModifiedArgumentsJSON
 	}
 	toolRes, execErr := e.cfg.ToolExec.Execute(ctx, ToolCall{
-		ToolCallID:    tool.ToolCallID,
-		ToolName:      ToolNameForBlock(tool),
-		ArgumentsJSON: args,
-		Approved:      true,
-		ApprovalID:    res.ApprovalID,
+		ToolCallID:     tool.ToolCallID,
+		ToolName:       ToolNameForBlock(tool),
+		ArgumentsJSON:  args,
+		MessageBlockID: e.messageBlockIDForTool(tool),
+		Approved:       true,
+		ApprovalID:     res.ApprovalID,
 	})
 	if execErr != nil {
 		return errorResult(tool, execErr.Error())
 	}
 	return toolResultBlock(tool, toolRes)
+}
+
+// messageBlockIDForTool resolves the persisted Hub message_blocks.id for a
+// tool_use block, preferring the block id attached to restored history and
+// falling back to the sink's tool_call_id index populated by PushMessageBlocks.
+func (e *Engine) messageBlockIDForTool(tool Block) string {
+	if tool.BlockID != "" {
+		return tool.BlockID
+	}
+	if src, ok := e.cfg.Sink.(BlockIDSource); ok && tool.ToolCallID != "" {
+		if id, ok := src.BlockIDForToolCall(tool.ToolCallID); ok {
+			return id
+		}
+	}
+	return ""
 }
 
 func (e *Engine) reacquire(ctx context.Context) (int64, error) {

@@ -20,6 +20,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
+	toolv1connect "github.com/devcxl/agent-mesh/gen/proto/tool/v1/toolv1connect"
 	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/runtime"
 	"github.com/devcxl/agent-mesh/internal/node/sandbox"
@@ -133,6 +134,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	streamHubClient := hubv1connect.NewHubControlServiceClient(streamClient, cfg.HubURL, connect.WithInterceptors(interceptor))
 	approvalClient := hubv1connect.NewApprovalServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
 	checkpointClient := hubv1connect.NewCheckpointServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
+	builtinClient := toolv1connect.NewBuiltinToolServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
 
 	// Opt-in inbound A2A delegation endpoint (#21). Disabled unless
 	// AGENT_MESH_A2A_LISTEN is set.
@@ -261,7 +263,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	stopWGReporter := startWGHandshakeReporter(ctx, newHandshakeProbe(cfg), store, logger)
 	defer stopWGReporter()
 
-	engine, err := newHubEngine(hubEngineConfig{
+	engine, err := newHubEngine(ctx, hubEngineConfig{
 		SessionID:        uuid.MustParse(cfg.SessionID),
 		WorkspaceID:      uuid.MustParse(cfg.Workspace),
 		WorktreeID:       uuid.MustParse(cfg.WorktreeID),
@@ -271,6 +273,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		StreamHubClient:  streamHubClient,
 		ApprovalClient:   approvalClient,
 		CheckpointClient: checkpointClient,
+		BuiltinClient:    builtinClient,
 		Guard:            guard,
 		Security:         security,
 		Tooling:          tooling,

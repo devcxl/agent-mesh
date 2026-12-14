@@ -33,6 +33,9 @@ message BuiltinToolSpec {
   string input_schema_json = 7;
   string execution_config_json = 8;
   bool is_enabled = 9;
+  // Per-agent approval policy from agent_tools when the catalog is scoped to a
+  // session (auto | rule_based | require_approval). Empty for unscoped catalogs.
+  string approval_policy = 10;
 }
 
 message ExecuteBuiltinRequest {
@@ -56,6 +59,11 @@ message ExecuteBuiltinResponse {
 message ListBuiltinCatalogRequest {
   string workspace_id = 1;
   ExecutionTarget execution_target = 2;
+  // Optional session scope. When set, the Hub validates that the session is
+  // visible to the caller (and bound to the calling device for device callers)
+  // and returns only builtin tools granted to the session's agent, with
+  // approval_policy populated from agent_tools.
+  string session_id = 3;
 }
 
 message ListBuiltinCatalogResponse {

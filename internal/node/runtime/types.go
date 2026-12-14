@@ -114,11 +114,12 @@ type ToolExecutor interface {
 
 // ToolCall describes a single tool invocation.
 type ToolCall struct {
-	ToolCallID    string
-	ToolName      string
-	ArgumentsJSON string
-	Approved      bool
-	ApprovalID    string
+	ToolCallID     string
+	ToolName       string
+	ArgumentsJSON  string
+	MessageBlockID string
+	Approved       bool
+	ApprovalID     string
 }
 
 // ToolResult is the bounded, redacted tool output returned to the LLM.
