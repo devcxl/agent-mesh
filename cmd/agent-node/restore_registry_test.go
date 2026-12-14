@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/devcxl/agent-mesh/internal/node/gitops"
 	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/runtime"
 	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
@@ -33,6 +34,11 @@ func TestDaemonWorkerPublishesLiveFencingToRegistry(t *testing.T) {
 	h.worker.leaseStates = tracker
 	work := queuedWork()
 	work.WorktreePath = newRestoreRepo(t).dir
+	identity, err := gitops.InspectWorktree(context.Background(), work.WorktreePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPath := identity.Root
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -54,8 +60,8 @@ func TestDaemonWorkerPublishesLiveFencingToRegistry(t *testing.T) {
 
 	resolver := newDaemonLeaseResolver(registry, tracker)
 	path, err := resolver.ResolveRestoreTarget(work.WorktreeID, work.SessionID, 7)
-	if err != nil || path != work.WorktreePath {
-		t.Fatalf("live resolve = %q err=%v, want %q", path, err, work.WorktreePath)
+	if err != nil || path != wantPath {
+		t.Fatalf("live resolve = %q err=%v, want %q", path, err, wantPath)
 	}
 	if _, err := resolver.ResolveRestoreTarget(work.WorktreeID, work.SessionID, 6); !errors.Is(err, worktreerestore.ErrStaleFencing) {
 		t.Fatalf("mismatched fence error = %v, want ErrStaleFencing", err)
@@ -79,8 +85,8 @@ func TestDaemonWorkerPublishesLiveFencingToRegistry(t *testing.T) {
 		t.Fatalf("released fence error = %v, want ErrFencingExpired", err)
 	}
 	path, err = resolver.ResolveRestoreTarget(work.WorktreeID, work.SessionID, 0)
-	if err != nil || path != work.WorktreePath {
-		t.Fatalf("idle resolve after worker = %q err=%v", path, err)
+	if err != nil || path != wantPath {
+		t.Fatalf("idle resolve after worker = %q err=%v want=%q", path, err, wantPath)
 	}
 
 	restarted, err := newDaemonWorktreeRegistry(stateDir)
@@ -89,8 +95,8 @@ func TestDaemonWorkerPublishesLiveFencingToRegistry(t *testing.T) {
 	}
 	restartedResolver := newDaemonLeaseResolver(restarted, newLeaseStateTracker())
 	path, err = restartedResolver.ResolveRestoreTarget(work.WorktreeID, work.SessionID, 0)
-	if err != nil || path != work.WorktreePath {
-		t.Fatalf("persisted path resolve after daemon restart = %q err=%v", path, err)
+	if err != nil || path != wantPath {
+		t.Fatalf("persisted path resolve after daemon restart = %q err=%v want=%q", path, err, wantPath)
 	}
 	if _, err := restartedResolver.ResolveRestoreTarget(work.WorktreeID, work.SessionID, 7); !errors.Is(err, worktreerestore.ErrFencingExpired) {
 		t.Fatalf("restarted stale fence error = %v, want ErrFencingExpired", err)
