@@ -1,3 +1,5 @@
+//go:build agentmesh_restore_dev
+
 package main
 
 import "github.com/devcxl/agent-mesh/internal/node/worktreerestore"

@@ -207,7 +207,11 @@ func (s *Shell) checkpointBar(c *ui.Context, st app.State, session app.SessionSt
 		if session.CheckpointCreating {
 			ui.Spinner(c)
 		}
-		ui.Text(c, i18n.T("session.checkpoint.filesNote")).FontSize(9).TextColor(t.TextMuted).Wrap()
+		filesNote := i18n.T("session.checkpoint.filesNote")
+		if !app.DestructiveRestoreEnabled() {
+			filesNote = i18n.T("session.checkpoint.filesNoteConversationOnly")
+		}
+		ui.Text(c, filesNote).FontSize(9).TextColor(t.TextMuted).Wrap()
 	})
 }
 
@@ -218,7 +222,8 @@ func (s *Shell) restoreDialog(c *ui.Context, st app.State, session app.SessionSt
 		return
 	}
 	t := c.Theme()
-	conversationOnly := dialog.Selected.MetadataLoaded && strings.TrimSpace(dialog.Selected.GitTreeSHA) == ""
+	conversationOnly := !app.DestructiveRestoreEnabled() ||
+		(dialog.Selected.MetadataLoaded && strings.TrimSpace(dialog.Selected.GitTreeSHA) == "")
 	title := i18n.T("session.restore.warnTitle")
 	body := i18n.T("session.restore.warnBody", checkpointDisplayName(dialog))
 	if conversationOnly {
@@ -284,7 +289,11 @@ func (s *Shell) restoreStatus(c *ui.Context, st app.State, session app.SessionSt
 	accent := t.Accent
 	switch {
 	case status.InProgress:
-		body = i18n.T("session.restore.statusProgress", checkpointDisplay(status.CheckpointID, status.Selected), status.Stage)
+		if app.DestructiveRestoreEnabled() {
+			body = i18n.T("session.restore.statusProgress", checkpointDisplay(status.CheckpointID, status.Selected), status.Stage)
+		} else {
+			body = i18n.T("session.restore.statusProgressConversationOnly", checkpointDisplay(status.CheckpointID, status.Selected))
+		}
 	case status.CompletionPending:
 		body = i18n.T("session.restore.statusCompletionPending", status.Error)
 		accent = t.Warning
@@ -292,7 +301,7 @@ func (s *Shell) restoreStatus(c *ui.Context, st app.State, session app.SessionSt
 		body = i18n.T("session.restore.statusPartial", checkpoint, status.Error)
 		accent = t.Warning
 	case status.Complete:
-		if status.DiskRestored {
+		if app.DestructiveRestoreEnabled() && status.DiskRestored {
 			body = i18n.T("session.restore.statusDone", checkpoint)
 		} else {
 			body = i18n.T("session.restore.statusDoneConversationOnly", checkpoint)

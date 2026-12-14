@@ -80,7 +80,15 @@ internal/node/
 
 **安全回滚（非破坏性）的设计目标**：先自动创建 `is_safety_snapshot = true` 的安全快照 → 中止 merge/rebase → 恢复 `git_branch_name`/`HEAD` → `git read-tree --reset -u <tree_sha>` → 仅清理相对目标树**新增的非 ignored 未跟踪文件** → Hub 切换 `sessions.head_message_id`（不物理删除 `messages`），早于压缩水位线时同步恢复 `session_summary_snapshot`。
 
-> **实现状态（#84 复核加固）**：工作树恢复通过本地服务接通。`POST /v1/worktree/restore`（Bearer token，请求体上限 64 KiB、严格单 JSON 文档、服务端读/写/操作超时）接收 `worktree_id`、`session_id`、`checkpoint_id`、目标 tree/head/branch/detached、`fencing_token` 与 `idempotency_key`。
+> **实现状态（beta.10 生产收敛，issue #84 重新打开）**：破坏性工作树恢复是**构建期开发/CI 能力**，由 Go build tag `agentmesh_restore_dev` 控制。默认/发布构建（无 tag）**不编译**本地服务的破坏性恢复/完成/状态/恢复处理端点、不执行启动期破坏性对账，`/v1/worktree/restore` 与 `/v1/worktree/restore/complete` 不注册（直接请求在鉴权/解码/写盘前返回 404）；Desktop 默认构建也不接线 Node 恢复流程、不调用 Node restore/complete/status 或 Hub preflight-for-disk。
+>
+> - **默认构建的 Desktop 检查点恢复**：仅恢复**对话历史**（Hub `RestoreCheckpoint` 切换 `sessions.head_message_id` 与摘要/压缩水位线），对带或不带 Git 元数据的检查点一致生效。确认、进度、结果横幅与持久状态卡片明确说明“对话历史已恢复，本地文件与 Git 工作树未修改”，不声称工作树恢复成功。checkpoint 捕获与 `refs/agent-checkpoints/<id>` 锚定保持启用。
+> - **默认构建的未解决恢复状态隔离（quarantine）**：若 `<state-dir>/restore-state` 中存在中断/未完成恢复记录（如来自 dev 构建）或残留 artifact，或记录损坏/不可读，node fail closed。single/follow 在本工作树执行/认领前直接失败并输出可操作错误；daemon 跳过受影响工作树（损坏/不可读记录无法归属时阻断全部工作树），不 claim、不获取租约、不执行 turn，并在 `/v1/status` 的 `last_error`/会话状态暴露隔离信息。状态与 artifact 原样保留，**不得删除状态绕过隔离**；需人工检查或备份后用 dev 构建显式恢复。Hub 仍保留对话恢复、checkpoint 捕获与锚定能力。
+> - **Hub 预检写权限**：`PreflightRestoreCheckpoint`（以及 `RestoreCheckpoint`）在 scoped 事务内调用 `app_can_write_workspace`，viewer 与 `read_only` 设备在读取会话/检查点详情前返回 `PermissionDenied`；预检仍非破坏且不写库。
+>
+> **dev 能力实现（`go build -tags agentmesh_restore_dev`，仅开发/CI，不在默认构建对用户开放）**：以下为 #84 复核加固保留的实现与完整故障注入/并发测试（独立 CI lane）：
+>
+> - `POST /v1/worktree/restore`（Bearer token，请求体上限 64 KiB、严格单 JSON 文档、服务端读/写/操作超时）接收 `worktree_id`、`session_id`、`checkpoint_id`、目标 tree/head/branch/detached、`fencing_token` 与 `idempotency_key`。
 >
 > - **预检与顺序**：Desktop 先调用 Hub `PreflightRestoreCheckpoint`（只读校验鉴权、会话非终态/归档、checkpoint 归属 session/worktree、fencing），通过后才调用节点本地服务执行破坏性 Git 操作；Hub 最终 `RestoreCheckpoint` 仍保留同样的校验与幂等。
 > - **安全快照与受保护路径**：任何变更前先持久化安全快照、原始 HEAD/refs、原始 index 字节（含 staged/冲突状态）与受保护路径清单（ignored、敏感文件名、超大文件）。清理未跟踪文件只允许删除安全快照可恢复且不在受保护清单中的路径；若目标树会删除/覆盖被排除的 tracked 内容，或与 ignored/受保护本地内容发生路径冲突，则在任何写盘前返回 `protected_path_collision` 拒绝。

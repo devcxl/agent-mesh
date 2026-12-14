@@ -84,6 +84,8 @@ type daemonWorkerConfig struct {
 	Worktrees     *daemonWorktreeRegistry
 	LeaseStates   *leaseStateTracker
 	BusyWorktrees *localWorktreeBlocklist
+	// Quarantine fails closed when local restore-state blocks this worktree.
+	Quarantine func(worktreeID string) error
 	// LocalLockCooldown is how long a worktree is excluded from discovery after
 	// a local flock conflict so other worktrees can proceed without busy-looping.
 	LocalLockCooldown time.Duration
@@ -114,6 +116,7 @@ type daemonWorker struct {
 	worktrees         *daemonWorktreeRegistry
 	leaseStates       *leaseStateTracker
 	busyWorktrees     *localWorktreeBlocklist
+	quarantine        func(worktreeID string) error
 	localLockCooldown time.Duration
 
 	claimAttempts int
@@ -140,6 +143,7 @@ func newDaemonWorker(cfg daemonWorkerConfig) *daemonWorker {
 		worktrees:         cfg.Worktrees,
 		leaseStates:       cfg.LeaseStates,
 		busyWorktrees:     cfg.BusyWorktrees,
+		quarantine:        cfg.Quarantine,
 		localLockCooldown: cfg.LocalLockCooldown,
 		claimAttempts:     cfg.ClaimAttempts,
 		leaseAttempts:     cfg.LeaseAttempts,
@@ -200,6 +204,19 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 		w.status.Finish(work.SessionID, "failed", err)
 		w.finishWithoutEngine(ctx, work, "failed", err)
 		return
+	}
+
+	// Fail closed before claiming work or touching the Hub when local
+	// restore-state quarantines this worktree. Never terminalize the session
+	// or delete restore artifacts; leave the work queued for a safe operator.
+	if w.quarantine != nil {
+		if err := w.quarantine(work.WorktreeID); err != nil {
+			w.logger.Error("daemon work blocked by restore state quarantine",
+				"session_id", work.SessionID, "worktree_id", work.WorktreeID, "err", err)
+			w.status.SetError(err)
+			w.status.Finish(work.SessionID, "quarantined", err)
+			return
+		}
 	}
 
 	lock, err := w.acquireLocal(w.cfg.LocalLockPath(work.WorktreeID))

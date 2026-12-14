@@ -1776,6 +1776,20 @@ func (s *Server) CreateCheckpoint(
 	return connect.NewResponse(resp), nil
 }
 
+// requireCheckpointWriteTx fails closed for viewers and read-only devices
+// before any session/checkpoint details are read. It is evaluated inside the
+// scoped transaction so app_can_write_workspace sees the same RLS GUCs.
+func requireCheckpointWriteTx(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID) error {
+	var allowed bool
+	if err := tx.QueryRow(ctx, `SELECT app_can_write_workspace($1)::boolean`, workspaceID).Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return connect.NewError(connect.CodePermissionDenied, errors.New("workspace write permission required"))
+	}
+	return nil
+}
+
 // PreflightRestoreCheckpoint performs the non-mutating authorization, session
 // state, checkpoint identity and fencing checks that RestoreCheckpoint will
 // enforce. It writes nothing and publishes no events so Desktop can reject an
@@ -1809,6 +1823,9 @@ func (s *Server) PreflightRestoreCheckpoint(
 
 	var resp *hubv1.PreflightRestoreCheckpointResponse
 	err = db.WithScopeReadOnlyTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		if err := requireCheckpointWriteTx(ctx, tx, *scope.WorkspaceID); err != nil {
+			return err
+		}
 		var (
 			currentStatus string
 			sessWorktree  *uuid.UUID
@@ -1915,6 +1932,9 @@ func (s *Server) RestoreCheckpoint(
 	var resp *hubv1.RestoreCheckpointResponse
 	var currentStatus string
 	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		if err := requireCheckpointWriteTx(ctx, tx, *scope.WorkspaceID); err != nil {
+			return err
+		}
 		if idemKey != "" {
 			cached, hit, err := s.claimIdempotency(ctx, tx, *scope.WorkspaceID, idemKey, "hub.RestoreCheckpoint", reqHash)
 			if err != nil {

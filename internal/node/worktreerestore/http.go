@@ -1,3 +1,5 @@
+//go:build agentmesh_restore_dev
+
 package worktreerestore
 
 import (
@@ -14,10 +16,8 @@ import (
 const (
 	// MaxRestoreBodyBytes bounds local-service JSON request bodies strictly.
 	MaxRestoreBodyBytes int64 = 64 << 10
-	// RestoreHTTPTimeout bounds one restore Git operation server-side.
-	RestoreHTTPTimeout = 2 * time.Minute
-	completeTimeout    = 15 * time.Second
-	statusTimeout      = 10 * time.Second
+	completeTimeout           = 15 * time.Second
+	statusTimeout             = 10 * time.Second
 )
 
 // RegisterHandlers mounts the authenticated local-restore HTTP endpoints on

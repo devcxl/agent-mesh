@@ -74,13 +74,17 @@ sequenceDiagram
 
 非破坏性回滚的设计目标：先自动创建 `is_safety_snapshot = true` 的安全快照 → 恢复 `git_branch_name`/`HEAD` + `git read-tree --reset -u <tree_sha>` + 仅清理新增的非 ignored 未跟踪文件 → Hub 切换 `sessions.head_message_id`（不物理删除 `messages`，保留账单与 redo）；早于压缩水位线时同步恢复 `session_summary_snapshot`。
 
-> **当前实现状态（#84 复核加固）**：Desktop 二次确认恢复的顺序为：本地终态检查 → Hub `PreflightRestoreCheckpoint`（只读鉴权/会话状态/checkpoint 归属/fencing）→ 同机 `agent-node` 本地服务（UDS/Named Pipe，Bearer 0600 token）`POST /v1/worktree/restore` → Hub `RestoreCheckpoint` → 节点 `POST /v1/worktree/restore/complete`。
+> **当前实现状态（beta.10 生产收敛 / issue #84 重新打开）**：默认与发布构建**不暴露破坏性工作树恢复**。Desktop 默认流程只做显式**仅对话历史恢复**：二次确认后调用 Hub `RestoreCheckpoint` 切换 `sessions.head_message_id`（必要时恢复 summary/压缩水位线），不调用 Hub preflight-for-disk，不调用 Node restore/complete/status，不修改本地文件或 Git 工作树；确认文案、进度、结果横幅和持久状态卡片明确标注本地文件与 Git 工作树未改变（带或不带 Git 元数据的检查点一致）。`PreflightRestoreCheckpoint` 保持可用/兼容，并在 scoped 只读事务内强制 `app_can_write_workspace`，viewer/只读设备在读取会话/检查点前返回 `PermissionDenied`。
+>
+> 破坏性工作树恢复是**构建期能力**（`agentmesh_restore_dev`）：默认构建不编译恢复服务/端点、不执行启动期破坏性对账、Desktop 不接线 Node 恢复流程；dev 构建配合独立 CI lane 保留以下顺序与互斥/快照/故障注入测试。默认构建启动时若 `<state-dir>/restore-state` 存在中断/未完成恢复记录或残留 artifact，或记录损坏/不可读，node fail closed：single/follow 拒绝执行/认领并给出可操作错误；daemon 跳过受影响工作树（损坏/不可读为全局阻断）不 claim/lease/执行并在 `/v1/status` 暴露错误；所有状态与 artifact 原样保留，不自动删除或破坏性对账。
+>
+> **dev 能力实现细节（`-tags agentmesh_restore_dev`）**：Desktop 二次确认恢复的顺序为：本地终态检查 → Hub `PreflightRestoreCheckpoint`（只读鉴权/会话状态/checkpoint 归属/fencing）→ 同机 `agent-node` 本地服务（UDS/Named Pipe，Bearer 0600 token）`POST /v1/worktree/restore` → Hub `RestoreCheckpoint` → 节点 `POST /v1/worktree/restore/complete`。
 >
 > - **顺序与互斥**：Hub 预检通过前不触盘；Node 执行/恢复互斥（daemon 复用本地 worktree flock，单会话/follow 使用进程内闸门）覆盖整个校验与 Git 操作，活跃 turn（含审批暂停期间）拒绝恢复并返回 `worktree_busy`，恢复期间 turn/worker 不会抢到租约。同一 session/worktree 在 Desktop 侧只允许一个未完成恢复。
 > - **预检/安全快照**：Node 在任何变更前持久化安全快照、原始 HEAD/refs、原始 index 字节与受保护路径清单；目标树会覆盖或删除被排除的 tracked 文件/ignored 本地内容时在任何写盘前返回 `protected_path_collision`。
 > - **阶段与崩溃恢复**：阶段 `pending → safety_snapshot → restoring_git → switching_branch → awaiting_hub → done|failed` 每步前持久化，落盘失败即中止；Node 启动/重试时对中断记录执行可校验回滚（refs、HEAD、index、工作树与受保护文件），回滚失败 fail-closed。
 > - **部分失败与重试**：Node 已恢复磁盘但 Hub 失败时保留 `awaiting_hub` 持久记录，Desktop 显示「磁盘已恢复，对话分支待恢复」并用同一 key 重试；重试前节点重新校验租约与 checkout 目标，偏离返回 `state_diverged`。节点 `/complete` 确认失败显示「等待节点完成确认」并可重试/查询节点状态对账。
-> - **fencing**：单会话/`--follow` 使用 `lease.Guard` 同步生命周期快照（session、held、epoch、expiry，审批暂停释放/重获与续期实时更新）；daemon 只信任成功 claim+lease 后的规范化路径/git-dir/目录标识并按守卫回调更新活跃 token，重启/恢复前校验替换与符号链接，拒绝旧 token、未持有/过期租约及错误 session。目标 Node 离线时 Desktop 明确报错，不声称工作树已恢复；仅无工作树快照的检查点按对话分支单独恢复并在 UI 明示。
+> - **fencing**：单会话/`--follow` 使用 `lease.Guard` 同步生命周期快照（session、held、epoch、expiry，审批暂停释放/重获与续期实时更新）；daemon 只信任成功 claim+lease 后的规范化路径/git-dir/目录标识并按守卫回调更新活跃 token，重启/恢复前校验替换与符号链接，拒绝旧 token、未持有/过期租约及错误 session。目标 Node 离线时 Desktop 明确报错，不声称工作树已恢复；仅无工作树快照的检查点按对话分支单独恢复并在 UI 明示。以上行为仅在 `agentmesh_restore_dev` 构建中启用，生产默认行为以上述收敛说明为准。
 
 关键点：
 

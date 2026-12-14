@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build (linux || darwin) && agentmesh_restore_dev
 
 package main
 

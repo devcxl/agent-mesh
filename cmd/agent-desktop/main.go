@@ -227,7 +227,6 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 	}
 	opts := app.Options{
 		Node:                node,
-		NodeRestore:         node,
 		NodeRunner:          app.NewExecNodeRunner(),
 		NodeLaunch:          nodeLaunch,
 		NodeEndpointForMode: func(mode string) (string, string) { return desktopNodeEndpoints(cfg, mode) },
@@ -256,6 +255,7 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 		BuildVersion:     version,
 		Dialogs:          platform.FileDialogs{},
 	}
+	wireNodeRestore(&opts, node)
 	notifications := cfg.Notifications
 	opts.NotificationsEnabled = &notifications
 	opts.HubURL = cfg.HubURL

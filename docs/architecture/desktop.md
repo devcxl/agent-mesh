@@ -145,10 +145,10 @@ cmd/agent-desktop/internal/desktop/
 
 - 按 `seq_index` 顺序渲染文本 / thinking / tool_use / tool_result / attachment 块；
 - 工具块展示审批状态（pending / approved / modified_approved / rejected），可直接跳转审批；
-- 支持从 Checkpoint 联合恢复对话分支与目标机器工作树（需二次确认）：Desktop 先本地拒绝已知终态/归档会话，再调用 Hub `PreflightRestoreCheckpoint`（非破坏性校验鉴权、会话状态、checkpoint 归属与 fencing），通过后才调用同机 `agent-node` 本地服务 `/v1/worktree/restore`（fencing、执行/恢复互斥、Git 安全快照/受保护路径、幂等键与阶段状态），最后调用 Hub `RestoreCheckpoint` 与节点 `/complete`。
-- 同一 session/worktree 同时只允许一个未完成恢复（覆盖进行中、磁盘已恢复待 Hub、等待节点完成确认）；第二个确认被明确拒绝。过期操作回调按 workspace/session/view epoch 与操作 key 校验，不会替换当前聚焦会话或取消其流；后台结果按会话保留。
-- 任一阶段失败都在会话面板明确展示；工作树已恢复但 Hub 对话分支暂时失败时显示「磁盘已恢复，对话分支待恢复」并支持使用同一幂等键重试；节点 `/complete` 确认失败时显示「工作树和对话分支已恢复，等待节点完成确认」并支持用同一 key 重试/查询节点持久状态对账；节点报告 checkout 偏离时清除过期的磁盘成功状态并显示 `state_diverged`。
-- 仅含对话分支、没有 Git 工作树快照的 Checkpoint（包括 Desktop 新建检查点）在确认文案、成功横幅与持久状态卡片中明确标注「仅恢复对话分支」，不声称工作树文件/Git 状态已恢复。
+- **beta.10 默认/发布构建只提供显式仅对话历史恢复**：对带或不带 Git 元数据的 Checkpoint 都以相同方式只调用 Hub `RestoreCheckpoint` 切换对话分支（含 `session_recovery`/epoch/`checkpoint_restored` 事件重载行为）；不调用 Hub preflight-for-disk，不调用同机 Node 的 restore/complete/status/reconcile 端点，不修改本地文件或 Git 工作树。
+- 默认构建的二次确认、进度、结果横幅与持久状态卡片都明确说明“对话历史已恢复，本地文件与 Git 工作树未修改（NOT changed）”，避免任何工作树恢复成功声明；中英文文案与可访问标签保持一致。同一 session/worktree 仍只允许一个未完成恢复，过期操作回调按 workspace/session/view epoch 与操作 key 校验，不会替换当前聚焦会话或取消其流；后台结果按会话保留。
+- 任一 Hub 恢复失败在会话面板明确展示并支持同一幂等键重试，不显示成功横幅或伪造的磁盘恢复状态。
+- **dev 能力构建（`agentmesh_restore_dev`，不在默认构建对用户开放）** 保留原破坏性工作树恢复流程与完整测试：本地拒绝已知终态/归档会话 → Hub `PreflightRestoreCheckpoint`（只读鉴权/会话状态/checkpoint 归属/fencing；默认/所有构建均强制写权限）→ 同机 Node `/v1/worktree/restore`（fencing、互斥、安全快照/受保护路径、幂等键与阶段状态）→ Hub `RestoreCheckpoint` → Node `/complete`。部分失败显示「磁盘已恢复，对话分支待恢复」/「等待节点完成确认」并可重试；节点 checkout 偏离返回 `state_diverged`。
 
 ## 6. 数据流与离线策略
 

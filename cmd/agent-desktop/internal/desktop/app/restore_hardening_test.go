@@ -1,3 +1,5 @@
+//go:build agentmesh_restore_dev
+
 package app
 
 import (
@@ -450,7 +452,7 @@ func TestCheckpointRestoreConversationOnlyDesktopCheckpoint(t *testing.T) {
 	if calls, _, _ := checkpoints.snapshot(); calls != 1 {
 		t.Fatalf("hub restore calls = %d, want 1", calls)
 	}
-	if !strings.Contains(st.Banner, "Conversation branch restored") {
+	if !strings.Contains(st.Banner, "Conversation history restored") {
 		t.Fatalf("conversation-only banner = %q", st.Banner)
 	}
 }

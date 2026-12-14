@@ -1,3 +1,5 @@
+//go:build agentmesh_restore_dev
+
 package gitops
 
 import (
@@ -49,58 +51,6 @@ type RestoreResult struct {
 	AbortedMerge     bool
 	AbortedRebase    bool
 	RemovedUntracked []string
-}
-
-// GitRefBackup records a ref's value before the restore. An empty SHA means the
-// ref did not exist (or was symbolic/unborn) and rollback must delete it.
-type GitRefBackup struct {
-	RefName string `json:"ref_name"`
-	SHA     string `json:"sha,omitempty"`
-}
-
-// GitOriginalState is the complete pre-mutation Git state needed to roll back a
-// restore exactly: HEAD form, index content (raw bytes stay in the caller's
-// artifact store), staged tree and every ref the restore may modify.
-type GitOriginalState struct {
-	HeadRef      string         `json:"head_ref,omitempty"`
-	HeadDetached bool           `json:"head_detached,omitempty"`
-	HeadSHA      string         `json:"head_sha,omitempty"`
-	IndexTreeSHA string         `json:"index_tree_sha,omitempty"`
-	IndexExists  bool           `json:"index_exists,omitempty"`
-	IndexSHA256  string         `json:"index_sha256,omitempty"`
-	Refs         []GitRefBackup `json:"refs,omitempty"`
-}
-
-// ProtectedPath is one local path that a safety snapshot excludes (ignored,
-// sensitive by name, or oversized). Cleanup must never delete it and a
-// destructive collision with the target tree is rejected before any mutation.
-type ProtectedPath struct {
-	Path      string `json:"path"`
-	Tracked   bool   `json:"tracked,omitempty"`
-	Ignored   bool   `json:"ignored,omitempty"`
-	Sensitive bool   `json:"sensitive,omitempty"`
-	Oversized bool   `json:"oversized,omitempty"`
-	Mode      uint32 `json:"mode,omitempty"`
-	Size      int64  `json:"size,omitempty"`
-	SHA256    string `json:"sha256,omitempty"`
-	BlobSHA   string `json:"blob_sha,omitempty"`
-}
-
-// ProtectedFileBackup holds the pre-restore bytes of a tracked excluded file
-// (for example a tracked certs/key.pem that matches the target tree) so rollback
-// can recreate it after the safety snapshot tree (which omits it) is applied.
-type ProtectedFileBackup struct {
-	Path string      `json:"path"`
-	Mode os.FileMode `json:"mode"`
-	Data []byte      `json:"-"`
-}
-
-// RestoreTarget is the checkpoint Git state to restore to.
-type RestoreTarget struct {
-	TreeSHA      string `json:"tree_sha"`
-	BranchName   string `json:"branch_name,omitempty"`
-	HeadDetached bool   `json:"head_detached,omitempty"`
-	HeadSHA      string `json:"head_sha,omitempty"`
 }
 
 // RestorePlan is the immutable preflight result. It is safe to persist before
@@ -925,38 +875,6 @@ func VerifyCheckoutState(ctx context.Context, repoDir string, target RestoreTarg
 		return fmt.Errorf("%w: working tree differs from target tree %s", ErrCheckoutDiverged, target.TreeSHA)
 	}
 	return nil
-}
-
-// AnchorCheckpointTree creates the checkpoint anchor ref in repoDir so the
-// snapshot tree survives git gc. refName must be under CheckpointRefPrefix; if
-// empty or unsafe, refs/agent-checkpoints/<checkpointID> is used.
-func AnchorCheckpointTree(ctx context.Context, repoDir, checkpointID, refName, treeSHA string) (string, error) {
-	if strings.TrimSpace(repoDir) == "" {
-		return "", errors.New("repoDir is required")
-	}
-	treeSHA = strings.TrimSpace(treeSHA)
-	if treeSHA == "" {
-		return "", errors.New("tree SHA is required")
-	}
-	ref := strings.TrimSpace(refName)
-	if ref == "" || !strings.HasPrefix(ref, CheckpointRefPrefix) {
-		id := strings.TrimSpace(checkpointID)
-		if id == "" || strings.ContainsAny(id, "/\\ \t\r\n") {
-			return "", fmt.Errorf("invalid checkpoint id %q for anchor ref", checkpointID)
-		}
-		ref = CheckpointRefPrefix + id
-	}
-	if _, err := runGit(ctx, repoDir, nil, nil, "check-ref-format", ref); err != nil {
-		return "", fmt.Errorf("invalid checkpoint ref %q: %w", ref, err)
-	}
-	objType, err := runGit(ctx, repoDir, nil, nil, "cat-file", "-t", treeSHA)
-	if err != nil || strings.TrimSpace(objType) != "tree" {
-		return "", fmt.Errorf("checkpoint tree %q is not a tree: %v", treeSHA, err)
-	}
-	if _, err := runGit(ctx, repoDir, nil, nil, "update-ref", ref, treeSHA); err != nil {
-		return "", fmt.Errorf("anchor checkpoint ref %s: %w", ref, err)
-	}
-	return ref, nil
 }
 
 func gitPath(ctx context.Context, repoDir, name string) (string, error) {

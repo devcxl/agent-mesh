@@ -249,3 +249,91 @@ jobs:
       - name: Final goose status
         if: always()
         run: goose -dir sql/migrations postgres "$DATABASE_URL" status || true
+
+  # Development/CI capability lane for the destructive worktree restore
+  # implementation. Default builds intentionally omit restore handlers,
+  # reconciliation and Desktop Node restore wiring; this lane builds with
+  # -tags agentmesh_restore_dev and runs the full restore unit/fault-injection
+  # suite plus dev real-UI and dev real-binary restore scenarios.
+  dev-capability-restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_USER: agent_mesh
+          POSTGRES_PASSWORD: agent_mesh
+          POSTGRES_DB: agent_mesh_restore_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agent_mesh -d agent_mesh_restore_dev"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://agent_mesh:agent_mesh@127.0.0.1:5432/agent_mesh_restore_dev?sslmode=disable
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: false
+
+      - name: Install goose and apply migrations
+        run: |
+          go install github.com/pressly/goose/v3/cmd/goose@${GOOSE_VERSION}
+          "$(go env GOPATH)/bin/goose" -dir sql/migrations postgres "$DATABASE_URL" up
+          "$(go env GOPATH)/bin/goose" -dir sql/migrations postgres "$DATABASE_URL" version
+
+      - name: Run dev-capability Node restore tests (tagged)
+        run: |
+          go test -tags agentmesh_restore_dev -race -count=1 \
+            ./internal/node/gitops/... \
+            ./internal/node/worktreerestore/... \
+            ./cmd/agent-node/...
+
+      - name: Install desktop test runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb \
+            libgtk-3-dev \
+            gcc
+
+      - name: Run dev-capability Desktop restore tests (tagged)
+        working-directory: cmd/agent-desktop
+        env:
+          GOWORK: "off"
+          CGO_ENABLED: "1"
+          AGENT_MESH_LANG: "en"
+        run: |
+          go test -tags agentmesh_restore_dev -race -count=1 \
+            ./internal/desktop/app \
+            ./internal/desktop/views \
+            ./internal/desktop/nodeclient
+
+      - name: Drive dev-capability destructive restore real UI + Hub
+        working-directory: cmd/agent-desktop
+        env:
+          GOWORK: "off"
+          CGO_ENABLED: "1"
+          AGENT_MESH_DESKTOP_UI_E2E: "1"
+          AGENT_MESH_LANG: "en"
+        run: |
+          xvfb-run -a go test -tags agentmesh_restore_dev -race \
+            ./internal/desktop/views/... -run 'UI.*Restore' -v
+
+      - name: Run dev-capability real-binary restore E2E
+        env:
+          AGENT_MESH_REAL_E2E: "1"
+        run: |
+          go test -tags agentmesh_restore_dev -race -count=1 \
+            ./tests/e2e/real/... \
+            -run 'TestRealBinariesEndToEnd/(worktree_checkpoint_restore|worktree_restore_failure_injection|worktree_restore_safety_snapshot_gc)' \
+            -v -timeout 20m

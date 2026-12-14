@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -20,7 +19,6 @@ import (
 	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/sandbox"
 	"github.com/devcxl/agent-mesh/internal/node/toolhost/local"
-	"github.com/devcxl/agent-mesh/internal/node/worktreerestore"
 	"github.com/devcxl/agent-mesh/internal/obs"
 )
 
@@ -133,6 +131,10 @@ type daemonConfig struct {
 	ShutdownTimeout time.Duration
 	// Sleep is injectable for tests; it must return ctx.Err() when cancelled.
 	Sleep func(ctx context.Context, d time.Duration) error
+	// Quarantine fails closed for a worktree whose local restore state is
+	// unresolved/corrupt. Blocked sessions are excluded from further discovery
+	// in this process so they cannot starve healthy worktrees.
+	Quarantine func(worktreeID string) error
 }
 
 // daemon is the resident multi-session discovery loop.
@@ -150,6 +152,7 @@ type daemon struct {
 	duplicateDelay time.Duration
 	shutdown       time.Duration
 	sleep          func(context.Context, time.Duration) error
+	quarantine     func(worktreeID string) error
 }
 
 func newDaemon(cfg daemonConfig) (*daemon, error) {
@@ -172,6 +175,7 @@ func newDaemon(cfg daemonConfig) (*daemon, error) {
 		duplicateDelay: cfg.DuplicateDelay,
 		shutdown:       cfg.ShutdownTimeout,
 		sleep:          cfg.Sleep,
+		quarantine:     cfg.Quarantine,
 	}
 	if d.logger == nil {
 		d.logger = slog.Default()
@@ -216,9 +220,11 @@ const (
 func (d *daemon) Run(ctx context.Context) error {
 	sem := make(chan struct{}, d.maxSessions)
 	var (
-		wg     sync.WaitGroup
-		mu     sync.Mutex
-		active = make(map[string]string) // session_id -> worktree_id
+		wg               sync.WaitGroup
+		mu               sync.Mutex
+		active           = make(map[string]string) // session_id -> worktree_id
+		blockedSessions  = make(map[string]struct{})
+		blockedWorktrees = make(map[string]struct{})
 	)
 	workerCtx, cancelWorkers := context.WithCancel(ctx)
 	defer cancelWorkers()
@@ -241,13 +247,19 @@ discovery:
 		}
 
 		mu.Lock()
-		excludeSessions := make([]string, 0, len(active))
-		excludeWorktreeSet := make(map[string]struct{}, len(active))
+		excludeSessions := make([]string, 0, len(active)+len(blockedSessions))
+		excludeWorktreeSet := make(map[string]struct{}, len(active)+len(blockedWorktrees))
 		for sessionID, worktreeID := range active {
 			excludeSessions = append(excludeSessions, sessionID)
 			if worktreeID != "" {
 				excludeWorktreeSet[worktreeID] = struct{}{}
 			}
+		}
+		for sessionID := range blockedSessions {
+			excludeSessions = append(excludeSessions, sessionID)
+		}
+		for worktreeID := range blockedWorktrees {
+			excludeWorktreeSet[worktreeID] = struct{}{}
 		}
 		mu.Unlock()
 		for _, worktreeID := range d.busyWorktrees.Unavailable() {
@@ -301,6 +313,24 @@ discovery:
 			<-sem
 			d.logger.Warn("discovery returned a work item without a session id", "kind", item.Kind)
 			continue
+		}
+
+		if d.quarantine != nil {
+			if err := d.quarantine(item.WorktreeID); err != nil {
+				<-sem
+				d.logger.Error("daemon skipped work blocked by restore state quarantine",
+					"session_id", item.SessionID, "worktree_id", item.WorktreeID, "err", err)
+				d.status.SetError(err)
+				d.status.Begin(item)
+				d.status.Finish(item.SessionID, "quarantined", err)
+				mu.Lock()
+				blockedSessions[item.SessionID] = struct{}{}
+				if item.WorktreeID != "" {
+					blockedWorktrees[item.WorktreeID] = struct{}{}
+				}
+				mu.Unlock()
+				continue
+			}
 		}
 
 		mu.Lock()
@@ -453,19 +483,10 @@ func runDaemon(
 		return 1
 	}
 	leaseStates := newLeaseStateTracker()
-	restoreStore, err := worktreerestore.OpenStore(filepath.Join(cfg.StateDir, "restore-state"))
+	restoreService, err := prepareDaemonRestore(ctx, cfg, logger, registry, leaseStates)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: worktree restore state: %v\n", err)
 		return 1
-	}
-	restoreService := newWorktreeRestoreService(worktreeRestoreConfig{
-		Store:            restoreStore,
-		Resolver:         newDaemonLeaseResolver(registry, leaseStates),
-		Logger:           logger,
-		AcquireExclusion: daemonRestoreExclusion(cfg),
-	})
-	if err := restoreService.ReconcileInterrupted(ctx); err != nil {
-		logger.Warn("reconcile interrupted restores failed", "err", err)
 	}
 	listener, err := ListenLocal(cfg.SocketPath)
 	if err != nil {
@@ -473,11 +494,12 @@ func runDaemon(
 		return 1
 	}
 	service := newLocalServiceWithSnapshot(listener, localToken, func() any { return status.Snapshot() })
-	service.SetRestoreService(restoreService)
+	attachRestoreService(service, restoreService)
 	service.Start()
 	defer func() { _ = service.Close() }()
 
 	busyWorktrees := newLocalWorktreeBlocklist(time.Now)
+	quarantine := newDaemonRestoreQuarantine(cfg, status)
 	worker := newDaemonWorker(daemonWorkerConfig{
 		Config:        cfg,
 		Logger:        logger,
@@ -489,6 +511,7 @@ func runDaemon(
 		Worktrees:     registry,
 		LeaseStates:   leaseStates,
 		BusyWorktrees: busyWorktrees,
+		Quarantine:    quarantine,
 	})
 	d, err := newDaemon(daemonConfig{
 		Logger:        logger,
@@ -498,6 +521,7 @@ func runDaemon(
 		BusyWorktrees: busyWorktrees,
 		MaxSessions:   cfg.MaxSessions,
 		WaitSeconds:   defaultDaemonWaitSeconds,
+		Quarantine:    quarantine,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
