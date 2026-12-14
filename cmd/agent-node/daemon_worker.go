@@ -76,13 +76,17 @@ type daemonWorkerConfig struct {
 	Metrics  lease.Metrics
 
 	// Injectable seams for tests.
-	AcquireLocal func(path string) (lockHandle, error)
-	NewGuard     func(lease.Config) (workLease, error)
-	BuildEngine  func(ctx context.Context, work sessionWork, guard workLease) (turnEngine, func(), error)
-	Control      func(workspaceID, sessionID string) daemonSessionControl
-	Sleep        func(ctx context.Context, d time.Duration) error
-	Worktrees    *daemonWorktreeRegistry
-	LeaseStates  *leaseStateTracker
+	AcquireLocal  func(path string) (lockHandle, error)
+	NewGuard      func(lease.Config) (workLease, error)
+	BuildEngine   func(ctx context.Context, work sessionWork, guard workLease) (turnEngine, func(), error)
+	Control       func(workspaceID, sessionID string) daemonSessionControl
+	Sleep         func(ctx context.Context, d time.Duration) error
+	Worktrees     *daemonWorktreeRegistry
+	LeaseStates   *leaseStateTracker
+	BusyWorktrees *localWorktreeBlocklist
+	// LocalLockCooldown is how long a worktree is excluded from discovery after
+	// a local flock conflict so other worktrees can proceed without busy-looping.
+	LocalLockCooldown time.Duration
 
 	ClaimAttempts int
 	LeaseAttempts int
@@ -102,13 +106,15 @@ type daemonWorker struct {
 	mcp      MCPConfig
 	metrics  lease.Metrics
 
-	acquireLocal func(path string) (lockHandle, error)
-	newGuard     func(lease.Config) (workLease, error)
-	buildEngine  func(ctx context.Context, work sessionWork, guard workLease) (turnEngine, func(), error)
-	control      func(workspaceID, sessionID string) daemonSessionControl
-	sleep        func(context.Context, time.Duration) error
-	worktrees    *daemonWorktreeRegistry
-	leaseStates  *leaseStateTracker
+	acquireLocal      func(path string) (lockHandle, error)
+	newGuard          func(lease.Config) (workLease, error)
+	buildEngine       func(ctx context.Context, work sessionWork, guard workLease) (turnEngine, func(), error)
+	control           func(workspaceID, sessionID string) daemonSessionControl
+	sleep             func(context.Context, time.Duration) error
+	worktrees         *daemonWorktreeRegistry
+	leaseStates       *leaseStateTracker
+	busyWorktrees     *localWorktreeBlocklist
+	localLockCooldown time.Duration
 
 	claimAttempts int
 	leaseAttempts int
@@ -119,25 +125,27 @@ type daemonWorker struct {
 
 func newDaemonWorker(cfg daemonWorkerConfig) *daemonWorker {
 	w := &daemonWorker{
-		cfg:           cfg.Config,
-		logger:        cfg.Logger,
-		status:        cfg.Status,
-		clients:       cfg.Clients,
-		security:      cfg.Security,
-		mcp:           cfg.MCP,
-		metrics:       cfg.Metrics,
-		acquireLocal:  cfg.AcquireLocal,
-		newGuard:      cfg.NewGuard,
-		buildEngine:   cfg.BuildEngine,
-		control:       cfg.Control,
-		sleep:         cfg.Sleep,
-		worktrees:     cfg.Worktrees,
-		leaseStates:   cfg.LeaseStates,
-		claimAttempts: cfg.ClaimAttempts,
-		leaseAttempts: cfg.LeaseAttempts,
-		retryInitial:  cfg.RetryInitial,
-		retryMax:      cfg.RetryMax,
-		finishTimeout: cfg.FinishTimeout,
+		cfg:               cfg.Config,
+		logger:            cfg.Logger,
+		status:            cfg.Status,
+		clients:           cfg.Clients,
+		security:          cfg.Security,
+		mcp:               cfg.MCP,
+		metrics:           cfg.Metrics,
+		acquireLocal:      cfg.AcquireLocal,
+		newGuard:          cfg.NewGuard,
+		buildEngine:       cfg.BuildEngine,
+		control:           cfg.Control,
+		sleep:             cfg.Sleep,
+		worktrees:         cfg.Worktrees,
+		leaseStates:       cfg.LeaseStates,
+		busyWorktrees:     cfg.BusyWorktrees,
+		localLockCooldown: cfg.LocalLockCooldown,
+		claimAttempts:     cfg.ClaimAttempts,
+		leaseAttempts:     cfg.LeaseAttempts,
+		retryInitial:      cfg.RetryInitial,
+		retryMax:          cfg.RetryMax,
+		finishTimeout:     cfg.FinishTimeout,
 	}
 	if w.logger == nil {
 		w.logger = slog.Default()
@@ -174,6 +182,12 @@ func newDaemonWorker(cfg daemonWorkerConfig) *daemonWorker {
 	if w.finishTimeout <= 0 {
 		w.finishTimeout = defaultDaemonFinishTimeout
 	}
+	if w.busyWorktrees == nil {
+		w.busyWorktrees = newLocalWorktreeBlocklist(time.Now)
+	}
+	if w.localLockCooldown <= 0 {
+		w.localLockCooldown = time.Second
+	}
 	return w
 }
 
@@ -191,9 +205,12 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 	lock, err := w.acquireLocal(w.cfg.LocalLockPath(work.WorktreeID))
 	if err != nil {
 		if errors.Is(err, lease.ErrLocalLockHeld) {
-			w.logger.Info("worktree is busy; deferring work", "session_id", work.SessionID, "worktree_id", work.WorktreeID)
+			// Exclude the busy worktree from discovery for a short cooldown
+			// instead of sleeping in the worker slot and re-polling the same
+			// worktree: another worktree's work must keep flowing.
+			w.busyWorktrees.Block(work.WorktreeID, w.localLockCooldown)
+			w.logger.Info("worktree is locally busy; excluding it from discovery briefly", "session_id", work.SessionID, "worktree_id", work.WorktreeID)
 			w.status.Finish(work.SessionID, "retry", err)
-			_ = w.sleep(ctx, w.retryInitial)
 			return
 		}
 		w.logger.Error("acquire local worktree lock failed", "session_id", work.SessionID, "err", err)

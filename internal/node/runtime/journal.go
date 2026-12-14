@@ -60,13 +60,18 @@ type ExecutionJournal interface {
 	CompleteExecution(ctx context.Context, approvalID string, result ToolResult) error
 }
 
+// syncDirForJournal is a test seam for fault-injecting directory fsync.
+var syncDirForJournal = syncDir
+
 // FileExecutionJournal stores one JSON record per approval under
 // <stateDir>/approval-journal/<sessionID>/. Writes are fsynced and atomically
-// renamed so a node restart sees either the old or the new record.
+// renamed, and containing directories are fsynced after create/rename so a node
+// restart sees either the old or the new record even after power loss.
 type FileExecutionJournal struct {
-	mu  sync.Mutex
-	dir string
-	now func() time.Time
+	mu      sync.Mutex
+	dir     string
+	now     func() time.Time
+	syncDir func(string) error
 }
 
 // NewFileExecutionJournal constructs a durable journal rooted at stateDir.
@@ -80,10 +85,61 @@ func NewFileExecutionJournal(stateDir, sessionID string) (*FileExecutionJournal,
 		return nil, errors.New("runtime: execution journal requires a session id")
 	}
 	dir := filepath.Join(stateDir, "approval-journal", safeJournalComponent(sessionID))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	j := &FileExecutionJournal{dir: dir, now: time.Now, syncDir: syncDirForJournal}
+	if err := mkdirAllSync(dir, 0o700, j.syncDirectory); err != nil {
 		return nil, fmt.Errorf("runtime: create execution journal dir: %w", err)
 	}
-	return &FileExecutionJournal{dir: dir, now: time.Now}, nil
+	return j, nil
+}
+
+func (j *FileExecutionJournal) syncDirectory(path string) error {
+	if j.syncDir != nil {
+		return j.syncDir(path)
+	}
+	return syncDir(path)
+}
+
+// mkdirAllSync creates missing directories one level at a time and fsyncs each
+// new directory entry plus the containing directory. os.MkdirAll alone leaves
+// the new directory entry unreferenced after a power loss even if later file
+// content is fsynced.
+func mkdirAllSync(path string, perm os.FileMode, syncFn func(string) error) error {
+	clean := filepath.Clean(path)
+	if info, err := os.Stat(clean); err == nil {
+		if info.IsDir() {
+			return nil
+		}
+		return fmt.Errorf("path %s exists and is not a directory", clean)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var missing []string
+	cur := clean
+	for {
+		if _, err := os.Stat(cur); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		missing = append([]string{cur}, missing...)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	for _, dir := range missing {
+		if err := os.Mkdir(dir, perm); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if err := syncFn(filepath.Dir(dir)); err != nil {
+			return fmt.Errorf("sync parent of %s: %w", dir, err)
+		}
+		if err := syncFn(dir); err != nil {
+			return fmt.Errorf("sync %s: %w", dir, err)
+		}
+	}
+	return nil
 }
 
 func (j *FileExecutionJournal) pathFor(approvalID string) (string, error) {
@@ -205,6 +261,9 @@ func (j *FileExecutionJournal) ClaimExecution(ctx context.Context, claim Executi
 	if err := file.Close(); err != nil {
 		return ExecutionRecord{}, 0, fmt.Errorf("runtime: close execution claim: %w", err)
 	}
+	if err := j.syncDirectory(filepath.Dir(path)); err != nil {
+		return ExecutionRecord{}, 0, fmt.Errorf("runtime: sync execution claim directory: %w", err)
+	}
 	return record, ClaimCreated, nil
 }
 
@@ -261,6 +320,9 @@ func (j *FileExecutionJournal) CompleteExecution(ctx context.Context, approvalID
 	if err := os.Rename(tmpName, path); err != nil {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("runtime: persist execution completion: %w", err)
+	}
+	if err := j.syncDirectory(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("runtime: sync execution completion directory: %w", err)
 	}
 	return nil
 }

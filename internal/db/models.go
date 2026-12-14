@@ -80,6 +80,22 @@ type AgentTool struct {
 	PolicyRules    []byte      `json:"policy_rules"`
 }
 
+type ApprovalExecutionClaim struct {
+	ApprovalID           pgtype.UUID        `json:"approval_id"`
+	WorkspaceID          pgtype.UUID        `json:"workspace_id"`
+	SessionID            pgtype.UUID        `json:"session_id"`
+	DeviceID             pgtype.UUID        `json:"device_id"`
+	MessageBlockID       pgtype.UUID        `json:"message_block_id"`
+	ToolCallID           string             `json:"tool_call_id"`
+	ToolName             string             `json:"tool_name"`
+	ArgumentsFingerprint string             `json:"arguments_fingerprint"`
+	Status               string             `json:"status"`
+	Result               []byte             `json:"result"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
+	CompletedAt          pgtype.Timestamptz `json:"completed_at"`
+}
+
 type ApprovalWaiter struct {
 	SessionID       pgtype.UUID        `json:"session_id"`
 	WorkspaceID     pgtype.UUID        `json:"workspace_id"`

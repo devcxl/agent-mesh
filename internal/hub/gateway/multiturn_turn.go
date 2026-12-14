@@ -188,6 +188,9 @@ func (s *Server) SessionTurnEnd(
 			return err
 		}
 
+		if err := deleteApprovalWaiterTx(ctx, tx, sessionID); err != nil {
+			return err
+		}
 		previous = status
 		publishEvent = true
 		resp = &hubv1.SessionTurnEndResponse{

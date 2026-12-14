@@ -81,6 +81,13 @@ service ApprovalService {
   // projection: only the assigned executing device with an execute grant may
   // read it. Arguments are redacted at read time.
   rpc ListSessionApprovals(ListSessionApprovalsRequest) returns (ListSessionApprovalsResponse);
+  // Hub-authoritative at-most-once execution claims for approved tools. The
+  // assigned executing device must durably claim an approval execution on the
+  // Hub before invoking the tool, and persist completion + result before the
+  // tool_result message is pushed. Claims survive node state-dir loss.
+  rpc GetApprovalExecution(GetApprovalExecutionRequest) returns (GetApprovalExecutionResponse);
+  rpc ClaimApprovalExecution(ClaimApprovalExecutionRequest) returns (ClaimApprovalExecutionResponse);
+  rpc CompleteApprovalExecution(CompleteApprovalExecutionRequest) returns (CompleteApprovalExecutionResponse);
 }
 
 service CheckpointService {
@@ -238,6 +245,20 @@ enum ApprovalDecision {
   APPROVAL_DECISION_APPROVED = 1;
   APPROVAL_DECISION_MODIFIED_APPROVED = 2;
   APPROVAL_DECISION_REJECTED = 3;
+}
+
+enum ApprovalExecutionStatus {
+  APPROVAL_EXECUTION_STATUS_UNSPECIFIED = 0;
+  APPROVAL_EXECUTION_STATUS_CLAIMED = 1;
+  APPROVAL_EXECUTION_STATUS_COMPLETED = 2;
+}
+
+enum ApprovalExecutionClaimState {
+  APPROVAL_EXECUTION_CLAIM_STATE_UNSPECIFIED = 0;
+  APPROVAL_EXECUTION_CLAIM_STATE_CREATED = 1;
+  APPROVAL_EXECUTION_CLAIM_STATE_IN_FLIGHT = 2;
+  APPROVAL_EXECUTION_CLAIM_STATE_COMPLETED = 3;
+  APPROVAL_EXECUTION_CLAIM_STATE_CONFLICT = 4;
 }
 
 enum CheckpointRefStatus {
@@ -604,6 +625,11 @@ message WaitForWorkRequest {
   // Sessions already owned by an in-flight worker in this daemon. Discovery
   // must not return them again even if their waiter heartbeat/lease lapsed.
   repeated string exclude_session_ids = 3;
+  // Worktrees whose local lock is already held by this daemon (for example a
+  // worker paused for approval) or locally unavailable. Discovery excludes
+  // work targeting these worktrees instead of letting one busy local checkout
+  // repeatedly win the poll and starve other worktrees.
+  repeated string exclude_worktree_ids = 4;
 }
 
 message WaitForWorkResponse {
@@ -1290,6 +1316,72 @@ message ResolveApprovalResponse {
   bool won_cas = 2;
   int32 remaining_pending_in_batch = 3;
   bool batch_woken = 4;
+}
+
+// ApprovalExecution is the Hub-persisted at-most-once claim for one approved
+// tool execution. It is independent of any node state directory.
+message ApprovalExecution {
+  string approval_id = 1;
+  string workspace_id = 2;
+  string session_id = 3;
+  string device_id = 4;
+  string message_block_id = 5;
+  string tool_call_id = 6;
+  string tool_name = 7;
+  string arguments_fingerprint = 8;
+  ApprovalExecutionStatus status = 9;
+  string result_content = 10;
+  string result_full_output = 11;
+  bool result_truncated = 12;
+  bool result_is_error = 13;
+  string result_metadata_json = 14;
+  google.protobuf.Timestamp created_at = 15;
+  google.protobuf.Timestamp completed_at = 16;
+}
+
+message GetApprovalExecutionRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  string approval_id = 3;
+  int64 fencing_token = 4;
+}
+
+message GetApprovalExecutionResponse {
+  bool found = 1;
+  ApprovalExecution execution = 2;
+}
+
+message ClaimApprovalExecutionRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  string approval_id = 3;
+  string message_block_id = 4;
+  string tool_call_id = 5;
+  string tool_name = 6;
+  string arguments_fingerprint = 7;
+  int64 fencing_token = 8;
+}
+
+message ClaimApprovalExecutionResponse {
+  ApprovalExecutionClaimState state = 1;
+  ApprovalExecution execution = 2;
+  string reason = 3;
+}
+
+message CompleteApprovalExecutionRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  string approval_id = 3;
+  int64 fencing_token = 4;
+  string result_content = 5;
+  string result_full_output = 6;
+  bool result_truncated = 7;
+  bool result_is_error = 8;
+  string result_metadata_json = 9;
+}
+
+message CompleteApprovalExecutionResponse {
+  ApprovalExecution execution = 1;
 }
 
 // ============================================================================

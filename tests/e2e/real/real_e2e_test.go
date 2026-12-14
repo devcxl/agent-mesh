@@ -28,6 +28,7 @@ func TestRealBinariesEndToEnd(t *testing.T) {
 	t.Run("follow_approval_restart", func(t *testing.T) { testFollowApprovalRestart(t, f) })
 	t.Run("approval_binding_mismatch", func(t *testing.T) { testApprovalBindingMismatchDoesNotExecute(t, f) })
 	t.Run("approval_crash_after_side_effect", func(t *testing.T) { testApprovalCrashAfterSideEffectAtMostOnce(t, f) })
+	t.Run("approval_crash_after_side_effect_lost_state_dir", func(t *testing.T) { testApprovalCrashAfterSideEffectDifferentStateDir(t, f) })
 	t.Run("session_listing", func(t *testing.T) { testSessionListing(t, f) })
 	t.Run("wait_for_work", func(t *testing.T) { testWaitForWork(t, f) })
 	t.Run("multi_turn_session", func(t *testing.T) { testMultiTurnSession(t, f) })

@@ -387,23 +387,24 @@ func (s *Service) CreateApprovalBatch(
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
-	var checkpointID *uuid.UUID
-	if strings.TrimSpace(msg.GetCheckpointId()) != "" {
-		cid, err := parseNonNilUUID(msg.GetCheckpointId(), "checkpoint_id")
-		if err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, err)
-		}
-		checkpointID = &cid
+	checkpointRaw := strings.TrimSpace(msg.GetCheckpointId())
+	if checkpointRaw == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("checkpoint_id is required for an approval batch"))
 	}
+	cid, err := parseNonNilUUID(checkpointRaw, "checkpoint_id")
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	checkpointID := &cid
 
 	treeSHA := strings.TrimSpace(msg.GetExpectedGitTreeSha())
+	if treeSHA == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("expected_git_tree_sha is required for an approval batch"))
+	}
 	if len(treeSHA) > maxTreeSHALen {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("expected_git_tree_sha exceeds %d characters", maxTreeSHALen))
 	}
-	var treeSHAPtr *string
-	if treeSHA != "" {
-		treeSHAPtr = &treeSHA
-	}
+	treeSHAPtr := &treeSHA
 
 	if msg.GetExpectedFencingToken() < 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("expected_fencing_token must be non-negative"))
@@ -1265,29 +1266,45 @@ func (s *pgxStore) CreateApprovalBatch(ctx context.Context, p CreateBatchParams)
 				fmt.Errorf("stale_fencing_token: approval epoch %d does not match session epoch %d", p.ExpectedFencingToken, currentFence))
 		}
 
-		if p.CheckpointID != nil {
-			var (
-				cpSessionID uuid.UUID
-				cpTreeSHA   *string
-			)
-			if err := tx.QueryRow(ctx, `
-				SELECT session_id, git_tree_sha
-				FROM checkpoints
-				WHERE id = $1 AND workspace_id = $2`,
-				*p.CheckpointID, p.WorkspaceID,
-			).Scan(&cpSessionID, &cpTreeSHA); err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					return connect.NewError(connect.CodeInvalidArgument, errors.New("checkpoint not found"))
-				}
-				return err
+		// Every new approval batch must be pinned to a checkpoint, frozen tree
+		// and fencing epoch matching the session (0 is permitted only for an
+		// unfenced session; node execution claims require a positive epoch).
+		// Legacy rows created before this invariant remain readable and fail
+		// closed in runtime/execution-claim recovery; they are never silently
+		// accepted for new execution.
+		if p.CheckpointID == nil {
+			return connect.NewError(connect.CodeInvalidArgument, errors.New("checkpoint_id is required for an approval batch"))
+		}
+		if p.ExpectedGitTreeSHA == nil || strings.TrimSpace(*p.ExpectedGitTreeSHA) == "" {
+			return connect.NewError(connect.CodeInvalidArgument, errors.New("expected_git_tree_sha is required for an approval batch"))
+		}
+		if p.ExpectedFencingToken < 0 {
+			return connect.NewError(connect.CodeInvalidArgument, errors.New("expected_fencing_token must be non-negative"))
+		}
+		var (
+			cpSessionID uuid.UUID
+			cpTreeSHA   *string
+		)
+		if err := tx.QueryRow(ctx, `
+			SELECT session_id, git_tree_sha
+			FROM checkpoints
+			WHERE id = $1 AND workspace_id = $2`,
+			*p.CheckpointID, p.WorkspaceID,
+		).Scan(&cpSessionID, &cpTreeSHA); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return connect.NewError(connect.CodeInvalidArgument, errors.New("checkpoint not found"))
 			}
-			if cpSessionID != p.SessionID {
-				return connect.NewError(connect.CodeInvalidArgument, errors.New("checkpoint belongs to another session"))
-			}
-			if p.ExpectedGitTreeSHA != nil && cpTreeSHA != nil && *cpTreeSHA != *p.ExpectedGitTreeSHA {
-				return connect.NewError(connect.CodeFailedPrecondition,
-					fmt.Errorf("checkpoint tree %s does not match expected tree %s", *cpTreeSHA, *p.ExpectedGitTreeSHA))
-			}
+			return err
+		}
+		if cpSessionID != p.SessionID {
+			return connect.NewError(connect.CodeInvalidArgument, errors.New("checkpoint belongs to another session"))
+		}
+		if cpTreeSHA == nil || strings.TrimSpace(*cpTreeSHA) == "" {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("checkpoint has no tree to bind the approval batch"))
+		}
+		if *cpTreeSHA != *p.ExpectedGitTreeSHA {
+			return connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Errorf("checkpoint tree %s does not match expected tree %s", *cpTreeSHA, *p.ExpectedGitTreeSHA))
 		}
 
 		// Derive and verify every approval item against its authoritative

@@ -197,14 +197,15 @@ func newHubEngine(ctx context.Context, cfg hubEngineConfig) (*runtime.Engine, er
 		return nil, err
 	}
 
-	var journal runtime.ExecutionJournal
-	if strings.TrimSpace(cfg.StateDir) != "" {
-		fileJournal, err := runtime.NewFileExecutionJournal(cfg.StateDir, sessionID)
-		if err != nil {
-			return nil, fmt.Errorf("agent-node: init approval execution journal: %w", err)
+	// Approved-tool execution claims are Hub-authoritative so a lost or rotated
+	// node state_dir can never permit a duplicate side effect. A local journal
+	// is deliberately not the authority for node executions.
+	journal := newHubExecutionJournal(cfg.ApprovalClient, workspaceID, sessionID, func() int64 {
+		if cfg.Guard == nil {
+			return 0
 		}
-		journal = fileJournal
-	}
+		return cfg.Guard.FencingToken()
+	})
 	return runtime.NewEngine(runtime.Config{
 		SessionID:    cfg.SessionID,
 		WorkspaceID:  cfg.WorkspaceID,

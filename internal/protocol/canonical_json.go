@@ -49,6 +49,21 @@ func JSONFingerprint(raw []byte) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// RedactedJSONFingerprint redacts secrets before canonicalizing and hashing.
+// Approval records persist redacted arguments, so node execution claims and
+// Hub validation derive the same stable identity without storing raw secrets.
+func RedactedJSONFingerprint(raw []byte) (string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		trimmed = []byte("{}")
+	}
+	redacted, _ := DefaultRedactor.RedactJSON(trimmed)
+	if len(bytes.TrimSpace(redacted)) == 0 {
+		redacted = trimmed
+	}
+	return JSONFingerprint(redacted)
+}
+
 // CanonicalJSONEqual reports whether two JSON documents normalize to the same
 // value. Invalid JSON on either side is never equal.
 func CanonicalJSONEqual(left, right []byte) bool {

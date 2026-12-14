@@ -663,6 +663,9 @@ func (s *Server) SessionHeartbeat(
 
 	var resp *hubv1.SessionHeartbeatResponse
 	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
+		if err := sweepExpiredApprovalWaitersTx(ctx, tx); err != nil {
+			return err
+		}
 		var (
 			accepted   bool
 			deadlineAt *time.Time
@@ -691,25 +694,80 @@ func (s *Server) SessionHeartbeat(
 				return err
 			}
 			if waiterBatchID != nil {
-				if _, err := tx.Exec(ctx, `
-					INSERT INTO approval_waiters (
-						session_id, workspace_id, device_id, approval_batch_id, expires_at, updated_at
-					)
-					SELECT s.id, s.workspace_id, $2, $3,
-					       clock_timestamp() + make_interval(secs => $4),
-					       clock_timestamp()
-					FROM sessions s
-					WHERE s.id = $1
-					  AND s.status = 'waiting_approval'
-					ON CONFLICT (session_id) DO UPDATE
-					SET workspace_id = EXCLUDED.workspace_id,
-					    device_id = EXCLUDED.device_id,
-					    approval_batch_id = EXCLUDED.approval_batch_id,
-					    expires_at = EXCLUDED.expires_at,
-					    updated_at = clock_timestamp()`,
-					sessionID, scope.DeviceID, *waiterBatchID, approvalWaiterTTLSeconds,
-				); err != nil {
+				var (
+					sessStatus string
+					sessDevice *uuid.UUID
+				)
+				if err := tx.QueryRow(ctx, `
+					SELECT status, device_id
+					FROM sessions
+					WHERE id = $1`,
+					sessionID,
+				).Scan(&sessStatus, &sessDevice); err != nil {
 					return err
+				}
+				if sessDevice == nil || *sessDevice != *scope.DeviceID {
+					return connect.NewError(connect.CodePermissionDenied,
+						errors.New("approval waiter heartbeat requires the session's assigned executing device"))
+				}
+				var batchPending bool
+				if err := tx.QueryRow(ctx, `
+					SELECT EXISTS (
+						SELECT 1
+						FROM tool_approvals ta
+						JOIN message_blocks mb
+						  ON mb.id = ta.message_block_id
+						 AND mb.session_id = ta.session_id
+						JOIN sessions s ON s.id = ta.session_id
+						WHERE ta.session_id = $1
+						  AND ta.approval_batch_id = $2
+						  AND ta.status = 'pending'
+						  AND ta.expires_at > clock_timestamp()
+						  AND mb.block_type = 'tool_use'
+						  AND mb.message_id = s.head_message_id
+					)`, sessionID, *waiterBatchID,
+				).Scan(&batchPending); err != nil {
+					return err
+				}
+				if sessStatus != "waiting_approval" || !batchPending {
+					// A stale heartbeat from an old/non-current batch must not
+					// suppress a newer pause. Remove only the matching stale row
+					// and report the non-acceptance to the caller.
+					if _, err := tx.Exec(ctx, `
+						DELETE FROM approval_waiters
+						WHERE session_id = $1 AND approval_batch_id = $2`,
+						sessionID, *waiterBatchID,
+					); err != nil {
+						return err
+					}
+					accepted = false
+					if sessStatus != "waiting_approval" {
+						reason = "session_not_waiting_approval"
+					} else {
+						reason = "approval_batch_not_current"
+					}
+				} else {
+					if _, err := tx.Exec(ctx, `
+						INSERT INTO approval_waiters (
+							session_id, workspace_id, device_id, approval_batch_id, expires_at, updated_at
+						)
+						SELECT s.id, s.workspace_id, $2, $3,
+						       clock_timestamp() + make_interval(secs => $4),
+						       clock_timestamp()
+						FROM sessions s
+						WHERE s.id = $1
+						  AND s.status = 'waiting_approval'
+						  AND s.device_id = $2
+						ON CONFLICT (session_id) DO UPDATE
+						SET workspace_id = EXCLUDED.workspace_id,
+						    device_id = EXCLUDED.device_id,
+						    approval_batch_id = EXCLUDED.approval_batch_id,
+						    expires_at = EXCLUDED.expires_at,
+						    updated_at = clock_timestamp()`,
+						sessionID, scope.DeviceID, *waiterBatchID, approvalWaiterTTLSeconds,
+					); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -906,6 +964,9 @@ func (s *Server) SessionFinish(
 			taskReleased = tskReleased
 		}
 
+		if err := deleteApprovalWaiterTx(ctx, tx, sessionID); err != nil {
+			return err
+		}
 		if idemKey != "" {
 			payload, err := protojson.Marshal(resp)
 			if err != nil {

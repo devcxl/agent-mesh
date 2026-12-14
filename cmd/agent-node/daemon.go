@@ -56,7 +56,7 @@ type sessionWork struct {
 
 // workDiscovery is the resident node's discovery surface.
 type workDiscovery interface {
-	WaitForWork(ctx context.Context, timeoutSeconds, limit int32, excludeSessionIDs []string) ([]sessionWork, error)
+	WaitForWork(ctx context.Context, timeoutSeconds, limit int32, excludeSessionIDs, excludeWorktreeIDs []string) ([]sessionWork, error)
 }
 
 // hubWorkDiscovery adapts HubControlService.WaitForWork.
@@ -64,11 +64,12 @@ type hubWorkDiscovery struct {
 	client hubv1connect.HubControlServiceClient
 }
 
-func (d *hubWorkDiscovery) WaitForWork(ctx context.Context, timeoutSeconds, limit int32, excludeSessionIDs []string) ([]sessionWork, error) {
+func (d *hubWorkDiscovery) WaitForWork(ctx context.Context, timeoutSeconds, limit int32, excludeSessionIDs, excludeWorktreeIDs []string) ([]sessionWork, error) {
 	resp, err := d.client.WaitForWork(ctx, connect.NewRequest(&hubv1.WaitForWorkRequest{
-		TimeoutSeconds:    timeoutSeconds,
-		Limit:             limit,
-		ExcludeSessionIds: excludeSessionIDs,
+		TimeoutSeconds:     timeoutSeconds,
+		Limit:              limit,
+		ExcludeSessionIds:  excludeSessionIDs,
+		ExcludeWorktreeIds: excludeWorktreeIDs,
 	}))
 	if err != nil {
 		return nil, err
@@ -114,10 +115,11 @@ type workExecutor interface {
 
 // daemonConfig configures the discovery loop.
 type daemonConfig struct {
-	Logger    *slog.Logger
-	Discovery workDiscovery
-	Worker    workExecutor
-	Status    *daemonStatusStore
+	Logger        *slog.Logger
+	Discovery     workDiscovery
+	Worker        workExecutor
+	Status        *daemonStatusStore
+	BusyWorktrees *localWorktreeBlocklist
 
 	MaxSessions int
 	WaitSeconds int32
@@ -135,10 +137,11 @@ type daemonConfig struct {
 
 // daemon is the resident multi-session discovery loop.
 type daemon struct {
-	logger    *slog.Logger
-	discovery workDiscovery
-	worker    workExecutor
-	status    *daemonStatusStore
+	logger        *slog.Logger
+	discovery     workDiscovery
+	worker        workExecutor
+	status        *daemonStatusStore
+	busyWorktrees *localWorktreeBlocklist
 
 	maxSessions    int
 	waitSeconds    int32
@@ -161,6 +164,7 @@ func newDaemon(cfg daemonConfig) (*daemon, error) {
 		discovery:      cfg.Discovery,
 		worker:         cfg.Worker,
 		status:         cfg.Status,
+		busyWorktrees:  cfg.BusyWorktrees,
 		maxSessions:    cfg.MaxSessions,
 		waitSeconds:    cfg.WaitSeconds,
 		retryInitial:   cfg.RetryInitial,
@@ -214,7 +218,7 @@ func (d *daemon) Run(ctx context.Context) error {
 	var (
 		wg     sync.WaitGroup
 		mu     sync.Mutex
-		active = make(map[string]struct{})
+		active = make(map[string]string) // session_id -> worktree_id
 	)
 	workerCtx, cancelWorkers := context.WithCancel(ctx)
 	defer cancelWorkers()
@@ -238,12 +242,24 @@ discovery:
 
 		mu.Lock()
 		excludeSessions := make([]string, 0, len(active))
-		for sessionID := range active {
+		excludeWorktreeSet := make(map[string]struct{}, len(active))
+		for sessionID, worktreeID := range active {
 			excludeSessions = append(excludeSessions, sessionID)
+			if worktreeID != "" {
+				excludeWorktreeSet[worktreeID] = struct{}{}
+			}
 		}
 		mu.Unlock()
+		for _, worktreeID := range d.busyWorktrees.Unavailable() {
+			excludeWorktreeSet[worktreeID] = struct{}{}
+		}
+		excludeWorktrees := make([]string, 0, len(excludeWorktreeSet))
+		for worktreeID := range excludeWorktreeSet {
+			excludeWorktrees = append(excludeWorktrees, worktreeID)
+		}
 		sort.Strings(excludeSessions)
-		work, err := d.discovery.WaitForWork(ctx, d.waitSeconds, 1, excludeSessions)
+		sort.Strings(excludeWorktrees)
+		work, err := d.discovery.WaitForWork(ctx, d.waitSeconds, 1, excludeSessions, excludeWorktrees)
 		if err != nil {
 			<-sem
 			if ctx.Err() != nil {
@@ -290,7 +306,7 @@ discovery:
 		mu.Lock()
 		_, duplicate := active[item.SessionID]
 		if !duplicate {
-			active[item.SessionID] = struct{}{}
+			active[item.SessionID] = item.WorktreeID
 		}
 		mu.Unlock()
 		if duplicate {
@@ -461,24 +477,27 @@ func runDaemon(
 	service.Start()
 	defer func() { _ = service.Close() }()
 
+	busyWorktrees := newLocalWorktreeBlocklist(time.Now)
 	worker := newDaemonWorker(daemonWorkerConfig{
-		Config:      cfg,
-		Logger:      logger,
-		Status:      status,
-		Clients:     factory,
-		Security:    security,
-		MCP:         mcpCfg,
-		Metrics:     obsLeaseMetrics{instruments: provider.Instruments()},
-		Worktrees:   registry,
-		LeaseStates: leaseStates,
+		Config:        cfg,
+		Logger:        logger,
+		Status:        status,
+		Clients:       factory,
+		Security:      security,
+		MCP:           mcpCfg,
+		Metrics:       obsLeaseMetrics{instruments: provider.Instruments()},
+		Worktrees:     registry,
+		LeaseStates:   leaseStates,
+		BusyWorktrees: busyWorktrees,
 	})
 	d, err := newDaemon(daemonConfig{
-		Logger:      logger,
-		Discovery:   &hubWorkDiscovery{client: discoveryClients.hub},
-		Worker:      worker,
-		Status:      status,
-		MaxSessions: cfg.MaxSessions,
-		WaitSeconds: defaultDaemonWaitSeconds,
+		Logger:        logger,
+		Discovery:     &hubWorkDiscovery{client: discoveryClients.hub},
+		Worker:        worker,
+		Status:        status,
+		BusyWorktrees: busyWorktrees,
+		MaxSessions:   cfg.MaxSessions,
+		WaitSeconds:   defaultDaemonWaitSeconds,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)

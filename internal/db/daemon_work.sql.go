@@ -107,6 +107,7 @@ WHERE s.status IN ('waiting_approval', 'active')
   AND s.device_id = d.id
   AND d.status IN ('online', 'busy')
   AND NOT (s.id = ANY($2::uuid[]))
+  AND (s.worktree_id IS NULL OR NOT (s.worktree_id = ANY($3::uuid[])))
   -- A healthy waiter releases the worktree lease while blocked in approval
   -- wait; its short-TTL waiter heartbeat distinguishes it from an orphaned
   -- session. A crashed waiter's row expires quickly and becomes resumable.
@@ -115,6 +116,9 @@ WHERE s.status IN ('waiting_approval', 'active')
       FROM approval_waiters aw
       WHERE aw.session_id = s.id
         AND aw.expires_at > clock_timestamp()
+        AND aw.device_id = s.device_id
+        AND ta.approval_batch_id IS NOT NULL
+        AND aw.approval_batch_id = ta.approval_batch_id
   )
   -- Any live worktree lease (this session resuming/executing, or another
   -- session holding the worktree) makes worktree execution unavailable.
@@ -141,13 +145,14 @@ WHERE s.status IN ('waiting_approval', 'active')
         AND y.status IN ('active', 'waiting_approval', 'paused')
   ) < d.max_concurrent_sessions
 ORDER BY s.updated_at ASC, s.id ASC
-LIMIT $3::integer
+LIMIT $4::integer
 `
 
 type DaemonListApprovalResumeWorkParams struct {
-	DeviceID          pgtype.UUID   `json:"device_id"`
-	ExcludeSessionIds []pgtype.UUID `json:"exclude_session_ids"`
-	RowLimit          int32         `json:"row_limit"`
+	DeviceID           pgtype.UUID   `json:"device_id"`
+	ExcludeSessionIds  []pgtype.UUID `json:"exclude_session_ids"`
+	ExcludeWorktreeIds []pgtype.UUID `json:"exclude_worktree_ids"`
+	RowLimit           int32         `json:"row_limit"`
 }
 
 type DaemonListApprovalResumeWorkRow struct {
@@ -166,7 +171,12 @@ type DaemonListApprovalResumeWorkRow struct {
 }
 
 func (q *Queries) DaemonListApprovalResumeWork(ctx context.Context, arg DaemonListApprovalResumeWorkParams) ([]DaemonListApprovalResumeWorkRow, error) {
-	rows, err := q.db.Query(ctx, daemonListApprovalResumeWork, arg.DeviceID, arg.ExcludeSessionIds, arg.RowLimit)
+	rows, err := q.db.Query(ctx, daemonListApprovalResumeWork,
+		arg.DeviceID,
+		arg.ExcludeSessionIds,
+		arg.ExcludeWorktreeIds,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -229,6 +239,7 @@ WHERE s.status = 'waiting_input'
   AND s.device_id = d.id
   AND d.status IN ('online', 'busy')
   AND NOT (s.id = ANY($2::uuid[]))
+  AND (s.worktree_id IS NULL OR NOT (s.worktree_id = ANY($3::uuid[])))
   AND (
       SELECT count(*)
       FROM sessions x
@@ -244,13 +255,14 @@ WHERE s.status = 'waiting_input'
         AND y.status IN ('active', 'waiting_approval', 'paused')
   ) < d.max_concurrent_sessions
 ORDER BY s.pending_turn_at ASC, s.id ASC
-LIMIT $3::integer
+LIMIT $4::integer
 `
 
 type DaemonListPendingTurnWorkParams struct {
-	DeviceID          pgtype.UUID   `json:"device_id"`
-	ExcludeSessionIds []pgtype.UUID `json:"exclude_session_ids"`
-	RowLimit          int32         `json:"row_limit"`
+	DeviceID           pgtype.UUID   `json:"device_id"`
+	ExcludeSessionIds  []pgtype.UUID `json:"exclude_session_ids"`
+	ExcludeWorktreeIds []pgtype.UUID `json:"exclude_worktree_ids"`
+	RowLimit           int32         `json:"row_limit"`
 }
 
 type DaemonListPendingTurnWorkRow struct {
@@ -268,7 +280,12 @@ type DaemonListPendingTurnWorkRow struct {
 }
 
 func (q *Queries) DaemonListPendingTurnWork(ctx context.Context, arg DaemonListPendingTurnWorkParams) ([]DaemonListPendingTurnWorkRow, error) {
-	rows, err := q.db.Query(ctx, daemonListPendingTurnWork, arg.DeviceID, arg.ExcludeSessionIds, arg.RowLimit)
+	rows, err := q.db.Query(ctx, daemonListPendingTurnWork,
+		arg.DeviceID,
+		arg.ExcludeSessionIds,
+		arg.ExcludeWorktreeIds,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -336,6 +353,7 @@ WHERE s.status = 'queued'
   -- claimed by any device holding an execute grant (the claim resolves races).
   AND (s.device_id IS NULL OR s.device_id = d.id)
   AND NOT (s.id = ANY($2::uuid[]))
+  AND (s.worktree_id IS NULL OR NOT (s.worktree_id = ANY($3::uuid[])))
   AND NOT EXISTS (
       SELECT 1
       FROM task_dependencies dep
@@ -360,13 +378,14 @@ WHERE s.status = 'queued'
         AND y.status IN ('active', 'waiting_approval', 'paused')
   ) < d.max_concurrent_sessions
 ORDER BY s.created_at ASC, s.id ASC
-LIMIT $3::integer
+LIMIT $4::integer
 `
 
 type DaemonListQueuedWorkParams struct {
-	DeviceID          pgtype.UUID   `json:"device_id"`
-	ExcludeSessionIds []pgtype.UUID `json:"exclude_session_ids"`
-	RowLimit          int32         `json:"row_limit"`
+	DeviceID           pgtype.UUID   `json:"device_id"`
+	ExcludeSessionIds  []pgtype.UUID `json:"exclude_session_ids"`
+	ExcludeWorktreeIds []pgtype.UUID `json:"exclude_worktree_ids"`
+	RowLimit           int32         `json:"row_limit"`
 }
 
 type DaemonListQueuedWorkRow struct {
@@ -401,7 +420,12 @@ type DaemonListQueuedWorkRow struct {
 // daemon can never read another device's local checkout path.
 // ============================================================================
 func (q *Queries) DaemonListQueuedWork(ctx context.Context, arg DaemonListQueuedWorkParams) ([]DaemonListQueuedWorkRow, error) {
-	rows, err := q.db.Query(ctx, daemonListQueuedWork, arg.DeviceID, arg.ExcludeSessionIds, arg.RowLimit)
+	rows, err := q.db.Query(ctx, daemonListQueuedWork,
+		arg.DeviceID,
+		arg.ExcludeSessionIds,
+		arg.ExcludeWorktreeIds,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}

@@ -207,6 +207,9 @@ func (s *Server) CloseSession(
 			publishEvent = true
 		}
 
+		if err := deleteApprovalWaiterTx(ctx, tx, sessionID); err != nil {
+			return err
+		}
 		out := &hubv1.CloseSessionResponse{
 			Transitioned:    transitioned,
 			Status:          dbSessionStatusToProto(newStatus),

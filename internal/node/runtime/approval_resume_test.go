@@ -132,8 +132,10 @@ func TestRunTurn_ResumesAlreadyApprovedWithoutHoldingWaitLease(t *testing.T) {
 	}}}
 	lease := &fakeLease{token: 2, held: true}
 	tools := &fakeTools{}
+	modifiedRec := approvalRecord("batch-1", "appr-1", "block-1", ApprovalStatusModifiedApproved, now)
+	modifiedRec.ModifiedArgumentsJSON = `{"path":"x.txt","content":"modified"}`
 	approvals := &fakeApprovals{
-		records: []ApprovalRecord{approvalRecord("batch-1", "appr-1", "block-1", ApprovalStatusModifiedApproved, now)},
+		records: []ApprovalRecord{modifiedRec},
 		res: []ApprovalResolution{{
 			ApprovalID:            "appr-1",
 			MessageBlockID:        "block-1",
@@ -172,8 +174,10 @@ func TestRunTurn_RejectedApprovalAfterRestartDoesNotExecute(t *testing.T) {
 	}}}
 	sink := &fakeSink{}
 	tools := &fakeTools{}
+	rejectedRec := approvalRecord("batch-1", "appr-1", "block-1", ApprovalStatusRejected, now)
+	rejectedRec.DecisionNote = "too risky"
 	approvals := &fakeApprovals{
-		records: []ApprovalRecord{approvalRecord("batch-1", "appr-1", "block-1", ApprovalStatusRejected, now)},
+		records: []ApprovalRecord{rejectedRec},
 		res: []ApprovalResolution{{
 			ApprovalID:     "appr-1",
 			MessageBlockID: "block-1",

@@ -142,6 +142,15 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 		}
 		return out, nil
 	}
+	expectedHead := e.currentHead()
+	expectedBlocks := make(map[string]Block, len(pending))
+	expectedApprovalIDs := make(map[string]string, len(pending))
+	for _, p := range pending {
+		blockID := e.messageBlockIDForTool(p.tool)
+		expected := p.tool
+		expected.BlockID = blockID
+		expectedBlocks[blockID] = expected
+	}
 	batch, err := e.cfg.Approvals.CreateBatch(ctx, ApprovalBatchRequest{
 		CheckpointID:         checkpoint.ID,
 		ExpectedTreeSHA:      tree.TreeSHA,
@@ -152,6 +161,12 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("runtime: create approval batch: %w", err)
+	}
+	for _, p := range pending {
+		blockID := e.messageBlockIDForTool(p.tool)
+		if id := batch.ApprovalIDs[p.tool.ToolCallID]; id != "" {
+			expectedApprovalIDs[blockID] = id
+		}
 	}
 
 	// The human decision can take arbitrarily long; stop renewing so the TTL
@@ -169,7 +184,6 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 	if reacquireErr != nil {
 		return nil, fmt.Errorf("runtime: re-acquire lease after approval: %w", reacquireErr)
 	}
-	_ = tokenAfter
 
 	if waitErr != nil {
 		out := make([]Block, 0, len(pending))
@@ -178,21 +192,26 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 		}
 		return out, nil
 	}
+	if e.cfg.Lease != nil && token > 0 && tokenAfter <= token {
+		return approvalErrorResults(pending, fmt.Errorf(
+			"runtime: approval fencing epoch did not advance after wait (approval epoch %d, current %d); tool not executed",
+			token, tokenAfter)), nil
+	}
 
-	if e.cfg.Trees != nil {
-		current, err := e.cfg.Trees.CurrentTree(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("runtime: verify tree after approval: %w", err)
-		}
-		if tree.TreeSHA != "" && current.TreeSHA != tree.TreeSHA {
-			out := make([]Block, 0, len(pending))
-			for _, p := range pending {
-				out = append(out, errorResult(p.tool, fmt.Sprintf(
-					"worktree changed while waiting for approval (expected tree %s, current %s); tool not executed",
-					tree.TreeSHA, current.TreeSHA)))
-			}
-			return out, nil
-		}
+	verified, err := e.verifyApprovalAfterWait(ctx, approvalWaitExpectation{
+		HeadMessageID:        expectedHead,
+		BatchID:              batch.BatchID,
+		ExpectedBlocks:       expectedBlocks,
+		ExpectedApprovalIDs:  expectedApprovalIDs,
+		ExpectedCheckpointID: checkpoint.ID,
+		ExpectedTreeSHA:      tree.TreeSHA,
+		ExpectedFencingToken: token,
+	})
+	if err != nil {
+		return approvalErrorResults(pending, fmt.Errorf("post-wait approval verification failed: %v", err)), nil
+	}
+	if err := e.verifyRecoveredApproval(ctx, verified.Batch); err != nil {
+		return approvalErrorResults(pending, err), nil
 	}
 
 	byCall := make(map[string]ApprovalResolution, len(resolutions))
@@ -208,19 +227,60 @@ func (e *Engine) handleApprovals(ctx context.Context, pending []pendingApproval)
 
 	out := make([]Block, 0, len(pending))
 	for _, p := range pending {
-		res, ok := byCall[p.tool.ToolCallID]
+		blockID := e.messageBlockIDForTool(p.tool)
+		block, ok := verified.BlocksByID[blockID]
+		if !ok {
+			out = append(out, errorResult(p.tool, "verified approval block disappeared after wait; tool not executed"))
+			continue
+		}
+		rec, ok := verified.RecordsByBlock[blockID]
+		if !ok {
+			out = append(out, errorResult(block, "verified approval record disappeared after wait; tool not executed"))
+			continue
+		}
+		if err := validateApprovalBinding(block, rec); err != nil {
+			out = append(out, errorResult(block, "approval binding rejected: "+err.Error()+"; tool not executed"))
+			continue
+		}
+		res, ok := byCall[block.ToolCallID]
 		if !ok {
 			if id := batch.ApprovalIDs[p.tool.ToolCallID]; id != "" {
 				res, ok = byApproval[id]
 			}
 		}
 		if !ok {
-			out = append(out, errorResult(p.tool, "approval resolution not found"))
+			out = append(out, errorResult(block, "approval resolution not found"))
 			continue
 		}
-		out = append(out, e.executeApprovedTool(ctx, p.tool, res))
+		if res.ApprovalID != "" && res.ApprovalID != rec.ApprovalID {
+			out = append(out, errorResult(block, "approval resolution does not match the fresh approval record; tool not executed"))
+			continue
+		}
+		if res.ToolCallID != "" && res.ToolCallID != block.ToolCallID {
+			out = append(out, errorResult(block, "approval resolution tool call does not match the persisted tool_use block; tool not executed"))
+			continue
+		}
+		freshRes, resErr := approvalResolutionFromRecord(rec)
+		if resErr != nil {
+			out = append(out, errorResult(block, resErr.Error()+"; tool not executed"))
+			continue
+		}
+		if err := approvalDecisionsAgree(res, freshRes); err != nil {
+			out = append(out, errorResult(block, "approval decision changed or does not match durable state: "+err.Error()+"; tool not executed"))
+			continue
+		}
+		freshRes.ToolCallID = block.ToolCallID
+		out = append(out, e.executeApprovedTool(ctx, block, freshRes))
 	}
 	return out, nil
+}
+
+func approvalErrorResults(pending []pendingApproval, err error) []Block {
+	out := make([]Block, 0, len(pending))
+	for _, p := range pending {
+		out = append(out, errorResult(p.tool, err.Error()))
+	}
+	return out
 }
 
 // executeApprovedTool applies one human decision to one tool_use block. It is
@@ -256,7 +316,7 @@ func approvedToolExecution(tool Block, res ApprovalResolution) (toolName, args, 
 	if toolName == "" {
 		return "", "", "", "", "persisted tool_use block has no tool name; tool not executed"
 	}
-	fp, err := protocol.JSONFingerprint([]byte(args))
+	fp, err := protocol.RedactedJSONFingerprint([]byte(args))
 	if err != nil {
 		return "", "", "", "", "approved arguments are not valid canonical JSON: " + err.Error()
 	}

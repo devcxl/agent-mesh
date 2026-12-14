@@ -194,7 +194,7 @@ func TestExecuteBuiltinFencingIdempotencyIntegration(t *testing.T) {
 	}
 
 	// In-progress idempotency rows surface Aborted.
-	hash, err := ComputeBuiltinRequestHash(f.sessionID, "echo", []byte(`{"a":1}`))
+	hash, err := ComputeBuiltinRequestHashForCaller(f.sessionID, "echo", []byte(`{"a":1}`), "user:"+f.userID.String(), "")
 	if err != nil {
 		t.Fatalf("hash: %v", err)
 	}
@@ -359,5 +359,107 @@ func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
 	originalReq.Msg.MessageBlockId = modifiedBlock.String()
 	if _, err := e.ExecuteBuiltin(ctx, originalReq); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("original args against modified approval = %v, want PermissionDenied", err)
+	}
+}
+
+func TestExecuteBuiltinCachedResponseEnforcesCurrentAuthorization(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedBuiltinFixture(t, sysPool)
+	ctx := context.Background()
+
+	dev1, dev2 := uuid.New(), uuid.New()
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO devices (id, device_fingerprint, name, device_type, status) VALUES
+				($1, 'builtin-dev-1', 'builtin-dev-1', 'server_node', 'online'),
+				($2, 'builtin-dev-2', 'builtin-dev-2', 'server_node', 'online')`,
+			dev1, dev2); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO device_workspaces (device_id, workspace_id, access_mode) VALUES
+				($1, $3, 'execute'), ($2, $3, 'execute')`, dev1, dev2, f.wsID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE sessions SET device_id = $2 WHERE id = $1`, f.sessionID, dev1)
+		return err
+	}); err != nil {
+		t.Fatalf("seed builtin devices: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = db.WithSystemTx(cleanCtx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			_, _ = tx.Exec(ctx, `UPDATE sessions SET device_id = NULL WHERE id = $1`, f.sessionID)
+			_, _ = tx.Exec(ctx, `DELETE FROM devices WHERE id = ANY($1)`, []uuid.UUID{dev1, dev2})
+			return nil
+		})
+	})
+
+	e, err := NewExecutor(appPool, nil, WithSkipDefaultHandlers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	e.RegisterHandlerFunc("echo", func(_ context.Context, _ HandlerContext, args json.RawMessage) (HandlerResult, error) {
+		calls.Add(1)
+		return HandlerResult{ResultJSON: args}, nil
+	})
+	scope := func(deviceID uuid.UUID) context.Context {
+		ws := f.wsID
+		return WithScope(context.Background(), db.Scope{DeviceID: &deviceID, WorkspaceID: &ws})
+	}
+
+	key := "device-bound-replay"
+	first, err := e.ExecuteBuiltin(scope(dev1), newExecuteRequest(f.sessionID, key, `{"a":1}`, 7))
+	if err != nil || !first.Msg.GetSuccess() || first.Msg.GetDeduplicated() {
+		t.Fatalf("first execute = %+v err=%v", first, err)
+	}
+	replay, err := e.ExecuteBuiltin(scope(dev1), newExecuteRequest(f.sessionID, key, `{"a":1}`, 7))
+	if err != nil || !replay.Msg.GetDeduplicated() {
+		t.Fatalf("same-device replay = %+v err=%v", replay, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("handler calls = %d, want 1", calls.Load())
+	}
+
+	// Same workspace, different device, same idempotency key/args: denied.
+	if _, err := e.ExecuteBuiltin(scope(dev2), newExecuteRequest(f.sessionID, key, `{"a":1}`, 7)); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("wrong-device cached replay error = %v, want PermissionDenied", err)
+	}
+
+	// Stale fencing token rejects even an otherwise-cached completed response.
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE sessions SET execution_fencing_token = 8 WHERE id = $1`, f.sessionID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ExecuteBuiltin(scope(dev1), newExecuteRequest(f.sessionID, key, `{"a":1}`, 7)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("stale-fencing cached replay error = %v, want FailedPrecondition", err)
+	}
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE sessions SET execution_fencing_token = 7 WHERE id = $1`, f.sessionID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Revoked/denied agent tool grant rejects cached replay.
+	grantKey := "revoked-grant-replay"
+	if _, err := e.ExecuteBuiltin(scope(dev1), newExecuteRequest(f.sessionID, grantKey, `{"b":2}`, 7)); err != nil {
+		t.Fatalf("grant seed execute: %v", err)
+	}
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE agent_tools SET approval_policy = 'deny' WHERE agent_id = $1 AND tool_id = $2`, f.agentID, f.toolID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ExecuteBuiltin(scope(dev1), newExecuteRequest(f.sessionID, grantKey, `{"b":2}`, 7)); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("revoked-grant cached replay error = %v, want PermissionDenied", err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("handler calls after denied replays = %d, want 2", calls.Load())
 	}
 }
