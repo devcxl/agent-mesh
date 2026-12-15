@@ -49,13 +49,13 @@ Agent-Mesh 是一个**多设备协同的 AI 编程工作台**。你可以把它�
 
 ## 现在是什么状态？
 
-项目处于 **v0.0.1-beta** 早期阶段（当前 beta.10）：核心后端、CLI、Web/PWA 与桌面端已经可用；执行节点默认单会话，`--daemon` 可常驻领取多会话任务，桌面端设置/监督与审批连续性已加固；破坏性工作树恢复默认停用（仅 `agentmesh_restore_dev` 开发/CI 能力，跟踪 #84）。开始之前请先读[第一次运行](/guide/first-run)里的“已知限制”，避免踩坑。
+项目处于 **v0.0.1-beta** 早期阶段（当前 beta.10）：核心后端、CLI、Web/PWA 与桌面端已经可用；节点入网主路径是独立 `agent-node` 的 `agent-node setup --hub <URL>`（交互登录、自动 workspace/入网/worktree/WG 密钥/配置并默认启动 daemon，Linux 可用 `--system` 安装 hardened systemd 服务，`status`/`doctor` 自检；`agent-cli` 仍只管 Hub 侧、不运行节点）；破坏性工作树恢复默认停用（仅 `agentmesh_restore_dev` 开发/CI 能力，跟踪 #84）。开始之前请先读[第一次运行](/guide/first-run)里的“已知限制”，避免踩坑。
 
 ## 从哪里开始？
 
 | 你是…… | 建议 |
 |---|---|
 | 第一次听说这个项目 | [Agent-Mesh 是什么](/guide/what-is-agent-mesh) → [核心概念速查](/guide/core-concepts) |
-| 想在自己电脑上跑起来 | [第一次运行](/guide/first-run) → [自托管部署指南](/ops/self-hosting) |
+| 想在自己电脑上跑起来 | [第一次运行](/guide/first-run)（`agent-node setup` 一键入网） → [自托管部署指南](/ops/self-hosting) |
 | 想看架构和数据库设计 | [系统架构总览](/architecture/overview) → [数据库设计](/database/schema) |
 | 负责部署和值班 | [自托管部署指南](/ops/self-hosting) → [灾难恢复运行手册](/ops/dr-runbook) |

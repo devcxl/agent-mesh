@@ -102,7 +102,9 @@ curl -fsS http://127.0.0.1:8443/healthz
 # {"status":"ok"}
 ```
 
-### B5. 用 CLI 登录
+### B5. （可选）用 CLI 管理 Hub
+
+`agent-cli` 只负责 Hub 侧管理（登录、工作区、成员、入网令牌、设备、工作树登记），**不会运行节点**。只想跑节点时可以直接跳到 B6：
 
 ```bash
 go run ./cmd/agent-cli login \
@@ -116,28 +118,45 @@ go run ./cmd/agent-cli workspace list
 
 `me` 能打印出用户和工作空间，就说明 Hub、数据库和 CLI 已经串起来了。
 
-### B6. 然后呢？
+### B6. 一键接入节点（`agent-node setup`，推荐）
 
-单机体验到这里就可以停了。要继续跑真正的编码会话，还需要一个**节点**（`agent-node`）和一张**工作树**：
+先在本机准备一个 Git 仓库作为 worktree（不需要提前手工 checkout 或改文件）：
 
-- 先为本机检出目录注册工作树（使用 `node join` 得到的设备 token）：
+```bash
+cd /path/to/your/repo   # 当前目录的 Git 根会被自动识别；也可用 --worktree 指定
+go run ./cmd/agent-node setup --hub http://127.0.0.1:8443
+```
 
-  ```bash
-  export AGENT_MESH_TOKEN="$(jq -r .sessionToken join.json)"
-  agent-cli worktree register \
-    --name example \
-    --path /srv/agent-worktrees/example \
-    --branch feat/example \
-    --base-branch main \
-    --base-sha "$(git -C /srv/agent-worktrees/example rev-parse HEAD)"
-  ```
+交互流程会：
 
-  命令会输出 `Worktree ID`，可用 `agent-cli worktree list` 复查。
-- 单会话/`--follow` 模式的启动参数至少需要 `--workspace-id`、`--session-id`、`--worktree-id`、`--worktree-dir`；`worktree-id` 来自上一步，`session-id` 来自 `StartTaskSession` 的返回值；默认模式执行一轮就退出；
-- 想自动领取本设备的 queued 任务和追问，使用 `agent-node --daemon --max-sessions N`（无需三个 UUID，见自托管指南 §4.5.1）；
-- 单会话自动交接（把新会话直接交给指定同机节点）仍跟踪 [#85](https://github.com/devcxl/agent-mesh/issues/85)；桌面端可监督节点并持久化 autostart/mode/max-sessions 设置（beta.10），外部节点设置变更会显示 Restart required。
+1. 提示 Hub 邮箱；密码输入不回显，且只保存在内存中、不写日志；
+2. 登录后自动选择唯一可访问的 workspace（多个时提示选择，也可用 `--workspace` 指定）；
+3. 创建一个短时效 `worker_node` 入网令牌并加入设备；
+4. 生成节点 X25519/WireGuard 密钥对；
+5. 自动检测当前目录的 Git 根并注册 worktree（或使用可重复的 `--worktree PATH`；不修改/不 checkout 文件）；
+6. 写入 0600 非密钥配置 `~/.config/agent-mesh/node.json`，以及独立的 0600 `node.token` / `node.key` 密钥文件（配置只保存路径，不保存秘密）；
+7. 默认按配置启动常驻 daemon（`--daemon --max-sessions 4`）。
 
-完整的节点入网、WireGuard 配置和多会话限制，见[自托管部署指南](../ops/self-hosting.md)的“Node 入网”一节。
+本机 Hub 是 loopback 场景：默认直接使用内网地址 `http://127.0.0.1:7443`，不启用 WireGuard；如果本机 Hub 的 internal 端口不同，加 `--internal-url http://127.0.0.1:<port>`。loopback 明文 HTTP 仅用于本地开发，setup 会打印警告。
+
+常用选项：
+
+```bash
+agent-node setup --hub http://127.0.0.1:8443 --no-run      # 只写入配置，不启动
+agent-node setup --hub https://hub.example.com --system    # Linux：sudo 安装并启动 systemd 服务
+agent-node setup --hub https://hub.example.com --enroll-token '<token>' --no-run  # CI/非交互
+```
+
+验证节点：
+
+```bash
+agent-node status   # 读取配置/本地令牌/socket，调用本地 /v1/status（可加 --json）
+agent-node doctor   # 检查配置与密钥权限、worktree、Hub 连通/鉴权、沙箱、恢复隔离等
+```
+
+`agent-node` 配置优先级为 **显式 CLI flag > 环境变量 > 配置文件 > 默认值**；相对路径按配置文件目录解析。已有有效 token 时重复执行 setup 会复用设备和密钥，仅补充新 worktree；`--force-rejoin` 可强制重新登录/入网。
+
+> 需要手工签发令牌、使用 OS WireGuard、systemd 脚本或非 Linux 平台安装包时，仍可按[自托管部署指南](../ops/self-hosting.md) §4 的高级/手动路径操作；`agent-cli node token/join` 与 `agent-cli worktree register/list` 保持可用。
 
 ## 路线 C：正式自部署（公网 Hub）
 

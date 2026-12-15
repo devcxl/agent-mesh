@@ -29,16 +29,17 @@ type MCPConfig struct {
 	Servers []mcp.ServerConfig `json:"servers"`
 }
 
-// Config is the agent-node runtime configuration. Secrets are only sourced from
-// flags/environment and are never written into deploy artifacts.
+// Config is the agent-node runtime configuration. Secrets are sourced from
+// flags/environment or separate 0600 files and are never written into config.
 type Config struct {
-	HubURL      string
-	Token       string
-	TokenFile   string
-	Workspace   string
-	SessionID   string
-	WorktreeID  string
-	WorktreeDir string
+	HubURL       string
+	PublicHubURL string
+	Token        string
+	TokenFile    string
+	Workspace    string
+	SessionID    string
+	WorktreeID   string
+	WorktreeDir  string
 	// NodeID is an optional stable node identity surfaced through /v1/status.
 	// It is empty when the operator did not configure one.
 	NodeID string
@@ -50,6 +51,13 @@ type Config struct {
 	SocketPath string
 	StateDir   string
 	TokenPath  string
+
+	// ConfigPath is the resolved (absolute) node JSON config path. A missing
+	// default file is allowed; an explicitly requested missing file is an error.
+	ConfigPath      string
+	ConfigFileFound bool
+	TokenExpiresAt  string
+	Worktrees       []ConfigWorktree
 
 	ProtocolVersion         string
 	LeaseSeconds            int32
@@ -71,13 +79,14 @@ type Config struct {
 	Daemon      bool
 	MaxSessions int
 
-	WGEnabled       bool
-	WGPrivateKey    string
-	WGHubPublicKey  string
-	WGHubEndpoint   string
-	WGAssignedIP    string
-	WGMeshCIDR      string
-	WGInterfaceName string
+	WGEnabled        bool
+	WGPrivateKey     string
+	WGPrivateKeyFile string
+	WGHubPublicKey   string
+	WGHubEndpoint    string
+	WGAssignedIP     string
+	WGMeshCIDR       string
+	WGInterfaceName  string
 
 	// Weak-network control-plane fallback over the Hub public 443/TCP WSS tunnel.
 	FallbackURL               string
@@ -106,64 +115,53 @@ type Config struct {
 	// WindowsAppContainerFallback permits non-high-risk tools to use the legacy
 	// Job Object runner when AppContainer cannot be applied. Default false.
 	WindowsAppContainerFallback bool
+
+	// windowsAppContainerRaw carries the pre-parsed mode string through
+	// config/env/flag precedence; LoadConfig parses it into WindowsAppContainer.
+	windowsAppContainerRaw string
 }
 
-// LoadConfig parses flags and environment variables.
+// LoadConfig parses flags, environment variables, and the optional node config
+// file. Precedence is explicit CLI flag > environment variable > config file >
+// built-in default. With no config file present, behavior is unchanged.
 func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
-	defaultSocket := defaultSocketPath()
-	cfg := &Config{
-		HubURL:                  envOr("AGENT_MESH_HUB_URL", ""),
-		Token:                   envOr("AGENT_MESH_TOKEN", ""),
-		TokenFile:               envOr("AGENT_MESH_TOKEN_FILE", ""),
-		Workspace:               envOr("AGENT_MESH_WORKSPACE_ID", ""),
-		SessionID:               envOr("AGENT_MESH_SESSION_ID", ""),
-		WorktreeID:              envOr("AGENT_MESH_WORKTREE_ID", ""),
-		WorktreeDir:             envOr("AGENT_MESH_WORKTREE_DIR", ""),
-		NodeID:                  envOr("AGENT_MESH_NODE_ID", ""),
-		DeviceID:                envOr("AGENT_MESH_DEVICE_ID", ""),
-		SocketPath:              envOr("AGENT_MESH_NODE_SOCKET", defaultSocket),
-		StateDir:                envOr("AGENT_MESH_STATE_DIR", defaultStateDir()),
-		ProtocolVersion:         envOr("AGENT_MESH_PROTOCOL_VERSION", "v1"),
-		LeaseSeconds:            60,
-		ExecutionTimeoutSeconds: 300,
-		ModelID:                 envOr("AGENT_MESH_MODEL_ID", ""),
-		SystemPrompt:            envOr("AGENT_MESH_SYSTEM_PROMPT", ""),
-		MCPConfigPath:           envOr("AGENT_MESH_MCP_CONFIG", ""),
-		Follow:                  envBool("AGENT_MESH_FOLLOW", false),
-		MaxTurns:                envInt("AGENT_MESH_MAX_TURNS", 0),
-		Daemon:                  envBool("AGENT_MESH_DAEMON", false),
-		MaxSessions:             envInt("AGENT_MESH_MAX_SESSIONS", defaultMaxSessions),
-		WGEnabled:               false,
-		WGPrivateKey:            envOr("AGENT_MESH_WG_PRIVATE_KEY", ""),
-		WGHubPublicKey:          envOr("AGENT_MESH_WG_HUB_PUBLIC_KEY", ""),
-		WGHubEndpoint:           envOr("AGENT_MESH_WG_HUB_ENDPOINT", ""),
-		WGAssignedIP:            envOr("AGENT_MESH_WG_ASSIGNED_IP", ""),
-		WGMeshCIDR:              envOr("AGENT_MESH_WG_MESH_CIDR", "10.66.0.0/16"),
-		WGInterfaceName:         envOr("AGENT_MESH_WG_INTERFACE", ""),
-
-		FallbackURL:               envOr("AGENT_MESH_FALLBACK_URL", ""),
-		FallbackPath:              envOr("AGENT_MESH_FALLBACK_PATH", wgclient.TunnelDefaultPath),
-		FallbackAllowInsecureHTTP: envBool("AGENT_MESH_FALLBACK_INSECURE_HTTP", false),
-		FallbackHandshakeTimeout:  envDuration("AGENT_MESH_FALLBACK_HANDSHAKE_TIMEOUT", 30*time.Second),
-		FallbackProbeInterval:     envDuration("AGENT_MESH_FALLBACK_PROBE_INTERVAL", 5*time.Second),
-		FallbackRecoveryInterval:  envDuration("AGENT_MESH_FALLBACK_RECOVERY_INTERVAL", 30*time.Second),
-		FallbackFailoverThreshold: envInt("AGENT_MESH_FALLBACK_FAILOVER_THRESHOLD", 2),
-
-		A2AListen:                  envOr("AGENT_MESH_A2A_LISTEN", ""),
-		A2ARoot:                    envOr("AGENT_MESH_A2A_ROOT", ""),
-		A2ATicketKey:               envOr("AGENT_MESH_A2A_TICKET_KEY", ""),
-		A2ATicketEd25519PublicKeys: envOr("AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEYS", ""),
-		A2ATicketEd25519PublicKey:  envOr("AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEY", ""),
-		A2ATicketEd25519KeyID:      envOr("AGENT_MESH_A2A_TICKET_ED25519_KEY_ID", ""),
-
-		WindowsAppContainerFallback: envBool("AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK", false),
+	explicitCfg, configFlagPresent, err := prescanConfigFlag(args)
+	if err != nil {
+		return nil, err
 	}
-	appContainerModeRaw := envOr("AGENT_MESH_WINDOWS_APPCONTAINER", string(sandbox.AppContainerAuto))
+	configPath, err := resolveNodeConfigPath(explicitCfg)
+	if err != nil {
+		return nil, err
+	}
+	envConfigExplicit := strings.TrimSpace(os.Getenv(nodeConfigEnv)) != ""
+	explicitConfig := (configFlagPresent && strings.TrimSpace(explicitCfg) != "") || envConfigExplicit
+
+	cfg := defaultConfig()
+	fileCfg, found, err := loadNodeConfigFile(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if explicitConfig && !found {
+		return nil, fmt.Errorf("agent-node: config file not found: %s", configPath)
+	}
+	cfg.ConfigPath = configPath
+	cfg.ConfigFileFound = found
+	if found {
+		applyNodeConfigFile(cfg, fileCfg, filepath.Dir(configPath))
+	}
+	envTokenSet, envWGPrivateKeySet := applyEnvOverrides(cfg)
+
+	appContainerModeRaw := cfg.windowsAppContainerRaw
+	if appContainerModeRaw == "" {
+		appContainerModeRaw = string(sandbox.AppContainerAuto)
+	}
 
 	fs := flag.NewFlagSet("agent-node", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	var configFlagValue = configPath
+	fs.StringVar(&configFlagValue, "config", configPath, "Path to the non-secret node config JSON (default $XDG_CONFIG_HOME/agent-mesh/node.json)")
 	fs.StringVar(&cfg.HubURL, "hub-url", cfg.HubURL, "Hub control-plane base URL (WireGuard internal plane)")
-	fs.StringVar(&cfg.Token, "token", cfg.Token, "Device access token (Bearer); prefer AGENT_MESH_TOKEN")
+	fs.StringVar(&cfg.Token, "token", cfg.Token, "Device access token (Bearer); prefer AGENT_MESH_TOKEN or --token-file")
 	fs.StringVar(&cfg.TokenFile, "token-file", cfg.TokenFile, "Read the device access token from a 0600 file")
 	fs.StringVar(&cfg.Workspace, "workspace-id", cfg.Workspace, "Workspace UUID")
 	fs.StringVar(&cfg.SessionID, "session-id", cfg.SessionID, "Session UUID to execute")
@@ -187,6 +185,7 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	fs.IntVar(&cfg.MaxSessions, "max-sessions", cfg.MaxSessions, "Maximum concurrent sessions a daemon may execute (1-64, default 4)")
 	fs.BoolVar(&cfg.WGEnabled, "wg-enabled", cfg.WGEnabled, "Route Hub RPCs through the userspace WireGuard dataplane")
 	fs.StringVar(&cfg.WGPrivateKey, "wg-private-key", cfg.WGPrivateKey, "WireGuard private key (base64)")
+	fs.StringVar(&cfg.WGPrivateKeyFile, "wg-private-key-file", cfg.WGPrivateKeyFile, "Read the WireGuard private key from a 0600 file")
 	fs.StringVar(&cfg.WGHubPublicKey, "wg-hub-public-key", cfg.WGHubPublicKey, "Hub WireGuard public key (base64)")
 	fs.StringVar(&cfg.WGHubEndpoint, "wg-hub-endpoint", cfg.WGHubEndpoint, "Hub WireGuard endpoint host:port")
 	fs.StringVar(&cfg.WGAssignedIP, "wg-assigned-ip", cfg.WGAssignedIP, "Assigned mesh IPv4")
@@ -201,7 +200,6 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	fs.IntVar(&cfg.FallbackFailoverThreshold, "fallback-failover-threshold", cfg.FallbackFailoverThreshold, "Consecutive unhealthy samples before failing over")
 	fs.StringVar(&cfg.A2AListen, "a2a-listen", cfg.A2AListen, "Opt-in inbound A2A delegation listen address host:port (empty disables; WG plane only)")
 	fs.StringVar(&cfg.A2ARoot, "a2a-root", cfg.A2ARoot, "Node-local root for A2A bare repos/worktrees (default: <state-dir>/a2a)")
-	fs.StringVar(&cfg.A2ATicketKey, "a2a-ticket-key", cfg.A2ATicketKey, "Legacy shared HS256 key for Hub-issued Delegation Tickets (deprecated; prefer AGENT_MESH_A2A_TICKET_KEY)")
 	fs.StringVar(&cfg.A2ATicketEd25519PublicKeys, "a2a-ticket-ed25519-public-keys", cfg.A2ATicketEd25519PublicKeys, "Comma-separated kid=base64 Ed25519 public keys for Delegation Tickets")
 	fs.StringVar(&cfg.A2ATicketEd25519PublicKey, "a2a-ticket-ed25519-public-key", cfg.A2ATicketEd25519PublicKey, "Single base64 Ed25519 public key for Delegation Tickets")
 	fs.StringVar(&cfg.A2ATicketEd25519KeyID, "a2a-ticket-ed25519-key-id", cfg.A2ATicketEd25519KeyID, "Key id for --a2a-ticket-ed25519-public-key")
@@ -210,13 +208,85 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
-	mode, err := sandbox.ParseAppContainerMode(appContainerModeRaw)
-	if err != nil {
-		return nil, err
-	}
-	cfg.WindowsAppContainer = mode
+	flagsSet := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { flagsSet[f.Name] = true })
+	cfg.ConfigPath = configPath
+	cfg.windowsAppContainerRaw = appContainerModeRaw
 	cfg.LeaseSeconds = int32(leaseSeconds)
 	cfg.ExecutionTimeoutSeconds = int32(executionSeconds)
+
+	if flagsSet["config"] && configFlagValue != "" {
+		// Keep ConfigPath aligned with the parsed flag value. prescan already
+		// loaded this exact file for defaults.
+		if abs, absErr := filepath.Abs(configFlagValue); absErr == nil {
+			cfg.ConfigPath = abs
+		} else {
+			cfg.ConfigPath = configFlagValue
+		}
+	}
+	if err := applyDerivedConfig(cfg, stderr); err != nil {
+		return nil, err
+	}
+
+	// Device token precedence: explicit raw token/file flags > env raw token >
+	// env/config token file. A secret is never read from the JSON config.
+	readTokenFile := false
+	switch {
+	case flagsSet["token"] && strings.TrimSpace(cfg.Token) != "":
+		cfg.Token = strings.TrimSpace(cfg.Token)
+	case flagsSet["token-file"]:
+		readTokenFile = true
+		cfg.Token = ""
+	case envTokenSet:
+		cfg.Token = strings.TrimSpace(cfg.Token)
+	default:
+		readTokenFile = true
+	}
+	if readTokenFile && strings.TrimSpace(cfg.Token) == "" && strings.TrimSpace(cfg.TokenFile) != "" {
+		data, err := os.ReadFile(cfg.TokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("agent-node: read token file: %w", err)
+		}
+		cfg.Token = strings.TrimSpace(string(data))
+	}
+
+	// WireGuard private key precedence mirrors the device token: explicit
+	// raw/file flags > env raw > env/config file. Raw key material is never
+	// stored in the JSON config.
+	readWGKeyFile := false
+	switch {
+	case flagsSet["wg-private-key"] && strings.TrimSpace(cfg.WGPrivateKey) != "":
+		cfg.WGPrivateKey = strings.TrimSpace(cfg.WGPrivateKey)
+	case flagsSet["wg-private-key-file"]:
+		readWGKeyFile = true
+		cfg.WGPrivateKey = ""
+	case envWGPrivateKeySet:
+		cfg.WGPrivateKey = strings.TrimSpace(cfg.WGPrivateKey)
+	default:
+		readWGKeyFile = true
+	}
+	if readWGKeyFile && strings.TrimSpace(cfg.WGPrivateKey) == "" && strings.TrimSpace(cfg.WGPrivateKeyFile) != "" {
+		data, err := os.ReadFile(cfg.WGPrivateKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("agent-node: read wg private key file: %w", err)
+		}
+		cfg.WGPrivateKey = strings.TrimSpace(string(data))
+	}
+	return cfg, nil
+}
+
+// applyDerivedConfig validates the Windows AppContainer posture and computes
+// derived paths shared by runtime loading and local status/doctor commands.
+func applyDerivedConfig(cfg *Config, stderr io.Writer) error {
+	raw := cfg.windowsAppContainerRaw
+	if strings.TrimSpace(raw) == "" {
+		raw = string(sandbox.AppContainerAuto)
+	}
+	mode, err := sandbox.ParseAppContainerMode(raw)
+	if err != nil {
+		return err
+	}
+	cfg.WindowsAppContainer = mode
 
 	// Multiple agent-node processes (one per worktree) share the state dir. Scope
 	// the default UDS/Named Pipe and local token by worktree id so a second node
@@ -227,18 +297,20 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	// token file instead of colliding with a manually started per-worktree node.
 	// When a device identity is configured, the daemon files are additionally
 	// namespaced by device so multiple devices can share one state directory.
-	if cfg.SocketPath == defaultSocket {
+	if cfg.SocketPath == defaultSocketPath() {
 		scope := cfg.WorktreeID
 		if cfg.Daemon {
 			scope = nodelocal.DaemonScope(cfg.DeviceID)
 		}
-		cfg.SocketPath = worktreeScopedPath(defaultSocket, scope)
+		cfg.SocketPath = worktreeScopedPath(cfg.SocketPath, scope)
 	}
 	cfg.HubURL = strings.TrimRight(strings.TrimSpace(cfg.HubURL), "/")
 	if cfg.Daemon {
 		cfg.TokenPath = nodelocal.DaemonTokenPath(cfg.StateDir, cfg.DeviceID)
 		if strings.TrimSpace(cfg.WorktreeID) != "" {
-			fmt.Fprintf(stderr, "warning: --worktree-id is ignored in daemon mode; each work item supplies its own worktree\n")
+			if stderr != nil {
+				fmt.Fprintf(stderr, "warning: --worktree-id is ignored in daemon mode; each work item supplies its own worktree\n")
+			}
 			cfg.WorktreeID = ""
 		}
 	} else {
@@ -247,14 +319,148 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	if strings.TrimSpace(cfg.A2ARoot) == "" {
 		cfg.A2ARoot = filepath.Join(cfg.StateDir, "a2a")
 	}
-	if strings.TrimSpace(cfg.Token) == "" && strings.TrimSpace(cfg.TokenFile) != "" {
-		data, err := os.ReadFile(cfg.TokenFile)
-		if err != nil {
-			return nil, fmt.Errorf("agent-node: read token file: %w", err)
-		}
-		cfg.Token = strings.TrimSpace(string(data))
+	return nil
+}
+
+// defaultConfig builds built-in defaults before config file/env/flag overrides.
+func defaultConfig() *Config {
+	return &Config{
+		HubURL:                    "",
+		Token:                     "",
+		TokenFile:                 "",
+		Workspace:                 "",
+		SessionID:                 "",
+		WorktreeID:                "",
+		WorktreeDir:               "",
+		NodeID:                    "",
+		DeviceID:                  "",
+		SocketPath:                defaultSocketPath(),
+		StateDir:                  defaultStateDir(),
+		ProtocolVersion:           "v1",
+		LeaseSeconds:              60,
+		ExecutionTimeoutSeconds:   300,
+		MaxSessions:               defaultMaxSessions,
+		WGMeshCIDR:                "10.66.0.0/16",
+		FallbackPath:              wgclient.TunnelDefaultPath,
+		FallbackHandshakeTimeout:  30 * time.Second,
+		FallbackProbeInterval:     5 * time.Second,
+		FallbackRecoveryInterval:  30 * time.Second,
+		FallbackFailoverThreshold: 2,
+		windowsAppContainerRaw:    string(sandbox.AppContainerAuto),
 	}
-	return cfg, nil
+}
+
+// applyEnvOverrides overlays environment variables onto cfg and reports
+// whether the raw token and raw WireGuard key env vars were explicitly set
+// (needed for token/key file precedence). Unparseable numeric/bool/duration
+// env values preserve the config/default value, matching historical behavior.
+func applyEnvOverrides(cfg *Config) (tokenSet, wgPrivateKeySet bool) {
+	if v := envOr("AGENT_MESH_HUB_URL", ""); v != "" {
+		cfg.HubURL = v
+	}
+	if v := envOr("AGENT_MESH_TOKEN", ""); v != "" {
+		cfg.Token = v
+		tokenSet = true
+	}
+	if v := envOr("AGENT_MESH_TOKEN_FILE", ""); v != "" {
+		cfg.TokenFile = v
+	}
+	if v := envOr("AGENT_MESH_WORKSPACE_ID", ""); v != "" {
+		cfg.Workspace = v
+	}
+	if v := envOr("AGENT_MESH_SESSION_ID", ""); v != "" {
+		cfg.SessionID = v
+	}
+	if v := envOr("AGENT_MESH_WORKTREE_ID", ""); v != "" {
+		cfg.WorktreeID = v
+	}
+	if v := envOr("AGENT_MESH_WORKTREE_DIR", ""); v != "" {
+		cfg.WorktreeDir = v
+	}
+	if v := envOr("AGENT_MESH_NODE_ID", ""); v != "" {
+		cfg.NodeID = v
+	}
+	if v := envOr("AGENT_MESH_DEVICE_ID", ""); v != "" {
+		cfg.DeviceID = v
+	}
+	if v := envOr("AGENT_MESH_NODE_SOCKET", ""); v != "" {
+		cfg.SocketPath = v
+	}
+	if v := envOr("AGENT_MESH_STATE_DIR", ""); v != "" {
+		cfg.StateDir = v
+	}
+	if v := envOr("AGENT_MESH_PROTOCOL_VERSION", ""); v != "" {
+		cfg.ProtocolVersion = v
+	}
+	if v := envOr("AGENT_MESH_MODEL_ID", ""); v != "" {
+		cfg.ModelID = v
+	}
+	if v := envOr("AGENT_MESH_SYSTEM_PROMPT", ""); v != "" {
+		cfg.SystemPrompt = v
+	}
+	if v := envOr("AGENT_MESH_MCP_CONFIG", ""); v != "" {
+		cfg.MCPConfigPath = v
+	}
+	cfg.Follow = envBool("AGENT_MESH_FOLLOW", cfg.Follow)
+	cfg.MaxTurns = envIntAllowZero("AGENT_MESH_MAX_TURNS", cfg.MaxTurns)
+	cfg.Daemon = envBool("AGENT_MESH_DAEMON", cfg.Daemon)
+	cfg.MaxSessions = envInt("AGENT_MESH_MAX_SESSIONS", cfg.MaxSessions)
+	if v := envOr("AGENT_MESH_WG_PRIVATE_KEY", ""); v != "" {
+		cfg.WGPrivateKey = v
+		wgPrivateKeySet = true
+	}
+	if v := envOr("AGENT_MESH_WG_PRIVATE_KEY_FILE", ""); v != "" {
+		cfg.WGPrivateKeyFile = v
+	}
+	if v := envOr("AGENT_MESH_WG_HUB_PUBLIC_KEY", ""); v != "" {
+		cfg.WGHubPublicKey = v
+	}
+	if v := envOr("AGENT_MESH_WG_HUB_ENDPOINT", ""); v != "" {
+		cfg.WGHubEndpoint = v
+	}
+	if v := envOr("AGENT_MESH_WG_ASSIGNED_IP", ""); v != "" {
+		cfg.WGAssignedIP = v
+	}
+	if v := envOr("AGENT_MESH_WG_MESH_CIDR", ""); v != "" {
+		cfg.WGMeshCIDR = v
+	}
+	if v := envOr("AGENT_MESH_WG_INTERFACE", ""); v != "" {
+		cfg.WGInterfaceName = v
+	}
+	if v := envOr("AGENT_MESH_FALLBACK_URL", ""); v != "" {
+		cfg.FallbackURL = v
+	}
+	if v := envOr("AGENT_MESH_FALLBACK_PATH", ""); v != "" {
+		cfg.FallbackPath = v
+	}
+	cfg.FallbackAllowInsecureHTTP = envBool("AGENT_MESH_FALLBACK_INSECURE_HTTP", cfg.FallbackAllowInsecureHTTP)
+	cfg.FallbackHandshakeTimeout = envDuration("AGENT_MESH_FALLBACK_HANDSHAKE_TIMEOUT", cfg.FallbackHandshakeTimeout)
+	cfg.FallbackProbeInterval = envDuration("AGENT_MESH_FALLBACK_PROBE_INTERVAL", cfg.FallbackProbeInterval)
+	cfg.FallbackRecoveryInterval = envDuration("AGENT_MESH_FALLBACK_RECOVERY_INTERVAL", cfg.FallbackRecoveryInterval)
+	cfg.FallbackFailoverThreshold = envInt("AGENT_MESH_FALLBACK_FAILOVER_THRESHOLD", cfg.FallbackFailoverThreshold)
+	if v := envOr("AGENT_MESH_A2A_LISTEN", ""); v != "" {
+		cfg.A2AListen = v
+	}
+	if v := envOr("AGENT_MESH_A2A_ROOT", ""); v != "" {
+		cfg.A2ARoot = v
+	}
+	if v := envOr("AGENT_MESH_A2A_TICKET_KEY", ""); v != "" {
+		cfg.A2ATicketKey = v
+	}
+	if v := envOr("AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEYS", ""); v != "" {
+		cfg.A2ATicketEd25519PublicKeys = v
+	}
+	if v := envOr("AGENT_MESH_A2A_TICKET_ED25519_PUBLIC_KEY", ""); v != "" {
+		cfg.A2ATicketEd25519PublicKey = v
+	}
+	if v := envOr("AGENT_MESH_A2A_TICKET_ED25519_KEY_ID", ""); v != "" {
+		cfg.A2ATicketEd25519KeyID = v
+	}
+	cfg.WindowsAppContainerFallback = envBool("AGENT_MESH_WINDOWS_APPCONTAINER_FALLBACK", cfg.WindowsAppContainerFallback)
+	if v := envOr("AGENT_MESH_WINDOWS_APPCONTAINER", ""); v != "" {
+		cfg.windowsAppContainerRaw = v
+	}
+	return tokenSet, wgPrivateKeySet
 }
 
 // defaultMaxSessions bounds local daemon workers when --max-sessions is absent.
@@ -499,6 +705,15 @@ func envDuration(key string, fallback time.Duration) time.Duration {
 func envInt(key string, fallback int) int {
 	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
 		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+func envIntAllowZero(key string, fallback int) int {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 0 {
 			return parsed
 		}
 	}

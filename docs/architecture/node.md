@@ -27,6 +27,16 @@
 
 节点不直接写数据库：所有状态变更经 Hub 的 ConnectRPC 完成。节点本地的只读缓存（SQLite/JSON）与流式环形上报缓冲仍属**规划中**，尚未实现；当前已实现的是 WireGuard DNS 重解析与断线重连。SQLite 是一种嵌入式单文件数据库，常用来在本机存缓存。
 
+### 1.1 一键接入与节点自运维：`agent-node setup` / `status` / `doctor`
+
+`agent-node` 与 `agent-cli` 保持独立二进制与职责边界：`agent-cli` 只做 Hub 侧管理（登录、workspace、成员、入网令牌、设备、worktree 记录），不运行/监督节点；节点运行时自身拥有 onboarding 与本地诊断（见 [ADR-0016](../adr/0016-node-setup-ownership.md) 与根目录 [CONTEXT.md](../../CONTEXT.md)）。
+
+- **`agent-node setup --hub <URL>`**：主入网路径。交互提示邮箱/密码（无回显、仅内存），唯一 workspace 自动选择，创建短时效 `worker_node` 入网令牌并 `JoinMesh`，生成 X25519/WireGuard 密钥，默认自动检测当前目录 Git 根或使用可重复 `--worktree` 注册 worktree，写入 0600 非密钥配置与独立 0600 token/key 文件，默认按 daemon 模式（`max_sessions=4`）启动。非交互可用 `--enroll-token`，只写配置用 `--no-run`，强制重登用 `--force-rejoin`。
+- **连通性自动选择**：loopback Hub 默认内部地址 `http://127.0.0.1:7443`（可 `--internal-url` 覆盖）且不启用 WireGuard；远程 Hub 必须 HTTPS，使用 JoinMesh 返回的 WG 参数开启进程内用户态隧道（`wg_enabled=true`，无需 root/TUN），内部地址默认 `http://<mesh-hub-ip>:7443`，公网 origin 作为 443/TCP WSS 回退。
+- **配置与密钥**：`--config` 默认 `os.UserConfigDir()/agent-mesh/node.json`；优先级 **CLI flag > 环境变量 > 配置文件 > 默认值**，配置相对路径按配置文件目录解析；设备会话令牌、WG 私钥、密码、入网令牌不写入配置或日志。已有有效 token 时重复 setup 复用设备/密钥并只补充 worktree。
+- **`--system`（Linux systemd）**：`sudo` 调用时使用 `$SUDO_USER` 作为服务账号，安装二进制/配置并生成加固 unit，自动把状态/运行目录和已注册 worktree 写入 `ReadWritePaths`；纯 root 无 `SUDO_USER` 回退专用 `agent-mesh-node` 并提示 worktree 权限；非 Linux 返回明确不支持信息，继续使用现有平台安装脚本。
+- **`agent-node status` / `agent-node doctor`**：`status` 经 UDS/Named Pipe 调用本地 `/v1/status` 展示模式/状态/会话/错误；`doctor` 检查配置与密钥权限、令牌过期时间、WG 参数、worktree/Git、Hub 连通与设备鉴权、沙箱 posture、恢复隔离与 systemd 状态，可操作失败退出非零，均不输出秘密。
+
 ## 2. 模块划分
 
 ```
@@ -45,8 +55,8 @@ internal/node/
 
 | 模式 | 适用场景 | 行为 |
 |---|---|---|
-| 宿主机 OS WireGuard（默认） | 主力电脑、服务器 | 由宿主机 `wg-quick@wg0` 创建并维护内核 WireGuard 网卡（TUN，操作系统里的虚拟网络设备）；宿主机浏览器、SSH、`curl` 可直接访问 `10.66.0.x`。`agent-node` 不传 `--wg-enabled`，不自己建隧道 |
-| 进程内用户态隧道（`--wg-enabled`） | 容器、无 root、无 TUN / 无法安装系统 WireGuard 的环境 | `wireguard-go` 在进程内完成 Noise 握手与加解密，`gVisor netstack` 提供 TCP/IP 栈；Hub 的全部 ConnectRPC（含流式与回退探测）经该虚拟网卡发出，**不存在宿主网络回退** |
+| 宿主机 OS WireGuard（手动模式默认） | 主力电脑、服务器（手工配置路径） | 由宿主机 `wg-quick@wg0` 创建并维护内核 WireGuard 网卡（TUN，操作系统里的虚拟网络设备）；宿主机浏览器、SSH、`curl` 可直接访问 `10.66.0.x`。`agent-node` 不传 `--wg-enabled`，不自己建隧道 |
+| 进程内用户态隧道（`--wg-enabled`；`setup` 远程 Hub 自动启用） | 容器、无 root、无 TUN / 无法安装系统 WireGuard 的环境 | `wireguard-go` 在进程内完成 Noise 握手与加解密，`gVisor netstack` 提供 TCP/IP 栈；Hub 的全部 ConnectRPC（含流式与回退探测）经该虚拟网卡发出，**不存在宿主网络回退** |
 
 用户态隧道的实现与约束：
 
