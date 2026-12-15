@@ -58,6 +58,27 @@ CREATE INDEX idx_approval_execution_claims_session_status
 
 -- +goose Down
 
+-- `authorized` claims are the pre-cutover boundary proof created atomically
+-- with a claim-protocol approval batch. They cannot be represented by the
+-- 00023 schema (which only allows claimed/completed) and silently rewriting
+-- them would destroy execution authority evidence, so refuse a downgrade
+-- loudly while any authorized row exists.
+-- +goose StatementBegin
+DO $$
+DECLARE
+    authorized_count BIGINT;
+BEGIN
+    IF to_regclass('public.approval_execution_claims') IS NOT NULL THEN
+        SELECT count(*) INTO authorized_count
+        FROM approval_execution_claims
+        WHERE status = 'authorized';
+        IF authorized_count > 0 THEN
+            RAISE EXCEPTION '00024 down refused: % authorized approval execution claim row(s) exist; resolve/reconcile or delete those approvals before downgrading to schema v23', authorized_count;
+        END IF;
+    END IF;
+END $$;
+-- +goose StatementEnd
+
 DROP INDEX IF EXISTS idx_approval_execution_claims_session_status;
 
 ALTER TABLE approval_execution_claims

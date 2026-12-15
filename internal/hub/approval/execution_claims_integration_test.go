@@ -125,11 +125,11 @@ func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures, opts c
 			if claimStatus == "" {
 				claimStatus = "authorized"
 			}
-			effectiveArgs := opts.args
-			if opts.status == "modified_approved" {
-				effectiveArgs = opts.modifiedArgs
-			}
-			claimFP, fpErr := protocol.RedactedJSONFingerprint([]byte(effectiveArgs))
+			// CreateApprovalBatch(v1) always binds the authorized claim row to the
+			// original arguments snapshot; MODIFIED_APPROVED rebinds it later in
+			// ResolveApproval. Hand-seeded fixtures follow the same rule so they
+			// cannot mask a missing rebind.
+			claimFP, fpErr := protocol.RedactedJSONFingerprint([]byte(opts.args))
 			if fpErr != nil {
 				return fpErr
 			}
@@ -410,13 +410,30 @@ func TestApprovalExecutionClaimValidationIntegration(t *testing.T) {
 	}
 
 	// Modified-approved effective arguments are fingerprinted, while the block
-	// remains bound to the original approval snapshot.
-	modID, modBlock, modFP := seedClaimApproval(t, sysPool, f, claimApprovalSeed{
-		status: "modified_approved", modifiedArgs: `{"command":"git status -s"}`,
-	})
+	// remains bound to the original approval snapshot. Follow the real service
+	// flow: pending approval + authorized claim bound to the original args,
+	// then ResolveApproval(MODIFIED_APPROVED) rebinds the claim.
+	modID, modBlock, _ := seedClaimApproval(t, sysPool, f, claimApprovalSeed{status: "pending"})
 	var modCall string
 	_ = sysPool.QueryRow(ctx, `SELECT tool_call_id FROM message_blocks WHERE id=$1`, modBlock).Scan(&modCall)
 	originalFP, _ := protocol.RedactedJSONFingerprint([]byte(`{"command":"git status"}`))
+	modFP, _ := protocol.RedactedJSONFingerprint([]byte(`{"command":"git status -s"}`))
+	if status, fp := queryClaimFingerprint(t, sysPool, modID); status != "authorized" || fp != originalFP {
+		t.Fatalf("pre-resolve claim = %q/%s, want authorized/%s", status, fp, originalFP)
+	}
+	modResolveScope := approval.WithScope(ctx, db.Scope{UserID: &f.aliceID, WorkspaceID: &f.wsAID})
+	resolved, err := svc.ResolveApproval(modResolveScope, connect.NewRequest(&hubv1.ResolveApprovalRequest{
+		WorkspaceId: f.wsAID.String(), ApprovalId: modID.String(),
+		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
+		ModifiedArgumentsJson: `{"command":"git status -s"}`,
+		IdempotencyKey:        "modified-claim-" + modID.String(),
+	}))
+	if err != nil || !resolved.Msg.GetWonCas() {
+		t.Fatalf("ResolveApproval modified = %+v err=%v", resolved, err)
+	}
+	if status, fp := queryClaimFingerprint(t, sysPool, modID); status != "authorized" || fp != modFP {
+		t.Fatalf("post-resolve claim = %q/%s, want authorized/%s", status, fp, modFP)
+	}
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
 		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: modID.String(),
 		MessageBlockId: modBlock.String(), ToolCallId: modCall, ToolName: "bash",
@@ -570,6 +587,17 @@ func queryClaimStatus(t *testing.T, pool *pgxpool.Pool, approvalID uuid.UUID) (s
 		t.Fatal(err)
 	}
 	return status, true
+}
+
+func queryClaimFingerprint(t *testing.T, pool *pgxpool.Pool, approvalID uuid.UUID) (string, string) {
+	t.Helper()
+	var status, fp string
+	if err := pool.QueryRow(context.Background(),
+		`SELECT status, arguments_fingerprint FROM approval_execution_claims WHERE approval_id=$1`, approvalID,
+	).Scan(&status, &fp); err != nil {
+		t.Fatalf("query claim identity: %v", err)
+	}
+	return status, fp
 }
 
 func TestClaimRejectsSupersededBranchHead(t *testing.T) {
@@ -952,6 +980,219 @@ func TestCreateApprovalBatchClaimProtocolCutover(t *testing.T) {
 	}
 }
 
+// TestCreateResolveModifiedClaimServiceFlowIntegration runs the exact claim
+// protocol v1 sequence: CreateApprovalBatch (authorized claim bound to the
+// original snapshot) -> ResolveApproval(MODIFIED_APPROVED) -> Claim with the
+// modified args. The modified claim must succeed exactly once and execute once,
+// the original-args claim must be rejected, conflicting/idempotent repeats must
+// not mutate the claim, and a legacy approval without a claim row updates zero
+// rows safely.
+func TestCreateResolveModifiedClaimServiceFlowIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedPGFixtures(t, sysPool)
+	ctx := context.Background()
+	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+	userScope := approval.WithScope(ctx, db.Scope{UserID: &f.aliceID, WorkspaceID: &f.wsAID})
+
+	var msgID uuid.UUID
+	if err := sysPool.QueryRow(ctx, `SELECT message_id FROM message_blocks WHERE id=$1`, f.blkA2).Scan(&msgID); err != nil {
+		t.Fatal(err)
+	}
+	wtID := uuid.New()
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO worktrees (id, workspace_id, device_id, name, local_path, branch_name, base_branch, base_commit_sha, status)
+			VALUES ($1,$2,$3,$4,$5,'agent/modified','main',repeat('c',40),'active')`,
+			wtID, f.wsAID, f.execDevID, "modified-wt-"+wtID.String(), "/tmp/modified-"+wtID.String()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE sessions
+			SET device_id=$2, status='active', execution_fencing_token=7,
+			    worktree_id=$3, execution_deadline_at=clock_timestamp() + interval '15 minutes',
+			    execution_started_at=COALESCE(execution_started_at, clock_timestamp()),
+			    head_message_id=$4
+			WHERE id=$1`,
+			f.sessAID, f.execDevID, wtID, msgID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE worktrees
+			SET status='active', device_id=$2, lease_session_id=$1, lease_device_id=$2,
+			    lease_expires_at=clock_timestamp() + interval '15 minutes', fencing_token=7
+			WHERE id=$3 AND workspace_id=$4`,
+			f.sessAID, f.execDevID, wtID, f.wsAID)
+		return err
+	}); err != nil {
+		t.Fatalf("prepare claim session: %v", err)
+	}
+
+	created, err := svc.CreateApprovalBatch(execScope, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
+		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(),
+		CheckpointId: f.cpAID.String(), ExpectedGitTreeSha: "abc123tree", ExpectedFencingToken: 7,
+		ExecutionClaimProtocolVersion: approval.ExecutionClaimProtocolVersion,
+		Items: []*hubv1.ApprovalItemInput{{
+			MessageBlockId: f.blkA2.String(), ToolId: f.toolAID.String(), ToolName: "bash",
+			ArgumentsSnapshotJson: `{"command":"git status"}`,
+		}},
+	}))
+	if err != nil {
+		t.Fatalf("CreateApprovalBatch v1: %v", err)
+	}
+	approvalID, err := uuid.Parse(created.Msg.GetApprovals()[0].GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalFP := mustFingerprint(t, `{"command":"git status"}`)
+	modifiedFP := mustFingerprint(t, `{"command":"git status -s"}`)
+	if status, fp := queryClaimFingerprint(t, sysPool, approvalID); status != "authorized" || fp != originalFP {
+		t.Fatalf("batch claim = %q/%s, want authorized/%s", status, fp, originalFP)
+	}
+
+	resolved, err := svc.ResolveApproval(userScope, connect.NewRequest(&hubv1.ResolveApprovalRequest{
+		WorkspaceId: f.wsAID.String(), ApprovalId: approvalID.String(),
+		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
+		ModifiedArgumentsJson: `{"command":"git status -s"}`,
+		DecisionNote:          "safe read-only variant",
+		IdempotencyKey:        "modified-flow-resolve-" + approvalID.String(),
+	}))
+	if err != nil || !resolved.Msg.GetWonCas() {
+		t.Fatalf("ResolveApproval modified = %+v err=%v", resolved, err)
+	}
+	if resolved.Msg.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_MODIFIED_APPROVED {
+		t.Fatalf("resolved status = %s, want MODIFIED_APPROVED", resolved.Msg.GetApproval().GetStatus())
+	}
+	if status, fp := queryClaimFingerprint(t, sysPool, approvalID); status != "authorized" || fp != modifiedFP {
+		t.Fatalf("claim after modified resolve = %q/%s, want authorized/%s", status, fp, modifiedFP)
+	}
+
+	// Idempotent replay returns the original resolution without mutating.
+	replay, err := svc.ResolveApproval(userScope, connect.NewRequest(&hubv1.ResolveApprovalRequest{
+		WorkspaceId: f.wsAID.String(), ApprovalId: approvalID.String(),
+		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
+		ModifiedArgumentsJson: `{"command":"git status -s"}`,
+		DecisionNote:          "safe read-only variant",
+		IdempotencyKey:        "modified-flow-resolve-" + approvalID.String(),
+	}))
+	if err != nil || replay.Msg.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_MODIFIED_APPROVED {
+		t.Fatalf("ResolveApproval idempotent replay = %+v err=%v", replay, err)
+	}
+	if status, fp := queryClaimFingerprint(t, sysPool, approvalID); status != "authorized" || fp != modifiedFP {
+		t.Fatalf("claim after replay = %q/%s, want authorized/%s", status, fp, modifiedFP)
+	}
+
+	// A conflicting repeat (different modified arguments, no idempotency key)
+	// must not win CAS and must not silently mutate the claim fingerprint.
+	conflict, err := svc.ResolveApproval(userScope, connect.NewRequest(&hubv1.ResolveApprovalRequest{
+		WorkspaceId: f.wsAID.String(), ApprovalId: approvalID.String(),
+		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
+		ModifiedArgumentsJson: `{"command":"git status --porcelain --ignored"}`,
+	}))
+	if err != nil || conflict.Msg.GetWonCas() {
+		t.Fatalf("conflicting ResolveApproval = %+v err=%v, want won_cas=false", conflict, err)
+	}
+	if conflict.Msg.GetApproval().GetModifiedArgumentsJson() != `{"command": "git status -s"}` &&
+		!strings.Contains(conflict.Msg.GetApproval().GetModifiedArgumentsJson(), "git status -s") {
+		t.Fatalf("conflicting repeat changed stored modified args: %q", conflict.Msg.GetApproval().GetModifiedArgumentsJson())
+	}
+	if status, fp := queryClaimFingerprint(t, sysPool, approvalID); status != "authorized" || fp != modifiedFP {
+		t.Fatalf("claim after conflicting repeat = %q/%s, want authorized/%s", status, fp, modifiedFP)
+	}
+
+	claim7 := func(fp string) (*connect.Response[hubv1.ClaimApprovalExecutionResponse], error) {
+		return svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
+			WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+			MessageBlockId: f.blkA2.String(), ToolCallId: "call-a2", ToolName: "bash",
+			ArgumentsFingerprint: fp, FencingToken: 7,
+		}))
+	}
+	if _, err := claim7(originalFP); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("original-args claim error = %v, want FailedPrecondition", err)
+	}
+	if status, fp := queryClaimFingerprint(t, sysPool, approvalID); status != "authorized" || fp != modifiedFP {
+		t.Fatalf("rejected original-args claim mutated row: %q/%s", status, fp)
+	}
+	if _, err := claim7(modifiedFP); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("pre-advance modified-args claim error = %v, want FailedPrecondition", err)
+	}
+	// Simulate the node acquiring the next execution epoch after the approval
+	// pause; the claim fencing token must advance past the approval epoch.
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET execution_fencing_token=8 WHERE id=$1`, f.sessAID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE worktrees SET fencing_token=8 WHERE id=$1 AND workspace_id=$2`, wtID, f.wsAID)
+		return err
+	}); err != nil {
+		t.Fatalf("advance execution epoch: %v", err)
+	}
+	claim := func(fp string) (*connect.Response[hubv1.ClaimApprovalExecutionResponse], error) {
+		return svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
+			WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+			MessageBlockId: f.blkA2.String(), ToolCallId: "call-a2", ToolName: "bash",
+			ArgumentsFingerprint: fp, FencingToken: 8,
+		}))
+	}
+	claimed, err := claim(modifiedFP)
+	if err != nil || claimed.Msg.GetState() != hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED {
+		t.Fatalf("modified-args claim = %+v err=%v, want CREATED", claimed, err)
+	}
+	// Duplicate identical claim is in-flight (no second execution reserved).
+	duplicate, err := claim(modifiedFP)
+	if err != nil || duplicate.Msg.GetState() != hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_IN_FLIGHT {
+		t.Fatalf("duplicate modified claim = %+v err=%v, want IN_FLIGHT", duplicate, err)
+	}
+	completed, err := svc.CompleteApprovalExecution(execScope, connect.NewRequest(&hubv1.CompleteApprovalExecutionRequest{
+		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+		FencingToken: 8, ResultContent: "modified result",
+	}))
+	if err != nil || completed.Msg.GetExecution().GetStatus() != hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED {
+		t.Fatalf("CompleteApprovalExecution modified = %+v err=%v", completed, err)
+	}
+	if status, fp := queryClaimFingerprint(t, sysPool, approvalID); status != "completed" || fp != modifiedFP {
+		t.Fatalf("final claim = %q/%s, want completed/%s", status, fp, modifiedFP)
+	}
+
+	// Legacy/no-claim approval: resolving MODIFIED_APPROVED updates zero rows
+	// safely and never creates a claim row.
+	if status, _ := queryClaimStatus(t, sysPool, approvalID); status != "completed" {
+		t.Fatalf("completed claim status = %q", status)
+	}
+	legacyBlock, legacyApproval := uuid.New(), uuid.New()
+	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_blocks (id, message_id, session_id, workspace_id, seq_index, block_type, tool_call_id, payload)
+			VALUES ($1,$2,$3,$4,9,'tool_use','legacy-modified-call','{"tool_name":"bash","arguments":{"command":"git status"}}'::jsonb)`,
+			legacyBlock, msgID, f.sessAID, f.wsAID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO tool_approvals (
+				id, workspace_id, session_id, message_block_id, tool_id, tool_name, arguments_snapshot,
+				status, checkpoint_id, expected_git_tree_sha, expected_fencing_token, expires_at
+			) VALUES ($1,$2,$3,$4,$5,'bash','{"command":"git status"}'::jsonb,'pending',$6,'abc123tree',7, now() + interval '10 minutes')`,
+			legacyApproval, f.wsAID, f.sessAID, legacyBlock, f.toolAID, f.cpAID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legacyResolved, err := svc.ResolveApproval(userScope, connect.NewRequest(&hubv1.ResolveApprovalRequest{
+		WorkspaceId: f.wsAID.String(), ApprovalId: legacyApproval.String(),
+		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
+		ModifiedArgumentsJson: `{"command":"git status -s"}`,
+	}))
+	if err != nil || !legacyResolved.Msg.GetWonCas() {
+		t.Fatalf("legacy no-claim modified resolve = %+v err=%v", legacyResolved, err)
+	}
+	if _, found := queryClaimStatus(t, sysPool, legacyApproval); found {
+		t.Fatal("legacy modified resolve unexpectedly created a claim row")
+	}
+}
+
 func mustFingerprint(t *testing.T, raw string) string {
 	t.Helper()
 	fp, err := protocol.RedactedJSONFingerprint([]byte(raw))
@@ -1031,5 +1272,59 @@ func TestCompleteApprovalExecutionRedactsAndBoundsPayload(t *testing.T) {
 	}
 	if _, err := svc.CompleteApprovalExecution(execScope, completeReq(strings.Repeat("a", 64<<10), strings.Repeat("b", 1<<20), "")); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("oversized aggregate result error = %v, want InvalidArgument", err)
+	}
+}
+
+// TestCompleteApprovalExecutionOversizedStillRejectedWhileClaimed proves the
+// Hub keeps hard bounds even after node-side truncation: an oversized raw
+// completion is rejected cleanly with InvalidArgument, the claim remains
+// claimed (not corrupted/completed), and a bounded completion then succeeds.
+func TestCompleteApprovalExecutionOversizedStillRejectedWhileClaimed(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedPGFixtures(t, sysPool)
+	ctx := context.Background()
+	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+	approvalID, blockID, fp := seedClaimApproval(t, sysPool, f, claimApprovalSeed{})
+	var callID string
+	if err := sysPool.QueryRow(ctx, `SELECT tool_call_id FROM message_blocks WHERE id=$1`, blockID).Scan(&callID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
+		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+		MessageBlockId: blockID.String(), ToolCallId: callID, ToolName: "bash",
+		ArgumentsFingerprint: fp, FencingToken: 7,
+	})); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	complete := func(content, full, meta string) *connect.Request[hubv1.CompleteApprovalExecutionRequest] {
+		return connect.NewRequest(&hubv1.CompleteApprovalExecutionRequest{
+			WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+			FencingToken: 7, ResultContent: content, ResultFullOutput: full, ResultMetadataJson: meta,
+		})
+	}
+	oversized := []struct {
+		name string
+		req  *connect.Request[hubv1.CompleteApprovalExecutionRequest]
+	}{
+		{"content", complete(strings.Repeat("a", protocol.ApprovalExecutionContentLimit+1), "", "")},
+		{"full output", complete("ok", strings.Repeat("b", protocol.ApprovalExecutionFullOutputLimit+1), "")},
+		{"metadata", complete("ok", "", `{"x":"`+strings.Repeat("c", protocol.ApprovalExecutionMetadataLimit+1)+`"}`)},
+		{"aggregate", complete(strings.Repeat("a", protocol.ApprovalExecutionContentLimit), strings.Repeat("b", protocol.ApprovalExecutionFullOutputLimit), "")},
+	}
+	for _, tc := range oversized {
+		if _, err := svc.CompleteApprovalExecution(execScope, tc.req); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("oversized %s completion error = %v, want InvalidArgument", tc.name, err)
+		}
+		if status, found := queryClaimStatus(t, sysPool, approvalID); !found || status != "claimed" {
+			t.Fatalf("oversized %s mutated claim: status=%q found=%v, want claimed", tc.name, status, found)
+		}
+	}
+	completed, err := svc.CompleteApprovalExecution(execScope, complete("bounded", "", ""))
+	if err != nil || completed.Msg.GetExecution().GetStatus() != hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED {
+		t.Fatalf("bounded completion after rejections = %+v err=%v", completed, err)
 	}
 }

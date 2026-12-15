@@ -103,6 +103,23 @@ jobs:
           test -n "$pgvector_version"
           echo "pgvector available: $pgvector_version"
 
+      # Create the production application role BEFORE migrations so the
+      # conditional 00022/00023 GRANT statements execute in CI and the
+      # check_auth_rls.sql per-privilege assertions are not inert. Table-level
+      # DML grants for all tables are still applied after migrations below.
+      - name: Provision application role before migrations
+        run: |
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agent_mesh_app') THEN
+                  CREATE ROLE agent_mesh_app LOGIN PASSWORD 'agent_mesh_app' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+              ELSE
+                  ALTER ROLE agent_mesh_app WITH LOGIN PASSWORD 'agent_mesh_app' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+              END IF;
+          END $$;
+          SQL
+
       - name: Apply all migrations with goose (fresh database)
         run: |
           goose -dir sql/migrations postgres "$DATABASE_URL" up
@@ -124,6 +141,9 @@ jobs:
       # 必需夹具 tests/db/upgrade_v3_seed.sql / upgrade_v3_verify.sql 会在
       # up-to 3 后 seed、继续升级、再 verify，验证 v3 数据跨后续迁移不丢失。
       # 禁止把该脚本指向生产数据库。
+      # 角色已在上方提前创建：run.sh 的 00023/00024 场景会验证迁移内条件
+      # GRANT 路径、逐项权限断言以及 00024 down 守卫（authorized 行拒降级，
+      # claimed/completed 可降级并重新升级）。
       - name: Run migration upgrade tests (disposable databases)
         run: bash tests/db/migrations/run.sh
 

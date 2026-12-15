@@ -313,6 +313,7 @@ var catalogEn = map[string]string{
 	"session.checkpoint.tree":             "tree %s",
 	"session.checkpoint.useID":            "Use this ID",
 
+	"session.restore.activeEpochNote":                " If this session has a live execution epoch, the node must hold a matching fencing token; otherwise the Hub rejects the restore without changing any messages or local files.",
 	"session.restore.confirm":                        "Confirm restore",
 	"session.restore.confirmBody":                    "Restore session %s to checkpoint %s? This restores BOTH the conversation branch and the target machine's worktree files/Git HEAD. A Git safety snapshot is created first.",
 	"session.restore.confirmBodyConversationOnly":    "Restore session %s to checkpoint %s? This restores ONLY the conversation history; local files and the Git working tree are NOT changed.",
@@ -357,6 +358,7 @@ var catalogEn = map[string]string{
 	"session.notice.refreshFailed":             "Refreshing checkpoints failed: %s",
 	"session.notice.protectedCollision":        "Node rejected the restore: target tree would overwrite or delete excluded local content",
 	"session.notice.recoveryRequired":          "Node rejected the restore: a previous interrupted restore needs recovery first",
+	"session.notice.restoreActiveEpoch":        "This session has a live execution epoch (active, waiting for approval, or paused). A conversation restore requires the node's matching fencing token; start or reconnect the node for this session, wait until it holds the lease, then retry. No messages or local files were changed.",
 	"session.notice.restoreCompletionPending":  "Worktree and conversation branch restored to checkpoint %s; node completion acknowledgment pending: %s",
 	"session.notice.restoreFailed":             "Restoring the checkpoint failed: %s",
 	"session.notice.restoreInProgress":         "A checkpoint restore is already in progress for this session/worktree",

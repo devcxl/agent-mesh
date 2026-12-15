@@ -126,27 +126,23 @@ func (j *hubExecutionJournal) ClaimExecution(ctx context.Context, claim runtime.
 }
 
 func (j *hubExecutionJournal) CompleteExecution(ctx context.Context, approvalID string, result runtime.ToolResult) (runtime.ToolResult, error) {
-	meta := ""
-	if len(result.Metadata) > 0 {
-		raw, err := json.Marshal(result.Metadata)
-		if err != nil {
-			return runtime.ToolResult{}, fmt.Errorf("agent-node: encode approval execution metadata: %w", err)
-		}
-		meta = string(raw)
-	}
+	bounded := boundApprovalResultForHub(result)
 	req := &hubv1.CompleteApprovalExecutionRequest{
 		WorkspaceId:        j.workspaceID,
 		SessionId:          j.sessionID,
 		ApprovalId:         approvalID,
 		FencingToken:       j.fencingToken(),
-		ResultContent:      result.Content,
-		ResultFullOutput:   result.FullOutput,
-		ResultTruncated:    result.Truncated,
-		ResultIsError:      result.IsError,
-		ResultMetadataJson: meta,
+		ResultContent:      bounded.Content,
+		ResultFullOutput:   bounded.FullOutput,
+		ResultTruncated:    bounded.Truncated,
+		ResultIsError:      bounded.IsError,
+		ResultMetadataJson: bounded.MetadataJSON,
 	}
 	const maxCompleteAttempts = 3
-	var lastErr error
+	var (
+		lastErr      error
+		nonRetryable bool
+	)
 	for attempt := 0; attempt < maxCompleteAttempts; attempt++ {
 		resp, err := j.client.CompleteApprovalExecution(ctx, connect.NewRequest(req))
 		if err == nil {
@@ -164,13 +160,18 @@ func (j *hubExecutionJournal) CompleteExecution(ctx context.Context, approvalID 
 			return *rec.Result, nil
 		}
 		lastErr = err
+		if isDeterministicCompletionError(err) {
+			nonRetryable = true
+			break
+		}
 		if ctx.Err() != nil {
 			break
 		}
 	}
 	// The completion RPC may have committed on the Hub even though the response
-	// was lost. Reconcile with a bounded authoritative read before reporting an
-	// ambiguous failure; publish exactly the stored record, never a local copy.
+	// was lost (or a rejected retry landed after an ambiguous prior commit).
+	// Reconcile with a bounded authoritative read before reporting failure;
+	// publish exactly the stored record, never a local copy.
 	rec, found, lookupErr := j.LookupExecution(ctx, approvalID)
 	if lookupErr == nil && found && rec.Status == "completed" && rec.Result != nil {
 		return *rec.Result, nil
@@ -182,6 +183,11 @@ func (j *hubExecutionJournal) CompleteExecution(ctx context.Context, approvalID 
 		detail = "; lookup found no durable claim"
 	} else {
 		detail = fmt.Sprintf("; lookup status %q has no completed result", rec.Status)
+	}
+	if nonRetryable {
+		return runtime.ToolResult{}, fmt.Errorf(
+			"agent-node: approval execution completion outcome is ambiguous and non-retryable (hub rejected the bounded result/identity or completion is unsupported)%s: %w; the tool already ran and its result could not be persisted; manual reconciliation required and the tool will not be retried",
+			detail, lastErr)
 	}
 	return runtime.ToolResult{}, fmt.Errorf(
 		"agent-node: approval execution completion outcome is ambiguous (completion and lookup unavailable)%s: %w; manual reconciliation required and the tool will not be retried",

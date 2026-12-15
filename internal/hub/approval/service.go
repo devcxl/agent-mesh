@@ -1866,6 +1866,31 @@ func (s *pgxStore) ResolveApproval(ctx context.Context, p ResolveParams) (*Resol
 		var finalRow approvalRow
 		if wonCAS {
 			finalRow = casRow
+			// Claim protocol v1 creates the authorized claim row atomically at
+			// batch creation, bound to the original arguments snapshot. A human
+			// MODIFIED_APPROVED decision changes the effective execution
+			// arguments, so rebind the still-authorized claim in the same
+			// transaction as the CAS win. Legacy approvals (no claim row) and
+			// idempotent/conflicting repeats (wonCAS=false) update zero rows and
+			// never mutate a consumed or already-resolved claim.
+			if p.TargetStatus == "modified_approved" {
+				fingerprint, fpErr := protocol.RedactedJSONFingerprint(p.ModifiedArgsJSON)
+				if fpErr != nil {
+					return connect.NewError(connect.CodeInvalidArgument,
+						fmt.Errorf("modified_arguments_json is not valid canonical JSON: %w", fpErr))
+				}
+				if _, err := tx.Exec(ctx, `
+					UPDATE approval_execution_claims
+					SET arguments_fingerprint = $2, updated_at = clock_timestamp()
+					WHERE approval_id = $1
+					  AND workspace_id = $3
+					  AND session_id = $4
+					  AND status = 'authorized'`,
+					p.ApprovalID, fingerprint, p.WorkspaceID, finalRow.sessionID,
+				); err != nil {
+					return err
+				}
+			}
 		} else {
 			if !errors.Is(casErr, pgx.ErrNoRows) {
 				return casErr

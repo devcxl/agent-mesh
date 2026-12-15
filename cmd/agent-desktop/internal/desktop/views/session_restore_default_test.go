@@ -76,6 +76,30 @@ func TestRestoreDialogDefaultAlwaysConversationOnlyEvenWithGitMetadata(t *testin
 	}
 }
 
+func TestRestoreDialogDefaultActiveEpochNoteWhenNoFencingToken(t *testing.T) {
+	st := readyState()
+	st.Tab = app.TabSessions
+	st.Session = sessionState()
+	st.Session.Restore = &app.RestoreDialog{
+		CheckpointID: "cp-1",
+		Step:         app.RestoreStepWarn,
+		Selected:     app.CheckpointRef{ID: "cp-1", Label: "worktree target", MetadataLoaded: true},
+		FencingToken: 0,
+	}
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	for _, want := range []string{
+		"Restore conversation history only?",
+		"If this session has a live execution epoch, the node must hold a matching fencing token",
+		"otherwise the Hub rejects the restore without changing any messages or local files",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("missing active epoch note %q; texts=%v", want, tt.Texts())
+		}
+	}
+}
+
 func TestRestoreBarDefaultFilesNoteConversationOnly(t *testing.T) {
 	st := readyState()
 	st.Tab = app.TabSessions

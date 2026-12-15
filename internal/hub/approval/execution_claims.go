@@ -26,10 +26,10 @@ const (
 	// (pre-cutover) approvals without a claim row can never be auto-executed.
 	ExecutionClaimProtocolVersion int32 = 1
 
-	maxApprovalExecutionContentBytes    = 64 << 10
-	maxApprovalExecutionFullOutputBytes = 1 << 20
-	maxApprovalExecutionMetadataBytes   = 16 << 10
-	maxApprovalExecutionAggregateBytes  = 1 << 20
+	maxApprovalExecutionContentBytes    = protocol.ApprovalExecutionContentLimit
+	maxApprovalExecutionFullOutputBytes = protocol.ApprovalExecutionFullOutputLimit
+	maxApprovalExecutionMetadataBytes   = protocol.ApprovalExecutionMetadataLimit
+	maxApprovalExecutionAggregateBytes  = protocol.ApprovalExecutionAggregateLimit
 )
 
 // ApprovalExecutionResult is the bounded result persisted with a completed

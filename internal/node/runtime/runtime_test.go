@@ -81,6 +81,10 @@ type fakeSink struct {
 	missingToolCall string
 }
 
+func (f *fakeSink) PushExpectedHead(ctx context.Context, blocks []OutboundBlock, _ uuid.UUID) error {
+	return f.Push(ctx, blocks)
+}
+
 func (f *fakeSink) Push(_ context.Context, blocks []OutboundBlock) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

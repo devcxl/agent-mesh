@@ -390,3 +390,114 @@ func TestUIE2EConversationOnlyRestoreWithoutGitMetadataKeepsWorktreeUnchanged(t 
 	f := newUIFixtureWithNodeRestore(t, guard)
 	runConversationOnlyRestoreUIFlow(t, f, guard, repo, "E2E Conversation Restore No Git Metadata", "conversation plain target", false)
 }
+
+// TestUIE2EConversationOnlyRestoreActiveEpochShowsActionableError proves a
+// default-build session with a live execution_fencing_token and no matching
+// node fencing token (node reports 0 when it holds no lease) is rejected by
+// the read-only Hub preflight with an actionable message, leaves the branch
+// head and worktree untouched, and never claims success.
+func TestUIE2EConversationOnlyRestoreActiveEpochShowsActionableError(t *testing.T) {
+	repo := buildConversationRestoreRepo(t)
+	guard := &conversationRestoreNodeGuard{}
+	f := newUIFixtureWithNodeRestore(t, guard)
+	f.login(t, f.hub.OwnerEmail, f.hub.OwnerPassword)
+	f.waitReady(t)
+	f.waitBoardLoaded(t)
+	const title = "E2E Conversation Restore Active Epoch"
+	const label = "active epoch target"
+	sessionID, firstID, secondID, _, checkpointID := seedConversationRestoreSession(
+		t, f, repo.dir, title, label, true, repo.targetHead, repo.targetTree)
+	if err := db.WithSystemTx(context.Background(), f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE sessions
+			SET status = 'waiting_approval', execution_fencing_token = 123
+			WHERE id = $1`, sessionID)
+		return err
+	}); err != nil {
+		t.Fatalf("set active epoch: %v", err)
+	}
+	before := snapshotConversationRepo(t, repo.dir)
+
+	openSeededSession(t, f, sessionID, title)
+	frameUntil(t, f.tt, 30*time.Second, "active epoch session loaded", func() bool {
+		st := f.app.State()
+		return st.Session.SessionID == sessionID.String() && st.Session.HeadMessageID == secondID.String()
+	})
+	if token := f.app.State().Node.FencingToken; token != 0 {
+		t.Fatalf("node fencing token = %d, want 0 (no lease)", token)
+	}
+	if err := f.tt.Click("Choose checkpoint"); err != nil {
+		t.Fatalf("open checkpoint picker: %v", err)
+	}
+	frameUntil(t, f.tt, 20*time.Second, "checkpoint listed", func() bool {
+		for _, ref := range f.app.State().Session.Checkpoints {
+			if ref.ID == checkpointID.String() {
+				return true
+			}
+		}
+		return false
+	})
+	if err := f.tt.Click(label); err != nil {
+		t.Fatalf("select checkpoint: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "restore warning", func() bool {
+		d := f.app.State().Session.Restore
+		return d != nil && d.Step == app.RestoreStepWarn && d.CheckpointID == checkpointID.String()
+	})
+	f.tt.Frame()
+	for _, want := range []string{
+		"Restore conversation history only?",
+		"If this session has a live execution epoch, the node must hold a matching fencing token",
+	} {
+		if !f.tt.HasText(want) {
+			t.Fatalf("restore warning missing %q; texts=%v", want, f.tt.Texts())
+		}
+	}
+	if err := f.tt.Click("Continue"); err != nil {
+		t.Fatalf("continue restore: %v", err)
+	}
+	frameUntil(t, f.tt, 10*time.Second, "restore confirmation", func() bool {
+		d := f.app.State().Session.Restore
+		return d != nil && d.Step == app.RestoreStepConfirm
+	})
+	if err := f.tt.Click("Confirm restore"); err != nil {
+		t.Fatalf("confirm restore: %v", err)
+	}
+	frameUntil(t, f.tt, 30*time.Second, "active epoch preflight rejection", func() bool {
+		st := f.app.State().Session.RestoreStatus
+		return st != nil && !st.InProgress && st.Stage == worktreerestore.StageFailed && st.Error != ""
+	})
+	f.tt.Advance(500 * time.Millisecond)
+	f.tt.Frame()
+	st := f.app.State()
+	rs := st.Session.RestoreStatus
+	if rs.Complete || rs.DiskRestored || rs.Partial || rs.Retryable {
+		t.Fatalf("active epoch rejection status = %+v", rs)
+	}
+	if !strings.Contains(rs.Error, "live execution epoch") || !strings.Contains(rs.Error, "matching fencing token") {
+		t.Fatalf("active epoch status error is not actionable: %q", rs.Error)
+	}
+	texts := strings.Join(f.tt.Texts(), " | ")
+	if !strings.Contains(texts, "live execution epoch") || !strings.Contains(texts, "matching fencing token") {
+		t.Fatalf("active epoch actionable text not rendered: %s", texts)
+	}
+	if strings.Contains(st.Banner, "Restored") {
+		t.Fatalf("active epoch rejection showed success banner: %q", st.Banner)
+	}
+	if st.Session.HeadMessageID != secondID.String() {
+		t.Fatalf("head after active epoch rejection = %q, want %s", st.Session.HeadMessageID, secondID)
+	}
+	var hubHead uuid.UUID
+	if err := db.WithSystemTx(context.Background(), f.hub.SysPool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT head_message_id FROM sessions WHERE id = $1`, sessionID).Scan(&hubHead)
+	}); err != nil {
+		t.Fatalf("read Hub head: %v", err)
+	}
+	if hubHead != secondID {
+		t.Fatalf("Hub head after active epoch rejection = %s, want %s (checkpoint message %s untouched)", hubHead, secondID, firstID)
+	}
+	if calls := guard.snapshot(); len(calls) != 0 {
+		t.Fatalf("default build called node restore flow: %v", calls)
+	}
+	assertConversationRepoUnchanged(t, before, snapshotConversationRepo(t, repo.dir))
+}

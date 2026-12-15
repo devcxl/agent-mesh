@@ -521,6 +521,7 @@ type sessionExecRow struct {
 	SessionDepth          int16
 	CallChain             []uuid.UUID
 	ExecutionFencingToken *int64
+	HeadMessageID         *uuid.UUID
 }
 
 func lockSessionForExecutionTx(ctx context.Context, tx pgx.Tx, sessionID uuid.UUID) (sessionExecRow, error) {
@@ -530,7 +531,7 @@ func lockSessionForExecutionTx(ctx context.Context, tx pgx.Tx, sessionID uuid.UU
 			id, workspace_id, worktree_id, agent_id, device_id,
 			parent_session_id, task_id, max_budget_usd, spent_usd,
 			reserved_budget_usd, status, session_depth, call_chain,
-			execution_fencing_token
+			execution_fencing_token, head_message_id
 		FROM sessions
 		WHERE id = $1
 		FOR UPDATE`,
@@ -539,7 +540,7 @@ func lockSessionForExecutionTx(ctx context.Context, tx pgx.Tx, sessionID uuid.UU
 		&s.ID, &s.WorkspaceID, &s.WorktreeID, &s.AgentID, &s.DeviceID,
 		&s.ParentSessionID, &s.TaskID, &s.MaxBudgetUSD, &s.SpentUSD,
 		&s.ReservedBudgetUSD, &s.Status, &s.SessionDepth, &s.CallChain,
-		&s.ExecutionFencingToken,
+		&s.ExecutionFencingToken, &s.HeadMessageID,
 	)
 	return s, err
 }
@@ -688,6 +689,50 @@ func validateApprovalTx(
 	if blockID != msgBlockID {
 		return uuid.Nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("approval %s block binding mismatch", approvalID))
 	}
+	// Direct builtin authorization must enforce the same persisted block/head
+	// binding as device execution claims: the approval block must be a
+	// tool_use block on the current assistant session head, and the durable
+	// claim's tool_call_id must match that persisted block.
+	var (
+		blockMessageID   uuid.UUID
+		blockType        string
+		blockToolCallID  *string
+		blockSessionID   uuid.UUID
+		blockWorkspaceID uuid.UUID
+		messageRole      string
+		messageSessionID uuid.UUID
+	)
+	if err := tx.QueryRow(ctx, `
+		SELECT mb.message_id, mb.block_type, mb.tool_call_id, mb.session_id, mb.workspace_id,
+		       m.role, m.session_id
+		FROM message_blocks mb
+		JOIN messages m ON m.id = mb.message_id AND m.session_id = mb.session_id
+		WHERE mb.id = $1 AND mb.session_id = $2 AND mb.workspace_id = $3`,
+		msgBlockID, sessionID, workspaceID,
+	).Scan(&blockMessageID, &blockType, &blockToolCallID, &blockSessionID, &blockWorkspaceID,
+		&messageRole, &messageSessionID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Errorf("approval %s message block is missing or outside the session scope", approvalID))
+		}
+		return uuid.Nil, err
+	}
+	if blockSessionID != sessionID || blockWorkspaceID != workspaceID || messageSessionID != sessionID {
+		return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
+			errors.New("approval message block scope binding mismatch"))
+	}
+	if blockType != "tool_use" || blockToolCallID == nil || strings.TrimSpace(*blockToolCallID) == "" {
+		return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
+			errors.New("approval block is not a persisted tool_use"))
+	}
+	if sess.HeadMessageID == nil || *sess.HeadMessageID != blockMessageID {
+		return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
+			errors.New("stale_branch_head: approval block does not belong to the current session head"))
+	}
+	if messageRole != "assistant" {
+		return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
+			fmt.Errorf("approval block message role %q is not assistant", messageRole))
+	}
 	if status != "approved" && status != "modified_approved" {
 		return uuid.Nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("builtin tool %q approval status is %q", builtinKey, status))
 	}
@@ -795,11 +840,11 @@ func validateApprovalTx(
 		return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
 			fmt.Errorf("approval execution claim status %q is not executable; the executing node must claim it first", claimStatus))
 	}
-	if claimBlock != msgBlockID || claimToolName != builtinKey || claimFP != fingerprint {
+	if claimBlock != msgBlockID || claimToolName != builtinKey || claimFP != fingerprint ||
+		claimToolCall != strings.TrimSpace(*blockToolCallID) {
 		return uuid.Nil, connect.NewError(connect.CodeFailedPrecondition,
 			errors.New("approval execution claim identity does not match the approval/block/tool/arguments"))
 	}
-	_ = claimToolCall
 	if scope.DeviceID != nil && claimDevice != *scope.DeviceID {
 		return uuid.Nil, connect.NewError(connect.CodePermissionDenied,
 			errors.New("approval execution claim belongs to another device"))

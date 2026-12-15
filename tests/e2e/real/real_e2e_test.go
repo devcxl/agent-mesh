@@ -22,6 +22,7 @@ func TestRealBinariesEndToEnd(t *testing.T) {
 	t.Run("checkpoints", func(t *testing.T) { testCheckpoints(t, f) })
 	runRestoreCapabilitySubtests(t, f)
 	t.Run("approval_flow", func(t *testing.T) { testApprovalFlow(t, f) })
+	t.Run("approval_modified_execution", func(t *testing.T) { testApprovalModifiedExecution(t, f) })
 	t.Run("approval_restart", func(t *testing.T) { testApprovalRestartOneShot(t, f) })
 	t.Run("follow_approval_restart", func(t *testing.T) { testFollowApprovalRestart(t, f) })
 	t.Run("approval_binding_mismatch", func(t *testing.T) { testApprovalBindingMismatchDoesNotExecute(t, f) })

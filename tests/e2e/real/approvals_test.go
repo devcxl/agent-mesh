@@ -2,6 +2,7 @@ package real_e2e
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
+	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
 // testApprovalFlow drives the full human-in-the-loop path: the local model stub
@@ -181,6 +183,152 @@ func testApprovalFlow(t *testing.T, f *e2eFixture) {
 	if len(pending.Msg.GetApprovals()) != 0 {
 		t.Fatalf("pending approvals after resolve = %d, want 0", len(pending.Msg.GetApprovals()))
 	}
+}
+
+// testApprovalModifiedExecution drives the real modified-approval path: the
+// node creates a claim-protocol v1 batch bound to the original arguments, the
+// human resolves MODIFIED_APPROVED with different path/content, the Hub must
+// rebind the authorized claim fingerprint in the resolve transaction, and the
+// node must claim/execute the modified arguments exactly once (writing only the
+// modified target, never the original one) and complete the claim.
+func testApprovalModifiedExecution(t *testing.T, f *e2eFixture) {
+	ctx := context.Background()
+	beforeToolCalls := f.stub.Count(stubKindModifiedApprovalToolCall)
+	beforePostTool := f.stub.Count(stubKindPostToolText)
+	_, sessionID := f.newSession(t, "Approval modified fixture task", realE2EModifiedApprovalPrompt)
+
+	node := f.startNode(t, f.nodeArgs(sessionID, "approval-modified"))
+
+	var approval *hubv1.ToolApproval
+	wsID := f.boot.WorkspaceID
+	session := sessionID
+	waitFor(t, 90*time.Second, 250*time.Millisecond, "pending modified write_file approval", func() (bool, error) {
+		resp, err := f.clients.approvals.ListPendingApprovals(ctx, connect.NewRequest(&hubv1.ListPendingApprovalsRequest{
+			WorkspaceId: &wsID,
+			SessionId:   &session,
+			PageSize:    10,
+		}))
+		if err != nil {
+			return false, err
+		}
+		for _, item := range resp.Msg.GetApprovals() {
+			if item.GetSessionId() == sessionID {
+				approval = item
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	if approval.GetToolName() != "write_file" {
+		t.Fatalf("pending approval tool = %q, want write_file", approval.GetToolName())
+	}
+	if !strings.Contains(approval.GetArgumentsSnapshotJson(), realE2EModifiedApprovalOriginalPath) {
+		t.Fatalf("original approval snapshot missing original path: %s", approval.GetArgumentsSnapshotJson())
+	}
+
+	modifiedRaw, err := json.Marshal(map[string]string{
+		"path":    realE2EModifiedApprovalPath,
+		"content": realE2EModifiedApprovalContent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	modifiedArgs := string(modifiedRaw)
+	resolved, err := f.clients.approvals.ResolveApproval(ctx, connect.NewRequest(&hubv1.ResolveApprovalRequest{
+		WorkspaceId:           f.boot.WorkspaceID,
+		ApprovalId:            approval.GetId(),
+		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
+		ModifiedArgumentsJson: modifiedArgs,
+		DecisionNote:          "modified by real e2e",
+		IdempotencyKey:        "real-e2e-modified-approve-" + approval.GetId(),
+	}))
+	if err != nil {
+		t.Fatalf("ResolveApproval modified: %v", err)
+	}
+	if !resolved.Msg.GetWonCas() {
+		t.Fatal("ResolveApproval modified did not win the compare-and-swap")
+	}
+	if resolved.Msg.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_MODIFIED_APPROVED {
+		t.Fatalf("resolved approval status = %s, want MODIFIED_APPROVED", resolved.Msg.GetApproval().GetStatus())
+	}
+
+	if err := node.wait(2 * time.Minute); err != nil {
+		t.Fatalf("agent-node modified approval turn failed: %v\n%s", err, f.h.logTail("agent-node-approval-modified"))
+	}
+	if got := f.stub.Count(stubKindModifiedApprovalToolCall) - beforeToolCalls; got != 1 {
+		t.Fatalf("modified approval tool-call model requests = %d, want 1", got)
+	}
+	if got := f.stub.Count(stubKindPostToolText) - beforePostTool; got != 1 {
+		t.Fatalf("modified post-tool model requests = %d, want 1", got)
+	}
+	if err := f.stub.LastError(); err != "" {
+		t.Fatalf("model stub rejected a request: %s", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(f.repoDir, realE2EModifiedApprovalOriginalPath)); !os.IsNotExist(err) {
+		t.Fatalf("original-argument path was written despite MODIFIED_APPROVED (err=%v)", err)
+	}
+	data, err := os.ReadFile(filepath.Join(f.repoDir, realE2EModifiedApprovalPath))
+	if err != nil {
+		t.Fatalf("read modified-argument write: %v", err)
+	}
+	if string(data) != realE2EModifiedApprovalContent {
+		t.Fatalf("modified file content = %q, want %q", data, realE2EModifiedApprovalContent)
+	}
+
+	// The Hub claim must be completed under the modified-arguments fingerprint.
+	wantFP, err := protocol.RedactedJSONFingerprint([]byte(modifiedArgs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claimStatus, claimFP string
+	if err := f.h.adminPool.QueryRow(ctx,
+		`SELECT status, arguments_fingerprint FROM approval_execution_claims WHERE approval_id=$1`,
+		approval.GetId(),
+	).Scan(&claimStatus, &claimFP); err != nil {
+		t.Fatalf("query modified execution claim: %v", err)
+	}
+	if claimStatus != "completed" {
+		t.Fatalf("modified execution claim status = %q, want completed", claimStatus)
+	}
+	if claimFP != wantFP {
+		t.Fatalf("modified execution claim fingerprint = %s, want %s", claimFP, wantFP)
+	}
+
+	finalApproval, err := f.clients.approvals.GetApproval(ctx, connect.NewRequest(&hubv1.GetApprovalRequest{
+		ApprovalId:  approval.GetId(),
+		WorkspaceId: &wsID,
+	}))
+	if err != nil {
+		t.Fatalf("GetApproval after modified resume: %v", err)
+	}
+	if finalApproval.Msg.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_MODIFIED_APPROVED {
+		t.Fatalf("final approval status = %s, want MODIFIED_APPROVED", finalApproval.Msg.GetApproval().GetStatus())
+	}
+	if !strings.Contains(finalApproval.Msg.GetApproval().GetModifiedArgumentsJson(), realE2EModifiedApprovalPath) {
+		t.Fatalf("final modified arguments = %s", finalApproval.Msg.GetApproval().GetModifiedArgumentsJson())
+	}
+
+	messages := listMessages(t, f.clients.hub, sessionID)
+	var sawToolUse, sawToolResult bool
+	for _, msg := range messages {
+		for _, block := range msg.GetBlocks() {
+			switch block.GetBlockType() {
+			case hubv1.BlockType_BLOCK_TYPE_TOOL_USE:
+				if strings.Contains(block.GetPayloadJson(), "write_file") {
+					sawToolUse = true
+				}
+			case hubv1.BlockType_BLOCK_TYPE_TOOL_RESULT:
+				if strings.Contains(block.GetContent(), "wrote") || strings.Contains(block.GetPayloadJson(), "wrote") {
+					sawToolResult = true
+				}
+			}
+		}
+	}
+	if !sawToolUse || !sawToolResult {
+		t.Fatalf("modified branch missing tool_use/tool_result (use=%v result=%v)", sawToolUse, sawToolResult)
+	}
+	assertCompletedState(t, f.h.readSessionState(sessionID, f.worktree))
 }
 
 func prepareApprovalRestartCounter(t *testing.T, f *e2eFixture) string {
