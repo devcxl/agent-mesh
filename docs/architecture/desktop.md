@@ -146,7 +146,7 @@ cmd/agent-desktop/internal/desktop/
 
 - 按 `seq_index` 顺序渲染文本 / thinking / tool_use / tool_result / attachment 块；
 - 工具块展示审批状态（pending / approved / modified_approved / rejected），可直接跳转审批；
-- **beta.10 默认/发布构建只提供显式仅对话历史恢复**：对带或不带 Git 元数据的 Checkpoint 都以相同方式只调用 Hub `RestoreCheckpoint` 切换对话分支（含 `session_recovery`/epoch/`checkpoint_restored` 事件重载行为）；不调用 Hub preflight-for-disk，不调用同机 Node 的 restore/complete/status/reconcile 端点，不修改本地文件或 Git 工作树。默认流程会先调用只读 Hub `PreflightRestoreCheckpoint`；active epoch 且无匹配 fencing token 时显示可操作 EN/ZH 错误，不修改 head/branch/工作树、不显示成功横幅。
+- **beta.10 默认/发布构建只提供显式仅对话历史恢复**：对带或不带 Git 元数据的 Checkpoint 都以相同方式先调用只读 Hub `PreflightRestoreCheckpoint`（鉴权/fencing/active-epoch 预检），再调用 Hub `RestoreCheckpoint` 切换对话分支（含 `session_recovery`/epoch/`checkpoint_restored` 事件重载行为）；不调用同机 Node 的 restore/complete/status/reconcile 端点，不修改本地文件或 Git 工作树。active epoch 且无匹配 fencing token 时显示可操作 EN/ZH 错误，不修改 head/branch/工作树、不显示成功横幅。
 - 默认构建的二次确认、进度、结果横幅与持久状态卡片都明确说明“对话历史已恢复，本地文件与 Git 工作树未修改（NOT changed）”，避免任何工作树恢复成功声明；中英文文案与可访问标签保持一致。同一 session/worktree 仍只允许一个未完成恢复，过期操作回调按 workspace/session/view epoch 与操作 key 校验，不会替换当前聚焦会话或取消其流；后台结果按会话保留。
 - 任一 Hub 恢复失败在会话面板明确展示并支持同一幂等键重试，不显示成功横幅或伪造的磁盘恢复状态。
 - **默认构建的恢复状态隔离（quarantine）**：Node 若在 `<state-dir>/restore-state` 发现未解决/中断记录或损坏/残留 artifact，single/follow 在 lease/turn 前 fail closed，daemon 跳过受影响工作树（健康工作树继续）并在 `/v1/status` 暴露诊断；记录/artifact 原样保留，不能删除状态绕过隔离。

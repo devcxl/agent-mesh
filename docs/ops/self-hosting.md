@@ -594,7 +594,7 @@ AGENT_MESH_HUB_URL=https://hub.example.com agent-desktop
 
 **本地节点设置（beta.10）**：设置页可切换 autostart、single/daemon 与 max-sessions（1–64），保存到 `<data-dir>/node-settings.json`（0600，原子写入，无密钥）。启动优先级为 **CLI > env > 文件 > 默认**；`--node-autostart`/`AGENT_MESH_NODE_AUTOSTART`、`--node-daemon`/`AGENT_MESH_NODE_DAEMON`、`--node-max-sessions`/`AGENT_MESH_NODE_MAX_SESSIONS` 可覆盖持久化意图。自有子进程会被热重启应用新参数；外部节点不会被停止，界面显示 **Restart required** 与将在下次启动生效的保存值；需重启外部节点（或改由桌面端拉起）才能让保存的 mode/max-sessions 生效。
 
-**检查点恢复（beta.10 默认仅对话恢复）**：默认/发布构建不注册 Node 破坏性工作树恢复端点，Desktop 只调用 Hub `RestoreCheckpoint` 切换对话分支（带或不带 Git 元数据的检查点一致），确认/进度/结果横幅与持久状态卡片明确写明“对话历史已恢复，本地文件与 Git 工作树未修改”。Hub `PreflightRestoreCheckpoint` 在默认构建也会先做只读写权限校验；若会话存在 active epoch 而当前没有匹配的 fencing token，Hub 拒绝并返回可操作错误（EN/ZH），Desktop 不显示成功横幅、不修改 head/branch/工作树。**破坏性工作树恢复仅在开发/CI 构建 `-tags agentmesh_restore_dev` 中保留**（见 §6.1 与验收矩阵），#84 仍开放待 beta.11+ 独立启用 PR。
+**检查点恢复（beta.10 默认仅对话恢复）**：默认/发布构建不注册 Node 破坏性工作树恢复端点，Desktop 先调用只读 Hub `PreflightRestoreCheckpoint`（鉴权/fencing/active-epoch 预检）再调用 Hub `RestoreCheckpoint` 切换对话分支（带或不带 Git 元数据的检查点一致；不调用 Node restore/complete/status/reconcile），确认/进度/结果横幅与持久状态卡片明确写明“对话历史已恢复，本地文件与 Git 工作树未修改”。Hub `PreflightRestoreCheckpoint` 在 scoped 只读事务内强制写权限；若会话存在 active epoch 而当前没有匹配的 fencing token，Hub 拒绝并返回可操作错误（EN/ZH），Desktop 不显示成功横幅、不修改 head/branch/工作树。**破坏性工作树恢复仅在开发/CI 构建 `-tags agentmesh_restore_dev` 中保留**（见 §6.1 与验收矩阵），#84 仍开放待 beta.11+ 独立启用 PR。
 
 **恢复状态隔离（quarantine）**：若默认构建的 Node 在 `<state-dir>/restore-state` 发现中断/未完成恢复记录（例如曾运行 dev 构建）或残留 artifact，或记录损坏/不可读，会 fail closed：single/follow 在该工作树执行/认领前拒绝启动；daemon 跳过受影响工作树（损坏记录无法归属时阻断全部工作树），健康工作树继续，并在 `/v1/status` 的 `last_error`/会话状态标出 `quarantined`。记录与 artifact 原样保留，**不要删除状态绕过隔离**；检查/备份后用 dev 构建或按运维流程显式恢复。
 
