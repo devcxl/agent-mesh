@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -211,7 +212,7 @@ func TestSaveNodeConfigFileAtomic0600NoSecretFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("config mode = %04o, want 0600", info.Mode().Perm())
 	}
 	raw, err := os.ReadFile(path)

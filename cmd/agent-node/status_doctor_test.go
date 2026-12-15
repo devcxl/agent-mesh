@@ -255,7 +255,11 @@ func TestDoctorPassesAndNeverPrintsSecrets(t *testing.T) {
 	for _, c := range payload.Checks {
 		statusByName[c.Name] = c.Status
 	}
-	for _, name := range []string{"config", "config_mode", "config_secrets", "device_token", "device_token_mode", "device_token_expiry", "wg_key", "wg_key_mode", "worktree", "hub_reachability", "hub_auth", "restore_state"} {
+	requiredChecks := []string{"config", "config_secrets", "device_token", "device_token_expiry", "wg_key", "worktree", "hub_reachability", "hub_auth", "restore_state"}
+	if runtime.GOOS != "windows" {
+		requiredChecks = append(requiredChecks, "config_mode", "device_token_mode", "wg_key_mode")
+	}
+	for _, name := range requiredChecks {
 		if statusByName[name] == "" {
 			t.Fatalf("missing doctor check %q in %v", name, statusByName)
 		}
@@ -264,20 +268,22 @@ func TestDoctorPassesAndNeverPrintsSecrets(t *testing.T) {
 		}
 	}
 
-	// 0644 token must fail doctor.
-	if err := os.Chmod(filepath.Join(filepath.Dir(cfgPath), "node.token"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	stdout.Reset()
-	stderr.Reset()
-	if err := runDoctor(context.Background(), []string{"--config", cfgPath}, &stdout, &stderr); !errors.Is(err, errDoctorFailed) {
-		t.Fatalf("doctor with 0644 token err = %v, want errDoctorFailed\n%s", err, stdout.String())
-	}
-	if !strings.Contains(stdout.String(), "[FAIL] device_token_mode") {
-		t.Fatalf("doctor output missing token mode failure:\n%s", stdout.String())
-	}
-	if err := os.Chmod(filepath.Join(filepath.Dir(cfgPath), "node.token"), 0o600); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		// 0644 token must fail doctor.
+		if err := os.Chmod(filepath.Join(filepath.Dir(cfgPath), "node.token"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stdout.Reset()
+		stderr.Reset()
+		if err := runDoctor(context.Background(), []string{"--config", cfgPath}, &stdout, &stderr); !errors.Is(err, errDoctorFailed) {
+			t.Fatalf("doctor with 0644 token err = %v, want errDoctorFailed\n%s", err, stdout.String())
+		}
+		if !strings.Contains(stdout.String(), "[FAIL] device_token_mode") {
+			t.Fatalf("doctor output missing token mode failure:\n%s", stdout.String())
+		}
+		if err := os.Chmod(filepath.Join(filepath.Dir(cfgPath), "node.token"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Restore-state quarantine must fail closed without telling users to delete it.
