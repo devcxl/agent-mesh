@@ -62,4 +62,4 @@
 - Node 启动与 daemon worker 对 `<state-dir>/restore-state` 的未解决/残留/损坏记录 fail closed：single/follow 在工作树执行/认领前拒绝启动，daemon 跳过受影响工作树并在状态中暴露错误（损坏/不可读记录为全局阻断），保留记录与 artifact、绝不自动删除。隔离不改变上文的锚定与清理语义。
 - Hub `PreflightRestoreCheckpoint` 在 scoped 只读事务内强制 `app_can_write_workspace`，viewer/只读设备返回 `PermissionDenied`，且不泄露会话/检查点详情、不写库。
 
-`agentmesh_restore_dev` 构建保留原有恢复实现及故障注入/并发测试。破坏性恢复只有在后续独立 enablement PR（beta.11+）中补齐事务不变量、生产接线验证与完整测试门禁后才可重新进入默认构建；在此之前不要在默认产品中宣称工作树恢复可用。
+`agentmesh_restore_dev` 构建保留原有恢复实现及故障注入/并发测试。破坏性恢复只有在后续独立 enablement PR（post-beta.11）中补齐事务不变量、生产接线验证与完整测试门禁后才可重新进入默认构建；在此之前不要在默认产品中宣称工作树恢复可用。

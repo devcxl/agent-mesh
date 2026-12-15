@@ -164,7 +164,7 @@ agent-node doctor   # 检查配置与密钥权限、worktree、Hub 连通/鉴权
 
 1. 读[自托管部署指南](../ops/self-hosting.md)，按顺序完成 PostgreSQL、迁移、systemd、WireGuard、TLS；
 2. 从 [v0.0.1-beta Release](https://github.com/devcxl/agent-mesh/releases/tag/v0.0.1-beta) 下载对应产物，并用 `SHA256SUMS` 校验；
-3. 用 `agent-cli node token` 签发入网令牌，再用 `agent-cli node join` 加入设备；
+3. 在节点上运行 `agent-node setup --hub https://hub.example.com`（交互登录并自动创建令牌/入网/登记 worktree/写配置/启动 daemon；Linux 可加 `--system` 安装 systemd 服务）；也可继续用 `agent-cli node token` + `agent-cli node join` 手工入网；
 4. 配置好[离线密钥托管](../ops/backup-secrets.md)与[灾难恢复运行手册](../ops/dr-runbook.md)之后再放真实数据。
 
 发布产物命名固定为 `<bin>_<version>_<os>_<arch>[.exe]`，例如：
@@ -199,9 +199,10 @@ AGENT_MESH_HUB_URL=https://hub.example.com agent-desktop
 
 > **一句话提醒**：下面这些不是“以后会修的小 bug”，而是使用前必须知道的边界。
 
-- **节点模式与接单**：默认/`--follow` 仍是一会话一进程；自动接单使用 `agent-node --daemon --max-sessions N`（`WaitForWork` 发现、每轮后回到 `waiting_input`）。没有在线 daemon/follow 节点时，追问停留在 `pending_turn_at`；单会话自动交接仍跟踪 [#85](https://github.com/devcxl/agent-mesh/issues/85)，A2A daemon 模式与 Windows live daemon E2E 仍跟踪 [#154](https://github.com/devcxl/agent-mesh/issues/154)。
+- **节点模式与接单**：默认/`--follow` 仍是一会话一进程；自动接单使用 `agent-node --daemon --max-sessions N`（`WaitForWork` 发现、每轮后回到 `waiting_input`），`agent-node setup` 默认即按 daemon 模式（`max_sessions=4`）运行。没有在线 daemon/follow 节点时，追问停留在 `pending_turn_at`；单会话自动交接仍跟踪 [#85](https://github.com/devcxl/agent-mesh/issues/85)，A2A daemon 模式与 Windows live daemon E2E 仍跟踪 [#154](https://github.com/devcxl/agent-mesh/issues/154)。
+- **`agent-node setup` 平台与连通性边界（beta.11）**：`--system` 仅支持 Linux systemd；macOS/Windows 继续使用既有安装脚本/plist。远程 Hub 的 setup 会生成用户态 WireGuard + 公网 443/TCP WSS 回退配置，但远程真实用户态 WireGuard 握手未在默认 E2E/CI 中实测；`agent-cli` 仍只管理 Hub 侧、不运行节点。
 - **桌面端默认只观察节点**：只有显式配置 `AGENT_MESH_NODE_AUTOSTART=1` 与绝对路径 `AGENT_MESH_NODE_BIN` 才会拉起；设置页的本地节点设置会持久化并在自有子进程上热应用，外部节点需手动重启（Restart required）。
-- **检查点恢复默认只恢复对话**：beta.10 默认/发布构建不执行破坏性工作树恢复，不改本地文件或 Git 工作树；破坏性恢复仅 `agentmesh_restore_dev` 开发/CI 能力，[#84](https://github.com/devcxl/agent-mesh/issues/84) 仍开放待 beta.11+ 启用。未解决/损坏 `restore-state` 会隔离受影响工作树并保留 artifact。审批跨节点重启已支持，但 legacy/pre-cutover 审批 fail-closed、需人工核对，且升级需 Hub-first 并避免旧/新节点混跑同一审批暂停会话。
+- **检查点恢复默认只恢复对话**：beta.10 起默认/发布构建不执行破坏性工作树恢复，不改本地文件或 Git 工作树；破坏性恢复仅 `agentmesh_restore_dev` 开发/CI 能力，[#84](https://github.com/devcxl/agent-mesh/issues/84) 仍开放待后续独立 PR 启用。未解决/损坏 `restore-state` 会隔离受影响工作树并保留 artifact。审批跨节点重启已支持，但 legacy/pre-cutover 审批 fail-closed、需人工核对，且升级需 Hub-first 并避免旧/新节点混跑同一审批暂停会话。
 - **发布产物未签名**：macOS 需要右键“打开”，Windows 需要绕过 SmartScreen。
 - **部分能力仍是骨架**：可观测性库、离线缓存等已有代码或设计，但运行时接线仍在推进，见[实施路线图](../architecture/roadmap.md)。
 

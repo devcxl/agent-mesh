@@ -348,13 +348,23 @@ Remaining Windows runtime caveats:
   Windows service installation (`--run-service` + `install-windows.ps1`) and
   macOS LaunchAgents/plists continue to use the existing installers. `setup`
   without `--system` still works on macOS/Windows to write config and run the
-  daemon.
-- Approval continuity across a process restart is not implemented; a restarted
-  node starts a fresh turn and cannot reconstruct an in-memory approval batch.
-- The daemon executes one turn per work item and then re-polls. Desktop
-  supervisor auto-follow/autostart wiring for newly created sessions and the
-  queued/reused-session UI remain the next lane; the daemon itself does not
-  create worktrees or sessions.
+  daemon. Remote loopback/HTTPS/WG/fallback config generation is covered by
+  unit and real-binary tests (fake TLS/WG-compatible endpoints); a live remote
+  userspace WireGuard handshake during setup is not exercised E2E.
+- `agent-cli` is intentionally unchanged and remains Hub-side only; `agent-node`
+  is not merged into it (ADR-0016).
+- Approval continuity across a process restart is implemented (beta.10+):
+  recovered batches are discovered via `ListSessionApprovals` and resumed under
+  Hub-authoritative execution claims; legacy/pre-cutover batches fail closed
+  with a deterministic non-executing result and require manual reconciliation
+  (create a new approval, do not replay). Ordinary mid-turn crash recovery
+  outside the approval-resume path remains out of scope.
+- The daemon executes one turn per work item and then re-polls. Desktop local
+  node settings (`node-settings.json`, live apply for owned children, external
+  Restart required banner), stable-health backoff and queued/reused UI are
+  implemented (beta.10+); remaining gaps are single-session auto-follow/handoff
+  wiring (`#85`), Windows live daemon E2E and A2A daemon-mode coexistence
+  (`#154`). The daemon itself does not create worktrees or sessions.
 - Inbound A2A delegation is disabled in daemon mode (run a single-session node
   for it).
 - `ListMessages` traverses the active branch by message id server-side
@@ -364,10 +374,11 @@ Remaining Windows runtime caveats:
 - `ApprovalService.GetApproval` requires a workspace (explicit `workspace_id` or
   a workspace-bound token). Cross-workspace inbox aggregation remains on
   `ListPendingApprovals`.
-- The approval adapter keeps `batch_id -> approval_ids` in memory. If the node
-  process restarts between `CreateApprovalBatch` and `Wait`, decisions cannot be
-  reconstructed from `ListPendingApprovals`; the turn fails closed instead of
-  guessing.
+- The approval adapter still keeps live `batch_id -> approval_ids` bookkeeping
+  in memory; after a restart, recovery relies on the durable
+  `ListSessionApprovals` / Hub claim protocol rather than `ListPendingApprovals`
+  guessing. Legacy/pre-cutover batches, moved heads/stale leases or ambiguous
+  in-flight claims fail closed (manual reconciliation).
 - `PushMessageBlocks` persists block rows synchronously so ids are available, but
   the throttled Flusher still performs the accumulated streaming upsert. A crash
   between a non-final delta and the next flush can leave the latest accumulated
