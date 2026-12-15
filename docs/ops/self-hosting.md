@@ -1,6 +1,6 @@
 # 自托管部署指南（v0.0.1-beta）
 
-> 适用版本：**v0.0.1-beta**（当前 beta.10）。数据库 schema 版本 **v24**（迁移 `00001`~`00024`，`00017` 为空号；44 张表 / 38 张 FORCE RLS）。
+> 适用版本：**v0.0.1-beta**（当前 beta.11）。数据库 schema 版本 **v24**（迁移 `00001`~`00024`，`00017` 为空号；44 张表 / 38 张 FORCE RLS；beta.11 无 schema 变更）。
 > 适用范围：单机公网 Hub（Linux VPS）+ PostgreSQL 16/pgvector + WireGuard 星型中继；Node 支持 Linux/macOS/Windows；Desktop 支持 Linux/macOS/Windows。
 >
 > 本文只覆盖**部署与运维**。架构与协议见 [overview.md](../architecture/overview.md)、[hub.md](../architecture/hub.md)、[node.md](../architecture/node.md)。数据库升级见 [migrations.md](../database/migrations.md)，密钥托管见 [backup-secrets.md](backup-secrets.md)，灾难恢复见 [dr-runbook.md](dr-runbook.md)，观测见 [observability.md](observability.md)。
@@ -92,7 +92,7 @@ goose -dir sql/migrations postgres "$MIGRATION_URL" status
 goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 24（schema v24，44 张表 / 38 张 FORCE RLS）
 ```
 
-> 升级到 v24 会新增 `approval_waiters`（`00022`）、`approval_execution_claims`（`00023`）并应用 `00024` 的 cutover/复合外键约束。若 `agent_mesh_app` 角色在迁移前已存在，`00022`/`00023` 会条件性授予该表 DML；否则请按 §3.2 的 `GRANT ... ON ALL TABLES` 补授权。详见 §6.1 的 beta.9→beta.10 升级步骤与回滚说明。
+> 升级到 v24 会新增 `approval_waiters`（`00022`）、`approval_execution_claims`（`00023`）并应用 `00024` 的 cutover/复合外键约束。若 `agent_mesh_app` 角色在迁移前已存在，`00022`/`00023` 会条件性授予该表 DML；否则请按 §3.2 的 `GRANT ... ON ALL TABLES` 补授权。详见 §6.1 的 beta.9→beta.10 升级步骤与回滚说明；beta.10→beta.11 无 schema 迁移，见同节 beta.11 说明。
 
 > 迁移文件与部署模板以仓库 `main` 分支为准；v0.0.1-beta tag 内的 systemd 单元含已废弃的 `--wg-*` 标志，本指南的 `deploy/hub-systemd/agent-hub.service` 已修正。迁移只允许前进；不要把 `goose down` 当恢复手段，详见 [migrations.md](../database/migrations.md)。
 
@@ -638,7 +638,7 @@ AGENT_MESH_HUB_URL=https://hub.example.com agent-desktop
 
 **本地节点设置（beta.10）**：设置页可切换 autostart、single/daemon 与 max-sessions（1–64），保存到 `<data-dir>/node-settings.json`（0600，原子写入，无密钥）。启动优先级为 **CLI > env > 文件 > 默认**；`--node-autostart`/`AGENT_MESH_NODE_AUTOSTART`、`--node-daemon`/`AGENT_MESH_NODE_DAEMON`、`--node-max-sessions`/`AGENT_MESH_NODE_MAX_SESSIONS` 可覆盖持久化意图。自有子进程会被热重启应用新参数；外部节点不会被停止，界面显示 **Restart required** 与将在下次启动生效的保存值；需重启外部节点（或改由桌面端拉起）才能让保存的 mode/max-sessions 生效。
 
-**检查点恢复（beta.10 默认仅对话恢复）**：默认/发布构建不注册 Node 破坏性工作树恢复端点，Desktop 先调用只读 Hub `PreflightRestoreCheckpoint`（鉴权/fencing/active-epoch 预检）再调用 Hub `RestoreCheckpoint` 切换对话分支（带或不带 Git 元数据的检查点一致；不调用 Node restore/complete/status/reconcile），确认/进度/结果横幅与持久状态卡片明确写明“对话历史已恢复，本地文件与 Git 工作树未修改”。Hub `PreflightRestoreCheckpoint` 在 scoped 只读事务内强制写权限；若会话存在 active epoch 而当前没有匹配的 fencing token，Hub 拒绝并返回可操作错误（EN/ZH），Desktop 不显示成功横幅、不修改 head/branch/工作树。**破坏性工作树恢复仅在开发/CI 构建 `-tags agentmesh_restore_dev` 中保留**（见 §6.1 与验收矩阵），#84 仍开放待 beta.11+ 独立启用 PR。
+**检查点恢复（beta.10 默认仅对话恢复）**：默认/发布构建不注册 Node 破坏性工作树恢复端点，Desktop 先调用只读 Hub `PreflightRestoreCheckpoint`（鉴权/fencing/active-epoch 预检）再调用 Hub `RestoreCheckpoint` 切换对话分支（带或不带 Git 元数据的检查点一致；不调用 Node restore/complete/status/reconcile），确认/进度/结果横幅与持久状态卡片明确写明“对话历史已恢复，本地文件与 Git 工作树未修改”。Hub `PreflightRestoreCheckpoint` 在 scoped 只读事务内强制写权限；若会话存在 active epoch 而当前没有匹配的 fencing token，Hub 拒绝并返回可操作错误（EN/ZH），Desktop 不显示成功横幅、不修改 head/branch/工作树。**破坏性工作树恢复仅在开发/CI 构建 `-tags agentmesh_restore_dev` 中保留**（见 §6.1 与验收矩阵），#84 仍开放待后续独立启用 PR。
 
 **恢复状态隔离（quarantine）**：若默认构建的 Node 在 `<state-dir>/restore-state` 发现中断/未完成恢复记录（例如曾运行 dev 构建）或残留 artifact，或记录损坏/不可读，会 fail closed：single/follow 在该工作树执行/认领前拒绝启动；daemon 跳过受影响工作树（损坏记录无法归属时阻断全部工作树），健康工作树继续，并在 `/v1/status` 的 `last_error`/会话状态标出 `quarantined`。记录与 artifact 原样保留，**不要删除状态绕过隔离**；检查/备份后用 dev 构建或按运维流程显式恢复。
 
@@ -760,6 +760,14 @@ journalctl -u agent-hub -n 50 --no-pager
    - `00024_approval_claim_cutover.sql` 的 Down 在存在任何 `status='authorized'` 的 `approval_execution_claims` 行时会显式 `RAISE EXCEPTION`（`00024 down refused`）并中止，不修改 schema/行；只有 `claimed`/`completed` 行时可降级到 23 并重新 `up` 到 24。若必须降级到 v23 且存在 `authorized` 行，需先人工核对/处理这些审批声明，或直接恢复升级前数据库备份（推荐）。
    - `00022`/`00023` 的 Down 会 `DROP TABLE`（丢失 waiter/claim 行）；生产回滚应恢复完整备份与旧版 `agent-hub`/`agent-node`，并核对升级期间写入的审批/会话，不要只靠 `goose down`。
    - 回滚到 beta.9 前确认没有仍活跃的 beta.10 claim-protocol 审批会话，避免旧 Hub/旧节点无法解释这些行。
+
+**beta.10 → beta.11（schema v24 不变，无数据库迁移）**：
+
+1. **无需迁移**：beta.11 仅新增 `agent-node setup`/`status`/`doctor`、非密钥配置/0600 token/key 与 Linux `--system` systemd 安装；Hub proto/RPC 与 SQL 迁移未变化，`goose version` 保持 **24**（44 张表 / 38 FORCE RLS）。升级前无需执行 `goose up`；如仍想确认，检查 `goose -dir sql/migrations postgres "$MIGRATION_URL" version` 为 24、`agent_mesh_app` 权限与 v24 对象完整即可。
+2. **备份（建议保留）**：`pg_dump -Fc` 到 `/root/backups/agent_mesh_pre_beta11_<UTC>.dump`（`pg_restore -l` 校验可读），复制当前 `/usr/local/bin/agent-hub` 为 `/usr/local/bin/agent-hub.bak-beta.10`（记录 SHA-256），备份 `/etc/agent-mesh/hub.env.bak-beta11-<UTC>`；保留既有 beta.10 备份，不要覆盖。
+3. **Hub 可选升级/版本对齐**：把 `agent-hub` 替换为 beta.11 Linux 产物（校验 `SHA256SUMS`、`agent-hub version` = `0.0.1-beta.11`，原子替换后 `systemctl restart agent-hub`），验证 `/healthz`、`/readyz` 200，`goose version`=24，日志无 error/panic/fatal。beta.11 没有 Hub 行为/协议变化，因此该二进制替换是可选的版本对齐；若要使用新节点功能只需升级 `agent-node`，Hub 可继续运行 beta.10（同 schema v24）。
+4. **节点升级**：下载新 `agent-node` 并校验 `SHA256SUMS`，`agent-node version` 应为 `0.0.1-beta.11`。新节点可直接用 `agent-node setup --hub <URL>` 入网；已有手工配置节点可继续使用既有 flag/env 或改用 `--config`。远程 Hub 的 setup 生成用户态 WireGuard 配置 + 公网 443/TCP WSS 回退；loopback Hub 使用本地直连内网地址。`--system` 仅 Linux systemd，Windows/macOS 继续既有安装脚本/plist。升级后用 `agent-node status` / `agent-node doctor` 验证，不输出秘密。
+5. **回滚**：数据库未变（仍为 v24，且未应用新迁移），回滚到 beta.10 只需恢复旧二进制并重启：`cp /usr/local/bin/agent-hub.bak-beta.10 /usr/local/bin/agent-hub && systemctl restart agent-hub`；节点可换回 beta.10 `agent-node`，既有 flag/env/token 文件仍兼容。增加的 `node.json`/`node.token`/`node.key` 与 `--system` 单元可保留或手工移除；回滚前如已创建新的 setup 设备/worktree/配置，按需在 Hub 侧吊销设备或清理记录。升级前 dump 仅作意外恢复保险。
 
 ### 6.2 密钥轮换
 
@@ -886,8 +894,9 @@ go test -count=1 ./tests/e2e/webui/... -v -timeout 12m
 
 **v0.0.1-beta 已知限制**：
 
-- **Node 多会话**：默认/`--follow` 仍是一会话一进程；多会话请使用 `agent-node --daemon`（见 §4.5.1）。桌面端 supervisor 已支持 queued/reused 状态与本地节点设置持久化/热应用（beta.10），但单会话 auto-follow 交接仍跟踪 [#85](https://github.com/devcxl/agent-mesh/issues/85)；[#154](https://github.com/devcxl/agent-mesh/issues/154) 剩余项为 Windows live daemon E2E 与 A2A daemon 模式共存。
-- **破坏性工作树恢复默认停用（#84 仍开放）**：beta.10 默认/发布构建不提供 Node `/v1/worktree/restore*`、不执行启动期破坏性对账、Desktop 不调用 Node 恢复；默认只做显式**仅对话历史恢复**（不修改本地文件与 Git 工作树，含带/不带 Git 元数据的检查点；active epoch 无匹配 fencing token 时拒绝且不显示成功）。`-tags agentmesh_restore_dev` 构建保留实现与故障注入/真实 UI/真实二进制测试（独立 `dev-capability-restore` CI job），但**不是发布产物**。未解决/损坏 `restore-state` 会隔离受影响工作树并保留 artifact；#84 待 beta.11+ 独立启用 PR。
+- **Node 多会话**：默认/`--follow` 仍是一会话一进程；多会话请使用 `agent-node --daemon`（见 §4.5.1），新入网可用 `agent-node setup`（默认 daemon、`max_sessions=4`，见 §4.0）。桌面端 supervisor 已支持 queued/reused 状态与本地节点设置持久化/热应用（beta.10 起），但单会话 auto-follow 交接仍跟踪 [#85](https://github.com/devcxl/agent-mesh/issues/85)；[#154](https://github.com/devcxl/agent-mesh/issues/154) 剩余项为 Windows live daemon E2E 与 A2A daemon 模式共存。
+- **节点 `setup` 的边界（beta.11）**：`--system` 仅支持 Linux systemd（Windows/macOS 继续使用既有安装脚本/plist）；远程 Hub 的 setup 生成用户态 WireGuard + 443/TCP WSS 回退配置，但远程真实用户态 WireGuard 握手未在默认 E2E/CI 中实测（配置生成/单元/假 TLS 路径已覆盖）。`agent-cli` 保持只做 Hub 侧管理，不运行/监督节点。
+- **破坏性工作树恢复默认停用（#84 仍开放）**：beta.10 起默认/发布构建不提供 Node `/v1/worktree/restore*`、不执行启动期破坏性对账、Desktop 不调用 Node 恢复；默认只做显式**仅对话历史恢复**（不修改本地文件与 Git 工作树，含带/不带 Git 元数据的检查点；active epoch 无匹配 fencing token 时拒绝且不显示成功）。`-tags agentmesh_restore_dev` 构建保留实现与故障注入/真实 UI/真实二进制测试（独立 `dev-capability-restore` CI job），但**不是发布产物**。未解决/损坏 `restore-state` 会隔离受影响工作树并保留 artifact；#84 待后续独立启用 PR。
 - **审批 cutover / 恢复限制**：跨节点重启审批恢复已支持，但 legacy/pre-cutover 审批不回填并 fail closed（需人工核对外部副作用后重建审批）；`claimed` 在途声明在崩溃后 fail closed 不自动重放；旧节点/新节点不得混跑同一 approval-paused/claim 会话（Hub-first 升级、先排空旧节点）；对旧 Hub 的先进审批操作会因 `Unimplemented`/claim 不可用而 fail closed。
 - **桌面端限制**：Windows/macOS 真机交互与签名仍未自动化；桌面端无原生 Passkey 注册；外部节点设置变更需手动重启（Restart required 横幅）。
 - **Windows AppContainer**：`auto` 依赖系统能力；不可用时高风险工具 fail closed。每 worktree 独立 profile，正常关闭会撤销 ACL 并删除 profile；进程强杀可能残留，需下次正常关闭或手工 `icacls /remove` 清理。`#42` 的真实桌面验证仍待完成。
@@ -895,4 +904,4 @@ go test -count=1 ./tests/e2e/webui/... -v -timeout 12m
 - **`#4` 手工视觉检查**：macOS/Windows 的 IME、拖拽、大 Diff、流式 Markdown、剪贴板截图仍需人工验证。
 - **A2A 端点**：默认关闭；开启即远程命令执行入口，必须只在 WireGuard 内网监听并保持短 TTL。
 - **KEK 重加密无 CLI**：轮换期间保留 previous KEK；不要删除旧密钥。
-- **入网命令提示**：`CreateEnrollmentTokenResponse.join_command` 是提示字符串；实际请使用 `agent-cli node join`（不是 `agent-node join`）。
+- **入网命令提示**：`CreateEnrollmentTokenResponse.join_command` 是提示字符串；推荐使用 `agent-node setup --hub <URL>`（内部完成入网），手工/自动化路径使用 `agent-cli node token/join`（不存在 `agent-node join` 子命令）。

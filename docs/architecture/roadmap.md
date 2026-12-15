@@ -18,7 +18,7 @@
 **已交付（代码已落地）**
 
 - **服务端**：Hub 控制面与双平面 Gateway、WireGuard 星型中继与零配置入网、LLM Gateway、审批状态机、任务看板与内置控制面工具、标签自动分类（`00007` / `00008`）、跨设备 A2A 委派与双向 Git 同步、长期记忆队列与混合检索。
-- **端侧**：零出站沙箱、Shell AST 策略、Worktree 租约与 Checkpoint 捕获/锚定；默认构建只提供**仅对话历史恢复**（不修改本地文件与 Git 工作树），破坏性工作树恢复是 `agentmesh_restore_dev` 开发/CI 能力，[#84](https://github.com/devcxl/agent-mesh/issues/84) 仍开放待 beta.11+ 独立启用。
+- **端侧**：零出站沙箱、Shell AST 策略、Worktree 租约与 Checkpoint 捕获/锚定；默认构建只提供**仅对话历史恢复**（不修改本地文件与 Git 工作树），破坏性工作树恢复是 `agentmesh_restore_dev` 开发/CI 能力，[#84](https://github.com/devcxl/agent-mesh/issues/84) 仍开放待后续独立 PR 启用。
 - **客户端**：MyGo 桌面端 Phase 1 核心视图（看板 / 会话 / Diff / 审批 / 标签）、Web/PWA 轻客户端（[#18](https://github.com/devcxl/agent-mesh/issues/18)、[#19](https://github.com/devcxl/agent-mesh/issues/19)）、443/TCP WSS 弱网降级（[#24](https://github.com/devcxl/agent-mesh/issues/24)）。
 
 **仍需人工处理**
