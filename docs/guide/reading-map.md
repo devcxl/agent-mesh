@@ -35,7 +35,7 @@
 | 5 | [设备执行节点 agent-node](../architecture/node.md) | 20 分钟 | 沙箱、租约、GitOps、A2A |
 | 6 | [核心运行时闭环](../architecture/runtime-flows.md) | 30 分钟 | 入网、审批、委派、看板、续传的端到端流程 |
 | 7 | [Go 技术栈与 Monorepo](../architecture/tech-stack.md) | 10 分钟 | 模块划分与构建方式 |
-| 8 | [数据库设计](../database/schema.md) | 20 分钟 | 37 张表、复合外键、RLS |
+| 8 | [数据库设计](../database/schema.md) | 20 分钟 | 44 张表（schema v24）、复合外键、RLS |
 | 9 | [执行生命周期契约](../database/execution-lifecycle.md) 与[同域完整性](../database/scope-integrity.md) | 20 分钟 | 改数据前必须知道的约束 |
 | 10 | [内置工具目录](../architecture/builtin-tools.md) | 15 分钟 | 21 个 `builtin_key` 与授权/幂等 |
 | 11 | [ADR 目录](../adr/0001-wireguard-star-relay.md) | 按需 | 遇到“为什么这样设计”时查 |
@@ -62,7 +62,7 @@
 - [ ] Vault KEK 与 Hub WireGuard 私钥离线保存，不跟服务器放在一起；
 - [ ] 公网只开放 443/TCP 与 443/UDP，PostgreSQL 不暴露；
 - [ ] TLS 证书或 ACME 配置有效，未把 Cloudflare 代理开到 WireGuard 端口；
-- [ ] 知道当前版本“一个节点一次只跑一个会话”的限制；
+- [ ] 知道当前版本节点默认单会话/`--follow` 单会话、`--daemon` 才多会话，以及破坏性工作树恢复默认停用（默认仅对话恢复，#84 仍开放）；
 - [ ] 已读[已知限制](first-run.md#当前版本的已知限制)。
 
 ## 一条“只想排错”的捷径

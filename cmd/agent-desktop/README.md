@@ -391,10 +391,22 @@ the daemon.
 render the mode plus each worker (short session id, kind, state, last error), so
 a parked, running or failed worker is visible without attaching a debugger.
 Clean exit still counts as a stop (no restart); crashes keep the same
-backoff/max-attempts rules. The Settings section shows the requested mode and
-the env/flags guidance; a toggle is intentionally not persisted because the
-supervisor configuration is process-startup state ("takes effect after
-restart").
+backoff/max-attempts rules, except the attempt counter is only reset after the
+managed child stays healthy for `StableHealth` (default 30s).
+
+**Persisted settings and live apply (beta.10, #161):** the Settings section
+persists local-node intent (`autostart`, `mode` single/daemon, `max_sessions`)
+to `<data-dir>/node-settings.json` (0600 atomic write, no secrets). Startup
+precedence is **CLI flag > environment > persisted file > defaults**.
+Changes to mode/max-sessions are applied live to a desktop-owned child (graceful
+stop + restart under the existing single-instance/health/backoff rules and
+mode-scoped endpoint switch). An externally started node is never stopped or
+shadowed; if its running settings disagree with the saved intent, the UI shows
+an explicit **Restart required** banner with the saved settings that will apply
+next launch. Explicit `--device-id` installs get isolated
+`<data-dir>/devices/<scope>/` state directories, and the node namespaces its
+daemon lock/token/socket by `--device-id`/`AGENT_MESH_DEVICE_ID` (stale
+lock/socket/token recovery never steals a live socket).
 
 ## Offline cache
 

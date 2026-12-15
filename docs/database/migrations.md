@@ -13,7 +13,7 @@
 
 **适用范围：** PostgreSQL 16+，已安装可用的 `vector`（pgvector，向量检索）和 `pg_trgm`（三元组模糊匹配）扩展。迁移账号要能创建扩展及修改 Schema（表结构）；不要把迁移账号交给 Hub、Node 或桌面端。以下命令使用本地配置的连接信息，不要把带口令的 URL 写进脚本或日志。
 
-**当前迁移版本：10**（对应 `00010_tag_dismissals_proposed_name.sql`）。
+**当前迁移版本：24（schema v24）**，覆盖 `00001`~`00024`；`00017` 是刻意保留的空号。共 44 张核心表 / 38 张 FORCE RLS 表。
 
 ## 选择升级路径
 
@@ -45,17 +45,25 @@
 - **00007 → 00008（RBAC / RLS / 残余复合外键）：** 新增 10 张表（总计 37 表）并回填 `task_columns`/`task_events`/`messages`/`message_blocks`/`tool_approvals`/`checkpoints` 的 `workspace_id`；若历史数据存在跨空间 `checkpoints`/`attachments`/`agent_delegations`/`memories` 引用，迁移会 fail-closed 回滚（RLS = 行级安全，数据库按当前用户/空间自动过滤行；fail-closed = 宁可拒绝也不放过脏数据）。升级后 Hub 业务连接池须切换为非 superuser、`NOBYPASSRLS` 角色（如 `agent_mesh_app`）并在每事务开头通过 `SET LOCAL` 注入 RLS 上下文；首次启用账号体系需运行 `agent-hub bootstrap` 创建初始 `owner` 并关联既有工作空间。
 - **00008 → 00009（RLS 助手函数递归修复）：** 将 `app_can_read_workspace` / `app_can_write_workspace` / `app_is_workspace_admin` 改为 `SECURITY DEFINER`，消除策略与助手互相回调导致的 54001 递归；不建表、不改业务字段。**必须使用拥有超级用户或 `BYPASSRLS` 的迁移角色执行**（本项目为 `agent_mesh`），否则 `FORCE ROW LEVEL SECURITY` 仍作用于函数体，递归会复现。应用角色（`agent_mesh_app`）权限不变。详见 [schema.md §11](schema.md#11-00009-rls-助手函数递归修复表结构不变)。
 - **00009 → 00010（拟新增标签 dismiss）：** `task_tag_dismissals.tag_id` 改为可空并新增 `proposed_name`，二者恰好一个有效；旧 `(task_id, tag_id)` 唯一性改为部分唯一索引，新增 `(task_id, lower(proposed_name))` 部分唯一索引。对现有 `tag_id` 拒绝记录无数据迁移，RLS/复合外键不变。**Down 会删除 `tag_id IS NULL` 的提案名拒绝记录**后再恢复非空主键；若这些记录仍需保留，回滚前先导出。
+- **00013 Passkey：** 新增 `passkey_credentials` / `passkey_challenges`；无数据回填。
+- **00014 多轮会话：** 新增 `waiting_input` 状态与 `sessions.pending_turn_at`、租约提升/对账函数变更；有 `waiting_input` 会话时 `00014 down` 会拒绝。
+- **00016 统一启动：** 新增 `uq_sessions_open_task` 部分唯一索引；同一 task 若已存在多个未关闭会话，迁移会 fail loudly 中止。先人工确认并关闭/迁移重复会话，不要直接删数据。
+- **00018–00020 历史与观测：** 新增 `notification_deliveries`、`audit_events`（含 `task_events`/`tool_approvals` 回填与脱敏、去重）与 `usage_period_snapshots`。`00019` 回填会读取历史审批/任务事件并在日志中避免原文泄露；升级前确认真实历史数据可被脱敏记录。
+- **00021 嵌入状态：** 为 `memories` 增加 `embedding_status`/脱敏 error/attempted-at 与活动行回填/模型索引。
+- **00022–00024 审批连续性与执行声明（schema v24）：** 新增 `approval_waiters`（`00022`）、`approval_execution_claims`（`00023`）；`00024` 增加 `authorized` 状态、完成一致性 CHECK、同域复合外键、唯一目标与 `(session_id, status)` 索引，不新增表/策略。`00022`/`00023` 在迁移时若 `agent_mesh_app` 已存在会条件授予 DML；否则按自托管指南重新 GRANT 并验证 `SELECT/INSERT/UPDATE/DELETE`。
+  - **部署顺序：** 先迁移到 v24 并升级/排空旧节点，再升级 Hub/新节点（Hub-first；不要在同一 approval-paused/claim 会话混跑旧新节点）。legacy/pre-cutover 审批不回填，新节点 fail closed，需人工核对外部副作用后创建新审批。
+  - **Down 守卫：** `00024 down` 在存在任何 `status='authorized'` 行时显式 `RAISE EXCEPTION` 并保持 schema/行不变；只有 `claimed`/`completed` 行时可降级到 23 再 `up` 到 24。`00022`/`00023` 的 down 会 `DROP TABLE` 丢失 waiter/claim 行；生产回滚优先完整备份 + 配套旧二进制，不要把 `goose down` 当恢复手段。
 
 若演练失败，保留失败版本、约束名和受影响的记录数，不记录消息内容、凭证或分类输入。发布失败且新版尚未对外写入时，可切回升级前的完整备份和配套旧版服务；已有新业务写入时须先对账迁移，不能直接回退快照或用 `goose down` 当作数据恢复。
 
 ## 怎么确认成功
 
 ```bash
-goose -dir sql/migrations postgres "$DATABASE_URL" status   # 最终版本应为 10
+goose -dir sql/migrations postgres "$DATABASE_URL" status   # 最终版本应为 24（schema v24）
 goose -dir sql/migrations postgres "$DATABASE_URL" version
 ```
 
-- 迁移版本与本次发布一致；
-- Hub、分类 worker、节点续租都运行同一协议版本，没有旧客户端混跑；
+- 迁移版本与本次发布一致（beta.10 = v24，44 张表 / 38 张 FORCE RLS）；
+- Hub、分类 worker、节点续租都运行同一协议版本，没有旧客户端混跑（审批 claim-protocol 尤其要先升级并排空旧节点，不能混跑同一审批暂停会话）；
 - 抽查的任务数、标签关联数、分类记录数、会话数与金额在迁移前后能对上；
-- 应用账号仍是 `NOBYPASSRLS`，每个事务都注入 RLS 上下文。
+- 应用账号仍是 `NOBYPASSRLS`，每个事务都注入 RLS 上下文；`agent_mesh_app` 对 `approval_waiters`/`approval_execution_claims` 有 SELECT/INSERT/UPDATE/DELETE 权限。

@@ -3,7 +3,7 @@
 > **一句话总结**：这张“总地图”说明 Agent Mesh 把用户、设备、项目、任务、对话和记忆分别放进哪些表，以及这些表之间怎样互相约束。
 >
 > **读完你会知道**：
-> 1. 39 张核心表分成哪九层，各层负责什么；
+> 1. 44 张核心表分成哪十层，各层负责什么；
 > 2. 工作空间、任务看板、会话、审批、记忆之间怎么连起来；
 > 3. 哪些字段和索引是为了防串数据、防重复扣费、方便恢复而设计的。
 >
@@ -11,25 +11,26 @@
 
 **生活类比**：把数据库想成一本 Excel 工作簿——每张表是一张工作表，一行是一条记录。`workspace_id` 像每行都写的“部门编号”；主键（primary key）是行的“身份证号”；外键（foreign key，FK）是“这个编号必须在另一张表里真实存在”。RLS（Row Level Security，行级安全）像给每个人只发自己抽屉的钥匙：大家连的是同一个库，但只能看到属于自己的行。迁移（migration）像游戏版本更新包，按编号一包包打上去；回滚（rollback）像读档，但正式环境更可靠的做法是回到完整备份，而不是倒着拆更新包。
 
-> 唯一事实来源：[按版本顺序应用的 goose 迁移](../../sql/migrations/)（`00001`~`00013`）。本文描述最新版本，不是逐条重放的建库脚本。带数据升级见[数据库升级说明](migrations.md)。
+> 唯一事实来源：[按版本顺序应用的 goose 迁移](../../sql/migrations/)（`00001`~`00024`，当前 schema **v24**；`00017` 为空号）。本文描述最新版本，不是逐条重放的建库脚本。带数据升级见[数据库升级说明](migrations.md)。
 
 四个核心写入与隔离契约：[同域复合外键（00005）](scope-integrity.md)（复合外键 = 两列一起指向另一张表，保证两个编号属于同一个空间）、[执行生命周期与结算（00006）](execution-lifecycle.md)、[分类队列（00007）](classification-queue.md)、[身份 RBAC / RLS / 租约对账（00008 · ADR-0012~0015）](../adr/0014-composite-fk-and-rls-isolation.md)。
 
 ## 1. 总览
 
-共 **39 张核心表**（含 `00013` 新增 2 张 Passkey 表；33 张租户/用户表启用 `ENABLE + FORCE ROW LEVEL SECURITY`，即 RLS：数据库按当前用户/空间自动过滤行，应用忘了写 `WHERE` 也不会串数据），按职责划分为九层，实施分期见 [roadmap.md](../architecture/roadmap.md)：
+共 **44 张核心表**（含 `00013` 新增 2 张 Passkey 表、`00018`~`00020` 历史与观测表、`00022`/`00023` 审批 waiter/执行声明表；**38 张表**启用 `ENABLE + FORCE ROW LEVEL SECURITY`，即 RLS：数据库按当前用户/空间自动过滤行，应用忘了写 `WHERE` 也不会串数据），按职责划分为十层，实施分期见 [roadmap.md](../architecture/roadmap.md)：
 
 | 层 | 表 | 阶段 | 作用 |
 |---|---|---|---|
-| 身份与权限 | `users`、`workspace_members`、`auth_refresh_tokens`、`device_workspaces` | P1 | 个人/小团队统一账号、工作空间 RBAC、JWT Refresh 轮换吊销、设备-空间授权 |
+| 身份与权限 | `users`、`workspace_members`、`auth_refresh_tokens`、`device_workspaces`、`passkey_credentials`、`passkey_challenges` | P1 | 个人/小团队统一账号、工作空间 RBAC、JWT Refresh 轮换吊销、设备-空间授权、Passkey/WebAuthn 凭据与挑战（`00013`） |
 | 网络与安全 | `secrets`、`devices`、`enrollment_tokens`、`device_endpoints`、`notification_channels` | P1 | 凭证加密（AES-256-GCM + AAD）、星型 WireGuard 节点、一次性入网、内网服务注册、自托管通知通道 |
 | 模型目录 | `model_providers`、`models` | P1 | 云端/本地推理供应商（含 TypeSafe/OpenCode）与模型能力、计价 |
 | 项目与能力 | `workspaces`、`worktrees`、`tools`、`agents`、`agent_tools`、`hub_idempotency_keys` | P1 | 项目边界与预算、Git 工作树（租约锁）、工具注册、智能体角色授权、控制面幂等键（同一个请求重复提交也只生效一次） |
 | 任务看板 | `task_boards`、`task_columns`、`tasks`、`task_events`、`task_dependencies` | P1（依赖 P2） | 每空间一看板、列与 WIP、任务卡片、活动审计、任务依赖 DAG |
 | 标签与分类 | `task_tags`、`task_tag_links`、`task_tag_dismissals`、`tag_classification_policies`、`tag_classification_runs` | P2 | 标签词表、多标签关联、人工拒绝反馈、自动分类策略与 v1 幂等执行队列 |
-| 对话与产物 | `sessions`、`messages`、`message_blocks`、`storage_objects`、`attachments`、`tool_approvals` | P1 | 会话树（租约+分支头）、消息分支、原子块、按空间去重对象引用计数、附件上传状态机、人工审批 |
+| 对话与产物 | `sessions`、`messages`、`message_blocks`、`storage_objects`、`attachments`、`tool_approvals`、`approval_waiters`、`approval_execution_claims` | P1 | 会话树（租约+分支头）、消息分支、原子块、按空间去重对象引用计数、附件上传状态机、人工审批、审批等待者租约与 Hub 权威执行声明（`00022`/`00023`） |
 | 时光机与协作 | `checkpoints`、`agent_delegations` | P1 / P2 | 对话-代码联合快照（安全/`summary` 快照）、跨设备双向 Git 委派（Ticket + 租约） |
 | 长期记忆 | `memories`、`memory_extraction_runs` | P3 | 语义向量 + 全文混合检索、模型版本绑定、带租约持久化提炼队列 |
+| 历史与观测 | `notification_deliveries`、`audit_events`、`usage_period_snapshots` | P2/P3 | 脱敏通知投递尝试、持久审计事件/回填、已关闭预算周期的只追加快照（`00018`~`00020`） |
 
 ## 2. 核心实体关系
 
@@ -274,6 +275,20 @@ erDiagram
 - `arguments_snapshot` 冻结审批时的参数；`modified_arguments` 保存「修改后批准」的最终入参；
 - 决策 SQL 以 `status = 'pending' AND expires_at > now()` 为条件，返回空行即表示已被其他端处理。
 
+**`approval_waiters`**（`00022`）— 审批等待者短 TTL 租约
+
+- 主键 `session_id`，记录 `workspace_id`、`device_id`、`approval_batch_id`、`expires_at`、`updated_at`；
+- 节点阻塞在 `ApprovalService.Wait` 时每 5s 通过 `SessionHeartbeat(approval_batch_id=...)` upsert（TTL 15s）；Hub 校验调用者是会话的已分配执行设备且批次存在绑定当前分支 head 的 pending 审批；
+- `WaitForWork` 仅把匹配当前设备与当前审批批次的未过期行视为 live waiter；过期行由独立维护事务以 `FOR UPDATE SKIP LOCKED` 有界清理，节点崩溃后 TTL 到期即可恢复为 `APPROVAL_RESUME`；
+- ENABLE + FORCE RLS（4 条工作空间策略），迁移时若 `agent_mesh_app` 已存在则条件授予 DML。
+
+**`approval_execution_claims`**（`00023`、`00024`）— Hub 权威审批执行声明
+
+- 主键 `approval_id`（FK `tool_approvals`），绑定 `workspace_id`、`session_id`、`device_id`、`message_block_id`、`tool_call_id`、`tool_name` 与 `arguments_fingerprint`（SHA-256 canonical redacted 参数）；
+- 状态 `authorized` / `claimed` / `completed`：v1 claim-protocol 节点在 `CreateApprovalBatch` 时原子写入 `authorized`；执行前 `ClaimApprovalExecution` 需校验当前 assistant head、已分配设备、活且未过期匹配的 worktree lease/epoch 等转为 `claimed`；`CompleteApprovalExecution` 持久化有界/脱敏结果与 `completed_at`；`chk_approval_execution_claim_completion` 保证 `authorized`/`claimed` 无 result/completed_at，`completed` 两者非空；
+- `00024` 添加 4 条同域复合外键（session/workspace、approval/session、approval/block、block/session）与 `tool_approvals` 唯一目标、`(session_id, status)` 索引；Down 在存在任何 `authorized` 行时拒绝（见 §13）；
+- ENABLE + FORCE RLS（4 条工作空间策略）；legacy/pre-cutover 批次没有行且永不回填，fail closed。
+
 ### 4.7 时光机与协作层
 
 **`checkpoints`** — 对话-代码联合快照
@@ -297,7 +312,15 @@ erDiagram
 - `memory_type`：`fact` / `preference` / `episodic` / `procedural`；
 - `importance`（1~10）+ `confidence`（0~1）+ `last_accessed_at` 支撑检索加权与衰减；
 - `superseded_by_id` 指向取代它的新记忆；查询必须过滤 `superseded_by_id IS NULL`；
-- 溯源：`source_session_id` / `source_message_id` 均为 `ON DELETE SET NULL`，避免删会话破坏审计。
+- 溯源：`source_session_id` / `source_message_id` 均为 `ON DELETE SET NULL`，避免删会话破坏审计；`00021` 新增 `embedding_status`（`pending`/`ready`/`failed`/`skipped`/`stale`）、脱敏 `embedding_error`、`embedding_attempted_at` 与活动行回填/模型索引。
+
+### 4.9 历史与观测层
+
+**`notification_deliveries`**（`00018`）— 脱敏通知投递尝试（pending→sending→delivered/failed/dead_letter、attempt/duration/HTTP/error 分类、掩码 recipient hint、next_retry_at）；只追加，无重试 worker（[#155](https://github.com/devcxl/agent-mesh/issues/155)）。
+
+**`audit_events`**（`00019`）— 只追加审计事件（workspace/global 行、`(source, source_id, event_type)` 去重、RLS、从 `task_events` + `tool_approvals` 回填），记录工作空间/成员/设备/密钥/目录/记忆/通知渠道变更钩子，内容经统一脱敏与截断。
+
+**`usage_period_snapshots`**（`00020`）— 只追加的已关闭预算周期快照（唯一 `(workspace_id, period_kind, period_start, period_end)`、成员可读 RLS、`(workspace_id, period_start DESC)` 索引），结算/预检在重置 `budget_period_spent_usd` 前同事务写入。
 
 ## 5. 索引策略
 
@@ -341,7 +364,7 @@ erDiagram
 ### 5.2 怎么确认成功
 
 ```sql
--- 迁移到最新版本后：业务表数量应为 39（排除 goose 自己的版本表）
+-- 迁移到最新版本后：业务表数量应为 44（排除 goose 自己的版本表），38 张 FORCE RLS
 SELECT count(*) FROM information_schema.tables
 WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
   AND table_name <> 'goose_db_version';
@@ -349,10 +372,16 @@ WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
 -- 抽查核心契约表是否存在
 SELECT to_regclass('public.tag_classification_runs'),
        to_regclass('public.tool_approvals'),
-       to_regclass('public.agent_delegations');
+       to_regclass('public.agent_delegations'),
+       to_regclass('public.approval_waiters'),
+       to_regclass('public.approval_execution_claims');
+
+SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relkind = 'r'
+  AND c.relrowsecurity AND c.relforcerowsecurity;  -- 期望 38
 ```
 
-`goose status` 应显示版本 13；`tests/db/check_*.sql` 全部通过即表示约束、触发器与函数按本文生效。
+`goose status` 应显示版本 24；`tests/db/check_*.sql`（含 `check_auth_rls.sql` 的 44/38 与授权断言）全部通过即表示约束、触发器与函数按本文生效。
 
 ## 6. 关键运行时 SQL
 
@@ -464,7 +493,7 @@ WHERE d.wg_ip IS NOT NULL
   - 补齐 `task_columns`/`task_events`/`messages`/`message_blocks`/`tool_approvals`/`checkpoints` 派生 `workspace_id` + 自动填充触发器，以及 `00005` 之外的全部残余复合外键（含 `attachments`/`checkpoints`/`agent_delegations`/`memories`）；
   - 将阻断 `DELETE FROM workspaces` 的 `RESTRICT`（`tasks.column_id`、`fk_tasks_board_column`、`sessions.agent_id`、`agent_delegations.*_agent_id`）改为 `ON DELETE NO ACTION`；
   - `z_trg_*_immutable_ws` 禁止修改 `workspace_id`；`z_trg_*_scope_refs` 校验指向可全局表（`agents`/`tools`/`secrets`）的同域或全局引用，并禁止全局表引用私有空间 `secrets`；防 `task_tags`/`tasks`/`memories`/`task_dependencies` 成环；
-  - **Fail-Closed RLS（33 张表 `ENABLE + FORCE ROW LEVEL SECURITY`）**：业务连接池使用 `NOBYPASSRLS` 角色（`agent_mesh_app`），每事务开头通过 `set_config(..., true)`（`SET LOCAL`，把 GUC 当作“当前请求上下文”临时变量；GUC = PostgreSQL 运行时配置参数）注入 `app.current_user_id` / `app.current_device_id` / `app.current_workspace_id`（内部后台任务走 `app.rls_mode = 'system'`）；遗漏注入返回 0 行并拒绝写入；`viewer` 与 `read_only` 设备禁写；全局 `tools`/`agents`/`memories` 行只读；`secrets` 仅 `system` 或工作空间 `owner`/`admin` 可见。
+  - **Fail-Closed RLS（00008 当时为 33 张表；当前 v24 为 38 张表 `ENABLE + FORCE ROW LEVEL SECURITY`，见 §13）**：业务连接池使用 `NOBYPASSRLS` 角色（`agent_mesh_app`），每事务开头通过 `set_config(..., true)`（`SET LOCAL`，把 GUC 当作“当前请求上下文”临时变量；GUC = PostgreSQL 运行时配置参数）注入 `app.current_user_id` / `app.current_device_id` / `app.current_workspace_id`（内部后台任务走 `app.rls_mode = 'system'`）；遗漏注入返回 0 行并拒绝写入；`viewer` 与 `read_only` 设备禁写；全局 `tools`/`agents`/`memories` 行只读；`secrets` 仅 `system` 或工作空间 `owner`/`admin` 可见。
 - **全执行体租约、心跳与启动对账**（[ADR-0013](../adr/0013-unified-lease-heartbeat-and-reconciliation.md)）：
   - 新增 `session_budget_reserve` / `session_budget_release`、`delegation_lease_heartbeat` / `delegation_lifecycle_converge`、`claim_memory_extraction_runs` / `reap_memory_extraction_claims`（支持 `dead_letter`）、`heartbeat_tag_classification_run` 与统一入口 `hub_startup_reconcile(p_limit, p_lease_grace_seconds)`；
   - `tag_classification_policies.auto_apply` 默认值改为 `false`，运行态配额/熔断列已从 `tag_classification_input_snapshot` 的 `policy.hash` 剥离；`complete_tag_classification_run` 自动跳过 `task_tag_dismissals`；
@@ -497,7 +526,7 @@ SELECT * FROM branch ORDER BY depth DESC;
 
 - `app_can_read_workspace(uuid)` / `app_can_write_workspace(uuid)` / `app_is_workspace_admin(uuid)` 由 `SECURITY INVOKER` 改为 `SECURITY DEFINER`，切断「策略 → 助手 → 同一策略」的递归链，避免应用角色访问其他设备已授权工作空间时触发 SQLSTATE 54001（`stack depth limit exceeded`）；
 - **部署要求**：迁移角色必须拥有超级用户或 `BYPASSRLS`（本项目为 `agent_mesh`），使函数所有者能绕过 `FORCE ROW LEVEL SECURITY`；若以无 `BYPASSRLS` 的普通角色执行，递归会重新出现；
-- 不新增/删除表（仍为 37 张），不改业务字段；`search_path` 仍固定为 `public, pg_temp`，助手只读成员关系并返回布尔值，不泄露行数据。
+- 不新增/删除表（当时仍为 37 张；后续演进见 §13），不改业务字段；`search_path` 仍固定为 `public, pg_temp`，助手只读成员关系并返回布尔值，不泄露行数据。
 
 ## 12. `00010` 新提案标签的 dismiss（`task_tag_dismissals` 双身份）
 
@@ -508,3 +537,26 @@ SELECT * FROM branch ORDER BY depth DESC;
 - 唯一性按目标类型拆分：`(task_id, tag_id) WHERE tag_id IS NOT NULL` 与 `(task_id, lower(proposed_name)) WHERE tag_id IS NULL AND proposed_name <> ''`；原有 `(workspace_id, tag_id)` 索引保留，另增 `(workspace_id, lower(proposed_name))`；
 - 00008 的复合外键、工作空间 RLS 与 `workspace_id` 不可变触发器继续生效；`tag_id IS NULL` 行只受任务/工作空间外键约束；
 - Down 无法表示提案名行，会先删除这些行再恢复 `tag_id NOT NULL` 与 `(task_id, tag_id)` 主键；`tag_id` 拒绝记录不受影响。
+
+## 13. `00011`–`00024` 演进摘要（schema v24，44 表 / 38 FORCE RLS）
+
+当前迁移链：`00001`~`00024`，其中 **`00017` 是刻意保留的空号**；最终 **44 张核心表 / 38 张 FORCE RLS 表**（[`check_auth_rls.sql`](../../tests/db/check_auth_rls.sql) 断言一致）。
+
+| 迁移 | 变更 |
+| --- | --- |
+| `00011_tagging_policies.sql` | 标签分类策略与执行队列契约表/索引 |
+| `00012_attachment_tombstones.sql` | 附件墓碑/删除语义 |
+| `00013_passkey_credentials.sql` | 新增 `passkey_credentials`、`passkey_challenges`（2 张 Passkey 表） |
+| `00014_multiturn_sessions.sql` | `sessions.waiting_input` 状态、`pending_turn_at` 部分索引、租约获取提升/`awaiting_input`、reaper/并发排除；有 `waiting_input` 会话时 down 受保护 |
+| `00015_admin_audit_indexes.sql` | 管理审计索引（`idx_task_events_ws_created`、审批决策表达式索引），无新表 |
+| `00016_unified_session_start.sql` | 统一启动：`uq_sessions_open_task` 部分唯一索引、`session_start_admit`、`session_execution_claim_guarded`；已有重复 open 会话会让迁移 fail loudly |
+| `00017` | 空号（intentional gap） |
+| `00018_notification_deliveries.sql` | 新增 `notification_deliveries`（脱敏投递历史，FORCE RLS） |
+| `00019_audit_events.sql` | 新增 `audit_events`（只追加审计事件、去重、RLS、从 `task_events` + `tool_approvals` 回填） |
+| `00020_usage_period_snapshots.sql` | 新增 `usage_period_snapshots`（已关闭预算周期快照，唯一周期键、RLS） |
+| `00021_embedding_status.sql` | `memories` 新增 `embedding_status`/脱敏 error/attempted-at、活动行回填与模型索引 |
+| `00022_approval_waiters.sql` | 新增 `approval_waiters`（短 TTL 审批等待者租约、4 条 FORCE RLS 策略、条件 `agent_mesh_app` DML 授权） |
+| `00023_approval_execution_claims.sql` | 新增 `approval_execution_claims`（Hub 权威执行声明、4 条 FORCE RLS 策略、条件 `agent_mesh_app` 授权） |
+| `00024_approval_claim_cutover.sql` | 声明状态新增 `authorized`、更新完成一致性 CHECK、增加 4 条同域复合外键与 `tool_approvals` 唯一目标、`(session_id, status)` 索引；无新表/策略。Down 在存在任何 `authorized` 行时显式 `RAISE EXCEPTION` 拒绝降级 |
+
+升级/回滚注意：`00022`/`00023` 的条件 GRANT 只在迁移时 `agent_mesh_app` 已存在才执行，否则部署后按 §5.2/升级指南重新 GRANT；`00024 down` 需要先人工处理/核对 `authorized` 声明或恢复升级前备份，不能把 `goose down` 当数据恢复。详细操作见[自托管升级指南](../ops/self-hosting.md#61-升级)与[数据库升级与恢复](migrations.md)。

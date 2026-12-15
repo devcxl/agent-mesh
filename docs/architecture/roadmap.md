@@ -18,7 +18,7 @@
 **已交付（代码已落地）**
 
 - **服务端**：Hub 控制面与双平面 Gateway、WireGuard 星型中继与零配置入网、LLM Gateway、审批状态机、任务看板与内置控制面工具、标签自动分类（`00007` / `00008`）、跨设备 A2A 委派与双向 Git 同步、长期记忆队列与混合检索。
-- **端侧**：零出站沙箱、Shell AST 策略、Worktree 租约与 Checkpoint 回滚。
+- **端侧**：零出站沙箱、Shell AST 策略、Worktree 租约与 Checkpoint 捕获/锚定；默认构建只提供**仅对话历史恢复**（不修改本地文件与 Git 工作树），破坏性工作树恢复是 `agentmesh_restore_dev` 开发/CI 能力，[#84](https://github.com/devcxl/agent-mesh/issues/84) 仍开放待 beta.11+ 独立启用。
 - **客户端**：MyGo 桌面端 Phase 1 核心视图（看板 / 会话 / Diff / 审批 / 标签）、Web/PWA 轻客户端（[#18](https://github.com/devcxl/agent-mesh/issues/18)、[#19](https://github.com/devcxl/agent-mesh/issues/19)）、443/TCP WSS 弱网降级（[#24](https://github.com/devcxl/agent-mesh/issues/24)）。
 
 **仍需人工处理**
@@ -31,9 +31,9 @@
 - 桌面端**默认只观察**本地 node；自动拉起是显式 opt-in（需 `AGENT_MESH_NODE_AUTOSTART=1` + 二进制绝对路径）。
 - node 的入站 A2A **默认关闭**，必须显式 `--a2a-listen` 才开门。
 - OTel 的 SDK 与导出器**已经接线**，但“端到端全链路 Trace 都覆盖”仍待 #48，不能把两者混为一谈。
-- 当前 Node 默认“一会话一进程”，但已提供 `agent-node --daemon` 常驻多会话领取（`WaitForWork` → claim/lease → 一轮 → `waiting_input`）；桌面端 auto-follow 与 queued/reused UI 仍是缺口。
+- 当前 Node 默认“一会话一进程”，但已提供 `agent-node --daemon` 常驻多会话领取（`WaitForWork` → claim/lease → 一轮 → `waiting_input`）；桌面端 supervisor 已交付 queued/reused 状态与本地节点设置持久化/热应用（beta.10），单会话 auto-follow/交接仍跟踪 [#85](https://github.com/devcxl/agent-mesh/issues/85)；[#154](https://github.com/devcxl/agent-mesh/issues/154) 剩余 Windows live daemon E2E 与 A2A daemon 模式。
 
-当前数据库迁移（`00001`~`00010`）已将 37 张表、复合外键、Fail-Closed PostgreSQL RLS、执行生命周期/队列契约与租约对账收敛齐备，避免后续大规模重构表结构；但在**代码落地阶段严格分三期推进**，先交付可用的最小闭环，防止首版范围失控。可复制粘贴的部署步骤见[自托管部署指南](../ops/self-hosting.md)。
+当前数据库迁移（`00001`~`00024`，schema v24；`00017` 为空号）已将 44 张表、38 张 FORCE RLS 表、复合外键、Fail-Closed PostgreSQL RLS、执行生命周期/队列契约、租约对账、历史/观测与审批执行声明收敛齐备，避免后续大规模重构表结构；但在**代码落地阶段严格分三期推进**，先交付可用的最小闭环，防止首版范围失控。可复制粘贴的部署步骤见[自托管部署指南](../ops/self-hosting.md)。
 
 ## 1. Go Workspace 模块解耦
 

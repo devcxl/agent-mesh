@@ -64,7 +64,7 @@ go install github.com/pressly/goose/v3/cmd/goose@v3.30.2
 
 export DATABASE_URL='postgres://localhost:5432/agent_mesh?sslmode=disable'
 goose -dir sql/migrations postgres "$DATABASE_URL" up
-goose -dir sql/migrations postgres "$DATABASE_URL" version   # 期望输出 16
+goose -dir sql/migrations postgres "$DATABASE_URL" version   # 期望输出 24（schema v24）
 ```
 
 ### B3. 初始化第一个账号
@@ -133,10 +133,9 @@ go run ./cmd/agent-cli workspace list
   ```
 
   命令会输出 `Worktree ID`，可用 `agent-cli worktree list` 复查。
-- 节点的启动参数至少需要 `--workspace-id`、`--session-id`、`--worktree-id`、`--worktree-dir`；
-  `worktree-id` 来自上一步，`session-id` 来自 `StartTaskSession` 的返回值；
-- 当前版本**一个节点进程只执行一个会话**，执行完就退出；
-- 自动把新会话交给同机节点仍未实现，目前需要按上面的参数手动启动或用 Desktop 监督，跟踪 [#85](https://github.com/devcxl/agent-mesh/issues/85)。
+- 单会话/`--follow` 模式的启动参数至少需要 `--workspace-id`、`--session-id`、`--worktree-id`、`--worktree-dir`；`worktree-id` 来自上一步，`session-id` 来自 `StartTaskSession` 的返回值；默认模式执行一轮就退出；
+- 想自动领取本设备的 queued 任务和追问，使用 `agent-node --daemon --max-sessions N`（无需三个 UUID，见自托管指南 §4.5.1）；
+- 单会话自动交接（把新会话直接交给指定同机节点）仍跟踪 [#85](https://github.com/devcxl/agent-mesh/issues/85)；桌面端可监督节点并持久化 autostart/mode/max-sessions 设置（beta.10），外部节点设置变更会显示 Restart required。
 
 完整的节点入网、WireGuard 配置和多会话限制，见[自托管部署指南](../ops/self-hosting.md)的“Node 入网”一节。
 
@@ -181,8 +180,9 @@ AGENT_MESH_HUB_URL=https://hub.example.com agent-desktop
 
 > **一句话提醒**：下面这些不是“以后会修的小 bug”，而是使用前必须知道的边界。
 
-- **节点不是常驻接单进程**：`agent-node` 启动时就要指定会话，执行一次就退出；没有“空闲节点自动领任务”的实现。离线会话会按工作空间/设备并发上限安全排队，但把队列交给在线节点仍是下一步（[#140](https://github.com/devcxl/agent-mesh/issues/140)）。新启动的任务会话会把任务描述作为第一条用户消息持久化；节点仍需要你按 `StartTaskSession` 的返回值手动启动。
-- **桌面端不能替你创建节点会话**：默认只观察同机节点，只有显式配置 `AGENT_MESH_NODE_AUTOSTART=1` 与绝对路径 `AGENT_MESH_NODE_BIN` 才会拉起。
+- **节点模式与接单**：默认/`--follow` 仍是一会话一进程；自动接单使用 `agent-node --daemon --max-sessions N`（`WaitForWork` 发现、每轮后回到 `waiting_input`）。没有在线 daemon/follow 节点时，追问停留在 `pending_turn_at`；单会话自动交接仍跟踪 [#85](https://github.com/devcxl/agent-mesh/issues/85)，A2A daemon 模式与 Windows live daemon E2E 仍跟踪 [#154](https://github.com/devcxl/agent-mesh/issues/154)。
+- **桌面端默认只观察节点**：只有显式配置 `AGENT_MESH_NODE_AUTOSTART=1` 与绝对路径 `AGENT_MESH_NODE_BIN` 才会拉起；设置页的本地节点设置会持久化并在自有子进程上热应用，外部节点需手动重启（Restart required）。
+- **检查点恢复默认只恢复对话**：beta.10 默认/发布构建不执行破坏性工作树恢复，不改本地文件或 Git 工作树；破坏性恢复仅 `agentmesh_restore_dev` 开发/CI 能力，[#84](https://github.com/devcxl/agent-mesh/issues/84) 仍开放待 beta.11+ 启用。未解决/损坏 `restore-state` 会隔离受影响工作树并保留 artifact。审批跨节点重启已支持，但 legacy/pre-cutover 审批 fail-closed、需人工核对，且升级需 Hub-first 并避免旧/新节点混跑同一审批暂停会话。
 - **发布产物未签名**：macOS 需要右键“打开”，Windows 需要绕过 SmartScreen。
 - **部分能力仍是骨架**：可观测性库、离线缓存等已有代码或设计，但运行时接线仍在推进，见[实施路线图](../architecture/roadmap.md)。
 

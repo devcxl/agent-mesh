@@ -23,7 +23,7 @@
 | **智能体**<br>agent | 被配置好的 AI 角色：用哪个模型、能做哪些工具、预算是多少。 | “代码审查员”只允许读代码和写评论，不允许改文件。 | [内置工具目录](../architecture/builtin-tools.md) |
 | **工具**<br>tool | AI 可以调用的具体能力，比如读文件、跑命令、建子会话。 | `read_file`、`run_shell`、`session_create`。 | [内置工具目录](../architecture/builtin-tools.md) |
 | **审批**<br>approval | 高危工具调用前的“签字环节”。没人批准，操作就停在那里。 | AI 要执行删除命令，推送通知等你点同意。 | [ADR-0005](../adr/0005-sandboxed-tool-execution.md) |
-| **检查点**<br>checkpoint | 把“当时的对话 + 当时的代码”一起存档，可以回档。 | 改乱了？回到“加完接口、还没动样式”的存档点。 | [ADR-0004](../adr/0004-checkpoint-git-ref-anchor.md) · [ADR-0015](../adr/0015-bidirectional-git-sync-and-branching-checkpoints.md) |
+| **检查点**<br>checkpoint | 把“当时的对话 + 当时的代码”一起存档。beta.10 默认只恢复对话历史，不修改本地文件或 Git 工作树；破坏性工作树恢复默认停用（#84 仍开放）。 | 改乱了？回到“加完接口、还没动样式”的存档点，聊天记录会回到那个时刻（默认不改磁盘代码）。 | [ADR-0004](../adr/0004-checkpoint-git-ref-anchor.md) · [ADR-0015](../adr/0015-bidirectional-git-sync-and-branching-checkpoints.md) |
 | **标签**<br>tag | 工作空间自己维护的分类词表，一张卡片可以贴多个标签。 | “前端”“紧急”“等 review”。 | [标签自动分类](../architecture/tag-classification.md) |
 | **委派**<br>delegation | 把一部分工作交给另一台设备或另一个 AI，并跟踪结果。 | 笔记本把“跑基准测试”交给 GPU 主机。 | [A2A 委派端点](../ops/a2a-delegation.md) · [核心运行时闭环](../architecture/runtime-flows.md) |
 | **记忆**<br>memory | 从历史会话中提炼出的长期知识，下次可以检索复用。 | “这个项目用 pnpm，不用 npm。” | [长期记忆提炼](../architecture/memory.md) |
@@ -51,7 +51,7 @@
 |---|---|
 | 任务 vs 会话 | 任务是“要做什么”，会话是“实际做的一次过程”。一个任务可以有多轮会话。 |
 | 工作树 vs 分支 | 分支是 Git 里的提交线；工作树是磁盘上的独立目录。Agent-Mesh 用工作树让多个分支同时存在。 |
-| 检查点 vs 普通 Git commit | 检查点同时保存对话上下文和代码状态，是“对话 + 代码”的联合存档；普通 commit 只有代码。 |
+| 检查点 vs 普通 Git commit | 检查点同时保存对话上下文和代码状态，是“对话 + 代码”的联合存档；普通 commit 只有代码。beta.10 默认恢复只切换对话分支，不修改本地文件/Git 工作树。 |
 
 ## 下一步
 

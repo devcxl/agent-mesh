@@ -17,14 +17,19 @@ Tracked by [#86](https://github.com/devcxl/agent-mesh/issues/86) and the
 | Login / enrollment / worktree / task / session / no-tool LLM turn | CLI bootstrap + login, enrollment token, `JoinMesh`, `RegisterWorktree`, TaskBoard + HubControl RPC, real Node | Exactly one task-instruction user message persisted by `StartTaskSession` (no test-side prompt push), one assistant message, `completed` session, released lease, unchanged worktree, terminal-session restart rejected, Hub exits 0 |
 | Attachments (local backend) | `StorageService` RPC, HTTP `PUT/GET` on the Hub public listener, local object directory | Presigned URL host, uploaded bytes + SHA-256, `verified` state, download bytes, idempotent confirm, list filters/total, tombstone + replay, quota reservation/release/rejection |
 | Tagging policy + manual rerun | `TaggingService` RPC (`Upsert/Get/List` policy, `UpsertTag`, `ReclassifyTask`, `ListTagSuggestions`, `AcceptTagSuggestion`), TaskBoard RPC, live Hub tagging worker + classifier stub | Policy round-trip, durable queued run, idempotent replay reuses the run, classifier suggestion/confidence/run id, accepted classifier link visible on the task |
-| Checkpoint create / restore | `CheckpointService` + `HubControl` + `SessionFinish` RPC | Checkpoint message binding, list visibility, branch mutation to 4 messages (instruction + three pushes), restore head + active branch back to 2, safety snapshot, terminal restore rejected |
-| Approval flow | Real Node tool loop, `ApprovalService` RPC, real write into the worktree | Pending `write_file` approval with batch/task binding, approved decision, Node resumes and exits 0, approved file bytes on disk, `tool_use` + `tool_result` + final assistant text persisted, approval no longer pending |
+| Checkpoint create / conversation restore | `CheckpointService` + `HubControl` + `SessionFinish` RPC | Checkpoint message binding, list visibility, branch mutation to 4 messages (instruction + three pushes), restore head + active branch back to 2, safety snapshot, terminal restore rejected |
+| Restore containment (default build) | Built Node local service + `restore-state` + daemon `/v1/status` | Disabled restore/complete/status endpoints return 404/405 with unchanged HEAD/refs/index/files; unresolved/corrupt `restore-state` quarantines follow (fail before model turn) and daemon (affected worktree skipped, healthy worktree executes), artifacts preserved, `/v1/status` diagnostics |
+| Approval flow + continuity | Real Node tool loop, `ApprovalService` RPC, real write into the worktree | Pending `write_file` approval with batch/task binding, approved decision, Node resumes and exits 0, approved file bytes on disk, `tool_use` + `tool_result` + final assistant text persisted, approval no longer pending; modified approval executes modified path/content under updated claim fingerprint; binding mismatch does not execute; crash after side effect executes at most once (including lost state dir); legacy cutover approvals fail closed; ordinary head-move CAS aborts without stale tool_result |
+| Built-in control-plane tools | Real Node discovery/`ExecuteBuiltin` + Hub builtin service | Authorized `task_update` mutates board exactly once via node tool loop; denied tool absent from catalog and unavailable without side effect; require-approval tool pauses/resumes/approves; local `read_file` coexists |
 | Multi-turn follow mode (`agent-node --follow`) | One real Node process, public `AppendUserMessage` / `CloseSession`, internal `SessionTurnEnd` / `WaitForTurn`, TaskBoard + HubControl RPC | Three consecutive turns in one session (seeded prompt, appended text, appended verified PNG), `ListMessages` order with no duplicate user message, image part seen by the model stub, lease released/re-acquired between turns, node alive in `waiting_input`, unsupported-MIME and cross-workspace attachments rejected before dispatch, clean exit on close with task/board automation |
 | Resident node daemon (`agent-node --daemon`) | Built Node started with **no** session/worktree/workspace/model args, internal `WaitForWork` discovery, `SessionClaim` / `AcquireWorktreeLease` / `SessionTurnEnd`, public `AppendUserMessage`, TaskBoard RPC | Queued task discovered and claimed without a manual node start, persisted task instruction seen exactly once by the model stub, reply persisted, session parked in `waiting_input` with the lease released; a public follow-up discovered and run (no duplicate user message); two tasks on two worktrees run under a one-slot workspace capacity with isolated transcripts; a clean daemon restart in the idle gap runs a pending follow-up once after restart; an in-turn approval releases/re-acquires the lease, writes the approved file, and parks the session |
 
 Each subtest creates its own task/session (and Node processes where needed), so
-one slow or failing feature does not strand the shared Hub. The whole suite runs
-in roughly 40 seconds locally, dominated by the tagging worker's 30-second poll.
+one slow or failing feature does not strand the shared Hub. The beta.10 default
+build matrix has **35** subtests (including approval continuity/cutover,
+built-in tools, daemon settings paths, and default restore containment/quarantine).
+The whole suite runs in roughly 2–3 minutes locally, dominated by the tagging
+worker's 30-second poll and restart/crash scenarios.
 
 ## What the fixture does
 
@@ -106,12 +111,17 @@ The Node's control-plane transport enables cleartext HTTP/2 (h2c) so bidi
 
 - A real kernel WireGuard dataplane or nftables ACLs (out of scope here; the
   test only proves enrollment and the control/LLM/tool path over loopback).
-- Killing the Node mid-turn and resuming the same turn. The restart assertion
-  covers a retry after the session is already `completed`; mid-turn crash
-  recovery is tracked separately.
+- General mid-turn Node crash recovery outside the approval-resume path. The
+  approval crash test covers a Node killed after an approved side effect
+  (including lost state dir); an ordinary crash during a non-approval turn and
+  recovery of that same turn remain tracked separately.
+- Destructive worktree restore in default builds (disabled behind
+  `agentmesh_restore_dev`; dev-capability subtests run only in the
+  `dev-capability-restore` CI lane with `-tags agentmesh_restore_dev`).
 - macOS/Windows desktop interaction and packaged Desktop artifacts.
-- Rejected/modified approval decisions, tool denial after approval, and the
-  notification/web-push fan-out. The approval test covers the approve-and-resume
-  path plus the Hub-side batch lifecycle.
+- Rejected approval decisions, tool denial after approval, and the
+  notification/web-push fan-out. The approval tests cover approve-and-resume,
+  modified approval claim execution, binding mismatch, crash/cutover recovery
+  and the Hub-side batch lifecycle.
 - S3/R2/MinIO object storage, attachment multipart/large-file limits, and
   storage GC convergence.
