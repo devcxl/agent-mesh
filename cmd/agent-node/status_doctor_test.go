@@ -304,6 +304,9 @@ func TestDoctorPassesAndNeverPrintsSecrets(t *testing.T) {
 }
 
 func TestRunStatusQueriesUnixLocalService(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix socket status transport test (Windows uses Named Pipes)")
+	}
 	isolateNodeConfigEnv(t)
 	dir := t.TempDir()
 	socket := filepath.Join(dir, "node.sock")

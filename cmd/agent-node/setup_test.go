@@ -339,6 +339,7 @@ func TestSetupPrompterNonTTYPipeReadsEmailAndPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = f.Close() }()
 	if _, err := f.WriteString("owner@example.invalid\nsecret-pass\n"); err != nil {
 		t.Fatal(err)
 	}

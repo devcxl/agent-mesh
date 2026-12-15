@@ -11,7 +11,11 @@ func doctorSandboxChecks(cfg *Config) []doctorCheck {
 	caps := security.Capabilities
 	checks := make([]doctorCheck, 0, 3)
 	if !caps.JobObjects {
-		checks = append(checks, doctorCheck{Name: "windows_job_objects", Status: "fail", Detail: "Windows Job Objects unavailable; process-tree isolation cannot be enforced"})
+		if caps.AppContainer {
+			checks = append(checks, doctorCheck{Name: "windows_job_objects", Status: "warn", Detail: "Windows Job Object probe unavailable; AppContainer remains available but process-tree containment may be degraded"})
+		} else {
+			checks = append(checks, doctorCheck{Name: "windows_job_objects", Status: "fail", Detail: "Windows Job Objects and AppContainer are both unavailable"})
+		}
 	} else {
 		checks = append(checks, doctorCheck{Name: "windows_job_objects", Status: "ok", Detail: "Job Object containment available"})
 	}
