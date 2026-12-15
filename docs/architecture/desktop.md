@@ -68,12 +68,13 @@ flowchart LR
 ```
 
 - 桌面端**不直接读写用户文件、不执行任意命令**；与本地 `agent-node` 通过 **Unix Domain Socket（UDS，本机进程间通信套接字，`0600` 权限 + `SO_PEERCRED` 校验对端身份）/ Windows Named Pipe + 启动随机 Token** 通信，防同机其他进程与浏览器 CSRF（跨站请求伪造）越权。唯一例外是用户在显式配置后授权桌面端启动的 `agent-node` 子进程（见下）；
-- **单一事实流（避免双流竞态）**：会话消息流与状态变更统一以 **Hub SSE（Server-Sent Events，服务器单向推送事件流，带 `Last-Event-ID` 断线续传）** 为准；本地 UDS **目前只有** `/healthz` 与 `/v1/status`，提供节点健康、版本/协议、WireGuard 握手时间、租约与运行时长；目录选择/Diff 预览的本地端点尚未实现；
+- **单一事实流（避免双流竞态）**：会话消息流与状态变更统一以 **Hub SSE（Server-Sent Events，服务器单向推送事件流，带 `Last-Event-ID` 断线续传）** 为准；默认构建的本地 UDS 只有 `/healthz` 与 `/v1/status`，提供节点健康、版本/协议、WireGuard 握手时间、租约与运行时长（dev 能力构建 `agentmesh_restore_dev` 额外编译恢复端点，见下方检查点恢复说明）；目录选择/Diff 预览的本地端点尚未实现；
 - **本地 node 监督**：
   - **默认仅观察**：每 5s 调用 `/healthz` 与 `/v1/status`，把状态映射到节点面板；不启动任何进程。**常见误解**：以为桌面端会顺便把 node 拉起来——默认不会；
   - **可选自动启动**：仅当显式设置 `AGENT_MESH_NODE_AUTOSTART=1`（或 `--node-autostart`）**且** `AGENT_MESH_NODE_BIN`/`--node-bin` 给出绝对路径时才启用；额外参数用 `AGENT_MESH_NODE_ARGS` 或重复的 `--node-arg`。子进程继承桌面端环境，不经 shell；
+  - **持久化设置与热应用（beta.10，`#161`）**：autostart、mode（single/daemon）与 max-sessions 保存于 `<data-dir>/node-settings.json`（0600，原子写入，无密钥），启动优先级 **CLI > env > 文件 > 默认**。自有子进程修改 mode/max-sessions 会按健康/退避规则热重启应用并切换 mode-scoped socket/token 端点；外部启动的节点绝不被停止或遮蔽，保存的意图与运行态不一致时显示 **Restart required** 横幅；显式 device id 使用 `<data-dir>/devices/<scope>/` 独立状态目录；
   - **单实例**：启动前必须先观察到 `/healthz` 失败；已有健康节点时绝不启动第二个，`agent-node` 自身的 worktree 本地锁作为第二道防线；
-  - **重启策略**：异常退出按指数退避（1s→2s→…→30s 封顶）重试，默认最多 5 次，达上限后停止并在面板显示原因；正常退出（exit 0）与本地令牌失败（缺失/0600 不满足/401）**永不重启**；
+  - **重启策略**：异常退出按指数退避（1s→2s→…→30s 封顶）重试，默认最多 5 次，达上限后停止并在面板显示原因；受管子进程需连续健康达到 `StableHealth`（默认 30s）才重置退避计数（短时健康崩溃循环仍会升级到上限）；正常退出（exit 0）与本地令牌失败（缺失/0600 不满足/401）**永不重启**；
   - **退出清理**：窗口关闭时对自有子进程发送 SIGINT（中断信号，相当于礼貌地说“请退出”；Windows 回退为 Kill），不触碰外部启动的 node；
   - 所有启动/重启/失败事件写入结构化 slog，面板显示当前阶段（启动中 / 退避重试 / 已放弃 / 已退出 / 令牌失败）；
 - 单实例运行（MyGo 单实例 API），通过 `agentmesh://workspace/<id>/task/<id>` 深链接聚焦对应看板卡片；
@@ -122,7 +123,7 @@ cmd/agent-desktop/internal/desktop/
 ```
 
 - `⌘K` / `Ctrl+K` 命令面板：切换视图、打开任务/会话、切换主题与语言；
-- 设置页包含语言、主题、账户、Passkey、Web Push 与 Hub/工作区信息；
+- 设置页包含语言、主题、账户、Passkey、Web Push、Hub/工作区信息，以及 beta.10 的本地节点设置（autostart、single/daemon、max-sessions；展示运行态 vs 保存值、应用状态与 Restart required 横幅，EN/ZH 可访问标签）；
 - 看板右侧检查器负责任务编辑、手动标签、分类策略/重分类、依赖、检查点与文件；
 - 会话视图支持 `ListSessions` 列表、状态筛选、历史分页与检查点恢复。
 
@@ -145,9 +146,10 @@ cmd/agent-desktop/internal/desktop/
 
 - 按 `seq_index` 顺序渲染文本 / thinking / tool_use / tool_result / attachment 块；
 - 工具块展示审批状态（pending / approved / modified_approved / rejected），可直接跳转审批；
-- **beta.10 默认/发布构建只提供显式仅对话历史恢复**：对带或不带 Git 元数据的 Checkpoint 都以相同方式只调用 Hub `RestoreCheckpoint` 切换对话分支（含 `session_recovery`/epoch/`checkpoint_restored` 事件重载行为）；不调用 Hub preflight-for-disk，不调用同机 Node 的 restore/complete/status/reconcile 端点，不修改本地文件或 Git 工作树。
+- **beta.10 默认/发布构建只提供显式仅对话历史恢复**：对带或不带 Git 元数据的 Checkpoint 都以相同方式先调用只读 Hub `PreflightRestoreCheckpoint`（鉴权/fencing/active-epoch 预检），再调用 Hub `RestoreCheckpoint` 切换对话分支（含 `session_recovery`/epoch/`checkpoint_restored` 事件重载行为）；不调用同机 Node 的 restore/complete/status/reconcile 端点，不修改本地文件或 Git 工作树。active epoch 且无匹配 fencing token 时显示可操作 EN/ZH 错误，不修改 head/branch/工作树、不显示成功横幅。
 - 默认构建的二次确认、进度、结果横幅与持久状态卡片都明确说明“对话历史已恢复，本地文件与 Git 工作树未修改（NOT changed）”，避免任何工作树恢复成功声明；中英文文案与可访问标签保持一致。同一 session/worktree 仍只允许一个未完成恢复，过期操作回调按 workspace/session/view epoch 与操作 key 校验，不会替换当前聚焦会话或取消其流；后台结果按会话保留。
 - 任一 Hub 恢复失败在会话面板明确展示并支持同一幂等键重试，不显示成功横幅或伪造的磁盘恢复状态。
+- **默认构建的恢复状态隔离（quarantine）**：Node 若在 `<state-dir>/restore-state` 发现未解决/中断记录或损坏/残留 artifact，single/follow 在 lease/turn 前 fail closed，daemon 跳过受影响工作树（健康工作树继续）并在 `/v1/status` 暴露诊断；记录/artifact 原样保留，不能删除状态绕过隔离。
 - **dev 能力构建（`agentmesh_restore_dev`，不在默认构建对用户开放）** 保留原破坏性工作树恢复流程与完整测试：本地拒绝已知终态/归档会话 → Hub `PreflightRestoreCheckpoint`（只读鉴权/会话状态/checkpoint 归属/fencing；默认/所有构建均强制写权限）→ 同机 Node `/v1/worktree/restore`（fencing、互斥、安全快照/受保护路径、幂等键与阶段状态）→ Hub `RestoreCheckpoint` → Node `/complete`。部分失败显示「磁盘已恢复，对话分支待恢复」/「等待节点完成确认」并可重试；节点 checkout 偏离返回 `state_diverged`。
 
 ## 6. 数据流与离线策略

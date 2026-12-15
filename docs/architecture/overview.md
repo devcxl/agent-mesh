@@ -25,7 +25,7 @@ agent-mesh 是一套**多端协同 AI Coding Agent 工作台**：
 
 - 同一工作空间（项目）可在多台设备、多个交互端之间协同，**同时支持个人零配置与小团队 RBAC（Role-Based Access Control，基于角色的访问控制）隔离**（`users` / `workspace_members` / `device_workspaces`）；
 - 每个工作空间一个**任务看板**（Backlog → Ready → Active → Review → Done），支持子任务与依赖 DAG（Directed Acyclic Graph，有向无环图，表示“谁必须先做完”），卡片可一键拉起 Agent 会话；
-- 编码会话强绑定 Git Worktree，支持非破坏性分支回滚（`head_message_id`）与「对话 + 代码」联合时光机；
+- 编码会话强绑定 Git Worktree，支持非破坏性分支回滚（`head_message_id`）与「对话 + 代码」联合快照；beta.10 默认/发布构建只提供**仅对话历史恢复**（不改本地文件/Git 工作树），破坏性工作树恢复由 `agentmesh_restore_dev` 开发/CI 构建保留，[#84](https://github.com/devcxl/agent-mesh/issues/84) 仍开放待 beta.11+ 启用；
 - 支持跨设备多 AI 委派（`git bundle` 含未 push commit + 双向回传合并）；
 - 高危工具调用可挂起，通过自托管通知通道（Web Push / Webhook / ntfy / Bark / IM）推送审批并做 TOCTOU（Time-of-Check to Time-of-Use，检查之后、真正执行之前状态可能已被改掉的风险）树校验；
 - 长期记忆按工作空间隔离，支持向量 + 全文混合检索（向量检索负责“意思相近”，全文检索负责“字面命中”）；

@@ -74,7 +74,7 @@ sequenceDiagram
 
 非破坏性回滚的设计目标：先自动创建 `is_safety_snapshot = true` 的安全快照 → 恢复 `git_branch_name`/`HEAD` + `git read-tree --reset -u <tree_sha>` + 仅清理新增的非 ignored 未跟踪文件 → Hub 切换 `sessions.head_message_id`（不物理删除 `messages`，保留账单与 redo）；早于压缩水位线时同步恢复 `session_summary_snapshot`。
 
-> **当前实现状态（beta.10 生产收敛 / issue #84 重新打开）**：默认与发布构建**不暴露破坏性工作树恢复**。Desktop 默认流程只做显式**仅对话历史恢复**：二次确认后调用 Hub `RestoreCheckpoint` 切换 `sessions.head_message_id`（必要时恢复 summary/压缩水位线），不调用 Hub preflight-for-disk，不调用 Node restore/complete/status，不修改本地文件或 Git 工作树；确认文案、进度、结果横幅和持久状态卡片明确标注本地文件与 Git 工作树未改变（带或不带 Git 元数据的检查点一致）。`PreflightRestoreCheckpoint` 保持可用/兼容，并在 scoped 只读事务内强制 `app_can_write_workspace`，viewer/只读设备在读取会话/检查点前返回 `PermissionDenied`。
+> **当前实现状态（beta.10 生产收敛 / issue #84 重新打开）**：默认与发布构建**不暴露破坏性工作树恢复**。Desktop 默认流程只做显式**仅对话历史恢复**：二次确认后先调用只读 Hub `PreflightRestoreCheckpoint` 做鉴权/fencing/active-epoch 预检，再调用 Hub `RestoreCheckpoint` 切换 `sessions.head_message_id`（必要时恢复 summary/压缩水位线），不调用 Node restore/complete/status/reconcile，不修改本地文件或 Git 工作树；确认文案、进度、结果横幅和持久状态卡片明确标注本地文件与 Git 工作树未改变（带或不带 Git 元数据的检查点一致）。active epoch 且无匹配 fencing token 时返回可操作 EN/ZH 错误且不显示成功横幅。`PreflightRestoreCheckpoint` 在 scoped 只读事务内强制 `app_can_write_workspace`，viewer/只读设备在读取会话/检查点前返回 `PermissionDenied`。
 >
 > 破坏性工作树恢复是**构建期能力**（`agentmesh_restore_dev`）：默认构建不编译恢复服务/端点、不执行启动期破坏性对账、Desktop 不接线 Node 恢复流程；dev 构建配合独立 CI lane 保留以下顺序与互斥/快照/故障注入测试。默认构建启动时若 `<state-dir>/restore-state` 存在中断/未完成恢复记录或残留 artifact，或记录损坏/不可读，node fail closed：single/follow 拒绝执行/认领并给出可操作错误；daemon 跳过受影响工作树（损坏/不可读为全局阻断）不 claim/lease/执行并在 `/v1/status` 暴露错误；所有状态与 artifact 原样保留，不自动删除或破坏性对账。
 >

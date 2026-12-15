@@ -17,6 +17,14 @@ pipe configured by `AGENT_MESH_NODE_SOCKET`:
   written to `<state-dir>/local-service.token` with mode `0600` (state dir
   `0700`) on startup and re-read by the desktop client.
 
+Default/release builds expose **no destructive worktree restore endpoints**
+(`/v1/worktree/restore*` returns 404 before auth/decode/disk work); destructive
+restore is compiled only with `-tags agentmesh_restore_dev` for development/CI.
+If `<state-dir>/restore-state` contains unresolved/corrupt records or leftover
+artifacts, default single/follow nodes fail closed before lease/turn and the
+daemon quarantines affected worktrees (healthy worktrees proceed), preserving
+state/artifacts and exposing diagnostics in `/v1/status`.
+
 `/v1/status` reports `node_id` (optional `AGENT_MESH_NODE_ID`), `version`,
 `protocol` (plus legacy `protocol_version`), `state`, `started_at`,
 `uptime_seconds`, `session_id`, `lease_session_id`, `lease_owner_id`,
@@ -73,8 +81,9 @@ Without `--wg-enabled` the node uses the host OS WireGuard interface managed by
 | LLM streaming | `StreamChat` |
 | Block persistence / replay | `PushMessageBlocks` (returns `persisted_blocks`) |
 | History / recovery | `SubscribeSessionStream` snapshot + `ListMessages` pagination |
-| Approval create / wait | `CreateApprovalBatch`, `GetApproval` |
-| Checkpoints | `CreateCheckpoint` |
+| Approval create / wait / resume | `CreateApprovalBatch` (`execution_claim_protocol_version=1`), `GetApproval`, `ListSessionApprovals`, `GetApprovalExecution`, `ClaimApprovalExecution`, `CompleteApprovalExecution`; waiter heartbeat via `SessionHeartbeat(approval_batch_id=...)` |
+| Built-in control-plane tools | `ListBuiltinCatalog(session_id)` (per-session/agent discovery), `ExecuteBuiltin` (Hub-authorized, idempotency key) |
+| Checkpoints | `CreateCheckpoint`, `PreflightRestoreCheckpoint` (read-only preflight; conversation-only default) |
 
 ## Multi-turn follow mode (`--follow`)
 
@@ -113,7 +122,11 @@ worker that needs **no preconfigured session**. It is a separate mode: combining
 it with `--session-id` or `--follow` is rejected. `--workspace-id`,
 `--worktree-id` and `--worktree-dir` are not required; when `--worktree-id` is
 present it is ignored with a warning, and a daemon-scoped socket/token file is
-used (`agent-node-daemon.sock`, `local-service-daemon.token`). `--max-sessions`
+used (`agent-node-daemon.sock`, `local-service-daemon.token`). With
+`--device-id`/`AGENT_MESH_DEVICE_ID` the lock/token/default socket are
+device-scoped (`locks/daemon-<scope>.lock`, `local-service-daemon-<scope>.token`,
+shared layout in `internal/nodelocal`); stale PID lock/token/socket files are
+recovered safely without stealing a live socket. `--max-sessions`
 (`AGENT_MESH_MAX_SESSIONS`, default 4, 1–64) bounds local workers.
 
 Discovery loop:

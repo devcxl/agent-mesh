@@ -1,6 +1,6 @@
 # 自托管部署指南（v0.0.1-beta）
 
-> 适用版本：**v0.0.1-beta**（首个公开测试版）。数据库迁移版本 **13**。
+> 适用版本：**v0.0.1-beta**（当前 beta.10）。数据库 schema 版本 **v24**（迁移 `00001`~`00024`，`00017` 为空号；44 张表 / 38 张 FORCE RLS）。
 > 适用范围：单机公网 Hub（Linux VPS）+ PostgreSQL 16/pgvector + WireGuard 星型中继；Node 支持 Linux/macOS/Windows；Desktop 支持 Linux/macOS/Windows。
 >
 > 本文只覆盖**部署与运维**。架构与协议见 [overview.md](../architecture/overview.md)、[hub.md](../architecture/hub.md)、[node.md](../architecture/node.md)。数据库升级见 [migrations.md](../database/migrations.md)，密钥托管见 [backup-secrets.md](backup-secrets.md)，灾难恢复见 [dr-runbook.md](dr-runbook.md)，观测见 [observability.md](observability.md)。
@@ -79,7 +79,7 @@ SQL
 
 > pgvector 扩展通常需要超级用户创建；先由 `postgres` 建好扩展，再让 `agent_mesh` 执行 goose。迁移 00009 必须由拥有 `BYPASSRLS` 或超级用户的角色执行，否则 RLS 递归会以 SQLSTATE `54001` 复现。
 
-### 3.2 安装 goose 并迁移到 v13
+### 3.2 安装 goose 并迁移到 v24
 
 ```bash
 go install github.com/pressly/goose/v3/cmd/goose@v3.30.2
@@ -89,8 +89,10 @@ goose -version   # 确认 v3.30.2
 export MIGRATION_URL='postgres://agent_mesh:REPLACE_MIGRATION_PASSWORD@127.0.0.1:5432/agent_mesh?sslmode=disable'
 goose -dir sql/migrations postgres "$MIGRATION_URL" up
 goose -dir sql/migrations postgres "$MIGRATION_URL" status
-goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 21
+goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 24（schema v24，44 张表 / 38 张 FORCE RLS）
 ```
+
+> 升级到 v24 会新增 `approval_waiters`（`00022`）、`approval_execution_claims`（`00023`）并应用 `00024` 的 cutover/复合外键约束。若 `agent_mesh_app` 角色在迁移前已存在，`00022`/`00023` 会条件性授予该表 DML；否则请按 §3.2 的 `GRANT ... ON ALL TABLES` 补授权。详见 §6.1 的 beta.9→beta.10 升级步骤与回滚说明。
 
 > 迁移文件与部署模板以仓库 `main` 分支为准；v0.0.1-beta tag 内的 systemd 单元含已废弃的 `--wg-*` 标志，本指南的 `deploy/hub-systemd/agent-hub.service` 已修正。迁移只允许前进；不要把 `goose down` 当恢复手段，详见 [migrations.md](../database/migrations.md)。
 
@@ -523,12 +525,14 @@ agent-node --daemon --max-sessions 4 \
   --state-dir /var/lib/agent-node
 ```
 
-- 进程持有 `<state-dir>/locks/daemon.lock`，同一 state dir/设备只能有一个 daemon；本地服务 socket/token 使用 daemon 专用路径（`agent-node-daemon.sock`、`local-service-daemon.token`）。
-- 通过内部 RPC `WaitForWork` 长轮询本设备的 `queued` 任务会话和 `waiting_input + pending_turn` 追问；拿到工作后按 `worktree_path` 建每 worker 的工具/MCP/policy，执行**一轮**，成功调用 `SessionTurnEnd` 把会话停回 `waiting_input` 并释放 lease，失败调用 `SessionFinish(failed|aborted)`。成功回合不会终止会话，后续追问可继续。
+- 进程持有 `<state-dir>/locks/daemon.lock`（未配置 device id 时）或按设备隔离的 `<state-dir>/locks/daemon-<scope>.lock`（设置 `--device-id` / `AGENT_MESH_DEVICE_ID` 时）；同一 state dir + 设备只能有一个 daemon。本地服务 socket/token 使用 daemon 专用路径（默认 `agent-node-daemon.sock`、`local-service-daemon.token`；指定 device id 时为设备作用域的 `local-service-daemon-<scope>.token` 与默认 daemon socket），可安全回收过期的 PID 锁/token/陈旧 socket，但拒绝抢占仍由存活进程服务的 socket。
+- 通过内部 RPC `WaitForWork` 长轮询本设备的 `queued` 任务会话和 `waiting_input + pending_turn` 追问；拿到工作后按 `worktree_path` 建每 worker 的工具/MCP/policy，执行**一轮**，成功调用 `SessionTurnEnd` 把会话停回 `waiting_input` 并释放 lease，失败调用 `SessionFinish(failed|aborted)`。成功回合不会终止会话，后续追问可继续。每次发现都会带上本地活跃会话 `exclude_session_ids` 与活跃/忙碌工作树 `exclude_worktree_ids`；审批暂停期间节点每 5s 通过 `SessionHeartbeat(approval_batch_id=...)` 续期短 TTL `approval_waiters`（TTL 15s），崩溃后自动过期并恢复为 `APPROVAL_RESUME`；跨节点重启的审批恢复与 Hub 权威执行声明见 §6.1。
 - `--max-sessions`（`AGENT_MESH_MAX_SESSIONS`，默认 4，范围 1–64）限制本机并发；Hub 仍按 workspace/device 的 `max_concurrent_sessions` 做准入。worktree 忙、容量已满、claim 竞争等属于“稍后重试”，不会把会话判死。
 - daemon 必须能访问所有 worktree 的本地路径；token 是设备级。SIGTERM 会停止发现、取消 worker、释放 lease/lock 后退出，可直接由 systemd 管理并重启。
-- `--daemon` 与 `--session-id`/`--follow` 互斥；入站 A2A（`--a2a-listen`）在 daemon 模式下会记录 warning 并跳过，需要 A2A 时另起单会话节点。
-- `/v1/status` 保持 `/healthz` + Bearer token 约定，但返回 daemon 聚合状态（`state`、`max_sessions`、`active_sessions`、`sessions[]`、`last_error`）。
+- `--daemon` 与 `--session-id`/`--follow` 互斥；入站 A2A（`--a2a-listen`）在 daemon 模式下会记录 warning 并跳过（[#154](https://github.com/devcxl/agent-mesh/issues/154) 剩余项），需要 A2A 时另起单会话节点。
+- `/v1/status` 保持 `/healthz` + Bearer token 约定，但返回 daemon 聚合状态（`state`、`max_sessions`、`active_sessions`、`sessions[]`、`last_error`）。若默认构建的 `<state-dir>/restore-state` 存在未解决/损坏恢复记录，daemon 会隔离受影响工作树（不 claim/lease/执行；健康工作树继续），并在 `last_error`/会话状态显示 `quarantined`，详见 §6.1 恢复收敛。
+- 同一台机器运行多个设备/daemon 时，为每个设备设置不同的 `AGENT_MESH_DEVICE_ID`（或 `--device-id`）以隔离 daemon 锁、token 与默认 socket；桌面端显式 device id 会使用 `<data-dir>/devices/<scope>/` 独立状态目录。
+- 若要避免 daemon 重复认领受限或历史审批，按 §6.1 的 Hub-first 顺序升级：先迁移并升级 Hub，再排空旧节点后升级节点。
 
 systemd 示例（替代单会话模板）：
 
@@ -548,7 +552,7 @@ RestartSec=5
 2. **每会话 unit 实例**：`agent-node@.service` 用 `%i` 注入 session ID，由外部调度器启动。
 3. **一次性 CLI/容器**：为每个会话准备 worktree/token，执行一次 `agent-node` 并回收。
 
-**Desktop 监督**：`v0.0.1-beta.9` 起桌面端可以监督常驻 daemon 并展示 queued/reused 状态；daemon 本身仍不创建 worktree/session，只领取 Hub 已排队的任务与追问。
+**Desktop 监督**：`v0.0.1-beta.9` 起桌面端可以监督常驻 daemon 并展示 queued/reused 状态；`v0.0.1-beta.10` 起本地节点设置（`autostart`、`mode` single/daemon、`max_sessions`）持久化到 `<data-dir>/node-settings.json`（0600，原子写入，无密钥），优先级 **CLI flag > 环境变量 > 持久化文件 > 默认值**。桌面自有子进程修改 mode/max-sessions 会按现有健康/退避规则热应用重启；外部启动的节点绝不被停止或遮蔽，设置不一致时显示明确的 **Restart required** 横幅，待下次启动/外部节点退出后生效；崩溃循环需连续健康达到 `StableHealth`（默认 30s）才重置退避计数。daemon 本身仍不创建 worktree/session，只领取 Hub 已排队的任务与追问。
 
 工作树注册/查询已经可用（`agent-cli worktree register|list`）；同机单会话自动交接仍在 [#85](https://github.com/devcxl/agent-mesh/issues/85) 跟踪。
 
@@ -586,7 +590,13 @@ sudo dnf install ./agent-desktop-0.0.1-beta-1.x86_64.rpm
 AGENT_MESH_HUB_URL=https://hub.example.com agent-desktop
 ```
 
-桌面端使用 `LoginLocal` 登录并持久化到系统凭据库（不可用时回退到 `<data-dir>/secrets.json`，0600）。登录后选择 workspace。若同机有 Node，设置 `AGENT_MESH_NODE_SOCKET` / `AGENT_MESH_NODE_TOKEN_FILE`；需要桌面拉起 Node 时再显式开启 `AGENT_MESH_NODE_AUTOSTART=1` 并给出绝对路径 `AGENT_MESH_NODE_BIN`（不会从 PATH 查找）。
+桌面端使用 `LoginLocal` 登录并持久化到系统凭据库（不可用时回退到 `<data-dir>/secrets.json`，0600）。登录后选择 workspace。若同机有 Node，设置 `AGENT_MESH_NODE_SOCKET` / `AGENT_MESH_NODE_TOKEN_FILE`；需要桌面拉起 Node 时再显式开启 `AGENT_MESH_NODE_AUTOSTART=1` 并给出绝对路径 `AGENT_MESH_NODE_BIN`（不会从 PATH 查找）。显式设置 `AGENT_MESH_DEVICE_ID`/`--device-id` 时桌面端使用 `<data-dir>/devices/<scope>/` 独立状态目录（SQLite 缓存、密钥回退、设置、Hub URL、语言/主题）；默认自动生成 device id 或遗留根 `device-id` 匹配时保持原扁平布局。
+
+**本地节点设置（beta.10）**：设置页可切换 autostart、single/daemon 与 max-sessions（1–64），保存到 `<data-dir>/node-settings.json`（0600，原子写入，无密钥）。启动优先级为 **CLI > env > 文件 > 默认**；`--node-autostart`/`AGENT_MESH_NODE_AUTOSTART`、`--node-daemon`/`AGENT_MESH_NODE_DAEMON`、`--node-max-sessions`/`AGENT_MESH_NODE_MAX_SESSIONS` 可覆盖持久化意图。自有子进程会被热重启应用新参数；外部节点不会被停止，界面显示 **Restart required** 与将在下次启动生效的保存值；需重启外部节点（或改由桌面端拉起）才能让保存的 mode/max-sessions 生效。
+
+**检查点恢复（beta.10 默认仅对话恢复）**：默认/发布构建不注册 Node 破坏性工作树恢复端点，Desktop 先调用只读 Hub `PreflightRestoreCheckpoint`（鉴权/fencing/active-epoch 预检）再调用 Hub `RestoreCheckpoint` 切换对话分支（带或不带 Git 元数据的检查点一致；不调用 Node restore/complete/status/reconcile），确认/进度/结果横幅与持久状态卡片明确写明“对话历史已恢复，本地文件与 Git 工作树未修改”。Hub `PreflightRestoreCheckpoint` 在 scoped 只读事务内强制写权限；若会话存在 active epoch 而当前没有匹配的 fencing token，Hub 拒绝并返回可操作错误（EN/ZH），Desktop 不显示成功横幅、不修改 head/branch/工作树。**破坏性工作树恢复仅在开发/CI 构建 `-tags agentmesh_restore_dev` 中保留**（见 §6.1 与验收矩阵），#84 仍开放待 beta.11+ 独立启用 PR。
+
+**恢复状态隔离（quarantine）**：若默认构建的 Node 在 `<state-dir>/restore-state` 发现中断/未完成恢复记录（例如曾运行 dev 构建）或残留 artifact，或记录损坏/不可读，会 fail closed：single/follow 在该工作树执行/认领前拒绝启动；daemon 跳过受影响工作树（损坏记录无法归属时阻断全部工作树），健康工作树继续，并在 `/v1/status` 的 `last_error`/会话状态标出 `quarantined`。记录与 artifact 原样保留，**不要删除状态绕过隔离**；检查/备份后用 dev 构建或按运维流程显式恢复。
 
 深链接：`agentmesh://workspace/<id>`、`agentmesh://workspace/<id>/task/<id>`、`agentmesh://workspace/<id>/session/<id>`、`agentmesh://approval/<id>?workspace=<id>`。Linux 找不到处理器时，需要把 `.desktop` 的 `MimeType=x-scheme-handler/agentmesh` 注册到默认应用。
 
@@ -604,7 +614,7 @@ scripts/desktop-release-smoke.sh
 脚本会：
 
 1. 创建一次性数据库，跑 `sql/migrations`，用 `agent-hub bootstrap` 写入已知 owner/workspace；
-2. 从 `RELEASE_TAG`（默认 `v0.0.1-beta.9`）下载 `agent-desktop-<version>-linux-amd64.tar.gz` 和 `SHA256SUMS`，逐个校验 SHA-256；
+2. 从 `RELEASE_TAG`（脚本内默认 fallback 可能早于当前发布，请显式设置目标 tag；beta.10 示例为 `v0.0.1-beta.10`）下载 `agent-desktop-<version>-linux-amd64.tar.gz` 和 `SHA256SUMS`，逐个校验 SHA-256；
 3. 用 release 里的 `agent-hub` 启动真实 Hub（local 存储、loopback 端口、一次性 JWT/KEK）；
 4. 在 Xvfb 中启动解包后的 `agent-desktop --hub-url ...`，用 `xdotool search --name "Agent Mesh"` + 键盘输入 owner 邮箱和密码；
 5. 在 `auth_refresh_tokens` 中查到该 owner 的新增行（Hub 确实收到了 `LoginLocal`），并确认登录后窗口在 5 秒后仍然存活；
@@ -622,7 +632,7 @@ scripts/desktop-release-smoke.sh
 CI 入口是 `.github/workflows/desktop-release-smoke.yml`，只支持 `workflow_dispatch`：draft release 资产需要带 push 权限的 token，只读 `GITHUB_TOKEN` 会返回 404（PR #110 实测）；工作流仅为下载资产申请 `contents: write`，因此不挂在 PR 上。出 draft 后在分支上手动触发：
 
 ```bash
-gh workflow run desktop-release-smoke.yml --ref <branch> -f version=v0.0.1-beta.9
+gh workflow run desktop-release-smoke.yml --ref <branch> -f version=v0.0.1-beta.10
 ```
 
 `version` 为当前输入；`release_tag` 仅作为旧 runbook 的兼容别名。脚本与工作流都可指向任意 draft/已发布 tag。截图与日志作为 artifact 上传。
@@ -671,6 +681,41 @@ journalctl -u agent-hub -n 50 --no-pager
 5. 需要查询嵌入/重嵌入时，在 `hub.env` 配置共享嵌入模型（可选；未配置时管理端搜索会显示文本回退）：
    `AGENT_MESH_MEMORY_EMBEDDING_MODEL_ID` 或 `_MODEL_CODE`，必要时 `AGENT_MESH_MEMORY_EMBEDDING_PROVIDER`。模型/provider 仍由 Vault/模型目录管理，密钥不写入 env 明文。
 6. 节点自动接单使用 `agent-node --daemon --max-sessions N`（见 §4.5.1）；桌面端可监督 daemon 并展示 queued/reused。当前仍需要至少一个在线 daemon/follow 节点；没有在线节点时追问保持在 `pending_turn_at`。用量快照巡检由 `AGENT_MESH_USAGE_SNAPSHOT_SWEEP_INTERVAL`（默认 `1h`，`0` 关闭）控制。
+
+**beta.9 → beta.10（schema v21 → v24）**：
+
+> 破坏性工作树恢复在 beta.10 默认/发布构建**停用**（仅 `agentmesh_restore_dev` 开发/CI 能力，[#84](https://github.com/devcxl/agent-mesh/issues/84) 仍开放）。默认升级只启用“仅对话历史恢复”，不会改动本地文件与 Git 工作树。
+
+1. **备份**：`pg_dump -Fc` 数据库到 `/root/backups/agent_mesh_pre_beta10_<UTC>.dump`，备份 `/usr/local/bin/agent-hub` 为 `/usr/local/bin/agent-hub.bak-beta.9`，备份 `/etc/agent-mesh/hub.env`、对象存储与离线 KEK/WG 私钥（见 [backup-secrets.md](backup-secrets.md)）。
+2. **先迁数据库（Hub-first 前置）**：以迁移角色执行 `goose -dir sql/migrations postgres "$MIGRATION_URL" up`，确认 `goose version` 为 **24**（schema v24）。本次新增：
+   - `00022_approval_waiters.sql`：`approval_waiters` 短 TTL 审批等待者租约（FORCE RLS + 4 条工作空间策略 + 条件 `agent_mesh_app` 授权）；
+   - `00023_approval_execution_claims.sql`：`approval_execution_claims` Hub 权威审批执行声明（FORCE RLS + 4 条策略 + 条件 `GRANT SELECT, INSERT, UPDATE, DELETE`）；
+   - `00024_approval_claim_cutover.sql`：新增 `authorized` 声明状态、更新完成一致性 CHECK、添加同域复合外键/唯一目标与 session/status 索引；不新增表/策略。
+   - 验证数量：**44 张核心表 / 38 张 FORCE RLS 表**（排除 `goose_db_version`）。可执行：
+
+   ```sql
+   SELECT count(*) FROM pg_tables
+   WHERE schemaname = 'public' AND tablename NOT LIKE 'goose%';  -- 期望 44
+   SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = 'public' AND c.relkind = 'r'
+     AND c.relrowsecurity AND c.relforcerowsecurity;            -- 期望 38
+   SELECT relrowsecurity, relforcerowsecurity FROM pg_class
+   WHERE oid = 'public.approval_waiters'::regclass;
+   SELECT relrowsecurity, relforcerowsecurity FROM pg_class
+   WHERE oid = 'public.approval_execution_claims'::regclass;
+   \dp approval_waiters approval_execution_claims
+   ```
+
+   并确认 `agent_mesh_app` 对 `approval_waiters` 与 `approval_execution_claims` 各自拥有 `SELECT/INSERT/UPDATE/DELETE`（迁移发现角色存在时会自动条件授权；否则按 §6.1 第 5 步重新 GRANT，或单独 `GRANT SELECT, INSERT, UPDATE, DELETE ON approval_waiters, approval_execution_claims TO agent_mesh_app;`）。可运行 `bash tests/db/migrations/run.sh` 在一次性数据库验证升级场景、00023/00024 授权与 00024 down 守卫；不要指向生产库。
+3. **升级 Hub 并验证**：替换 `agent-hub` 为 beta.10 并重启（先 Hub 后节点），确认 `/healthz`、`/readyz`、`agent-hub version`、`goose version`=24，以及 `approval_waiters`/`approval_execution_claims` 结构/RLS/权限存在。新 Hub 的 `Get/Claim/CompleteApprovalExecution` 与 `execution_claim_protocol_version` 依赖 v24 schema。
+4. **节点排空与升级顺序（mixed-version）**：先升级/排空正在等待审批或持有 claim-protocol 会话的旧节点，再升级节点/桌面端。旧节点在新 Hub 上对 legacy 批次仍可能沿用旧本地 journal 行为，但 claim-protocol 会话的旧节点 `AcquireWorktreeLease` 会被拒绝（`approval_claim_protocol_required`）；**不要在同一个 approval-paused/claim 会话上混跑旧节点与新节点**。新节点执行 legacy/pre-cutover 审批（没有 `authorized` claim 行）会 fail closed，返回确定性非执行结果（`legacy_cutover` / `approval_execution_legacy_cutover`），不会重放或回填；运维检查外部副作用后人工核对并创建新审批（不要手动伪造 claim 或重放旧工具调用）。
+5. **升级节点/桌面端并检查恢复状态**：升级 `agent-node` 后确认无 `worktree restore state quarantined` 错误（若有，按 §7 和下方隔离说明处理，保留 `restore-state` 与 artifact）。默认构建不开放 `/v1/worktree/restore*`，Desktop 只做仅对话历史恢复；`agentmesh_restore_dev` 仅由开发者/CI 用 `go build -tags agentmesh_restore_dev` 构建，不用于生产发布。
+6. **桌面设置/daemon 环境**：设置页写入 `<data-dir>/node-settings.json`（0600，字段 `autostart`/`mode`/`max_sessions`，无密钥）；优先级 CLI > env > 文件 > 默认；自有子进程热应用，外部节点显示 Restart required。相关 flag/env：`--node-autostart`/`AGENT_MESH_NODE_AUTOSTART`、`--node-daemon`/`AGENT_MESH_NODE_DAEMON`、`--node-max-sessions`/`AGENT_MESH_NODE_MAX_SESSIONS`；节点侧多设备用 `--device-id`/`AGENT_MESH_DEVICE_ID`（或 `AGENT_MESH_NODE_ARGS` 传入）隔离 `locks/daemon-<scope>.lock` 与 `local-service-daemon-<scope>.token`，并复用共享的 `internal/nodelocal` 路径布局。保留既有 `AGENT_MESH_HUB_URL`、`AGENT_MESH_TOKEN_FILE`、`AGENT_MESH_STATE_DIR`、`AGENT_MESH_FALLBACK_URL` 等配置；A2A 在 daemon 模式仍被跳过（#154）。
+7. **恢复收敛行为**：默认构建的 `restore-state` 未解决/损坏记录会隔离受影响工作树（single/follow 在 lease/turn 前失败；daemon 跳过受影响工作树并让健康工作树继续；artifact 原样保留，`/v1/status` 暴露诊断）。Hub `PreflightRestoreCheckpoint`/`RestoreCheckpoint` 在 scoped 事务内强制 `app_can_write_workspace`，viewer/只读设备返回 `PermissionDenied`。默认仅对话恢复遇到 active epoch 且没有匹配 fencing token 时返回可操作错误且不改动任何状态。
+8. **回滚说明**：优先使用升级前完整备份 + 旧二进制回滚，`goose down` 不是数据恢复工具。
+   - `00024_approval_claim_cutover.sql` 的 Down 在存在任何 `status='authorized'` 的 `approval_execution_claims` 行时会显式 `RAISE EXCEPTION`（`00024 down refused`）并中止，不修改 schema/行；只有 `claimed`/`completed` 行时可降级到 23 并重新 `up` 到 24。若必须降级到 v23 且存在 `authorized` 行，需先人工核对/处理这些审批声明，或直接恢复升级前数据库备份（推荐）。
+   - `00022`/`00023` 的 Down 会 `DROP TABLE`（丢失 waiter/claim 行）；生产回滚应恢复完整备份与旧版 `agent-hub`/`agent-node`，并核对升级期间写入的审批/会话，不要只靠 `goose down`。
+   - 回滚到 beta.9 前确认没有仍活跃的 beta.10 claim-protocol 审批会话，避免旧 Hub/旧节点无法解释这些行。
 
 ### 6.2 密钥轮换
 
@@ -721,7 +766,7 @@ npx playwright test
 
 ### 6.5 真实二进制 E2E（opt-in）
 
-`tests/e2e/real/` 用构建后的 `agent-hub`、`agent-node`、`agent-cli` 在一次性 PostgreSQL/pgvector 数据库和本地 OpenAI-compatible 模型替身上验证功能矩阵：无工具回合、附件本地对象存储（预签名 HTTP 上传/下载、校验和、墓碑与配额）、标签策略与手动重分类/建议接受、检查点创建/恢复/终态拒绝，以及 `write_file` 的人工审批—批准—Node 恢复闭环。断言覆盖最终回复、会话终态、租约释放、工作树边界与 Node 重启不重复落库。它默认不运行，避免拖慢/波动日常 CI：
+`tests/e2e/real/` 用构建后的 `agent-hub`、`agent-node`、`agent-cli` 在一次性 PostgreSQL/pgvector 数据库和本地 OpenAI-compatible 模型替身上验证默认构建功能矩阵（beta.10 共 **35** 个子测试）：无工具回合、附件本地对象存储、标签策略/手动重分类/建议接受、检查点创建与仅对话恢复/终态拒绝、默认构建禁用破坏性恢复端点与 `restore-state` quarantine（follow/daemon）、审批批准/修改后批准/绑定不匹配/崩溃最多一次/状态目录丢失/legacy cutover fail-closed/普通 head 变化 CAS、内置控制面工具 `builtin_control_tools`、跨节点重启审批恢复（one-shot/follow/daemon）、等待者/发现排空、多轮与 daemon、管理端 Phase A/A2A/B1/审计/历史/用量快照等。断言覆盖最终回复、会话终态、租约释放、工作树边界、Node 重启/删除状态目录不重复执行、approval/claim 状态与幂等。默认 CI 的 `ci` job 不含真实 E2E，`e2e-real` workflow 仅 dispatch/夜间/带 `e2e-real` 标签的 PR 触发；破坏性恢复子测试仅在 `dev-capability-restore` job 用 `-tags agentmesh_restore_dev` 运行（3 个真实二进制恢复场景）。它默认不运行，避免拖慢/波动日常 CI：
 
 ```sh
 # 已有一次性数据库（角色需能 CREATE DATABASE）
@@ -775,6 +820,12 @@ go test -count=1 ./tests/e2e/webui/... -v -timeout 12m
 | Hub 启动报 `discover issuer ...` | issuer 不可达、证书不受信、或路径不是 OIDC discovery 根 | `curl -fsS <issuer>/.well-known/openid-configuration` 验证；生产用 https |
 | OIDC 登录报 `email is not verified` | 提供方未返回 `email_verified=true`，或 scope 未包含 `email` | 在提供方补齐 `email` scope 与 verified 映射 |
 | OIDC 登录报 `email is already registered with another authentication provider` | 该邮箱已被本地账号或其他提供方占用 | 属预期的防劫持行为；改用该账号原有登录方式，或更换邮箱/provider |
+| Node 启动/daemon 报 `worktree restore state quarantined` 或 `/v1/status` 出现 `quarantined` | `<state-dir>/restore-state` 存在未解决/中断恢复记录（可能来自 dev 构建/旧版本）或损坏/残留 artifact | 不要删除状态文件绕过隔离；先备份并检查 `restore-state`/artifact，确认原始工作树状态后按恢复流程处理（必要时使用带 `agentmesh_restore_dev` 的 dev 构建显式恢复），排查完成前受影响工作树不会执行，daemon 其他健康工作树仍可继续 |
+| Node/Hub 报 `approval_claim_protocol_required`、`approval_execution_legacy_cutover` 或 `legacy_cutover` | 旧节点尝试租用 claim-protocol 审批会话，或新节点执行未回填的 legacy/pre-cutover 审批 | 升级并排空旧节点，避免混跑；legacy 审批 fail closed 是预期行为：检查外部副作用后人工核对并创建新审批，不要重放或伪造 claim |
+| Hub 管理写入报 `permission denied for table approval_waiters` / `approval_execution_claims` | 迁移前已存在 `agent_mesh_app` 但未补授权，或升级后未重新 GRANT | 以迁移角色执行 `GRANT SELECT, INSERT, UPDATE, DELETE ON approval_waiters, approval_execution_claims TO agent_mesh_app;` 或按 §6.1 第 5 步全量 GRANT |
+| Desktop 设置页显示 **Restart required** 横幅 | 外部启动的 node 与保存的设置不一致，桌面端按约束不会停止外部节点 | 手动重启外部 node 使其读取新参数，或改用桌面端自有子进程（显式配置 `AGENT_MESH_NODE_BIN`） |
+| 默认构建点击恢复后本地文件/Git 工作树未变化 | beta.10 默认仅恢复对话历史；破坏性工作树恢复仅在 `agentmesh_restore_dev` 开发/CI 构建保留 | 这是预期行为（UI/横幅会明确提示）；如需代码恢复请跟踪 [#84](https://github.com/devcxl/agent-mesh/issues/84)，不要把 dev 构建用于生产 |
+| 默认构建恢复提示 active epoch / fencing token 错误 | Hub `PreflightRestoreCheckpoint` 对 active epoch 要求匹配 fencing token，拒绝时不改动状态 | 刷新会话状态/等待当前租约稳定后重试；确认错误文案中缺少 token 的提示，不要反复提交同一幂等键 |
 
 ## 8. 安全清单与已知限制
 
@@ -791,7 +842,10 @@ go test -count=1 ./tests/e2e/webui/... -v -timeout 12m
 
 **v0.0.1-beta 已知限制**：
 
-- **Node 多会话**：默认/`--follow` 仍是一会话一进程；多会话请使用 `agent-node --daemon`（见 §4.5.1）。桌面端 auto-follow 与 queued/reused UI 仍属下一阶段；单会话 unit 仍是 `--follow`/一次性运行的模板。
+- **Node 多会话**：默认/`--follow` 仍是一会话一进程；多会话请使用 `agent-node --daemon`（见 §4.5.1）。桌面端 supervisor 已支持 queued/reused 状态与本地节点设置持久化/热应用（beta.10），但单会话 auto-follow 交接仍跟踪 [#85](https://github.com/devcxl/agent-mesh/issues/85)；[#154](https://github.com/devcxl/agent-mesh/issues/154) 剩余项为 Windows live daemon E2E 与 A2A daemon 模式共存。
+- **破坏性工作树恢复默认停用（#84 仍开放）**：beta.10 默认/发布构建不提供 Node `/v1/worktree/restore*`、不执行启动期破坏性对账、Desktop 不调用 Node 恢复；默认只做显式**仅对话历史恢复**（不修改本地文件与 Git 工作树，含带/不带 Git 元数据的检查点；active epoch 无匹配 fencing token 时拒绝且不显示成功）。`-tags agentmesh_restore_dev` 构建保留实现与故障注入/真实 UI/真实二进制测试（独立 `dev-capability-restore` CI job），但**不是发布产物**。未解决/损坏 `restore-state` 会隔离受影响工作树并保留 artifact；#84 待 beta.11+ 独立启用 PR。
+- **审批 cutover / 恢复限制**：跨节点重启审批恢复已支持，但 legacy/pre-cutover 审批不回填并 fail closed（需人工核对外部副作用后重建审批）；`claimed` 在途声明在崩溃后 fail closed 不自动重放；旧节点/新节点不得混跑同一 approval-paused/claim 会话（Hub-first 升级、先排空旧节点）；对旧 Hub 的先进审批操作会因 `Unimplemented`/claim 不可用而 fail closed。
+- **桌面端限制**：Windows/macOS 真机交互与签名仍未自动化；桌面端无原生 Passkey 注册；外部节点设置变更需手动重启（Restart required 横幅）。
 - **Windows AppContainer**：`auto` 依赖系统能力；不可用时高风险工具 fail closed。每 worktree 独立 profile，正常关闭会撤销 ACL 并删除 profile；进程强杀可能残留，需下次正常关闭或手工 `icacls /remove` 清理。`#42` 的真实桌面验证仍待完成。
 - **无签名/公证**：macOS `.app`、Windows `.exe` 均未签名；无 `.dmg`、无 Windows 安装器。平台签名/公证由 [#87](https://github.com/devcxl/agent-mesh/issues/87) 跟踪。
 - **`#4` 手工视觉检查**：macOS/Windows 的 IME、拖拽、大 Diff、流式 Markdown、剪贴板截图仍需人工验证。

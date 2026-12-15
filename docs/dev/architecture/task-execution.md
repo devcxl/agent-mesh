@@ -324,14 +324,28 @@ contract:
   semantics: device ownership, claim identity and non-advanced session/worktree
   epoch are still required, but an unexpired lease is not (so completion can be
   persisted after a side effect even if the lease was released or expired
-  without takeover). `CompleteApprovalExecution` redacts content/full-output/
+  without takeover). `ResolveApproval` for `MODIFIED_APPROVED` rebinds the
+  `authorized` claim row's `arguments_fingerprint` to the redacted/canonical
+  fingerprint of the validated modified arguments in the same transaction as
+  the CAS win (`status='authorized'`, scoped by workspace/session); legacy
+  no-claim rows and losing/repeated resolves update zero rows and never mutate a
+  resolved/claimed claim. `CompleteApprovalExecution` redacts content/full-output/
   metadata at the Hub persistence boundary with the shared redactor, requires
   metadata to be a JSON object, enforces per-field and aggregate byte limits,
-  and stores only the bounded reconciliation result. The node validates Hub
-  claim/completion response identity and status (no silent status overwrite),
-  and on an ambiguous completion error performs bounded idempotent retry/readback
-  to publish the authoritative stored completed record exactly once (or an
-  explicit ambiguous error without retrying the tool). `PushMessageBlocks`
+  and stores only the bounded reconciliation result. Shared limits live in
+  `internal/protocol/approval_limits.go` (64 KiB content, 1 MiB full output,
+  16 KiB metadata, 1 MiB aggregate): the node redacts/clamps content,
+  full-output, metadata, errors and aggregate before calling completion
+  (`Truncated=true`; MCP joined multi-part content bounded to 64 KiB), while
+  the Hub rejects raw oversized completions with `InvalidArgument` without
+  dropping the `claimed` row so a clamped retry can succeed. Deterministic
+  completion 4xx errors are not retried 3×; the node reconciles via readback
+  and fails closed with an actionable non-retryable/manual-reconciliation error.
+  The node validates Hub claim/completion response identity and status (no
+  silent status overwrite), and on an ambiguous completion error performs
+  bounded idempotent retry/readback to publish the authoritative stored
+  completed record exactly once (or an explicit ambiguous error without
+  retrying the tool). `PushMessageBlocks`
   accepts `expected_head_message_id` as a CAS guard for approval/tool result
   publication; the node treats head/branch movement or a non-executable
   session during ordinary post-wait verification as turn-aborting (no stale

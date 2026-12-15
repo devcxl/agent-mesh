@@ -57,8 +57,8 @@
 
 `refs/agent-checkpoints/<id>` 锚定与 checkpoint 捕获/安全快照继续作为默认能力保留；但**破坏性工作树恢复**（`gitops.RestoreSnapshot`、`worktreerestore` 服务及本地 HTTP 端点、启动期破坏性对账、Desktop Node 恢复流程）改为构建期能力，仅由 Go build tag `agentmesh_restore_dev` 编译，进入独立开发/CI lane。默认/发布构建：
 
-- 不注册 `/v1/worktree/restore*` 端点（直接请求在任何解码/写盘前返回 404），不编译/接线恢复 handler 与启动期 reconcile；Desktop 不调用 Node restore/complete/status 或 Hub preflight-for-disk。
-- Desktop 只做显式仅对话历史恢复（Hub `RestoreCheckpoint`），要求对带/不带 Git 元数据的检查点在确认、进度、结果横幅和持久状态卡片中明确说明本地文件与 Git 工作树未修改。
+- 不注册 `/v1/worktree/restore*` 端点（直接请求在任何解码/写盘前返回 404），不编译/接线恢复 handler 与启动期 reconcile；Desktop 不调用 Node restore/complete/status/reconcile。
+- Desktop 只做显式仅对话历史恢复：先调用只读 Hub `PreflightRestoreCheckpoint`（鉴权/fencing/active-epoch 预检，不写库/不触盘），再调用 Hub `RestoreCheckpoint`；要求对带/不带 Git 元数据的检查点在确认、进度、结果横幅和持久状态卡片中明确说明本地文件与 Git 工作树未修改。
 - Node 启动与 daemon worker 对 `<state-dir>/restore-state` 的未解决/残留/损坏记录 fail closed：single/follow 在工作树执行/认领前拒绝启动，daemon 跳过受影响工作树并在状态中暴露错误（损坏/不可读记录为全局阻断），保留记录与 artifact、绝不自动删除。隔离不改变上文的锚定与清理语义。
 - Hub `PreflightRestoreCheckpoint` 在 scoped 只读事务内强制 `app_can_write_workspace`，viewer/只读设备返回 `PermissionDenied`，且不泄露会话/检查点详情、不写库。
 
