@@ -61,6 +61,105 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stderr io.Writer) int {
+	return runWithIO(ctx, args, os.Stdout, stderr)
+}
+
+func printRootUsage(w io.Writer) {
+	fmt.Fprint(w, `agent-node - Agent-Mesh node runtime
+
+Usage:
+  agent-node setup [flags]       One-command onboarding: login/enroll, worktree, config, daemon
+  agent-node status [flags]      Read local /v1/status from the running daemon/node
+  agent-node doctor [flags]      Diagnose config, token/key modes, worktrees, Hub, sandbox, restore
+  agent-node [runtime flags]     Run the node using flags/env/config
+  agent-node version             Print the build version
+
+Primary onboarding:
+  agent-node setup --hub https://hub.example.com
+  agent-node setup --hub http://127.0.0.1:8443 --internal-url http://127.0.0.1:7443
+  agent-node setup --hub https://hub.example.com --enroll-token <token> --no-run
+  sudo agent-node setup --hub https://hub.example.com --system
+
+With no runtime arguments (or only --config PATH), agent-node runs using the
+config file (default $XDG_CONFIG_HOME/agent-mesh/node.json, 0600 non-secret).
+Precedence for runtime settings: explicit CLI flag > environment variable >
+config file > built-in default. Secrets live only in separate 0600 token/key
+files referenced by config, never in the JSON config or logs.
+
+Common runtime flags (run 'agent-node --daemon --help' style is flag-driven):
+  --config PATH        Non-secret node config JSON
+  --hub-url URL        Hub internal control-plane URL
+  --token-file PATH    Device token file (0600)
+  --workspace-id UUID  Workspace UUID (single-session mode)
+  --session-id UUID    Session UUID (single-session mode)
+  --worktree-id UUID   Worktree UUID (single-session mode)
+  --worktree-dir PATH  Local worktree directory
+  --daemon             Resident multi-session worker (WaitForWork)
+  --max-sessions N     Concurrent daemon sessions (1-64, default 4)
+  --follow             Single-session multi-turn follow mode
+
+Subcommand help:
+  agent-node setup --help
+  agent-node status --help
+  agent-node doctor --help
+`)
+}
+
+func runWithIO(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "help", "-h", "--help":
+			printRootUsage(stdout)
+			return 0
+		case "version", "--version", "-version":
+			if len(args) == 1 {
+				fmt.Fprintln(stdout, buildVersion())
+				return 0
+			}
+		case "setup":
+			cfgPath, err := runSetup(ctx, args[1:], stdout, stderr)
+			if err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return 0
+				}
+				fmt.Fprintf(stderr, "error: %v\n", err)
+				var argErr *setupArgumentError
+				if errors.As(err, &argErr) {
+					return 2
+				}
+				return 1
+			}
+			if cfgPath == "" {
+				return 0
+			}
+			return runNodeRuntime(ctx, []string{"--config", cfgPath}, stderr)
+		case "status":
+			if err := runStatus(ctx, args[1:], stdout, stderr); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return 0
+				}
+				fmt.Fprintf(stderr, "error: %v\n", err)
+				return 1
+			}
+			return 0
+		case "doctor":
+			if err := runDoctor(ctx, args[1:], stdout, stderr); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return 0
+				}
+				if errors.Is(err, errDoctorFailed) {
+					return 1
+				}
+				fmt.Fprintf(stderr, "error: %v\n", err)
+				return 2
+			}
+			return 0
+		}
+	}
+	return runNodeRuntime(ctx, args, stderr)
+}
+
+func runNodeRuntime(ctx context.Context, args []string, stderr io.Writer) int {
 	startedAt := time.Now().UTC()
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	provider, logger, err := initTelemetry(ctx, "agent-node", logger)
@@ -80,6 +179,9 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
+		if !cfg.ConfigFileFound {
+			fmt.Fprintln(stderr, "hint: run 'agent-node setup --hub <URL>' to write a config, or pass --hub-url/--token-file")
+		}
 		return 2
 	}
 	if err := cfg.EnsureDirs(); err != nil {

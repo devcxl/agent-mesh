@@ -6,6 +6,108 @@ approval, persist message blocks, and finish the session. By default it runs one
 turn and exits; `--follow` keeps it alive for Hub-queued follow-up turns in the
 same session.
 
+## One-command onboarding (`agent-node setup`)
+
+`agent-node setup` is the primary node onboarding path. `agent-node` stays a
+separate binary from `agent-cli`: `agent-cli` manages Hub-side accounts,
+workspaces, members, enrollment tokens, devices and worktree records; it does
+not run or supervise a node. See [ADR-0016](../../docs/adr/0016-node-setup-ownership.md).
+
+```bash
+# Interactive: prompts Hub email/password (password no echo, memory only)
+agent-node setup --hub https://hub.example.com
+
+# Loopback development Hub (plain HTTP allowed with warning; no WireGuard)
+agent-node setup --hub http://127.0.0.1:8443 --internal-url http://127.0.0.1:7443
+
+# Non-interactive/CI: skip login and enrollment-token creation
+agent-node setup --hub https://hub.example.com --enroll-token <token> --no-run
+
+# Linux systemd install/enable/start (via sudo)
+sudo agent-node setup --hub https://hub.example.com --system
+```
+
+Flow:
+
+1. Log in (or consume `--enroll-token`), select a workspace (`--workspace`, or
+   auto when exactly one is accessible), create a short-lived `worker_node`
+   enrollment token, and join the device (`JoinMesh`). Passwords, enrollment
+   tokens and returned device session tokens are never written to the JSON
+   config or logs; setup output only prints file locations.
+2. Generate a clamped Curve25519/WireGuard keypair compatible with
+   `wg genkey`/`wg pubkey`; the private key is written only to the separate
+   `node.key` file (0600).
+3. Register worktree(s): default is the current directory's Git root,
+   `--worktree PATH` is repeatable, and `--no-worktree` skips registration.
+   Branch, base branch (`--base-branch` override), and `HEAD` SHA are derived
+   with read-only Git commands; files are never modified or checked out.
+4. Write the non-secret config (0600, atomic) and separate 0600 `node.token`
+   and `node.key` files (config references them by path). If this is the first
+   run and `--no-run` is absent, run the resident daemon in the foreground with
+   the generated config (`daemon=true`, `max_sessions` default 4).
+
+Connectivity selection:
+
+- Loopback Hub (`localhost` / `127.0.0.1` / `::1`): runtime Hub URL defaults
+  to `http://127.0.0.1:7443` (`--internal-url` overrides), WireGuard disabled;
+  plaintext loopback HTTP is allowed with a development-only warning.
+- Remote Hub: HTTPS is required. JoinMesh's WireGuard parameters are written to
+  config with `wg_enabled=true` (in-process userspace tunnel, no root/TUN),
+  the internal URL defaults to `http://<mesh-hub-ip>:7443` (e.g.
+  `http://10.66.0.1:7443`), and the public Hub origin is the 443/TCP WSS
+  fallback URL. Setup verifies the userspace tunnel before registering
+  worktrees.
+
+Re-runs are idempotent: a valid existing device token + config + key is
+verified against the internal Hub RPC plane and reused without creating a new
+device/bumping token version; additional `--worktree` paths are registered.
+Expired/rejected tokens trigger login/re-enrollment; `--force-rejoin` forces a
+fresh login/enrollment, and explicit `--enroll-token` always uses that token.
+
+`--system` (Linux systemd): with `sudo`, `$SUDO_USER` becomes the service
+`User=`/group; the binary is installed to `/usr/local/bin/agent-node`, config
+to `/etc/agent-node/node.json` and token/key to `/etc/agent-node/` (0600,
+owned by the service user), state to `/var/lib/agent-node`, runtime dir to
+`/run/agent-node`. The generated hardened unit sets `ReadWritePaths` to the
+listed state/runtime dirs plus every registered worktree path (paths escaped),
+falls back to a dedicated `agent-mesh-node` account when invoked as pure root
+without `SUDO_USER` (printing worktree permission notes), backs up a differing
+existing unit to `.bak`, runs `daemon-reload`/`enable`, and restarts + verifies
+active unless `--no-run` is set. Non-Linux platforms return a clear
+unsupported message for `--system`; existing platform installers remain.
+
+## Config file, precedence and secrets
+
+`agent-node --config PATH` reads an optional non-secret JSON config; default
+path is `os.UserConfigDir()/agent-mesh/node.json`. Runtime settings precedence
+is **explicit CLI flag > environment variable > config file > defaults**;
+when no config file exists, existing env/flag behavior is unchanged. Relative
+paths in config (token/key files, state dir, socket, worktrees, MCP/A2A paths)
+resolve against the config directory. Device session tokens, WireGuard private
+keys, passwords and enrollment tokens are never stored in config; config only
+stores file paths and non-secret metadata. With no runtime arguments or only
+`--config PATH`, `agent-node` runs according to config (setup writes
+`daemon=true` + `max_sessions=4`).
+
+## Status and doctor
+
+```bash
+agent-node status [--config PATH] [--json]
+agent-node doctor [--config PATH] [--json]
+```
+
+- `status` reads the config/local-service token/socket and calls local
+  `/v1/status` over UDS (Linux/macOS) or Named Pipe (Windows), printing mode
+  (`daemon`/`follow`/`single-session`), state, sessions, max sessions and last
+  error. No secrets are printed.
+- `doctor` checks config presence/0600 mode/no embedded secret keys, device
+  token file mode + JWT expiry decode (without printing token), WireGuard key
+  file mode/format + parameters, configured worktree paths and Git roots,
+  Hub `/healthz` reachability and device-token RPC auth, sandbox posture
+  (bwrap/userns on Linux, Seatbelt on macOS, Job Object/AppContainer/Wintun on
+  Windows), `restore-state` quarantine, and systemd unit state for system
+  configs. Actionable failures return non-zero.
+
 ## Local service (`/healthz`, `/v1/status`)
 
 `agent-node` exposes a loopback-only service on the Unix socket / Windows named
@@ -67,8 +169,11 @@ Behaviour:
   endpoint is updated in place when the address changes.
 - No key material is logged; wireguard-go device logging is silenced.
 
-Without `--wg-enabled` the node uses the host OS WireGuard interface managed by
-`wg-quick` (the default production path).
+Without `--wg-enabled` the node expects host-routed connectivity (the manual
+`wg-quick` fallback path or a loopback Hub internal URL). `agent-node setup`
+selects this automatically: loopback Hub → direct internal URL without
+WireGuard; remote Hub → `wg_enabled=true` userspace tunnel using JoinMesh's
+WireGuard parameters and the public origin as WSS fallback.
 
 ## Hub RPCs used
 
@@ -239,6 +344,11 @@ Remaining Windows runtime caveats:
 
 ## Remaining limitations
 
+- `agent-node setup --system` installs a systemd service only on Linux;
+  Windows service installation (`--run-service` + `install-windows.ps1`) and
+  macOS LaunchAgents/plists continue to use the existing installers. `setup`
+  without `--system` still works on macOS/Windows to write config and run the
+  daemon.
 - Approval continuity across a process restart is not implemented; a restarted
   node starts a fresh turn and cannot reconstruct an in-memory approval batch.
 - The daemon executes one turn per work item and then re-polls. Desktop

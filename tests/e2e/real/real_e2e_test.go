@@ -47,6 +47,10 @@ func TestRealBinariesEndToEnd(t *testing.T) {
 	t.Run("admin_audit_events", func(t *testing.T) { testAdminAuditEvents(t, f) })
 	t.Run("admin_history", func(t *testing.T) { testAdminHistory(t, f) })
 	t.Run("builtin_control_tools", func(t *testing.T) { testBuiltinControlTools(t, f) })
+	t.Run("node_setup_interactive", func(t *testing.T) { testNodeSetupInteractive(t, f) })
+	t.Run("node_setup_enroll_token_idempotent", func(t *testing.T) { testNodeSetupEnrollTokenAndIdempotentReuse(t, f) })
+	t.Run("node_setup_remote_config", func(t *testing.T) { testNodeSetupRemoteConfig(t, f) })
+	t.Run("node_setup_system_no_run", func(t *testing.T) { testNodeSetupSystemNoRun(t, f) })
 
 	// The Hub must drain on its own signal and exit 0 after every feature path.
 	f.shutdown(t)

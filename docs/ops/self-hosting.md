@@ -372,6 +372,47 @@ AGENT_MESH_OIDC_SCOPES=openid,email,profile
 
 ## 4. Node 入网
 
+> **推荐主路径**：使用 `agent-node setup` 一键完成登录/入网/生成 WG 密钥/注册 worktree/写配置/启动 daemon（见 §4.0）。下面的 §4.1–§4.6 保留为**手动/高级路径**与平台安装脚本回退；`agent-cli node token/join`、`agent-cli worktree register/list` 保持不变，`agent-cli` 只做 Hub 侧管理，不运行节点。
+
+### 4.0 推荐：`agent-node setup` 一键入网
+
+在目标 Node 上执行（`agent-node` 是独立二进制，不与 `agent-cli` 合并）：
+
+```bash
+# 交互式：提示邮箱，密码无回显且只存内存；唯一 workspace 自动选择
+agent-node setup --hub https://hub.example.com
+
+# 本地开发 Hub（loopback 明文 HTTP 仅开发用，会打印警告；不启用 WireGuard）
+agent-node setup --hub http://127.0.0.1:8443 --internal-url http://127.0.0.1:7443
+
+# 非交互/CI：跳过登录与创建入网令牌；只写配置不启动
+agent-node setup --hub https://hub.example.com --enroll-token '<ENROLLMENT_TOKEN>' --no-run
+
+# Linux systemd（sudo 安装二进制/配置/unit，enable 并启动；--no-run 时不启动）
+sudo agent-node setup --hub https://hub.example.com --system
+```
+
+流程与行为：
+
+1. **登录/入网**：登录 Hub（`--email` 可只提示密码），选择 workspace（`--workspace`，唯一时自动选择；非交互多 workspace 会报错提示），创建短时效 `worker_node` 入网令牌，调用 `JoinMesh` 加入设备。`--enroll-token` 跳过登录和令牌创建；`--force-rejoin` 强制重新登录/入网。
+2. **密钥与配置**：生成与 `wg genkey`/`wg pubkey` 兼容的 X25519 密钥对；写非密钥配置（0600，原子替换）与独立 0600 `node.token`/`node.key`（配置只存路径）。密码、入网令牌、设备会话令牌和 WG 私钥不写入配置、日志或终端输出；setup 只打印文件位置。
+3. **Worktree**：默认自动检测当前目录的 Git 根；`--worktree PATH` 可重复；`--no-worktree` 跳过。推导 branch、base branch（`--base-branch` 可覆盖）与 `HEAD` SHA，只读 Git 命令，不改/不 checkout 文件；通过设备令牌调用 `RegisterWorktree`。也可继续用 `agent-cli worktree register/list` 补充/查看。
+4. **连通性自动选择**：
+   - Loopback Hub（`localhost`/`127.0.0.1`/`::1`）：运行时默认 `http://127.0.0.1:7443`（`--internal-url` 覆盖），不启用 WireGuard；明文 HTTP 仅本地开发并打印警告。
+   - 远程 Hub：`--hub` 必须 `https://`；使用 JoinMesh 返回的 WG 参数，配置 `wg_enabled=true`（进程内用户态隧道，无需 root/TUN/系统 WireGuard），内部 URL 默认 `http://10.66.0.1:7443`（由 mesh CIDR 推导），公网 Hub origin 作为 443/TCP WSS 回退（`fallback_url`）。setup 会先经用户态隧道验证内网 RPC 再注册 worktree。
+5. **配置优先级**：显式 CLI flag > 环境变量 > 配置文件 > 默认值。配置默认 `~/.config/agent-mesh/node.json`；相对路径按配置文件目录解析。`agent-node` 无参数或仅 `--config PATH` 时按配置运行；setup 默认写 `daemon=true`、`max_sessions=4`，非 `--no-run` 时前台启动常驻 daemon。既有单会话/`--follow`/`--daemon` 与全部旧 flag/env 用法保持兼容。
+6. **幂等重跑**：存在有效设备令牌+配置+key 时，setup 通过内网 RPC 验证并复用现有设备令牌/密钥（不重复创建设备、不递增 token version），只补充/更新 worktree；令牌过期/被撤销时重新登录或重新入网；显式 `--enroll-token` 总是使用该令牌。
+7. **`--system`（Linux systemd）**：通过 `sudo` 调用时以 `$SUDO_USER` 作为服务 `User=`/主组，保留 `ProtectSystem=strict`/`NoNewPrivileges`/`PrivateTmp` 等加固；`ReadWritePaths` 自动包含状态/运行目录及所有已注册 worktree 路径（含空格/引号/% 的转义）。安装当前二进制到 `/usr/local/bin/agent-node`，配置/令牌/私钥写入 `/etc/agent-node/`（config 非密钥 0600、token/key 0600 归服务用户），状态目录 `/var/lib/agent-node`、运行目录 `/run/agent-node`，写入 `/etc/systemd/system/agent-node.service`（已有且内容不同会备份为 `.bak`），执行 `daemon-reload`、`enable`，非 `--no-run` 时重启并校验 active。纯 root 且无 `SUDO_USER` 时回退专用账号 `agent-mesh-node` 并提示 worktree 权限；非 Linux 平台 `--system` 返回明确不支持信息（Windows/macOS 继续用 §4.6 的安装包/脚本）。
+8. **验证与诊断**：
+
+```bash
+agent-node --config /etc/agent-node/node.json     # systemd 单元等价命令（默认读取配置）
+agent-node status --config /etc/agent-node/node.json [--json]
+agent-node doctor --config /etc/agent-node/node.json [--json]
+```
+
+`status` 读取配置/本地服务令牌/socket 并调用本地 `/v1/status`（UDS 或 Windows Named Pipe）。`doctor` 检查配置/令牌/WG 密钥权限与秘密字段、设备令牌过期时间、WG 参数、worktree/Git、Hub `/healthz` 与设备鉴权 RPC、bwrap/userns（Linux）/Seatbelt（macOS）/AppContainer+Job Objects（Windows）、`restore-state` 隔离状态，以及系统配置下的 `agent-node.service` 状态；可操作失败返回非零且不输出密钥。
+
 ### 4.1 签发入网令牌并生成节点密钥
 
 在已登录的 CLI 上：
@@ -464,7 +505,7 @@ PersistentKeepalive = 25
 
 弱网 / UDP 被封锁时设置 `AGENT_MESH_FALLBACK_URL=https://hub.example.com`：Node 探测直连健康度，连续失败后自动切到 Hub 公网 443/TCP 的 `/v1/node/tunnel` WSS 隧道；恢复后切回。需要出站 443/TCP 与有效证书。
 
-### 4.4 安装 Node 二进制与配置
+### 4.4 安装 Node 二进制与配置（手动/高级回退）
 
 ```bash
 VERSION=0.0.1-beta
@@ -516,6 +557,8 @@ sudo systemctl restart agent-node
 
 ### 4.5.1 **常驻多会话 daemon（推荐用于自动接单）**
 
+> 使用 `agent-node setup` 时已自动生成 daemon 配置并以 `agent-node --config <config>` 运行；下面保留手工配置方式。
+
 `agent-node --daemon`（或 `AGENT_MESH_DAEMON=1`）是面向单台设备的多会话工作者，**不需要**预配置 `SESSION_ID`/`WORKTREE_ID`/`WORKSPACE_ID`：
 
 ```bash
@@ -558,6 +601,7 @@ RestartSec=5
 
 ### 4.6 Windows / macOS 补充
 
+- **非 Linux 的 `--system`**：`agent-node setup --system` 仅支持 Linux systemd；macOS/Windows 使用本节安装脚本/plist（不带 `--system` 的 setup 仍可写配置并前台运行 daemon）。
 - **Windows**：`agent-node_0.0.1-beta_windows_amd64.exe` + `install-windows.ps1`（管理员 PowerShell）。
   - **原生服务（P1-38）**：`agent-node.exe --run-service` 通过 `golang.org/x/sys/windows/svc` 实现 SCM 协议；安装器用 `New-Service` 注册真正的 Win32 服务（`agent-mesh-node`，自动启动），不再是开机计划任务，也不会再出现 Error 1053。普通控制台运行不需要 SCM，只有带 `--run-service` 时才会进入服务模式。
   - **账号**：默认以低权限内置账号 `NT AUTHORITY\LocalService`（SID `S-1-5-19`）运行，**不使用 LocalSystem**。内置服务账号已具备“作为服务登录”权限；若改成自定义账号，必须自行在 `secpol.msc → 本地策略 → 用户权限分配 → 作为服务登录` 授权，否则 `sc start` 会报 1069，安装器会给出明确提示。
@@ -766,7 +810,7 @@ npx playwright test
 
 ### 6.5 真实二进制 E2E（opt-in）
 
-`tests/e2e/real/` 用构建后的 `agent-hub`、`agent-node`、`agent-cli` 在一次性 PostgreSQL/pgvector 数据库和本地 OpenAI-compatible 模型替身上验证默认构建功能矩阵（beta.10 共 **35** 个子测试）：无工具回合、附件本地对象存储、标签策略/手动重分类/建议接受、检查点创建与仅对话恢复/终态拒绝、默认构建禁用破坏性恢复端点与 `restore-state` quarantine（follow/daemon）、审批批准/修改后批准/绑定不匹配/崩溃最多一次/状态目录丢失/legacy cutover fail-closed/普通 head 变化 CAS、内置控制面工具 `builtin_control_tools`、跨节点重启审批恢复（one-shot/follow/daemon）、等待者/发现排空、多轮与 daemon、管理端 Phase A/A2A/B1/审计/历史/用量快照等。断言覆盖最终回复、会话终态、租约释放、工作树边界、Node 重启/删除状态目录不重复执行、approval/claim 状态与幂等。默认 CI 的 `ci` job 不含真实 E2E，`e2e-real` workflow 仅 dispatch/夜间/带 `e2e-real` 标签的 PR 触发；破坏性恢复子测试仅在 `dev-capability-restore` job 用 `-tags agentmesh_restore_dev` 运行（3 个真实二进制恢复场景）。它默认不运行，避免拖慢/波动日常 CI：
+`tests/e2e/real/` 用构建后的 `agent-hub`、`agent-node`、`agent-cli` 在一次性 PostgreSQL/pgvector 数据库和本地 OpenAI-compatible 模型替身上验证默认构建功能矩阵（当前共 **39** 个子测试）：无工具回合、附件本地对象存储、标签策略/手动重分类/建议接受、检查点创建与仅对话恢复/终态拒绝、默认构建禁用破坏性恢复端点与 `restore-state` quarantine（follow/daemon）、审批批准/修改后批准/绑定不匹配/崩溃最多一次/状态目录丢失/legacy cutover fail-closed/普通 head 变化 CAS、内置控制面工具 `builtin_control_tools`、`agent-node setup` 交互/令牌/远程配置/`--system --no-run` 场景、跨节点重启审批恢复（one-shot/follow/daemon）、等待者/发现排空、多轮与 daemon、管理端 Phase A/A2A/B1/审计/历史/用量快照等。断言覆盖最终回复、会话终态、租约释放、工作树边界、Node 重启/删除状态目录不重复执行、approval/claim 状态与幂等。默认 CI 的 `ci` job 不含真实 E2E，`e2e-real` workflow 仅 dispatch/夜间/带 `e2e-real` 标签的 PR 触发；破坏性恢复子测试仅在 `dev-capability-restore` job 用 `-tags agentmesh_restore_dev` 运行（3 个真实二进制恢复场景）。它默认不运行，避免拖慢/波动日常 CI：
 
 ```sh
 # 已有一次性数据库（角色需能 CREATE DATABASE）

@@ -150,7 +150,8 @@ export default withMermaid(
               { text: 'ADR-0012 身份 RBAC 与 LLM 代理', link: '/adr/0012-identity-rbac-and-hub-llm-proxy' },
               { text: 'ADR-0013 统一租约与启动对账', link: '/adr/0013-unified-lease-heartbeat-and-reconciliation' },
               { text: 'ADR-0014 复合外键与 RLS 隔离', link: '/adr/0014-composite-fk-and-rls-isolation' },
-              { text: 'ADR-0015 分支回滚与双向 Git 同步', link: '/adr/0015-bidirectional-git-sync-and-branching-checkpoints' }
+              { text: 'ADR-0015 分支回滚与双向 Git 同步', link: '/adr/0015-bidirectional-git-sync-and-branching-checkpoints' },
+              { text: 'ADR-0016 节点一键接入与职责边界', link: '/adr/0016-node-setup-ownership' }
             ]
           }
         ]
