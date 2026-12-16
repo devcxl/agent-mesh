@@ -20,6 +20,7 @@ import (
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/tagging/v1/taggingv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/task/v1/taskv1connect"
+	toolv1connect "github.com/devcxl/agent-mesh/gen/proto/tool/v1/toolv1connect"
 )
 
 // ErrPermissionDenied marks a write the workspace policy rejected. The Hub
@@ -109,6 +110,7 @@ type Client struct {
 	storage      hubv1connect.StorageServiceClient
 	vault        hubv1connect.VaultServiceClient
 	notification authv1connect.NotificationChannelServiceClient
+	tools        toolv1connect.BuiltinToolServiceClient
 
 	onTokensChanged func(Tokens)
 
@@ -172,6 +174,7 @@ func New(cfg Config) (*Client, error) {
 	c.storage = hubv1connect.NewStorageServiceClient(hc, base)
 	c.vault = hubv1connect.NewVaultServiceClient(hc, base)
 	c.notification = authv1connect.NewNotificationChannelServiceClient(hc, base)
+	c.tools = toolv1connect.NewBuiltinToolServiceClient(hc, base)
 	return c, nil
 }
 

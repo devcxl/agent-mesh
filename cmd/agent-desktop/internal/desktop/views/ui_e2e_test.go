@@ -253,6 +253,12 @@ func (a *liveActions) DeleteModelProvider(providerID string) {
 }
 func (a *liveActions) UpsertModel(in hubclient.UpsertModelInput) { a.app.UpsertModel(in) }
 func (a *liveActions) DeleteModel(modelID string)                { a.app.DeleteModel(modelID) }
+func (a *liveActions) LoadAgent(agentID string)                  { a.app.LoadAgent(agentID) }
+func (a *liveActions) SaveAgent(agentID string, in hubclient.CreateAgentInput) {
+	a.app.SaveAgent(agentID, in)
+}
+func (a *liveActions) DeleteAgent(agentID string)        { a.app.DeleteAgent(agentID) }
+func (a *liveActions) RequestDeleteAgent(agentID string) { a.app.RequestDeleteAgent(agentID) }
 func (a *liveActions) CreateSecret(global bool, in hubclient.CreateSecretInput) {
 	a.app.CreateSecret(global, in)
 }

@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	adminv1connect "github.com/devcxl/agent-mesh/gen/proto/admin/v1/adminv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/enrollment/v1/enrollmentv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
@@ -74,6 +75,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = runMeCmd(ctx, rest, stdout, stderr)
 	case "workspace":
 		err = runWorkspaceCmd(ctx, rest, stdout, stderr)
+	case "agent":
+		err = runAgentCmd(ctx, rest, stdout, stderr)
 	case "member":
 		err = runMemberCmd(ctx, rest, stdout, stderr)
 	case "node":
@@ -115,6 +118,7 @@ Commands:
   logout      Revoke stored refresh token on Hub
   me          Show authenticated user profile and workspace memberships
   workspace   Manage workspaces (create, list)
+  agent       Manage workspace agents (list, get, create, update, delete)
   member      Manage workspace members (upsert, remove)
   node        Manage WireGuard mesh nodes & device workspace access (token, join, revoke, grant, ungrant)
   worktree    Register/list device-local worktrees for agent-node execution
@@ -272,6 +276,15 @@ func newAuthClient(hubURL, token, workspaceID string, timeout time.Duration) aut
 func newHubControlClient(hubURL, token, workspaceID string, timeout time.Duration) hubv1connect.HubControlServiceClient {
 	httpClient := &http.Client{Timeout: timeout}
 	return hubv1connect.NewHubControlServiceClient(
+		httpClient,
+		hubURL,
+		connect.WithInterceptors(&clientAuthInterceptor{token: token, workspaceID: workspaceID}),
+	)
+}
+
+func newAdminClient(hubURL, token, workspaceID string, timeout time.Duration) adminv1connect.AdminServiceClient {
+	httpClient := &http.Client{Timeout: timeout}
+	return adminv1connect.NewAdminServiceClient(
 		httpClient,
 		hubURL,
 		connect.WithInterceptors(&clientAuthInterceptor{token: token, workspaceID: workspaceID}),

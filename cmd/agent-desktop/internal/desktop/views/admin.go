@@ -645,10 +645,27 @@ func (s *Shell) adminDeviceRow(c *ui.Context, st app.State, device hubclient.Dev
 
 func (s *Shell) adminAgents(c *ui.Context, st app.State) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, i18n.T("admin.agents.title")).FontSize(12).Bold().Grow(1)
-		ui.Text(c, i18n.T("admin.agents.help")).FontSize(9).TextColor(t.TextMuted)
+	canManage := st.AdminWorkspaceAdmin() || st.SystemAdmin()
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+		ui.Column(c).Gap(2).Grow(1).Children(func() {
+			ui.Text(c, i18n.T("admin.agents.title")).FontSize(12).Bold()
+			ui.Text(c, i18n.T("admin.agents.help")).FontSize(9).TextColor(t.TextMuted).Wrap()
+		})
+		if canManage && !s.adminAgentOpen {
+			ui.Button(c, i18n.T("admin.agents.new")).OnClick(func() {
+				s.openAgentForm(hubclient.AgentDetail{}, st)
+			})
+		}
 	})
+	if !canManage {
+		ui.Box(c).FillWidth().Padding(8, 10).Radius(8).Background(t.Surface).
+			Border(1, t.Border).Children(func() {
+			ui.Text(c, i18n.T("admin.agents.readonly")).FontSize(10).TextColor(t.TextMuted).Wrap()
+		})
+	}
+	if s.adminAgentOpen && canManage {
+		s.adminAgentForm(c, st)
+	}
 	if st.Admin.AgentsLoading && len(st.Admin.Agents) == 0 {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Spinner(c)
@@ -664,51 +681,68 @@ func (s *Shell) adminAgents(c *ui.Context, st app.State) {
 		ui.Text(c, i18n.T("admin.agents.empty")).FontSize(10).TextColor(t.TextMuted)
 		return
 	}
-	cols := []ui.TableColumn{
-		{Title: i18n.T("admin.agents.name"), Width: 160},
-		{Title: i18n.T("admin.agents.model"), Width: 170},
-		{Title: i18n.T("admin.agents.default"), Width: 80},
-		{Title: i18n.T("admin.agents.budget"), Width: 110},
-		{Title: i18n.T("admin.agents.tools"), Width: 180},
-		{Title: i18n.T("admin.agents.prompt")},
-	}
-	ui.Table(c, &ui.ListState{}, cols, len(st.Admin.Agents), func(rowIdx, col int) {
-		agent := st.Admin.Agents[rowIdx]
-		switch col {
-		case 0:
-			name := agent.Name
-			if agent.WorkspaceID == "" {
-				name += " · " + i18n.T("admin.agents.global")
-			}
-			ui.Text(c, name).FontSize(10).SingleLine()
-		case 1:
-			model := agent.ModelDisplayName
-			if model == "" {
-				model = agent.ModelID
-			}
-			ui.Text(c, model).FontSize(10).SingleLine()
-		case 2:
-			if agent.IsDefault {
-				ui.Badge(c, i18n.T("admin.agents.defaultYes")).FontSize(9)
-			} else {
-				ui.Text(c, "—").FontSize(10).TextColor(t.TextMuted)
-			}
-		case 3:
-			ui.Text(c, agent.DefaultBudgetUSD).FontSize(10).SingleLine()
-		case 4:
-			tools := strings.Join(agent.ToolKeys, ", ")
-			if tools == "" {
-				tools = "—"
-			}
-			ui.Text(c, tools).FontSize(9).TextColor(t.TextMuted).SingleLine()
-		case 5:
-			prompt := agent.SystemPrompt
-			if prompt == "" {
-				prompt = "—"
-			}
-			ui.Text(c, prompt).FontSize(9).TextColor(t.TextMuted).SingleLine()
+	agents := st.Admin.Agents
+	list := s.adminListFor(&s.adminAgentList)
+	list.Key = func(i int) any {
+		if i >= 0 && i < len(agents) {
+			return agents[i].ID
 		}
-	}).Grow(1).FillWidth()
+		return i
+	}
+	ui.List(c, list, len(agents), func(i int) {
+		agent := agents[i]
+		ui.Box(c).Key("admin-agent-"+agent.ID).FillWidth().Padding(8, 10).Radius(8).
+			Background(t.Surface).Border(1, t.Border).Children(func() {
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Gap(3).Grow(1).Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+						ui.Text(c, agent.Name).FontSize(11).Bold().SingleLine()
+						if agent.WorkspaceID == "" {
+							ui.Badge(c, i18n.T("admin.agents.global")).FontSize(9)
+						}
+						if agent.RoleType != "" {
+							ui.Badge(c, agentRoleLabel(agent.RoleType)).FontSize(9)
+						}
+						if agent.IsDefault {
+							ui.Badge(c, i18n.T("admin.agents.defaultYes")).FontSize(9)
+						}
+					})
+					model := agent.ModelDisplayName
+					if model == "" {
+						model = agent.ModelID
+					}
+					meta := []string{i18n.T("admin.agents.model") + ": " + model}
+					if agent.DefaultBudgetUSD != "" {
+						meta = append(meta, i18n.T("admin.agents.budget")+": "+agent.DefaultBudgetUSD)
+					}
+					if len(agent.ToolKeys) > 0 {
+						meta = append(meta, i18n.T("admin.agents.tools")+": "+strings.Join(agent.ToolKeys, ", "))
+					}
+					ui.Text(c, strings.Join(meta, " · ")).FontSize(9).TextColor(t.TextMuted).Wrap()
+					if agent.SystemPrompt != "" {
+						ui.Text(c, agent.SystemPrompt).FontSize(9).TextColor(t.TextMuted).SingleLine()
+					}
+				})
+				if canManage && agent.WorkspaceID != "" {
+					ui.Row(c).Gap(6).Wrap().Children(func() {
+						ui.Button(c, i18n.T("admin.catalog.edit")).OnClick(func() {
+							s.adminAgentOpen = true
+							s.adminAgentEditID = agent.ID
+							s.adminAgentLoadedID = ""
+							if s.Actions != nil {
+								s.Actions.LoadAgent(agent.ID)
+							}
+						}).Label(i18n.T("admin.agents.editLabel", agent.Name))
+						ui.Button(c, i18n.T("admin.catalog.delete")).OnClick(func() {
+							if s.Actions != nil {
+								s.Actions.RequestDeleteAgent(agent.ID)
+							}
+						}).Label(i18n.T("admin.agents.deleteLabel", agent.Name))
+					})
+				}
+			})
+		})
+	}).FillWidth().Padding(2)
 }
 
 func (s *Shell) adminConfirmDialog(c *ui.Context, st app.State) {
@@ -722,7 +756,7 @@ func (s *Shell) adminConfirmDialog(c *ui.Context, st app.State) {
 	destructive := true
 	var wsName, memberName, deviceName string
 	var providerName, modelName, secretName, channelName string
-	var memoryName string
+	var memoryName, agentName string
 	switch confirm.Kind {
 	case app.AdminConfirmArchive:
 		wsName = st.WorkspaceName(confirm.WorkspaceID)
@@ -801,6 +835,16 @@ func (s *Shell) adminConfirmDialog(c *ui.Context, st app.State) {
 		}
 		title = i18n.T("admin.confirm.deleteChannel.title", channelName)
 		message = i18n.T("admin.confirm.deleteChannel.message")
+		action = i18n.T("admin.confirm.delete.action")
+	case app.AdminConfirmDeleteAgent:
+		agentName = shortID(confirm.AgentID)
+		for _, agent := range st.Admin.Agents {
+			if agent.ID == confirm.AgentID && agent.Name != "" {
+				agentName = agent.Name
+			}
+		}
+		title = i18n.T("admin.confirm.deleteAgent.title", agentName)
+		message = i18n.T("admin.confirm.deleteAgent.message")
 		action = i18n.T("admin.confirm.delete.action")
 	case app.AdminConfirmDeleteMemory:
 		memoryName = shortID(confirm.MemoryID)

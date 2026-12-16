@@ -26,19 +26,29 @@ func (f *fakeAccount) GetMe(context.Context) (hubclient.UserProfile, error) {
 type fakeAdmin struct {
 	mu sync.Mutex
 
-	workspaces []hubclient.Workspace
-	members    []hubclient.WorkspaceMember
-	devices    []hubclient.Device
-	agents     []hubclient.Agent
-	providers  []hubclient.ModelProvider
-	models     []hubclient.Model
-	secrets    []hubclient.SecretMetadata
-	channels   []hubclient.NotificationChannel
+	workspaces   []hubclient.Workspace
+	members      []hubclient.WorkspaceMember
+	devices      []hubclient.Device
+	agents       []hubclient.Agent
+	builtinTools []hubclient.BuiltinTool
+	agentDetail  hubclient.AgentDetail
+	providers    []hubclient.ModelProvider
+	models       []hubclient.Model
+	secrets      []hubclient.SecretMetadata
+	channels     []hubclient.NotificationChannel
 
 	listWorkspaceCalls int
 	listMemberCalls    int
 	listDeviceCalls    int
 	listAgentCalls     int
+	listBuiltinCalls   int
+	getAgentCalls      int
+	createAgentCalls   int
+	updateAgentCalls   int
+	deleteAgentCalls   int
+	lastAgentID        string
+	lastAgentCreate    hubclient.CreateAgentInput
+	lastAgentUpdate    hubclient.UpdateAgentInput
 	listProviderCalls  int
 	listModelCalls     int
 	listSecretCalls    int
@@ -215,6 +225,65 @@ func (f *fakeAdmin) ListAgents(_ context.Context, _ hubclient.ListAgentsInput) (
 		return hubclient.AgentPage{}, f.agentErr
 	}
 	return hubclient.AgentPage{Agents: f.agents, Total: int64(len(f.agents))}, nil
+}
+
+func (f *fakeAdmin) GetAgent(_ context.Context, _, agentID string) (hubclient.AgentDetail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.getAgentCalls++
+	f.lastAgentID = agentID
+	if f.agentErr != nil {
+		return hubclient.AgentDetail{}, f.agentErr
+	}
+	detail := f.agentDetail
+	if detail.ID == "" {
+		detail.ID = agentID
+	}
+	return detail, nil
+}
+
+func (f *fakeAdmin) CreateAgent(_ context.Context, workspaceID string, in hubclient.CreateAgentInput) (hubclient.AgentDetail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.createAgentCalls++
+	f.lastAgentCreate = in
+	if f.agentErr != nil {
+		return hubclient.AgentDetail{}, f.agentErr
+	}
+	return hubclient.AgentDetail{ID: "a-new", WorkspaceID: workspaceID, Name: in.Name, RoleType: in.RoleType, ModelID: in.ModelID, Tools: nil}, nil
+}
+
+func (f *fakeAdmin) UpdateAgent(_ context.Context, workspaceID, agentID string, in hubclient.UpdateAgentInput) (hubclient.AgentDetail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updateAgentCalls++
+	f.lastAgentID = agentID
+	f.lastAgentUpdate = in
+	if f.agentErr != nil {
+		return hubclient.AgentDetail{}, f.agentErr
+	}
+	return hubclient.AgentDetail{ID: agentID, WorkspaceID: workspaceID, Name: in.Name, RoleType: in.RoleType, ModelID: in.ModelID}, nil
+}
+
+func (f *fakeAdmin) DeleteAgent(_ context.Context, _, agentID string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteAgentCalls++
+	f.lastAgentID = agentID
+	if f.agentErr != nil {
+		return false, f.agentErr
+	}
+	return true, nil
+}
+
+func (f *fakeAdmin) ListBuiltinCatalog(_ context.Context, _ string) ([]hubclient.BuiltinTool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listBuiltinCalls++
+	if f.agentErr != nil {
+		return nil, f.agentErr
+	}
+	return f.builtinTools, nil
 }
 
 func (f *fakeAdmin) CreateWorkspace(_ context.Context, in hubclient.CreateWorkspaceInput) (hubclient.Workspace, error) {
@@ -602,6 +671,14 @@ type fakeAdminView struct {
 	listMemberCalls    int
 	listDeviceCalls    int
 	listAgentCalls     int
+	listBuiltinCalls   int
+	getAgentCalls      int
+	createAgentCalls   int
+	updateAgentCalls   int
+	deleteAgentCalls   int
+	lastAgentID        string
+	lastAgentCreate    hubclient.CreateAgentInput
+	lastAgentUpdate    hubclient.UpdateAgentInput
 	lastMemberQuery    string
 	lastDeviceInput    hubclient.ListDevicesInput
 	createCalls        int
@@ -689,6 +766,14 @@ func (f *fakeAdmin) inspect() fakeAdminView {
 		listMemberCalls:       f.listMemberCalls,
 		listDeviceCalls:       f.listDeviceCalls,
 		listAgentCalls:        f.listAgentCalls,
+		listBuiltinCalls:      f.listBuiltinCalls,
+		getAgentCalls:         f.getAgentCalls,
+		createAgentCalls:      f.createAgentCalls,
+		updateAgentCalls:      f.updateAgentCalls,
+		deleteAgentCalls:      f.deleteAgentCalls,
+		lastAgentID:           f.lastAgentID,
+		lastAgentCreate:       f.lastAgentCreate,
+		lastAgentUpdate:       f.lastAgentUpdate,
 		lastMemberQuery:       f.lastMemberQuery,
 		lastDeviceInput:       f.lastDeviceInput,
 		createCalls:           f.createCalls,
