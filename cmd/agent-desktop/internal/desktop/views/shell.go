@@ -173,6 +173,10 @@ type Actions interface {
 	DeleteModelProvider(providerID string)
 	UpsertModel(in hubclient.UpsertModelInput)
 	DeleteModel(modelID string)
+	LoadAgent(agentID string)
+	SaveAgent(agentID string, in hubclient.CreateAgentInput)
+	DeleteAgent(agentID string)
+	RequestDeleteAgent(agentID string)
 	CreateSecret(global bool, in hubclient.CreateSecretInput)
 	DeleteSecret(secretID string, global bool)
 	CreateNotificationChannel(in hubclient.CreateNotificationChannelInput)
@@ -343,6 +347,19 @@ type Shell struct {
 	adminModelPricingRead   string
 	adminModelPricingWrite  string
 	adminModelEnabled       bool
+	adminAgentOpen          bool
+	adminAgentEditID        string
+	adminAgentLoadedID      string
+	adminAgentName          string
+	adminAgentRole          string
+	adminAgentModelID       string
+	adminAgentSystemPrompt  string
+	adminAgentModelParams   string
+	adminAgentMemoryPolicy  string
+	adminAgentMaxSteps      string
+	adminAgentBudget        string
+	adminAgentDefault       bool
+	adminAgentTools         []agentToolDraft
 	adminSecretOpen         bool
 	adminSecretScope        int
 	adminSecretName         string
@@ -386,6 +403,7 @@ type Shell struct {
 	adminDeviceList        *ui.ListState
 	adminProviderList      *ui.ListState
 	adminModelList         *ui.ListState
+	adminAgentList         *ui.ListState
 	adminSecretList        *ui.ListState
 	adminChannelList       *ui.ListState
 	adminNotificationList  *ui.ListState
@@ -472,6 +490,11 @@ func (s *Shell) resetWorkspaceScoped() {
 	s.adminModelOpen = false
 	s.adminModelEditID = ""
 	s.adminModelProvider = 0
+	s.adminAgentOpen = false
+	s.adminAgentEditID = ""
+	s.adminAgentLoadedID = ""
+	s.adminAgentTools = nil
+	s.adminAgentList = nil
 	s.adminSecretOpen = false
 	s.adminSecretScope = 0
 	s.adminSecretPlaintext = ""

@@ -154,16 +154,17 @@ func runBootstrap(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	fs.SetOutput(stderr)
 
 	var (
-		dbURL      string
-		email      string
-		name       string
-		password   string
-		wsName     string
-		ttl        time.Duration
-		aclRole    string
-		note       string
-		forceToken bool
-		jsonOut    bool
+		dbURL           string
+		email           string
+		name            string
+		password        string
+		wsName          string
+		ttl             time.Duration
+		aclRole         string
+		note            string
+		forceToken      bool
+		jsonOut         bool
+		defaultAgentMod string
 	)
 
 	fs.StringVar(&dbURL, "db-url", os.Getenv("DATABASE_URL"), "PostgreSQL connection URL")
@@ -175,6 +176,7 @@ func runBootstrap(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	fs.StringVar(&aclRole, "acl-role", "owner_device", "Enrollment ACL role")
 	fs.StringVar(&note, "note", "", "Enrollment token note")
 	fs.BoolVar(&forceToken, "force-new-token", false, "Mint a new enrollment token even if one is active")
+	fs.StringVar(&defaultAgentMod, "default-agent-model", "", "Seed a default workspace agent with this model UUID or unique enabled model_code")
 	fs.BoolVar(&jsonOut, "json", false, "Output JSON")
 
 	if err := fs.Parse(args); err != nil {
@@ -199,6 +201,7 @@ func runBootstrap(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		EnrollmentACLRole:       aclRole,
 		EnrollmentNote:          note,
 		ForceNewEnrollmentToken: forceToken,
+		DefaultAgentModel:       defaultAgentMod,
 	})
 	if err != nil {
 		return err
@@ -220,6 +223,9 @@ func runBootstrap(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	fmt.Fprintf(stdout, "  User ID:            %s (%s, created=%v)\n", res.UserID, res.UserEmail, res.CreatedUser)
 	fmt.Fprintf(stdout, "  Workspace ID:       %s (%s, created=%v)\n", res.WorkspaceID, res.WorkspaceName, res.CreatedWorkspace)
 	fmt.Fprintf(stdout, "  Board ID:           %s\n", res.BoardID)
+	if res.DefaultAgentID != uuid.Nil {
+		fmt.Fprintf(stdout, "  Default Agent ID:   %s (created=%v)\n", res.DefaultAgentID, res.CreatedDefaultAgent)
+	}
 	fmt.Fprintf(stdout, "  Enrollment ID:      %s (expires=%s, created=%v)\n", res.EnrollmentTokenID, res.EnrollmentExpiresAt.Format(time.RFC3339), res.CreatedEnrollment)
 	if res.EnrollmentToken != "" {
 		fmt.Fprintf(stdout, "  Enrollment Token:   %s\n", res.EnrollmentToken)

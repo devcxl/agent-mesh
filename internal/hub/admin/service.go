@@ -1,8 +1,9 @@
-// Package admin implements the read-only administration surfaces of the admin
-// console (issue #123, Phase A).
+// Package admin implements the administration surfaces of the admin console
+// (issue #123). Phase A added read-only roster/device/agent projections; later
+// phases added workspace-scoped memory and agent mutations.
 //
 // Authorization is always enforced twice: PostgreSQL RLS scope injection for
-// workspace-scoped reads, plus an explicit role check in this package. Tables
+// workspace-scoped access, plus an explicit role check in this package. Tables
 // without RLS (devices, device_endpoints, users, model providers/models) are
 // only reachable through the explicit checks and workspace-grant joins below.
 package admin

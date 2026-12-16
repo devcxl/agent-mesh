@@ -207,7 +207,7 @@ func mapCatalogError(err error) error {
 			return fmt.Errorf("%w: %v", ErrInvalidJSON, err)
 		case strings.Contains(msg, "usd"), strings.Contains(msg, "price"), strings.Contains(msg, "pricing"):
 			return fmt.Errorf("%w: %v", ErrInvalidUSD, err)
-		case strings.Contains(msg, "still referenced"), strings.Contains(msg, "in use"):
+		case strings.Contains(msg, "still referenced"), strings.Contains(msg, "in use"), strings.Contains(msg, "referenced"):
 			return fmt.Errorf("%w: %v", ErrDependentInUse, err)
 		}
 	}

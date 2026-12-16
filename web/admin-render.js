@@ -4,7 +4,7 @@
 // in-memory enrollment result and are never written to storage.
 
 import { clear, el, formatTime, humanizeEnum, shortID } from "./dom.js";
-import { t, tn } from "./i18n/index.js";
+import { hasKey, t, tn } from "./i18n/index.js";
 import {
   STATUS_TONES,
   chip,
@@ -56,6 +56,8 @@ import {
   renderDeliveryFilters,
   renderDeliveryList,
 } from "./admin-delivery.js";
+import { canEditAgent, canWriteAgents } from "./admin-agents.js";
+import { confirmDeleteAgent, openAgentEditDialog } from "./admin-agents-dialogs.js";
 
 const DEVICE_DOT = {
   online: "is-online is-live",
@@ -155,6 +157,9 @@ function renderToolbar(view) {
     } else if (section === "devices") {
       primary.textContent = t("admin.devices.enroll");
       primary.hidden = !edit;
+    } else if (section === "agents") {
+      primary.textContent = t("admin.agents.new");
+      primary.hidden = !canWriteAgents(view);
     } else if (section === "models") {
       if (view.modelView === "models") {
         primary.textContent = t("admin.models.addModel");
@@ -379,6 +384,12 @@ function renderDeviceRows(view, rows) {
   }
 }
 
+function agentRoleLabel(role) {
+  if (!role) return "—";
+  const key = `admin.agents.roleType.${role}`;
+  return hasKey(key) ? t(key) : humanizeEnum(role, "") || role;
+}
+
 function renderAgentRows(view, rows) {
   if (view.agents.length === 0) {
     rows.appendChild(listState("empty", { title: t("admin.agents.empty") }));
@@ -388,15 +399,30 @@ function renderAgentRows(view, rows) {
     const chips = [];
     if (agent.isDefault) chips.push(chip(t("admin.agents.default"), "chip--accent"));
     if (!agent.workspaceId) chips.push(chip(t("admin.agents.global")));
+    const selected = view.selectedId === agent.id;
     const node = el("div", {
-      class: "admin-row is-static",
-      attrs: { "data-testid": "agent-row", "data-id": agent.id },
+      class: `admin-row${selected ? " is-active" : ""}`,
+      attrs: {
+        "data-testid": "agent-row",
+        "data-id": agent.id,
+        tabindex: "0",
+      },
+      onClick: (event) => {
+        if (event.target.closest("details") || event.target.closest("button")) return;
+        view.select(agent.id);
+      },
+      onKeydown: (event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        view.select(agent.id);
+      },
     });
     node.appendChild(rowHead(agent.name || shortID(agent.id, 10), chips));
     node.appendChild(
       rowMeta([
         agent.modelDisplayName || agent.modelId || "—",
-        `${t("admin.agents.role")} ${humanizeEnum(agent.roleType, "") || "—"}`,
+        `${t("admin.agents.role")} ${agentRoleLabel(agent.roleType)}`,
         `${t("admin.agents.budget")} ${agent.defaultBudgetUsd || "—"}`,
         t("admin.agents.maxStepsValue", { count: agent.maxSteps }),
       ]),
@@ -414,7 +440,108 @@ function renderAgentRows(view, rows) {
         el("pre", { class: "admin-prompt-body", text: agent.systemPrompt || "—" }),
       ]),
     );
+    if (canEditAgent(view, agent)) {
+      node.appendChild(
+        el("div", { class: "admin-actions" }, [
+          el("button", {
+            class: "btn btn--sm",
+            type: "button",
+            text: t("admin.agents.edit"),
+            attrs: { "data-testid": "agent-row-edit" },
+            onClick: (event) => {
+              event.stopPropagation();
+              openAgentEditDialog(view, agent);
+            },
+          }),
+          el("button", {
+            class: "btn btn--sm btn--danger-ghost",
+            type: "button",
+            text: t("admin.agents.delete"),
+            attrs: { "data-testid": "agent-row-delete" },
+            onClick: (event) => {
+              event.stopPropagation();
+              confirmDeleteAgent(view, agent);
+            },
+          }),
+        ]),
+      );
+    }
     rows.appendChild(node);
+  }
+}
+
+function renderAgentDetail(view, detail) {
+  const agent = view.agents.find((item) => item.id === view.selectedId);
+  if (!agent) {
+    detail.appendChild(
+      detailState(t("admin.empty.detailTitle"), t("admin.agents.selectFirst")),
+    );
+    return;
+  }
+  const editable = canEditAgent(view, agent);
+  const chips = [];
+  if (agent.isDefault) chips.push(chip(t("admin.agents.default"), "chip--accent"));
+  if (!agent.workspaceId) chips.push(chip(t("admin.agents.global")));
+  detail.appendChild(
+    el("div", { class: "admin-detail-head" }, [
+      el("h2", { class: "admin-detail-title", text: agent.name || shortID(agent.id, 10) }),
+      ...chips,
+    ]),
+  );
+  if (!agent.workspaceId) {
+    detail.appendChild(el("p", { class: "set-note", text: t("admin.agents.globalReadonly") }));
+  } else if (!canWriteAgents(view)) {
+    detail.appendChild(el("p", { class: "set-note", text: t("admin.agents.permission") }));
+  }
+  detail.appendChild(
+    el("div", { class: "admin-facts" }, [
+      fact(t("admin.agents.detail.model"), agent.modelDisplayName || agent.modelId || "—"),
+      fact(t("admin.agents.role"), agentRoleLabel(agent.roleType)),
+      fact(t("admin.agents.detail.maxSteps"), String(agent.maxSteps || "—")),
+      fact(t("admin.agents.detail.budget"), agent.defaultBudgetUsd || "—"),
+      fact(t("admin.agents.detail.created"), formatTime(agent.createdAt)),
+      fact(t("admin.agents.detail.updated"), formatTime(agent.updatedAt)),
+      fact(t("admin.agents.detail.id"), agent.id, "agent-id"),
+    ]),
+  );
+  detail.appendChild(
+    el("h3", { class: "admin-section-title", text: t("admin.agents.detail.tools") }),
+  );
+  const tools = el("div", {
+    class: "admin-tools",
+    attrs: { "data-testid": "agent-detail-tools" },
+  });
+  if (!agent.toolKeys || agent.toolKeys.length === 0) {
+    tools.appendChild(el("span", { class: "set-note", text: t("admin.agents.noTools") }));
+  } else {
+    for (const key of agent.toolKeys) tools.appendChild(chip(key));
+  }
+  detail.appendChild(tools);
+  detail.appendChild(
+    el("h3", { class: "admin-section-title", text: t("admin.agents.prompt") }),
+  );
+  detail.appendChild(
+    el("pre", { class: "admin-prompt-body", text: agent.systemPrompt || "—" }),
+  );
+  if (editable) {
+    detail.appendChild(
+      el("div", { class: "admin-actions" }, [
+        el("button", {
+          class: "btn",
+          type: "button",
+          text: t("admin.agents.edit"),
+          attrs: { "data-testid": "agent-edit" },
+          onClick: () => openAgentEditDialog(view, agent),
+        }),
+        el("button", {
+          class: "btn btn--danger-ghost",
+          type: "button",
+          text: t("admin.agents.delete"),
+          attrs: { "data-testid": "agent-delete" },
+          onClick: () => confirmDeleteAgent(view, agent),
+        }),
+      ]),
+    );
   }
 }
 
@@ -423,7 +550,7 @@ function renderDetail(view) {
   if (!detail) return;
   clear(detail);
   if (view.section === "agents") {
-    detail.appendChild(detailState(t("admin.agents.readonly"), t("admin.agents.readonlyDesc")));
+    renderAgentDetail(view, detail);
     return;
   }
   if (view.section === "models" || view.section === "secrets" || view.section === "notifications") {

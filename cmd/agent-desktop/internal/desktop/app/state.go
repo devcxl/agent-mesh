@@ -285,6 +285,7 @@ const (
 	AdminConfirmDeleteSecret   AdminConfirmKind = "delete-secret"
 	AdminConfirmDeleteChannel  AdminConfirmKind = "delete-channel"
 	AdminConfirmDeleteMemory   AdminConfirmKind = "delete-memory"
+	AdminConfirmDeleteAgent    AdminConfirmKind = "delete-agent"
 	AdminConfirmReembed        AdminConfirmKind = "reembed-memories"
 )
 
@@ -305,6 +306,8 @@ type AdminConfirm struct {
 	// the system scope instead of the current workspace.
 	MemoryID     string
 	MemoryGlobal bool
+	// AgentID identifies the workspace agent awaiting deletion.
+	AgentID string
 	// ReembedLimit is the bounded batch size for a confirmed re-embed.
 	ReembedLimit int32
 }
@@ -347,26 +350,34 @@ type AdminState struct {
 	Agents     []hubclient.Agent
 	Providers  []hubclient.ModelProvider
 	Models     []hubclient.Model
-	Secrets    []hubclient.SecretMetadata
-	Channels   []hubclient.NotificationChannel
+	// BuiltinTools feeds the agent tool picker; AgentDetail is the full
+	// workspace agent loaded by GetAgent for editing.
+	BuiltinTools []hubclient.BuiltinTool
+	AgentDetail  *hubclient.AgentDetail
+	Secrets      []hubclient.SecretMetadata
+	Channels     []hubclient.NotificationChannel
 
-	WorkspacesLoading bool
-	MembersLoading    bool
-	DevicesLoading    bool
-	AgentsLoading     bool
-	ProvidersLoading  bool
-	ModelsLoading     bool
-	SecretsLoading    bool
-	ChannelsLoading   bool
+	WorkspacesLoading   bool
+	MembersLoading      bool
+	DevicesLoading      bool
+	AgentsLoading       bool
+	ProvidersLoading    bool
+	ModelsLoading       bool
+	BuiltinToolsLoading bool
+	AgentDetailLoading  bool
+	SecretsLoading      bool
+	ChannelsLoading     bool
 
-	WorkspacesErr string
-	MembersErr    string
-	DevicesErr    string
-	AgentsErr     string
-	ProvidersErr  string
-	ModelsErr     string
-	SecretsErr    string
-	ChannelsErr   string
+	WorkspacesErr   string
+	MembersErr      string
+	DevicesErr      string
+	AgentsErr       string
+	ProvidersErr    string
+	ModelsErr       string
+	BuiltinToolsErr string
+	AgentDetailErr  string
+	SecretsErr      string
+	ChannelsErr     string
 
 	// Usage/memory/A2A surfaces (issue #123 Phase B). Filters are the last
 	// submitted values so a section refresh and a workspace switch reuse them.
@@ -1120,6 +1131,12 @@ func cloneState(s State) State {
 	}
 	out.Admin.Providers = append([]hubclient.ModelProvider(nil), s.Admin.Providers...)
 	out.Admin.Models = append([]hubclient.Model(nil), s.Admin.Models...)
+	out.Admin.BuiltinTools = append([]hubclient.BuiltinTool(nil), s.Admin.BuiltinTools...)
+	if s.Admin.AgentDetail != nil {
+		detail := *s.Admin.AgentDetail
+		detail.Tools = append([]hubclient.AgentToolGrant(nil), s.Admin.AgentDetail.Tools...)
+		out.Admin.AgentDetail = &detail
+	}
 	out.Admin.Secrets = append([]hubclient.SecretMetadata(nil), s.Admin.Secrets...)
 	out.Admin.Channels = append([]hubclient.NotificationChannel(nil), s.Admin.Channels...)
 	out.Admin.Notifications = append([]hubclient.NotificationDelivery(nil), s.Admin.Notifications...)

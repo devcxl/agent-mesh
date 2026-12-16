@@ -583,6 +583,12 @@ func (s *shellActions) DeleteModelProvider(providerID string) {
 }
 func (s *shellActions) UpsertModel(in hubclient.UpsertModelInput) { s.app.UpsertModel(in) }
 func (s *shellActions) DeleteModel(modelID string)                { s.app.DeleteModel(modelID) }
+func (s *shellActions) LoadAgent(agentID string)                  { s.app.LoadAgent(agentID) }
+func (s *shellActions) SaveAgent(agentID string, in hubclient.CreateAgentInput) {
+	s.app.SaveAgent(agentID, in)
+}
+func (s *shellActions) DeleteAgent(agentID string)        { s.app.DeleteAgent(agentID) }
+func (s *shellActions) RequestDeleteAgent(agentID string) { s.app.RequestDeleteAgent(agentID) }
 func (s *shellActions) CreateSecret(global bool, in hubclient.CreateSecretInput) {
 	s.app.CreateSecret(global, in)
 }

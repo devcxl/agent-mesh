@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
@@ -25,16 +26,17 @@ func runBootstrapCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	bindGlobalFlags(fs, &g)
 
 	var (
-		dbURL       string
-		email       string
-		displayName string
-		password    string
-		wsName      string
-		aclRole     string
-		ttl         time.Duration
-		doLogin     bool
-		fingerprint string
-		forceNewTok bool
+		dbURL           string
+		email           string
+		displayName     string
+		password        string
+		wsName          string
+		aclRole         string
+		ttl             time.Duration
+		doLogin         bool
+		fingerprint     string
+		forceNewTok     bool
+		defaultAgentMod string
 	)
 	fs.StringVar(&dbURL, "db-url", os.Getenv("DATABASE_URL"), "PostgreSQL connection URL for server-side bootstrap")
 	fs.StringVar(&email, "email", "owner@agent-mesh.local", "Owner email")
@@ -46,6 +48,7 @@ func runBootstrapCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	fs.BoolVar(&doLogin, "login", false, "Log in to Hub after bootstrapping and save CLI config")
 	fs.StringVar(&fingerprint, "fingerprint", defaultClientFingerprint(), "Client device fingerprint for login")
 	fs.BoolVar(&forceNewTok, "new-enrollment-token", false, "Issue a fresh enrollment token even if an active one exists")
+	fs.StringVar(&defaultAgentMod, "default-agent-model", "", "Seed a default workspace agent with this model UUID or unique enabled model_code")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -74,6 +77,7 @@ func runBootstrapCmd(ctx context.Context, args []string, stdout, stderr io.Write
 			EnrollmentTTL:           ttl,
 			EnrollmentACLRole:       aclRole,
 			ForceNewEnrollmentToken: forceNewTok,
+			DefaultAgentModel:       defaultAgentMod,
 		})
 		if err != nil {
 			return err
@@ -123,6 +127,9 @@ func runBootstrapCmd(ctx context.Context, args []string, stdout, stderr io.Write
 		fmt.Fprintf(stdout, "Owner ID:           %s (%s, created=%v)\n", bootRes.UserID, bootRes.UserEmail, bootRes.CreatedUser)
 		fmt.Fprintf(stdout, "Workspace ID:       %s (%s, created=%v)\n", bootRes.WorkspaceID, bootRes.WorkspaceName, bootRes.CreatedWorkspace)
 		fmt.Fprintf(stdout, "Default Board ID:   %s\n", bootRes.BoardID)
+		if bootRes.DefaultAgentID != uuid.Nil {
+			fmt.Fprintf(stdout, "Default Agent ID:   %s (created=%v)\n", bootRes.DefaultAgentID, bootRes.CreatedDefaultAgent)
+		}
 		if bootRes.GeneratedPassword != "" {
 			fmt.Fprintf(stdout, "Generated Password: %s\n", bootRes.GeneratedPassword)
 		}

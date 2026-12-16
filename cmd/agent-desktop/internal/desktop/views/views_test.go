@@ -125,6 +125,11 @@ type fakeActions struct {
 	adminConfirmed      int
 	adminCancelled      int
 	adminSwitch         string
+	agentLoadedID       string
+	agentSavedID        string
+	agentSavedInput     hubclient.CreateAgentInput
+	agentDeleteReq      string
+	agentDelete         string
 }
 
 type adminArchiveRequest struct {
@@ -341,8 +346,15 @@ func (f *fakeActions) UpsertModelProvider(hubclient.UpsertModelProviderInput) {}
 func (f *fakeActions) DeleteModelProvider(string)                             {}
 func (f *fakeActions) UpsertModel(hubclient.UpsertModelInput)                 {}
 func (f *fakeActions) DeleteModel(string)                                     {}
-func (f *fakeActions) CreateSecret(bool, hubclient.CreateSecretInput)         {}
-func (f *fakeActions) DeleteSecret(string, bool)                              {}
+func (f *fakeActions) LoadAgent(agentID string)                               { f.agentLoadedID = agentID }
+func (f *fakeActions) SaveAgent(agentID string, in hubclient.CreateAgentInput) {
+	f.agentSavedID = agentID
+	f.agentSavedInput = in
+}
+func (f *fakeActions) DeleteAgent(agentID string)                     { f.agentDelete = agentID }
+func (f *fakeActions) RequestDeleteAgent(agentID string)              { f.agentDeleteReq = agentID }
+func (f *fakeActions) CreateSecret(bool, hubclient.CreateSecretInput) {}
+func (f *fakeActions) DeleteSecret(string, bool)                      {}
 func (f *fakeActions) CreateNotificationChannel(hubclient.CreateNotificationChannelInput) {
 }
 func (f *fakeActions) DeleteNotificationChannel(string)               {}

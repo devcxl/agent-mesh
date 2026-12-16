@@ -12,7 +12,8 @@
 - 已交付：Hub 控制面与双平面 Gateway、WireGuard 星型中继与零配置入网、LLM Gateway、审批状态机、任务看板与内置控制面工具、标签自动分类（00007/00008）、跨设备 A2A 委派与双向 Git 同步、长期记忆队列与混合检索（MVP Phase 2/3 核心后端能力，[#20](https://github.com/devcxl/agent-mesh/issues/20)–[#23](https://github.com/devcxl/agent-mesh/issues/23)）；
 - 已交付：Web 与 MyGo 桌面端的**飞行控制台**外壳（左栏导航 + 状态栏 + 命令面板 + 深浅主题 + 中英文）、可编辑看板、会话浏览/历史/实时 transcript、审批、文件、检查点、Passkey/Web Push 设置、自助字体（[#115](https://github.com/devcxl/agent-mesh/pull/115)–[#121](https://github.com/devcxl/agent-mesh/pull/121)）；
 - 已交付：**多轮会话**（`waiting_input` / `AppendUserMessage` / `WaitForTurn` / `CloseSession`；`agent-node --follow` 连续 3 轮 + 附件）与 Web/Desktop 输入框（[#122](https://github.com/devcxl/agent-mesh/issues/122)）；
-- 已交付：**管理控制台**（工作区/成员/设备/入网、模型目录/密钥/通知渠道、用量/记忆/A2A、审计流）Web + Desktop（[#123](https://github.com/devcxl/agent-mesh/issues/123)）；
+- 已交付：**管理控制台**（工作区/成员/设备/入网、智能体管理、模型目录/密钥/通知渠道、用量/记忆/A2A、审计流）Web + Desktop（[#123](https://github.com/devcxl/agent-mesh/issues/123)）；
+- 已交付：**智能体管理**：`AdminService` `GetAgent`/`CreateAgent`/`UpdateAgent`/`DeleteAgent`（工作区 Owner/Admin，全局智能体保持只读）、工具授权/审批策略编辑、默认智能体唯一性、被会话或委派引用时拒绝删除；Web/Desktop 管理台表单与 `agent-cli agent list|get|create|update|delete`，与内置工具 `agent_create`/`agent_update` 共享 `internal/hub/agentcfg` 校验；
 - 已交付：**常驻节点 daemon**（`agent-node --daemon` / `--max-sessions`、`WaitForWork`、统一容量启动与首条指令）、桌面 supervisor + queued/reused UI、Web queued/reused 反馈与会话恢复（[#140](https://github.com/devcxl/agent-mesh/issues/140)、[#142](https://github.com/devcxl/agent-mesh/issues/142)、[#146](https://github.com/devcxl/agent-mesh/issues/146)）；
 - 已交付：**历史与可观测**（通知投递历史、持久审计事件/回填/变更钩子、用量周期快照、记忆查询嵌入/状态/重嵌入），Web + Desktop 管理界面（[#141](https://github.com/devcxl/agent-mesh/issues/141)）；
 - 已交付：**Hub 内置控制面工具接入 `agent-node`**：按 session/agent 发现启用授权与 `approval_policy`、`execution_target=hub` 合并与 `ExecuteBuiltin` 路由、审批/栅栏/确定性幂等键、daemon 每 worker 隔离（[#159](https://github.com/devcxl/agent-mesh/issues/159)）；
@@ -34,7 +35,7 @@ Web/PWA 与 MyGo 桌面端共享同一套“飞行控制台”视觉与信息架
 - **文件**：上传（SHA-256 + 预签名 PUT）、预览、下载、删除与配额；
 - **审批**：聚合待办、批准/修改后批准/拒绝，修改参数前做 JSON 校验；
 - **设置**：主题、语言、账户、Passkey、Web Push、Hub/工作区信息；
-- **管理控制台**：工作区/成员/设备与入网、模型目录/供应商/密钥/通知渠道、用量与预算、记忆检索/验证、A2A 委派监控、任务/审批审计流（Owner/Admin 可见，RLS 与服务端角色双重校验）；
+- **管理控制台**：工作区/成员/设备与入网、智能体创建/编辑/删除与工具授权、模型目录/供应商/密钥/通知渠道、用量与预算、记忆检索/验证、A2A 委派监控、任务/审批审计流（Owner/Admin 可见，RLS 与服务端角色双重校验）；
 - **桌面端额外能力**：同机 node 健康、任务编辑、标签策略与手动重分类、会话历史与文件视图、命令面板。
 
 ![Web 飞行控制台（浅色，1440×900）](docs/dev/design/screenshots/desktop.png)

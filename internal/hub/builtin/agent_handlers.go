@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/devcxl/agent-mesh/internal/hub/agentcfg"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -22,34 +23,13 @@ func (e *Executor) registerAgentHandlers() {
 	e.RegisterHandlerFunc("agent_update", handleAgentUpdate)
 }
 
-// AgentToolSpec specifies a tool grant requested for agent_create / agent_update.
-type AgentToolSpec struct {
-	ToolID         string          `json:"tool_id,omitempty"`
-	BuiltinKey     string          `json:"builtin_key,omitempty"`
-	ApprovalPolicy string          `json:"approval_policy,omitempty"`
-	PolicyRules    json.RawMessage `json:"policy_rules,omitempty"`
-}
-
-// ResolvedAgentToolSpec holds a validated tool UUID and approval policy.
-type ResolvedAgentToolSpec struct {
-	ToolID         uuid.UUID
-	ApprovalPolicy string
-	PolicyRules    []byte
-}
+// AgentToolSpec and ResolvedAgentToolSpec are aliases kept for callers and
+// tests in this package; the validation lives in internal/hub/agentcfg.
+type AgentToolSpec = agentcfg.ToolSpec
+type ResolvedAgentToolSpec = agentcfg.ResolvedToolSpec
 
 func approvalPolicyRank(policy string) (int, bool) {
-	switch policy {
-	case "deny":
-		return 0, true
-	case "require_approval":
-		return 1, true
-	case "rule_based":
-		return 2, true
-	case "auto":
-		return 3, true
-	default:
-		return -1, false
-	}
+	return agentcfg.ApprovalPolicyRank(policy)
 }
 
 // ValidateAgentToolSubset enforces that requestedTools is a strict non-escalating subset
@@ -76,6 +56,10 @@ func ValidateAgentToolSubset(callerAllowed map[uuid.UUID]AgentToolGrant, request
 		}
 	}
 	return nil
+}
+
+func normalizeRedactedJSONBytes(raw json.RawMessage, field string) ([]byte, error) {
+	return agentcfg.NormalizeRedactedJSON(raw, field)
 }
 
 type agentView struct {
@@ -195,16 +179,13 @@ func handleAgentCreate(ctx context.Context, hctx HandlerContext, argsJSON json.R
 		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
-	name := strings.TrimSpace(args.Name)
-	if name == "" || len(name) > 128 {
-		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, errors.New("name must be 1..128 characters"))
+	name, err := agentcfg.NormalizeName(args.Name)
+	if err != nil {
+		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	roleType := strings.TrimSpace(args.RoleType)
-	if roleType == "" {
-		roleType = "subagent"
-	}
-	if roleType != "primary" && roleType != "subagent" && roleType != "reviewer" {
-		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid role_type"))
+	roleType, err := agentcfg.NormalizeRoleType(args.RoleType, "subagent")
+	if err != nil {
+		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
 	modelID, err := uuid.Parse(strings.TrimSpace(args.ModelID))
@@ -214,35 +195,32 @@ func handleAgentCreate(ctx context.Context, hctx HandlerContext, argsJSON json.R
 
 	maxSteps := args.MaxSteps
 	if maxSteps == 0 {
-		maxSteps = 30
+		maxSteps = agentcfg.DefaultMaxSteps
 	}
-	if maxSteps < 1 || maxSteps > 200 {
-		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, errors.New("max_steps must be between 1 and 200"))
+	if err := agentcfg.ValidateMaxSteps(maxSteps); err != nil {
+		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
-	budgetUSD := protocol.USDAmount(3 * protocol.MicrosPerUSD)
+	budgetUSD := agentcfg.DefaultBudgetUSD
 	if strings.TrimSpace(args.DefaultBudgetUSD) != "" {
-		parsed, err := protocol.ParseUSD(strings.TrimSpace(args.DefaultBudgetUSD))
+		parsed, err := agentcfg.ParseBudget(args.DefaultBudgetUSD)
 		if err != nil {
-			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid default_budget_usd: %w", err))
-		}
-		if parsed < 0 {
-			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, errors.New("default_budget_usd must be >= 0"))
+			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 		}
 		budgetUSD = parsed
 	}
 
 	redactedPrompt, _ := protocol.DefaultRedactor.RedactText(args.SystemPrompt)
-	modelParams, err := normalizeRedactedJSONBytes(args.ModelParams, "model_params")
+	modelParams, err := agentcfg.NormalizeRedactedJSON(args.ModelParams, "model_params")
 	if err != nil {
 		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	memoryPolicy, err := normalizeRedactedJSONBytes(args.MemoryPolicy, "memory_policy")
+	memoryPolicy, err := agentcfg.NormalizeRedactedJSON(args.MemoryPolicy, "memory_policy")
 	if err != nil {
 		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
-	resolvedTools, err := resolveAgentToolSpecsTx(ctx, hctx.Tx, hctx.WorkspaceID, args.Tools)
+	resolvedTools, err := agentcfg.ResolveToolSpecsTx(ctx, hctx.Tx, hctx.WorkspaceID, args.Tools)
 	if err != nil {
 		return HandlerResult{}, err
 	}
@@ -375,16 +353,16 @@ func handleAgentUpdate(ctx context.Context, hctx HandlerContext, argsJSON json.R
 	}
 
 	if args.Name != nil {
-		trimmed := strings.TrimSpace(*args.Name)
-		if trimmed == "" || len(trimmed) > 128 {
-			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, errors.New("name must be 1..128 characters"))
+		trimmed, err := agentcfg.NormalizeName(*args.Name)
+		if err != nil {
+			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 		}
 		curName = trimmed
 	}
 	if args.RoleType != nil {
-		rt := strings.TrimSpace(*args.RoleType)
-		if rt != "primary" && rt != "subagent" && rt != "reviewer" {
-			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid role_type"))
+		rt, err := agentcfg.NormalizeRoleType(*args.RoleType, "")
+		if err != nil {
+			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 		}
 		curRoleType = rt
 	}
@@ -399,30 +377,27 @@ func handleAgentUpdate(ctx context.Context, hctx HandlerContext, argsJSON json.R
 		curPrompt, _ = protocol.DefaultRedactor.RedactText(*args.SystemPrompt)
 	}
 	if args.ModelParams != nil {
-		curParams, err = normalizeRedactedJSONBytes(*args.ModelParams, "model_params")
+		curParams, err = agentcfg.NormalizeRedactedJSON(*args.ModelParams, "model_params")
 		if err != nil {
 			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 		}
 	}
 	if args.MemoryPolicy != nil {
-		curMemPolicy, err = normalizeRedactedJSONBytes(*args.MemoryPolicy, "memory_policy")
+		curMemPolicy, err = agentcfg.NormalizeRedactedJSON(*args.MemoryPolicy, "memory_policy")
 		if err != nil {
 			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 		}
 	}
 	if args.MaxSteps != nil {
-		if *args.MaxSteps < 1 || *args.MaxSteps > 200 {
-			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, errors.New("max_steps must be between 1 and 200"))
+		if err := agentcfg.ValidateMaxSteps(*args.MaxSteps); err != nil {
+			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 		}
 		curMaxSteps = *args.MaxSteps
 	}
 	if args.DefaultBudgetUSD != nil {
-		amt, err := protocol.ParseUSD(strings.TrimSpace(*args.DefaultBudgetUSD))
+		amt, err := agentcfg.ParseBudget(*args.DefaultBudgetUSD)
 		if err != nil {
-			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid default_budget_usd: %w", err))
-		}
-		if amt < 0 {
-			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, errors.New("default_budget_usd must be >= 0"))
+			return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 		}
 		curBudget = amt.ToPGNumeric()
 	}
@@ -432,7 +407,7 @@ func handleAgentUpdate(ctx context.Context, hctx HandlerContext, argsJSON json.R
 
 	var resolvedTools []ResolvedAgentToolSpec
 	if args.Tools != nil {
-		resolvedTools, err = resolveAgentToolSpecsTx(ctx, hctx.Tx, hctx.WorkspaceID, *args.Tools)
+		resolvedTools, err = agentcfg.ResolveToolSpecsTx(ctx, hctx.Tx, hctx.WorkspaceID, *args.Tools)
 		if err != nil {
 			return HandlerResult{}, err
 		}
@@ -501,69 +476,6 @@ func handleAgentUpdate(ctx context.Context, hctx HandlerContext, argsJSON json.R
 	return HandlerResult{ResultJSON: raw}, nil
 }
 
-func resolveAgentToolSpecsTx(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, specs []AgentToolSpec) ([]ResolvedAgentToolSpec, error) {
-	out := make([]ResolvedAgentToolSpec, 0, len(specs))
-	seen := make(map[uuid.UUID]struct{}, len(specs))
-	for _, s := range specs {
-		var toolID uuid.UUID
-		if rawID := strings.TrimSpace(s.ToolID); rawID != "" {
-			parsed, err := uuid.Parse(rawID)
-			if err != nil || parsed == uuid.Nil {
-				return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid tool_id"))
-			}
-			var tWS *uuid.UUID
-			err = tx.QueryRow(ctx, `SELECT id, workspace_id FROM tools WHERE id = $1 AND is_enabled = true`, parsed).Scan(&toolID, &tWS)
-			if err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("tool %s not found", parsed))
-				}
-				return nil, err
-			}
-			if tWS != nil && *tWS != workspaceID {
-				return nil, connect.NewError(connect.CodePermissionDenied, errors.New("tool belongs to another workspace"))
-			}
-		} else if key := strings.TrimSpace(s.BuiltinKey); key != "" {
-			err := tx.QueryRow(ctx, `
-				SELECT id FROM tools
-				WHERE builtin_key = $1 AND is_enabled = true AND (workspace_id IS NULL OR workspace_id = $2)
-				LIMIT 1`,
-				key, workspaceID,
-			).Scan(&toolID)
-			if err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("builtin tool %q not found", key))
-				}
-				return nil, err
-			}
-		} else {
-			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("each tool entry requires tool_id or builtin_key"))
-		}
-
-		if _, dup := seen[toolID]; dup {
-			continue
-		}
-		seen[toolID] = struct{}{}
-
-		policy := strings.TrimSpace(s.ApprovalPolicy)
-		if policy == "" {
-			policy = "require_approval"
-		}
-		if _, ok := approvalPolicyRank(policy); !ok {
-			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid approval_policy %q", policy))
-		}
-		rules, err := normalizeRedactedJSONBytes(s.PolicyRules, "policy_rules")
-		if err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, err)
-		}
-		out = append(out, ResolvedAgentToolSpec{
-			ToolID:         toolID,
-			ApprovalPolicy: policy,
-			PolicyRules:    rules,
-		})
-	}
-	return out, nil
-}
-
 type rowScanner interface {
 	Scan(dest ...any) error
 }
@@ -609,19 +521,4 @@ func scanAgentView(row rowScanner) (agentView, uuid.UUID, error) {
 		CreatedAt:        created,
 		UpdatedAt:        updated,
 	}, id, nil
-}
-
-func normalizeRedactedJSONBytes(raw json.RawMessage, field string) ([]byte, error) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return []byte("{}"), nil
-	}
-	if !json.Valid([]byte(trimmed)) {
-		return nil, fmt.Errorf("%s must be valid JSON", field)
-	}
-	redacted, _ := protocol.DefaultRedactor.RedactJSON([]byte(trimmed))
-	if !json.Valid(redacted) {
-		return nil, fmt.Errorf("%s failed redaction validation", field)
-	}
-	return redacted, nil
 }

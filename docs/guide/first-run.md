@@ -104,7 +104,7 @@ curl -fsS http://127.0.0.1:8443/healthz
 
 ### B5. （可选）用 CLI 管理 Hub
 
-`agent-cli` 只负责 Hub 侧管理（登录、工作区、成员、入网令牌、设备、工作树登记），**不会运行节点**。只想跑节点时可以直接跳到 B6：
+`agent-cli` 只负责 Hub 侧管理（登录、工作区、成员、智能体、入网令牌、设备、工作树登记），**不会运行节点**。只想跑节点时可以直接跳到 B6：
 
 ```bash
 go run ./cmd/agent-cli login \
@@ -114,9 +114,10 @@ go run ./cmd/agent-cli login \
 
 go run ./cmd/agent-cli me
 go run ./cmd/agent-cli workspace list
+go run ./cmd/agent-cli agent list
 ```
 
-`me` 能打印出用户和工作空间，就说明 Hub、数据库和 CLI 已经串起来了。
+`me` 能打印出用户和工作空间，就说明 Hub、数据库和 CLI 已经串起来了。模型目录配置好后，可用 `agent-cli agent create --name reviewer --model-id <model-uuid> --tool task_create:require_approval` 创建智能体（`agent list|get|create|update|delete`，删除需 `--yes`）；也可重新执行 `agent-hub bootstrap --default-agent-model <model-uuid|model_code>`（或 `agent-cli bootstrap` 同名参数）幂等种一个默认智能体。
 
 ### B6. 一键接入节点（`agent-node setup`，推荐）
 

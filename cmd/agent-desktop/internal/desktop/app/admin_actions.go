@@ -98,6 +98,12 @@ func (a *App) RefreshAdmin() {
 			s.Admin.Members = nil
 			s.Admin.Devices = nil
 			s.Admin.Agents = nil
+			s.Admin.BuiltinTools = nil
+			s.Admin.BuiltinToolsLoading = false
+			s.Admin.BuiltinToolsErr = ""
+			s.Admin.AgentDetail = nil
+			s.Admin.AgentDetailLoading = false
+			s.Admin.AgentDetailErr = ""
 			s.Admin.Providers = nil
 			s.Admin.Models = nil
 			s.Admin.Secrets = nil
@@ -123,6 +129,10 @@ func (a *App) RefreshAdmin() {
 		s.Admin.MembersLoading = true
 		s.Admin.DevicesLoading = true
 		s.Admin.AgentsLoading = true
+		s.Admin.BuiltinToolsLoading = true
+		s.Admin.AgentDetail = nil
+		s.Admin.AgentDetailLoading = false
+		s.Admin.AgentDetailErr = ""
 		s.Admin.ProvidersLoading = true
 		s.Admin.ModelsLoading = true
 		s.Admin.SecretsLoading = true
@@ -138,6 +148,7 @@ func (a *App) RefreshAdmin() {
 		s.Admin.MembersErr = ""
 		s.Admin.DevicesErr = ""
 		s.Admin.AgentsErr = ""
+		s.Admin.BuiltinToolsErr = ""
 		s.Admin.ProvidersErr = ""
 		s.Admin.ModelsErr = ""
 		s.Admin.SecretsErr = ""
@@ -248,6 +259,20 @@ func (a *App) RefreshAdmin() {
 			})
 		}
 
+		tools, toolsErr := api.ListBuiltinCatalog(ctx, workspaceID)
+		if toolsErr != nil {
+			a.updateAdmin(workspaceID, epoch, func(s *State) {
+				s.Admin.BuiltinToolsLoading = false
+				s.Admin.BuiltinToolsErr = i18n.T("admin.error.load", hubclient.DescribeError(toolsErr))
+			})
+		} else {
+			a.updateAdmin(workspaceID, epoch, func(s *State) {
+				s.Admin.BuiltinTools = tools
+				s.Admin.BuiltinToolsLoading = false
+				s.Admin.BuiltinToolsErr = ""
+			})
+		}
+
 		providers, providersErr := api.ListModelProviders(ctx, workspaceID, false)
 		if providersErr != nil {
 			a.updateAdmin(workspaceID, epoch, func(s *State) {
@@ -349,7 +374,7 @@ func (a *App) SetAdminDeviceFilter(status string, includeRevoked bool) {
 	a.RefreshAdmin()
 }
 
-// RefreshAgents reloads the read-only agent list.
+// RefreshAgents reloads the agent list and tool catalog.
 func (a *App) RefreshAgents() { a.RefreshAdmin() }
 
 // CreateWorkspace creates a workspace and reloads the switcher.
@@ -717,6 +742,8 @@ func (a *App) ConfirmAdmin() {
 		a.DeleteNotificationChannel(confirm.ChannelID)
 	case AdminConfirmDeleteMemory:
 		a.DeleteMemory(confirm.MemoryID, confirm.MemoryGlobal)
+	case AdminConfirmDeleteAgent:
+		a.DeleteAgent(confirm.AgentID)
 	case AdminConfirmReembed:
 		a.ReembedMemories(confirm.ReembedLimit)
 	}

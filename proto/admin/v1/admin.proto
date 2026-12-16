@@ -32,8 +32,25 @@ service AdminService {
   rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
 
   // ListAgents returns workspace agents plus (by default) global agents.
-  // Read-only; tool grants and prompts are projected, never mutated.
+  // Tool grants and prompts are projected. Global agents are read-only.
   rpc ListAgents(ListAgentsRequest) returns (ListAgentsResponse);
+
+  // GetAgent returns one workspace agent with its editable tool grants.
+  // Global agents are read-only and not returned by this RPC.
+  rpc GetAgent(GetAgentRequest) returns (GetAgentResponse);
+
+  // CreateAgent creates a workspace agent with its tool grants. Workspace
+  // owner/admin (or system owner/admin) only.
+  rpc CreateAgent(CreateAgentRequest) returns (CreateAgentResponse);
+
+  // UpdateAgent partially updates a workspace agent. Workspace owner/admin
+  // (or system owner/admin) only. Passing replace_tools replaces all grants.
+  rpc UpdateAgent(UpdateAgentRequest) returns (UpdateAgentResponse);
+
+  // DeleteAgent deletes an unreferenced workspace agent. Workspace owner/admin
+  // (or system owner/admin) only. Agents referenced by sessions or
+  // delegations are rejected with FAILED_PRECONDITION.
+  rpc DeleteAgent(DeleteAgentRequest) returns (DeleteAgentResponse);
 
   // GetUsageSummary aggregates one workspace's spend for a period from the
   // authoritative rows (sessions.spent_usd/reserved_budget_usd,
@@ -248,6 +265,110 @@ message ListAgentsRequest {
 message ListAgentsResponse {
   repeated AgentSummary agents = 1;
   int64 total_count = 2;
+}
+
+// AgentToolGrant is one editable tool grant for an agent.
+message AgentToolGrant {
+  string tool_id = 1;
+  string builtin_key = 2;
+  string name = 3;
+  // One of auto, rule_based, require_approval, deny.
+  string approval_policy = 4;
+  string policy_rules_json = 5;
+}
+
+// AgentDetail is the editable projection of a workspace agent. Prompts and
+// model/memory policy JSON are redacted on write and bounded on read.
+message AgentDetail {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  string role_type = 4;
+  string model_id = 5;
+  string model_display_name = 6;
+  string system_prompt = 7;
+  string model_params_json = 8;
+  string memory_policy_json = 9;
+  int32 max_steps = 10;
+  string default_budget_usd = 11;
+  bool is_default = 12;
+  repeated AgentToolGrant tools = 13;
+  google.protobuf.Timestamp created_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+}
+
+// AgentToolGrantInput selects a tool by tool_id or builtin_key. The approval
+// policy defaults to require_approval when empty.
+message AgentToolGrantInput {
+  string tool_id = 1;
+  string builtin_key = 2;
+  string approval_policy = 3;
+  string policy_rules_json = 4;
+}
+
+message GetAgentRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  string agent_id = 2;
+}
+
+message GetAgentResponse {
+  AgentDetail agent = 1;
+}
+
+message CreateAgentRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  string name = 2;
+  // primary (default), subagent, or reviewer.
+  string role_type = 3;
+  string model_id = 4;
+  string system_prompt = 5;
+  string model_params_json = 6;
+  string memory_policy_json = 7;
+  // 1..200; 0 uses the default 30.
+  int32 max_steps = 8;
+  // Fixed-point USD string; empty uses the default 3.000000.
+  string default_budget_usd = 9;
+  bool is_default = 10;
+  repeated AgentToolGrantInput tools = 11;
+}
+
+message CreateAgentResponse {
+  AgentDetail agent = 1;
+}
+
+message UpdateAgentRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  string agent_id = 2;
+  optional string name = 3;
+  optional string role_type = 4;
+  optional string model_id = 5;
+  optional string system_prompt = 6;
+  optional string model_params_json = 7;
+  optional string memory_policy_json = 8;
+  optional int32 max_steps = 9;
+  optional string default_budget_usd = 10;
+  optional bool is_default = 11;
+  // Ignored unless replace_tools is true. When replace_tools is true an empty
+  // list clears every grant.
+  repeated AgentToolGrantInput tools = 12;
+  bool replace_tools = 13;
+}
+
+message UpdateAgentResponse {
+  AgentDetail agent = 1;
+}
+
+message DeleteAgentRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  string agent_id = 2;
+}
+
+message DeleteAgentResponse {
+  bool deleted = 1;
 }
 
 // ============================================================================

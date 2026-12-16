@@ -14,7 +14,6 @@ import {
   archiveWorkspace,
   createEnrollmentToken,
   createWorkspace,
-  listAgents,
   listDevices,
   listMembers,
   listWorkspaces,
@@ -25,6 +24,12 @@ import {
   updateWorkspace,
 } from "./admin-api.js";
 import { confirmAction, openAddMember, openCreateWorkspace, openEnrollment } from "./admin-dialogs.js";
+import { openAgentDialog } from "./admin-agents-dialogs.js";
+import {
+  canWriteAgents,
+  ensureAgentSelection,
+  loadAgentsSection,
+} from "./admin-agents.js";
 import { render } from "./admin-render.js";
 import { loadUsageSection } from "./admin-usage.js";
 import { loadMemorySection } from "./admin-memory.js";
@@ -76,6 +81,7 @@ export class AdminView {
     this.members = [];
     this.devices = [];
     this.agents = [];
+    this.builtinTools = [];
     this.providers = [];
     this.models = [];
     this.globalSecrets = [];
@@ -91,6 +97,7 @@ export class AdminView {
       workspaces: "",
       members: "",
       devices: "",
+      agents: "",
       usage: "",
       memory: "",
       a2a: "",
@@ -332,6 +339,7 @@ export class AdminView {
     this.members = [];
     this.devices = [];
     this.agents = [];
+    this.builtinTools = [];
     this.providers = [];
     this.models = [];
     this.globalSecrets = [];
@@ -347,6 +355,7 @@ export class AdminView {
       workspaces: "",
       members: "",
       devices: "",
+      agents: "",
       usage: "",
       memory: "",
       a2a: "",
@@ -413,7 +422,10 @@ export class AdminView {
   }
 
   ensureSelection() {
-    if (this.section === "agents") return;
+    if (this.section === "agents") {
+      ensureAgentSelection(this);
+      return;
+    }
     if (this.section === "usage") return;
     if (this.section === "memory" || this.section === "a2a") return;
     if (this.section === "audit" || this.section === "deliveries") return;
@@ -447,8 +459,7 @@ export class AdminView {
   }
 
   async loadAgents() {
-    const result = await listAgents(this.activeWorkspaceId(), { includeGlobal: true });
-    this.agents = result.agents;
+    await loadAgentsSection(this);
   }
 
   // --- navigation --------------------------------------------------------
@@ -545,7 +556,9 @@ export class AdminView {
     if (this.section === "workspaces") openCreateWorkspace(this);
     else if (this.section === "members") openAddMember(this);
     else if (this.section === "devices") openEnrollment(this);
-    else if (this.section === "models") {
+    else if (this.section === "agents") {
+      if (canWriteAgents(this)) openAgentDialog(this);
+    } else if (this.section === "models") {
       if (!this.isSystemAdmin()) return;
       if (this.modelView === "models") openModelDialog(this);
       else openProviderDialog(this);

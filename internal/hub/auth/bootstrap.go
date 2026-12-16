@@ -35,7 +35,12 @@ type BootstrapOptions struct {
 	EnrollmentACLRole       string
 	EnrollmentNote          string
 	ForceNewEnrollmentToken bool
-	BcryptCost              int
+	// DefaultAgentModel optionally seeds a default workspace agent on first
+	// bootstrap. It accepts a model UUID or a unique enabled model_code. When
+	// the workspace already has an agent, bootstrap reuses the existing default
+	// (or oldest) agent instead of creating another one.
+	DefaultAgentModel string
+	BcryptCost        int
 }
 
 // BootstrapResult reports the seeded or existing owner, workspace, board, and enrollment token.
@@ -52,6 +57,10 @@ type BootstrapResult struct {
 	CreatedUser         bool
 	CreatedWorkspace    bool
 	CreatedEnrollment   bool
+	// DefaultAgentID is set when DefaultAgentModel was requested and an agent
+	// was seeded or already existed in the workspace.
+	DefaultAgentID      uuid.UUID
+	CreatedDefaultAgent bool
 }
 
 // Bootstrap idempotently provisions the initial owner user, personal workspace with canonical
@@ -184,6 +193,43 @@ func Bootstrap(ctx context.Context, pool *pgxpool.Pool, opts BootstrapOptions) (
 		}
 		res.BoardID = boardID
 
+		// 2b. Optional idempotent default workspace agent. The model catalog is
+		// global, so the requested model must already exist; a bad reference
+		// fails the whole bootstrap transaction with a clear error.
+		if rawModel := strings.TrimSpace(opts.DefaultAgentModel); rawModel != "" {
+			modelID, err := resolveBootstrapModelTx(ctx, tx, rawModel)
+			if err != nil {
+				return err
+			}
+			var existingAgentID uuid.UUID
+			err = tx.QueryRow(ctx, `
+				SELECT id FROM agents
+				WHERE workspace_id = $1
+				ORDER BY is_default DESC, created_at ASC, id ASC
+				LIMIT 1`,
+				res.WorkspaceID,
+			).Scan(&existingAgentID)
+			switch {
+			case err == nil:
+				res.DefaultAgentID = existingAgentID
+			case errors.Is(err, pgx.ErrNoRows):
+				agentID := uuid.New()
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO agents (
+						id, workspace_id, name, role_type, model_id,
+						system_prompt, max_steps, default_budget_usd, is_default
+					) VALUES ($1, $2, 'default', 'primary', $3, '', 30, 3.000000, true)`,
+					agentID, res.WorkspaceID, modelID,
+				); err != nil {
+					return fmt.Errorf("seed default agent: %w", err)
+				}
+				res.DefaultAgentID = agentID
+				res.CreatedDefaultAgent = true
+			default:
+				return fmt.Errorf("lookup workspace agents: %w", err)
+			}
+		}
+
 		// 3. Idempotent initial enrollment token.
 		if !opts.ForceNewEnrollmentToken {
 			var tokID uuid.UUID
@@ -236,6 +282,48 @@ func Bootstrap(ctx context.Context, pool *pgxpool.Pool, opts BootstrapOptions) (
 		return nil, err
 	}
 	return res, nil
+}
+
+// resolveBootstrapModelTx resolves a model UUID or a unique enabled model_code.
+func resolveBootstrapModelTx(ctx context.Context, tx pgx.Tx, raw string) (uuid.UUID, error) {
+	if parsed, err := uuid.Parse(raw); err == nil && parsed != uuid.Nil {
+		var id uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT id FROM models WHERE id = $1 AND is_enabled = true`, parsed).Scan(&id)
+		if err == nil {
+			return id, nil
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, fmt.Errorf("auth: default agent model %s not found or disabled", raw)
+		}
+		return uuid.Nil, fmt.Errorf("lookup default agent model: %w", err)
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT id FROM models
+		WHERE model_code = $1 AND is_enabled = true
+		LIMIT 2`, raw)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("lookup default agent model: %w", err)
+	}
+	defer rows.Close()
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return uuid.Nil, fmt.Errorf("scan default agent model: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return uuid.Nil, fmt.Errorf("lookup default agent model: %w", err)
+	}
+	switch len(ids) {
+	case 0:
+		return uuid.Nil, fmt.Errorf("auth: default agent model %q not found or disabled", raw)
+	case 1:
+		return ids[0], nil
+	default:
+		return uuid.Nil, fmt.Errorf("auth: default agent model_code %q is ambiguous; pass the model UUID instead", raw)
+	}
 }
 
 func isValidEnrollmentACLRole(role string) bool {

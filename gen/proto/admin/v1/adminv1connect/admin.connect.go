@@ -43,6 +43,17 @@ const (
 	AdminServiceListDevicesProcedure = "/admin.v1.AdminService/ListDevices"
 	// AdminServiceListAgentsProcedure is the fully-qualified name of the AdminService's ListAgents RPC.
 	AdminServiceListAgentsProcedure = "/admin.v1.AdminService/ListAgents"
+	// AdminServiceGetAgentProcedure is the fully-qualified name of the AdminService's GetAgent RPC.
+	AdminServiceGetAgentProcedure = "/admin.v1.AdminService/GetAgent"
+	// AdminServiceCreateAgentProcedure is the fully-qualified name of the AdminService's CreateAgent
+	// RPC.
+	AdminServiceCreateAgentProcedure = "/admin.v1.AdminService/CreateAgent"
+	// AdminServiceUpdateAgentProcedure is the fully-qualified name of the AdminService's UpdateAgent
+	// RPC.
+	AdminServiceUpdateAgentProcedure = "/admin.v1.AdminService/UpdateAgent"
+	// AdminServiceDeleteAgentProcedure is the fully-qualified name of the AdminService's DeleteAgent
+	// RPC.
+	AdminServiceDeleteAgentProcedure = "/admin.v1.AdminService/DeleteAgent"
 	// AdminServiceGetUsageSummaryProcedure is the fully-qualified name of the AdminService's
 	// GetUsageSummary RPC.
 	AdminServiceGetUsageSummaryProcedure = "/admin.v1.AdminService/GetUsageSummary"
@@ -90,8 +101,21 @@ type AdminServiceClient interface {
 	// included.
 	ListDevices(context.Context, *connect.Request[v1.ListDevicesRequest]) (*connect.Response[v1.ListDevicesResponse], error)
 	// ListAgents returns workspace agents plus (by default) global agents.
-	// Read-only; tool grants and prompts are projected, never mutated.
+	// Tool grants and prompts are projected. Global agents are read-only.
 	ListAgents(context.Context, *connect.Request[v1.ListAgentsRequest]) (*connect.Response[v1.ListAgentsResponse], error)
+	// GetAgent returns one workspace agent with its editable tool grants.
+	// Global agents are read-only and not returned by this RPC.
+	GetAgent(context.Context, *connect.Request[v1.GetAgentRequest]) (*connect.Response[v1.GetAgentResponse], error)
+	// CreateAgent creates a workspace agent with its tool grants. Workspace
+	// owner/admin (or system owner/admin) only.
+	CreateAgent(context.Context, *connect.Request[v1.CreateAgentRequest]) (*connect.Response[v1.CreateAgentResponse], error)
+	// UpdateAgent partially updates a workspace agent. Workspace owner/admin
+	// (or system owner/admin) only. Passing replace_tools replaces all grants.
+	UpdateAgent(context.Context, *connect.Request[v1.UpdateAgentRequest]) (*connect.Response[v1.UpdateAgentResponse], error)
+	// DeleteAgent deletes an unreferenced workspace agent. Workspace owner/admin
+	// (or system owner/admin) only. Agents referenced by sessions or
+	// delegations are rejected with FAILED_PRECONDITION.
+	DeleteAgent(context.Context, *connect.Request[v1.DeleteAgentRequest]) (*connect.Response[v1.DeleteAgentResponse], error)
 	// GetUsageSummary aggregates one workspace's spend for a period from the
 	// authoritative rows (sessions.spent_usd/reserved_budget_usd,
 	// messages.cost_usd for settled messages, agent_delegations) and optionally
@@ -184,6 +208,30 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("ListAgents")),
 			connect.WithClientOptions(opts...),
 		),
+		getAgent: connect.NewClient[v1.GetAgentRequest, v1.GetAgentResponse](
+			httpClient,
+			baseURL+AdminServiceGetAgentProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("GetAgent")),
+			connect.WithClientOptions(opts...),
+		),
+		createAgent: connect.NewClient[v1.CreateAgentRequest, v1.CreateAgentResponse](
+			httpClient,
+			baseURL+AdminServiceCreateAgentProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("CreateAgent")),
+			connect.WithClientOptions(opts...),
+		),
+		updateAgent: connect.NewClient[v1.UpdateAgentRequest, v1.UpdateAgentResponse](
+			httpClient,
+			baseURL+AdminServiceUpdateAgentProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("UpdateAgent")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteAgent: connect.NewClient[v1.DeleteAgentRequest, v1.DeleteAgentResponse](
+			httpClient,
+			baseURL+AdminServiceDeleteAgentProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("DeleteAgent")),
+			connect.WithClientOptions(opts...),
+		),
 		getUsageSummary: connect.NewClient[v1.GetUsageSummaryRequest, v1.GetUsageSummaryResponse](
 			httpClient,
 			baseURL+AdminServiceGetUsageSummaryProcedure,
@@ -253,6 +301,10 @@ type adminServiceClient struct {
 	listUsers                  *connect.Client[v1.ListUsersRequest, v1.ListUsersResponse]
 	listDevices                *connect.Client[v1.ListDevicesRequest, v1.ListDevicesResponse]
 	listAgents                 *connect.Client[v1.ListAgentsRequest, v1.ListAgentsResponse]
+	getAgent                   *connect.Client[v1.GetAgentRequest, v1.GetAgentResponse]
+	createAgent                *connect.Client[v1.CreateAgentRequest, v1.CreateAgentResponse]
+	updateAgent                *connect.Client[v1.UpdateAgentRequest, v1.UpdateAgentResponse]
+	deleteAgent                *connect.Client[v1.DeleteAgentRequest, v1.DeleteAgentResponse]
 	getUsageSummary            *connect.Client[v1.GetUsageSummaryRequest, v1.GetUsageSummaryResponse]
 	listUsageSnapshots         *connect.Client[v1.ListUsageSnapshotsRequest, v1.ListUsageSnapshotsResponse]
 	listUsageRecords           *connect.Client[v1.ListUsageRecordsRequest, v1.ListUsageRecordsResponse]
@@ -283,6 +335,26 @@ func (c *adminServiceClient) ListDevices(ctx context.Context, req *connect.Reque
 // ListAgents calls admin.v1.AdminService.ListAgents.
 func (c *adminServiceClient) ListAgents(ctx context.Context, req *connect.Request[v1.ListAgentsRequest]) (*connect.Response[v1.ListAgentsResponse], error) {
 	return c.listAgents.CallUnary(ctx, req)
+}
+
+// GetAgent calls admin.v1.AdminService.GetAgent.
+func (c *adminServiceClient) GetAgent(ctx context.Context, req *connect.Request[v1.GetAgentRequest]) (*connect.Response[v1.GetAgentResponse], error) {
+	return c.getAgent.CallUnary(ctx, req)
+}
+
+// CreateAgent calls admin.v1.AdminService.CreateAgent.
+func (c *adminServiceClient) CreateAgent(ctx context.Context, req *connect.Request[v1.CreateAgentRequest]) (*connect.Response[v1.CreateAgentResponse], error) {
+	return c.createAgent.CallUnary(ctx, req)
+}
+
+// UpdateAgent calls admin.v1.AdminService.UpdateAgent.
+func (c *adminServiceClient) UpdateAgent(ctx context.Context, req *connect.Request[v1.UpdateAgentRequest]) (*connect.Response[v1.UpdateAgentResponse], error) {
+	return c.updateAgent.CallUnary(ctx, req)
+}
+
+// DeleteAgent calls admin.v1.AdminService.DeleteAgent.
+func (c *adminServiceClient) DeleteAgent(ctx context.Context, req *connect.Request[v1.DeleteAgentRequest]) (*connect.Response[v1.DeleteAgentResponse], error) {
+	return c.deleteAgent.CallUnary(ctx, req)
 }
 
 // GetUsageSummary calls admin.v1.AdminService.GetUsageSummary.
@@ -350,8 +422,21 @@ type AdminServiceHandler interface {
 	// included.
 	ListDevices(context.Context, *connect.Request[v1.ListDevicesRequest]) (*connect.Response[v1.ListDevicesResponse], error)
 	// ListAgents returns workspace agents plus (by default) global agents.
-	// Read-only; tool grants and prompts are projected, never mutated.
+	// Tool grants and prompts are projected. Global agents are read-only.
 	ListAgents(context.Context, *connect.Request[v1.ListAgentsRequest]) (*connect.Response[v1.ListAgentsResponse], error)
+	// GetAgent returns one workspace agent with its editable tool grants.
+	// Global agents are read-only and not returned by this RPC.
+	GetAgent(context.Context, *connect.Request[v1.GetAgentRequest]) (*connect.Response[v1.GetAgentResponse], error)
+	// CreateAgent creates a workspace agent with its tool grants. Workspace
+	// owner/admin (or system owner/admin) only.
+	CreateAgent(context.Context, *connect.Request[v1.CreateAgentRequest]) (*connect.Response[v1.CreateAgentResponse], error)
+	// UpdateAgent partially updates a workspace agent. Workspace owner/admin
+	// (or system owner/admin) only. Passing replace_tools replaces all grants.
+	UpdateAgent(context.Context, *connect.Request[v1.UpdateAgentRequest]) (*connect.Response[v1.UpdateAgentResponse], error)
+	// DeleteAgent deletes an unreferenced workspace agent. Workspace owner/admin
+	// (or system owner/admin) only. Agents referenced by sessions or
+	// delegations are rejected with FAILED_PRECONDITION.
+	DeleteAgent(context.Context, *connect.Request[v1.DeleteAgentRequest]) (*connect.Response[v1.DeleteAgentResponse], error)
 	// GetUsageSummary aggregates one workspace's spend for a period from the
 	// authoritative rows (sessions.spent_usd/reserved_budget_usd,
 	// messages.cost_usd for settled messages, agent_delegations) and optionally
@@ -440,6 +525,30 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("ListAgents")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceGetAgentHandler := connect.NewUnaryHandler(
+		AdminServiceGetAgentProcedure,
+		svc.GetAgent,
+		connect.WithSchema(adminServiceMethods.ByName("GetAgent")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceCreateAgentHandler := connect.NewUnaryHandler(
+		AdminServiceCreateAgentProcedure,
+		svc.CreateAgent,
+		connect.WithSchema(adminServiceMethods.ByName("CreateAgent")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceUpdateAgentHandler := connect.NewUnaryHandler(
+		AdminServiceUpdateAgentProcedure,
+		svc.UpdateAgent,
+		connect.WithSchema(adminServiceMethods.ByName("UpdateAgent")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceDeleteAgentHandler := connect.NewUnaryHandler(
+		AdminServiceDeleteAgentProcedure,
+		svc.DeleteAgent,
+		connect.WithSchema(adminServiceMethods.ByName("DeleteAgent")),
+		connect.WithHandlerOptions(opts...),
+	)
 	adminServiceGetUsageSummaryHandler := connect.NewUnaryHandler(
 		AdminServiceGetUsageSummaryProcedure,
 		svc.GetUsageSummary,
@@ -510,6 +619,14 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceListDevicesHandler.ServeHTTP(w, r)
 		case AdminServiceListAgentsProcedure:
 			adminServiceListAgentsHandler.ServeHTTP(w, r)
+		case AdminServiceGetAgentProcedure:
+			adminServiceGetAgentHandler.ServeHTTP(w, r)
+		case AdminServiceCreateAgentProcedure:
+			adminServiceCreateAgentHandler.ServeHTTP(w, r)
+		case AdminServiceUpdateAgentProcedure:
+			adminServiceUpdateAgentHandler.ServeHTTP(w, r)
+		case AdminServiceDeleteAgentProcedure:
+			adminServiceDeleteAgentHandler.ServeHTTP(w, r)
 		case AdminServiceGetUsageSummaryProcedure:
 			adminServiceGetUsageSummaryHandler.ServeHTTP(w, r)
 		case AdminServiceListUsageSnapshotsProcedure:
@@ -553,6 +670,22 @@ func (UnimplementedAdminServiceHandler) ListDevices(context.Context, *connect.Re
 
 func (UnimplementedAdminServiceHandler) ListAgents(context.Context, *connect.Request[v1.ListAgentsRequest]) (*connect.Response[v1.ListAgentsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.ListAgents is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) GetAgent(context.Context, *connect.Request[v1.GetAgentRequest]) (*connect.Response[v1.GetAgentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.GetAgent is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) CreateAgent(context.Context, *connect.Request[v1.CreateAgentRequest]) (*connect.Response[v1.CreateAgentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.CreateAgent is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) UpdateAgent(context.Context, *connect.Request[v1.UpdateAgentRequest]) (*connect.Response[v1.UpdateAgentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.UpdateAgent is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) DeleteAgent(context.Context, *connect.Request[v1.DeleteAgentRequest]) (*connect.Response[v1.DeleteAgentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("admin.v1.AdminService.DeleteAgent is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) GetUsageSummary(context.Context, *connect.Request[v1.GetUsageSummaryRequest]) (*connect.Response[v1.GetUsageSummaryResponse], error) {

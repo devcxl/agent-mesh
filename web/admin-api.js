@@ -20,6 +20,11 @@ export const ADMIN_PATHS = {
   listMembers: "/admin.v1.AdminService/ListWorkspaceMembers",
   listDevices: "/admin.v1.AdminService/ListDevices",
   listAgents: "/admin.v1.AdminService/ListAgents",
+  getAgent: "/admin.v1.AdminService/GetAgent",
+  createAgent: "/admin.v1.AdminService/CreateAgent",
+  updateAgent: "/admin.v1.AdminService/UpdateAgent",
+  deleteAgent: "/admin.v1.AdminService/DeleteAgent",
+  listBuiltinCatalog: "/tool.v1.BuiltinToolService/ListBuiltinCatalog",
   createEnrollmentToken: "/enrollment.v1.EnrollmentService/CreateEnrollmentToken",
   revokeDevice: "/enrollment.v1.EnrollmentService/RevokeDevice",
 };
@@ -343,4 +348,113 @@ export async function listAgents(
     })),
     totalCount: Number(response.totalCount || response.total_count || 0),
   };
+}
+
+function normalizeAgentToolGrant(grant) {
+  const raw = grant || {};
+  return {
+    toolId: raw.toolId || raw.tool_id || "",
+    builtinKey: raw.builtinKey || raw.builtin_key || "",
+    name: raw.name || "",
+    approvalPolicy: raw.approvalPolicy || raw.approval_policy || "require_approval",
+    policyRulesJson:
+      raw.policyRulesJson || raw.policy_rules_json || raw.policyRules || raw.policy_rules || "{}",
+  };
+}
+
+export function normalizeAgentDetail(agent) {
+  const raw = agent || {};
+  return {
+    id: raw.id || "",
+    workspaceId: raw.workspaceId || raw.workspace_id || "",
+    name: raw.name || "",
+    roleType: raw.roleType || raw.role_type || "",
+    modelId: raw.modelId || raw.model_id || "",
+    modelDisplayName: raw.modelDisplayName || raw.model_display_name || "",
+    systemPrompt: raw.systemPrompt || raw.system_prompt || "",
+    modelParamsJson: raw.modelParamsJson || raw.model_params_json || "{}",
+    memoryPolicyJson: raw.memoryPolicyJson || raw.memory_policy_json || "{}",
+    maxSteps: Number(raw.maxSteps ?? raw.max_steps ?? 0),
+    defaultBudgetUsd: raw.defaultBudgetUsd || raw.default_budget_usd || "",
+    isDefault: Boolean(raw.isDefault ?? raw.is_default),
+    tools: (Array.isArray(raw.tools) ? raw.tools : []).map(normalizeAgentToolGrant),
+    createdAt: raw.createdAt || raw.created_at || "",
+    updatedAt: raw.updatedAt || raw.updated_at || "",
+  };
+}
+
+function agentToolGrantInput(tool) {
+  const body = {
+    approvalPolicy: tool.approvalPolicy || "require_approval",
+    policyRulesJson: tool.policyRulesJson || "{}",
+  };
+  if (tool.builtinKey) body.builtinKey = tool.builtinKey;
+  else if (tool.toolId) body.toolId = tool.toolId;
+  return body;
+}
+
+function agentWriteBody(input) {
+  return {
+    name: input.name,
+    roleType: input.roleType,
+    modelId: input.modelId,
+    systemPrompt: input.systemPrompt || "",
+    modelParamsJson: input.modelParamsJson || "{}",
+    memoryPolicyJson: input.memoryPolicyJson || "{}",
+    maxSteps: input.maxSteps,
+    defaultBudgetUsd: input.defaultBudgetUsd || "",
+    isDefault: Boolean(input.isDefault),
+    tools: (Array.isArray(input.tools) ? input.tools : []).map(agentToolGrantInput),
+  };
+}
+
+export async function getAgent(workspaceId, agentId) {
+  const response = await rpc(
+    ADMIN_PATHS.getAgent,
+    { workspaceId, agentId },
+    { workspaceId },
+  );
+  return response.agent ? normalizeAgentDetail(response.agent) : null;
+}
+
+export async function createAgent(workspaceId, input) {
+  const body = { workspaceId, ...agentWriteBody(input) };
+  const response = await rpc(ADMIN_PATHS.createAgent, body, { workspaceId });
+  return response.agent ? normalizeAgentDetail(response.agent) : null;
+}
+
+export async function updateAgent(workspaceId, agentId, input) {
+  const body = {
+    workspaceId,
+    agentId,
+    ...agentWriteBody(input),
+    replaceTools: true,
+  };
+  const response = await rpc(ADMIN_PATHS.updateAgent, body, { workspaceId });
+  return response.agent ? normalizeAgentDetail(response.agent) : null;
+}
+
+export async function deleteAgent(workspaceId, agentId) {
+  const response = await rpc(
+    ADMIN_PATHS.deleteAgent,
+    { workspaceId, agentId },
+    { workspaceId },
+  );
+  return Boolean(response.deleted);
+}
+
+export async function listBuiltinCatalog(workspaceId) {
+  const response = await rpc(
+    ADMIN_PATHS.listBuiltinCatalog,
+    { workspaceId },
+    { workspaceId },
+  );
+  return (Array.isArray(response.tools) ? response.tools : []).map((tool) => ({
+    id: tool.id || "",
+    builtinKey: tool.builtinKey || tool.builtin_key || "",
+    name: tool.name || "",
+    description: tool.description || "",
+    isEnabled: Boolean(tool.isEnabled ?? tool.is_enabled),
+    approvalPolicy: tool.approvalPolicy || tool.approval_policy || "",
+  }));
 }
