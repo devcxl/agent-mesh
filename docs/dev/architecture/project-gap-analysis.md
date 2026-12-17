@@ -204,5 +204,5 @@ Hub 与 Node 已初始化 OTel，Hub 的 ConnectRPC 拦截器会建立入口 spa
 
 - 复核基线为 `8f04c17`（Waves 1–3 合并后），beta.4 复审基线为 `83d8484`。本工作树执行了 `gofmt`、`buf lint`、`buf generate`（两次）、`sqlc generate`（两次）、`go build ./...`（linux/windows/darwin）、`go vet ./...`、根模块与 Desktop `-race` 全量测试。
 - 新增 `TestRunTurn_FinalPushFailureBlocksCompletionAndReplaysOnce`（Node 最终推送失败/补发唯一性）、`TestPushMessageBlocksTerminalRepublishIntegration`（Hub 终态重发 + Flusher 驱逐，需 PostgreSQL）、`TestRegisterAndListWorktreesIntegration`（需 PostgreSQL）、`TestWorkerReconcileBackfillsMissingSessions` 与 `TestWorkerReconcileFallsBackToCreatedTrigger`。
-- beta.4 门禁使用全新 PostgreSQL 16 + pgvector 数据库，goose 迁移到当时的 v13（39 张核心表、33 张 FORCE RLS 表；当前 beta.11 为 v24/44/38），`tests/db/check_*.sql` 全部通过，`goose down-to 0 && up` 往返成功；真实二进制 E2E 与 Web Push 浏览器 E2E 均通过。
+- beta.4 门禁使用全新 PostgreSQL 16 + pgvector 数据库，goose 迁移到当时的 v13（39 张核心表、33 张 FORCE RLS 表；当前 beta.12 为 v24/44/38），`tests/db/check_*.sql` 全部通过，`goose down-to 0 && up` 往返成功；真实二进制 E2E 与 Web Push 浏览器 E2E 均通过。
 - 已关闭/推进：最终回复确认顺序；检查点提示范围；工作树注册与查询；后台队列启动对账；Trace 文档准确性；#86 真实二进制 E2E（Linux 主链路，opt-in，已关闭）。仍由 issue 跟踪：#84 工作树恢复、#85 单会话派发、#87 平台签名、#88 出站 Trace。

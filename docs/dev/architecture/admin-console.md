@@ -11,7 +11,9 @@ writing.
 | --- | --- | --- | --- |
 | Roster (`ListWorkspaceMembers`) | denied | allowed | allowed |
 | `ListUsers` | denied | denied | allowed |
-| Devices/agents | read | read | read |
+| Devices | read | read | read |
+| Agents (`GetAgent`/`ListAgents`) | read | read | read |
+| `CreateAgent` / `UpdateAgent` / `DeleteAgent` | denied | allowed | allowed (workspace agents only) |
 | Usage summary/records | read | read | read any workspace |
 | `ListAuditEvents` (durable + legacy feed) | read | read | read only where a membership row exists |
 | `ListNotificationDeliveries` (delivery history) | read | read | read only where a membership row exists |
@@ -25,6 +27,43 @@ owner/admins run in `db.WithSystemTx`; the queries still carry an explicit
 `workspace_id = $1` predicate so a system read is tenant-filtered by the request,
 not by trust. A body `workspace_id` must match the authenticated
 `X-Workspace-Id` header when both are present.
+
+## Agent management
+
+`GetAgent` / `CreateAgent` / `UpdateAgent` / `DeleteAgent` manage
+workspace-scoped agents from the admin console and `agent-cli agent ...`.
+`ListAgents` remains the paginated roster (workspace + global); `GetAgent`
+returns the editable projection (`model_params_json`, `memory_policy_json` and
+each tool grant's `approval_policy` / `policy_rules_json`). Global agents
+(`workspace_id IS NULL`) are read-only and return `NotFound` from the
+workspace-scoped RPCs.
+
+* **Authorization.** Workspace owner/admin (or system owner/admin) may write;
+  members/viewers may read. Writes run in `withWorkspaceWrite` (scoped
+  read-write transaction or system transaction), with PostgreSQL RLS as the
+  second gate.
+* **Validation.** Field checks, JSON redaction/normalization and tool-grant
+  resolution live in `internal/hub/agentcfg`, shared with the builtin
+  `agent_create`/`agent_update` handlers. The builtin path keeps its additional
+  non-escalating subset rule; the admin path can grant any enabled tool visible
+  to the workspace. `model_id` must exist and be enabled. Names are unique per
+  workspace (`AlreadyExists` on conflict).
+* **Defaults and tools.** `role_type` defaults to `primary`, `max_steps` to 30
+  (1..200), `default_budget_usd` to `3.000000` (>= 0), tool approval policy to
+  `require_approval`. `UpdateAgent` is partial for scalar fields; passing
+  `replace_tools=true` replaces the full grant set (an empty list clears it).
+* **Default agent.** At most one default per workspace
+  (`idx_agents_default_per_workspace`): setting `is_default=true` clears the
+  other default in the same transaction.
+* **Deletion.** Agents referenced by `sessions` or `agent_delegations` are
+  rejected with `FailedPrecondition`; `agent_tools` rows cascade on delete.
+* **Audit.** Writes append `agent.created` / `agent.updated` /
+  `agent.deleted` rows to `audit_events` with source `catalog` (payload carries
+  field names/tool count, never prompt content).
+* **Bootstrap seed.** `agent-hub bootstrap` and `agent-cli bootstrap` accept
+  `--default-agent-model <model-uuid|model_code>` to idempotently seed a
+  `default` primary agent when the workspace has no agent yet; an existing
+  agent is reused and a bad/ambiguous model aborts the bootstrap transaction.
 
 ## Usage accounting (Phase B1)
 
@@ -102,7 +141,7 @@ without a second write path.
 * **Durable sources (`audit_events.source`).** `workspace` (update, archive/
   unarchive), `member` (add/update/remove), `device` (workspace grant upsert/
   remove, device revocation, enrollment token creation), `catalog` (provider/
-  model upsert and delete), `secret` (create/delete; never plaintext or
+  model upsert and delete, agent create/update/delete), `secret` (create/delete; never plaintext or
   ciphertext), `memory` (verify/unverify, soft delete), plus `notification`
   (channel create/delete; a channel test is represented by its delivery row).
   Source enum values are additive: TASK and APPROVAL keep working unchanged.
@@ -232,6 +271,11 @@ there is no server-side aggregation or denormalized view.
   RRF scores until cleared. Verify/unverify and delete are confirmed, gated by
   `canEditWorkspace` (workspace) or `isSystemAdmin` (global), and the Hub
   re-checks every write. Content is stored in text nodes, never `innerHTML`.
+* **Agents** lists `ListAgents` and, for workspace owner/admin (or system
+  owner/admin), offers create/edit/delete dialogs backed by `GetAgent`,
+  `CreateAgent`, `UpdateAgent` and `DeleteAgent`; model and builtin-tool pickers
+  come from `ListModels` and `ListBuiltinCatalog`. Global agents and read-only
+  roles show a read-only notice and no write controls.
 * **A2A** lists `ListDelegations` with a status chip set plus parent-session /
   target-agent / date filters and paging. Selecting a row calls `GetDelegation`
   and renders the call chain, collaboration mode and depth, merge status, git
