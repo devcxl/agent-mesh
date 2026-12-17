@@ -24,6 +24,7 @@ export class SessionComposer {
   constructor(transcript, options = {}) {
     this.transcript = transcript;
     this.showToast = options.showToast || (() => {});
+    this.onOpenInbox = options.onOpenInbox || (() => {});
     this.refs = {
       hint: document.getElementById("composer-hint"),
       status: document.getElementById("composer-status"),
@@ -34,6 +35,8 @@ export class SessionComposer {
       attach: document.getElementById("composer-attach"),
       fileInput: document.getElementById("composer-file-input"),
       close: document.getElementById("session-close"),
+      reviewApproval: document.getElementById("session-review-approval"),
+      cancelQueued: document.getElementById("session-cancel-queued"),
     };
 
     this.pendingAppend = null;
@@ -59,7 +62,33 @@ export class SessionComposer {
   bind() {
     if (!this.refs.textarea || this.refs.textarea.dataset.bound === "1") return;
     this.refs.textarea.dataset.bound = "1";
-    this.refs.textarea.addEventListener("input", () => this.render());
+    this.refs.textarea.addEventListener("input", () => {
+      this.autoResizeTextarea();
+      this.render();
+    });
+    this.refs.textarea.addEventListener("paste", (event) => {
+      const items = [...(event.clipboardData?.items || [])];
+      const files = items
+        .filter((item) => item.kind === "file")
+        .map((item) => item.getAsFile())
+        .filter(Boolean);
+      if (files.length > 0 && this.state().enabled) {
+        event.preventDefault();
+        this.handleFiles(files);
+      }
+    });
+    this.refs.textarea.addEventListener("dragover", (event) => {
+      if (this.state().enabled && event.dataTransfer?.types?.includes("Files")) {
+        event.preventDefault();
+      }
+    });
+    this.refs.textarea.addEventListener("drop", (event) => {
+      const files = [...(event.dataTransfer?.files || [])];
+      if (files.length > 0 && this.state().enabled) {
+        event.preventDefault();
+        this.handleFiles(files);
+      }
+    });
     this.refs.textarea.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
       event.preventDefault();
@@ -73,11 +102,20 @@ export class SessionComposer {
       this.handleFiles(files);
     });
     this.refs.close?.addEventListener("click", () => this.close());
+    this.refs.reviewApproval?.addEventListener("click", () => this.onOpenInbox());
+    this.refs.cancelQueued?.addEventListener("click", () => this.close({ abort: true }));
     this.refs.attachments?.addEventListener("click", (event) => {
       const button = event.target.closest('[data-testid="composer-attachment-remove"]');
       if (!button) return;
       this.removeAttachment(button.dataset.attachmentId || "");
     });
+  }
+
+  autoResizeTextarea() {
+    const el = this.refs.textarea;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }
 
   // open resets per-session state whenever the transcript switches sessions.
@@ -90,7 +128,10 @@ export class SessionComposer {
     this.attachments = [];
     this.statusLine = "";
     this.errorLine = "";
-    if (this.refs.textarea) this.refs.textarea.value = "";
+    if (this.refs.textarea) {
+      this.refs.textarea.value = "";
+      this.refs.textarea.style.height = "auto";
+    }
     this.render();
   }
 
@@ -184,6 +225,14 @@ export class SessionComposer {
       this.refs.close.textContent = this.closing
         ? t("session.composer.closing")
         : t("session.close.action");
+    }
+    const typedStatus = normalizeSessionStatus(this.transcript.sessionStatus);
+    if (this.refs.reviewApproval) {
+      this.refs.reviewApproval.hidden = typedStatus !== "WAITING_APPROVAL";
+    }
+    if (this.refs.cancelQueued) {
+      this.refs.cancelQueued.hidden = typedStatus !== "QUEUED";
+      this.refs.cancelQueued.disabled = this.closing || this.sending;
     }
     if (this.refs.status) {
       this.refs.status.textContent = this.errorLine || this.statusLine || "";
@@ -454,17 +503,20 @@ export class SessionComposer {
 
   async close(options = {}) {
     const transcript = this.transcript;
+    const currentStatus = normalizeSessionStatus(transcript.sessionStatus);
+    const abort = Boolean(options.abort);
+    const allowed =
+      currentStatus === "WAITING_INPUT" || (abort && currentStatus === "QUEUED");
     if (
       !transcript.sessionId ||
       this.closing ||
       this.sending ||
       this.pendingAppend ||
       this.pendingTurn ||
-      normalizeSessionStatus(transcript.sessionStatus) !== "WAITING_INPUT"
+      !allowed
     ) {
       return;
     }
-    const abort = Boolean(options.abort);
     if (typeof window !== "undefined" && typeof window.confirm === "function") {
       if (!window.confirm(t(abort ? "session.abort.confirm" : "session.close.confirm"))) return;
     }

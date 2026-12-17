@@ -363,3 +363,17 @@ func TestSetupPrompterNonTTYPipeReadsEmailAndPassword(t *testing.T) {
 		t.Fatalf("prompter echoed password: stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 }
+
+func TestBuildSetupConfigPreservesMaxSessionsWhenUnset(t *testing.T) {
+	existing := &NodeConfigFile{
+		MaxSessions: setupIntPtr(9),
+	}
+	out := buildSetupConfig(existing, &setupOptions{MaxSessions: 4}, hubURLInfo{}, connectivityPlan{}, "", "", "", "", "", "", "", nil)
+	if out.MaxSessions == nil || *out.MaxSessions != 9 {
+		t.Fatalf("expected existing max_sessions=9 preserved, got %v", out.MaxSessions)
+	}
+	explicit := buildSetupConfig(existing, &setupOptions{MaxSessions: 6, MaxSessionsExplicit: true}, hubURLInfo{}, connectivityPlan{}, "", "", "", "", "", "", "", nil)
+	if explicit.MaxSessions == nil || *explicit.MaxSessions != 6 {
+		t.Fatalf("expected explicit max_sessions=6 applied, got %v", explicit.MaxSessions)
+	}
+}

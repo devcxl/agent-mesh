@@ -24,7 +24,10 @@ func runAgentCmd(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
-	case "list":
+	case "help", "-h", "--help":
+		fmt.Fprintln(stdout, "Usage: agent-cli agent <list|get|create|update|delete> [flags]")
+		return nil
+	case "list", "ls":
 		return runAgentList(ctx, rest, stdout, stderr)
 	case "get":
 		return runAgentGet(ctx, rest, stdout, stderr)
@@ -32,7 +35,7 @@ func runAgentCmd(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return runAgentCreate(ctx, rest, stdout, stderr)
 	case "update":
 		return runAgentUpdate(ctx, rest, stdout, stderr)
-	case "delete":
+	case "delete", "rm":
 		return runAgentDelete(ctx, rest, stdout, stderr)
 	default:
 		return fmt.Errorf("unknown agent subcommand %q (expected list, get, create, update, or delete)", sub)
@@ -78,7 +81,7 @@ func runAgentList(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	fs.BoolVar(&includeGlobal, "include-global", true, "Include global agents")
 	fs.IntVar(&limit, "limit", 50, "Page size (max 200)")
 	fs.IntVar(&offset, "offset", 0, "Zero-based row offset")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 	params, err := resolveAgentClient(g)
@@ -120,7 +123,7 @@ func runAgentGet(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	bindGlobalFlags(fs, &g)
 	var agentID string
 	fs.StringVar(&agentID, "agent-id", "", "Agent UUID")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(agentID) == "" {
@@ -225,7 +228,7 @@ func runAgentCreate(ctx context.Context, args []string, stdout, stderr io.Writer
 	fs.StringVar(&budget, "budget", "", "Default budget USD (e.g. 3.000000)")
 	fs.BoolVar(&isDefault, "default", false, "Make this the workspace default agent")
 	fs.Var(&toolFlags, "tool", "Tool grant builtin_key[:approval_policy] (repeatable)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(name) == "" {
@@ -284,7 +287,8 @@ func runAgentUpdate(ctx context.Context, args []string, stdout, stderr io.Writer
 		modelParams, memoryPolicy string
 		maxSteps                  int
 		budget                    string
-		isDefault, clearTools     bool
+		isDefault, noDefault      bool
+		clearTools                bool
 		toolFlags                 stringListFlag
 	)
 	fs.StringVar(&agentID, "agent-id", "", "Agent UUID (required)")
@@ -298,10 +302,10 @@ func runAgentUpdate(ctx context.Context, args []string, stdout, stderr io.Writer
 	fs.IntVar(&maxSteps, "max-steps", 0, "Max steps (1-200)")
 	fs.StringVar(&budget, "budget", "", "Default budget USD")
 	fs.BoolVar(&isDefault, "default", false, "Make this the workspace default agent")
-	fs.BoolVar(&isDefault, "no-default", false, "Clear the workspace default flag")
+	fs.BoolVar(&noDefault, "no-default", false, "Clear the workspace default flag")
 	fs.Var(&toolFlags, "tool", "Tool grant builtin_key[:approval_policy] (repeatable; replaces tools)")
 	fs.BoolVar(&clearTools, "clear-tools", false, "Remove all tool grants")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(agentID) == "" {
@@ -353,10 +357,10 @@ func runAgentUpdate(ctx context.Context, args []string, stdout, stderr io.Writer
 		req.DefaultBudgetUsd = &budget
 	}
 	if visited["default"] {
-		v := true
+		v := isDefault
 		req.IsDefault = &v
 	}
-	if visited["no-default"] {
+	if visited["no-default"] && noDefault {
 		v := false
 		req.IsDefault = &v
 	}
@@ -393,7 +397,7 @@ func runAgentDelete(ctx context.Context, args []string, stdout, stderr io.Writer
 	)
 	fs.StringVar(&agentID, "agent-id", "", "Agent UUID (required)")
 	fs.BoolVar(&yes, "yes", false, "Confirm deletion")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(agentID) == "" {

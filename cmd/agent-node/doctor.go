@@ -95,6 +95,22 @@ func doctorHubChecks(ctx context.Context, cfg *Config) []doctorCheck {
 	resp, err := healthClient.Do(req)
 	if err != nil {
 		add(doctorCheck{Name: "hub_reachability", Status: "fail", Detail: fmt.Sprintf("GET %s/healthz: %v", strings.TrimRight(cfg.HubURL, "/"), err)})
+		if cfg.WGEnabled && strings.TrimSpace(cfg.FallbackURL) != "" {
+			fbClient := &http.Client{Timeout: 5 * time.Second}
+			fbURL := strings.TrimRight(cfg.FallbackURL, "/") + "/healthz"
+			if fbReq, fbErr := http.NewRequestWithContext(ctx, http.MethodGet, fbURL, nil); fbErr == nil {
+				if fbResp, fbDoErr := fbClient.Do(fbReq); fbDoErr != nil {
+					add(doctorCheck{Name: "hub_wss_fallback", Status: "fail", Detail: fmt.Sprintf("GET %s: %v", fbURL, fbDoErr)})
+				} else {
+					_ = fbResp.Body.Close()
+					if fbResp.StatusCode == http.StatusOK {
+						add(doctorCheck{Name: "hub_wss_fallback", Status: "ok", Detail: fmt.Sprintf("GET %s returned 200 (443/TCP WSS fallback reachable)", fbURL)})
+					} else {
+						add(doctorCheck{Name: "hub_wss_fallback", Status: "fail", Detail: fmt.Sprintf("GET %s returned HTTP %d", fbURL, fbResp.StatusCode)})
+					}
+				}
+			}
+		}
 	} else {
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
@@ -213,8 +229,18 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) err
 				add(doctorCheck{Name: "device_token_expiry", Status: "fail", Detail: "token file is not a decodable device JWT"})
 				tokenOK = false
 			case deviceTokenExpired(info, time.Now().UTC()):
-				add(doctorCheck{Name: "device_token_expiry", Status: "fail", Detail: fmt.Sprintf("device token expired at %s; re-run agent-node setup --force-rejoin or enroll a new token", info.ExpiresAt.Format(time.RFC3339))})
+				setupHint := "agent-node setup --force-rejoin"
+				if cfg.ConfigPath == systemNodeConfigPath {
+					setupHint = "sudo agent-node setup --system --force-rejoin"
+				}
+				add(doctorCheck{Name: "device_token_expiry", Status: "fail", Detail: fmt.Sprintf("device token expired at %s; re-run %s or enroll a new token", info.ExpiresAt.Format(time.RFC3339), setupHint)})
 				tokenOK = false
+			case time.Until(info.ExpiresAt) < 7*24*time.Hour:
+				add(doctorCheck{Name: "device_token_expiry", Status: "warn", Detail: fmt.Sprintf("device token expires soon (%s)", info.ExpiresAt.Format(time.RFC3339))})
+				if configured := strings.TrimSpace(cfg.DeviceID); configured != "" && info.DeviceID != "" && configured != info.DeviceID {
+					add(doctorCheck{Name: "device_token_identity", Status: "fail", Detail: fmt.Sprintf("token device id %s does not match config device_id %s", info.DeviceID, configured)})
+					tokenOK = false
+				}
 			default:
 				add(doctorCheck{Name: "device_token_expiry", Status: "ok", Detail: fmt.Sprintf("device token valid until %s", info.ExpiresAt.Format(time.RFC3339))})
 				if configured := strings.TrimSpace(cfg.DeviceID); configured != "" && info.DeviceID != "" && configured != info.DeviceID {
@@ -342,21 +368,42 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		add(doctorCheck{Name: "restore_state", Status: "ok", Detail: fmt.Sprintf("%s clean", filepath.Join(cfg.StateDir, "restore-state"))})
 	}
 
-	// 8. systemd service state for system configs (Linux only).
-	checks = append(checks, doctorSystemdChecks(cfg.ConfigPath)...)
+	// 8. systemd service state for system configs (Linux only), or daemon socket probe.
+	sysChecks := doctorSystemdChecks(cfg.ConfigPath)
+	checks = append(checks, sysChecks...)
+	if len(sysChecks) == 0 && cfg.Daemon && strings.TrimSpace(cfg.SocketPath) != "" {
+		if _, sockErr := os.Stat(cfg.SocketPath); sockErr != nil && runtime.GOOS != "windows" {
+			add(doctorCheck{Name: "daemon_socket", Status: "warn", Detail: fmt.Sprintf("daemon socket %s not found (daemon may not be running; start with: agent-node --config %s)", cfg.SocketPath, cfg.ConfigPath)})
+		} else if tokenBytes, tokErr := os.ReadFile(cfg.TokenPath); tokErr == nil && strings.TrimSpace(string(tokenBytes)) != "" {
+			probeClient := newLocalHTTPClient(cfg.SocketPath, 2*time.Second)
+			if probeReq, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, "http://agent-node/v1/status", nil); reqErr == nil {
+				probeReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tokenBytes)))
+				if probeResp, doErr := probeClient.Do(probeReq); doErr != nil {
+					add(doctorCheck{Name: "daemon_socket", Status: "warn", Detail: fmt.Sprintf("local daemon unreachable at %s: %v", cfg.SocketPath, doErr)})
+				} else {
+					_ = probeResp.Body.Close()
+					add(doctorCheck{Name: "daemon_socket", Status: "ok", Detail: fmt.Sprintf("local daemon reachable at %s", cfg.SocketPath)})
+				}
+			}
+		}
+	}
 
 	ok := true
+	warns := 0
 	for _, check := range checks {
-		if check.Status == "fail" {
+		switch check.Status {
+		case "fail":
 			ok = false
-			break
+		case "warn":
+			warns++
 		}
 	}
 	if jsonOut {
 		payload := struct {
 			OK     bool          `json:"ok"`
+			Warns  int           `json:"warns,omitempty"`
 			Checks []doctorCheck `json:"checks"`
-		}{OK: ok, Checks: checks}
+		}{OK: ok, Warns: warns, Checks: checks}
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(payload); err != nil {
@@ -375,6 +422,8 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		}
 		if !ok {
 			fmt.Fprintln(stdout, "doctor: one or more actionable checks failed")
+		} else if warns > 0 {
+			fmt.Fprintf(stdout, "doctor: passed with %d warning(s)\n", warns)
 		} else {
 			fmt.Fprintln(stdout, "doctor: all checks passed")
 		}

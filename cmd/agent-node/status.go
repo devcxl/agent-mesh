@@ -10,16 +10,34 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
+
+const systemNodeConfigPath = "/etc/agent-node/node.json"
+
+func resolveLocalConfigPathWithSystemFallback(explicit string) (string, error) {
+	resolved, err := resolveNodeConfigPath(explicit)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(explicit) == "" && strings.TrimSpace(os.Getenv(nodeConfigEnv)) == "" && runtime.GOOS == "linux" {
+		if _, statErr := os.Stat(resolved); errors.Is(statErr, os.ErrNotExist) {
+			if _, sysErr := os.Stat(systemNodeConfigPath); sysErr == nil {
+				return systemNodeConfigPath, nil
+			}
+		}
+	}
+	return resolved, nil
+}
 
 // loadEffectiveLocalConfig builds the effective runtime config for local
 // commands (status/doctor) using the same flag/env/config/default precedence
 // and derived path logic as LoadConfig, without requiring device secrets to be
 // readable.
 func loadEffectiveLocalConfig(configPath string, apply func(*Config)) (*Config, bool, error) {
-	resolved, err := resolveNodeConfigPath(configPath)
+	resolved, err := resolveLocalConfigPathWithSystemFallback(configPath)
 	if err != nil {
 		return nil, false, err
 	}
@@ -98,7 +116,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	fs := flag.NewFlagSet("agent-node status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: agent-node status [--config PATH] [--socket PATH] [--json]")
+		fmt.Fprintln(stderr, "Usage: agent-node status [--config PATH] [--socket PATH] [--state-dir PATH] [--json]")
 		fmt.Fprintln(stderr, "Reads config/token/socket and calls the local /v1/status endpoint (no secrets printed).")
 		fs.PrintDefaults()
 	}
@@ -129,15 +147,19 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if err != nil {
 		return err
 	}
-	if !found {
+	if !found && strings.TrimSpace(socketFlag) == "" {
 		return fmt.Errorf("config file not found: %s (run: agent-node setup --hub <URL>)", cfg.ConfigPath)
 	}
 	if strings.TrimSpace(cfg.SocketPath) == "" {
 		return errors.New("local service socket path is empty; set config.socket or --socket")
 	}
+	startHint := fmt.Sprintf("agent-node --config %s", cfg.ConfigPath)
+	if cfg.ConfigPath == systemNodeConfigPath {
+		startHint = "sudo systemctl start agent-node"
+	}
 	tokenBytes, err := os.ReadFile(cfg.TokenPath)
 	if err != nil {
-		return fmt.Errorf("read local service token %s: %w (is agent-node running? start it with: agent-node --config %s)", cfg.TokenPath, err, cfg.ConfigPath)
+		return fmt.Errorf("read local service token %s: %w (is agent-node running? start it with: %s)", cfg.TokenPath, err, startHint)
 	}
 	token := strings.TrimSpace(string(tokenBytes))
 	if token == "" {
@@ -152,7 +174,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("local node service is not reachable at %s: %w (is the daemon running? check: agent-node --config %s)", cfg.SocketPath, err, cfg.ConfigPath)
+		return fmt.Errorf("local node service is not reachable at %s: %w (is the daemon running? check: %s)", cfg.SocketPath, err, startHint)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -220,7 +242,7 @@ func renderStatusText(w io.Writer, report statusReport) {
 		if active == 0 && s["active_sessions"] != nil {
 			active = mapInt(s, "active_sessions")
 		}
-		fmt.Fprintf(w, "Sessions:     %d active / max %d\n", active, maxSessions)
+		fmt.Fprintf(w, "Session cap:  %d active / max %d\n", active, maxSessions)
 	}
 	if uptime := mapInt(s, "uptime_seconds"); uptime > 0 {
 		fmt.Fprintf(w, "Uptime:       %s\n", (time.Duration(uptime) * time.Second).String())

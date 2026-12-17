@@ -20,6 +20,9 @@ func runWorktreeCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		return flag.ErrHelp
 	}
 	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Fprintln(stdout, "Usage: agent-cli worktree <register|list> [flags]")
+		return nil
 	case "register":
 		return runWorktreeRegister(ctx, args[1:], stdout, stderr)
 	case "list", "ls":
@@ -56,7 +59,7 @@ func runWorktreeRegister(ctx context.Context, args []string, stdout, stderr io.W
 	fs.StringVar(&worktreeID, "id", "", "Optional existing worktree UUID to update")
 	fs.BoolVar(&isMain, "main", false, "Mark this as the device's main worktree")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 	if err := requireWorktreeRegisterFlags(name, path, branch, baseSHA); err != nil {
@@ -118,7 +121,7 @@ func runWorktreeList(ctx context.Context, args []string, stdout, stderr io.Write
 	fs.StringVar(&deviceID, "device", "", "Device UUID (defaults to the authenticated device)")
 	fs.BoolVar(&all, "all", false, "Include non-active worktrees")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 

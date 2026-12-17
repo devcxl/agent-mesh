@@ -3,6 +3,8 @@
 // tag, dependency, and run action writes through the real Hub RPCs. The SSE
 // stream keeps the board fresh without polling.
 
+import { listAgents, listDevices } from "./admin-api.js";
+import { listModels } from "./admin-catalog-api.js";
 import { describeError, getAccessToken, rpc } from "./api.js";
 import { BoardDragController } from "./board-drag.js";
 import { renderBoardMeta, renderColumns, renderTagFilters, visibleTasks } from "./board-render.js";
@@ -32,11 +34,13 @@ export class BoardView {
     this.showToast = options.showToast || (() => {});
     this.onOpenSession = options.onOpenSession || (() => {});
     this.onOpenSessions = options.onOpenSessions || (() => {});
+    this.onNavigateAdmin = options.onNavigateAdmin || (() => {});
     this.onUnauthorized = options.onUnauthorized || (async () => false);
     this.onCount = options.onCount || (() => {});
     this.refs = {
       meta: document.getElementById("board-meta"),
       columns: document.getElementById("board-columns"),
+      onboarding: document.getElementById("board-onboarding"),
       inspector: document.getElementById("task-detail"),
       tagFilters: document.getElementById("board-tag-filters"),
       newTask: document.getElementById("board-new-task"),
@@ -58,9 +62,11 @@ export class BoardView {
     this.eventsError = null;
     this.filters = { archived: false, tagIds: new Set() };
     this.inspectorState = emptyInspectorState();
+    this.readiness = null;
     this.loadSeq = 0;
     this.stream = null;
     this.streamWorkspace = "";
+    this.streamErrorNotified = false;
     this.refreshTimer = null;
 
     this.dialogs = new TaskDialogs({ view: this, showToast: this.showToast });
@@ -98,6 +104,11 @@ export class BoardView {
     clear(this.refs.meta);
     clear(this.refs.columns);
     if (this.refs.tagFilters) clear(this.refs.tagFilters);
+    if (this.refs.onboarding) {
+      clear(this.refs.onboarding);
+      this.refs.onboarding.hidden = true;
+    }
+    this.readiness = null;
     this.closeInspector();
     this.updateToolbar();
     this.onCount(0);
@@ -117,12 +128,20 @@ export class BoardView {
     if (this.stream && this.streamWorkspace === this.workspaceId) return;
     this.stopStream();
     this.streamWorkspace = this.workspaceId;
+    this.streamErrorNotified = false;
     this.stream = new BoardStream({
       workspaceId: this.workspaceId,
       getToken: getAccessToken,
       onUnauthorized: this.onUnauthorized,
-      onEvent: () => this.scheduleRefresh(),
-      onError: (err) => this.showToast(describeError(err), "warn"),
+      onEvent: () => {
+        this.streamErrorNotified = false;
+        this.scheduleRefresh();
+      },
+      onError: (err) => {
+        if (this.streamErrorNotified) return;
+        this.streamErrorNotified = true;
+        this.showToast(describeError(err), "warn");
+      },
     });
     this.stream.start();
   }
@@ -143,6 +162,10 @@ export class BoardView {
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
+      if (this.drag?.drag || this.drag?.pending) {
+        this.scheduleRefresh();
+        return;
+      }
       if (this.workspaceId) this.load(this.workspaceId, { fromStream: true });
     }, 250);
   }
@@ -156,22 +179,30 @@ export class BoardView {
       this.board = null;
       this.columns = [];
       this.tasks = [];
+      this.readiness = null;
       this.renderEmpty(t("board.selectWorkspace"), "board-state");
       return;
     }
 
-    if (!options.fromStream || switched) this.renderLoading();
+    if (!options.fromStream || switched) {
+      this.renderOnboarding();
+      this.renderLoading();
+    }
     try {
-      const [boardResponse, tasks, queuedSessions] = await Promise.all([
+      const [boardResponse, tasks, queuedSessions, readiness] = await Promise.all([
         rpc(GET_BOARD_PATH, { workspaceId: this.workspaceId }, { workspaceId: this.workspaceId }),
         fetchAllTasks(this.workspaceId, { includeArchived: true }),
         fetchQueuedSessions(this.workspaceId).catch(() => []),
+        !options.fromStream || switched
+          ? this.fetchReadiness(this.workspaceId)
+          : Promise.resolve(this.readiness),
       ]);
       if (seq !== this.loadSeq) return;
       this.board = boardResponse.board || null;
       this.columns = boardResponse.columns || [];
       this.tasks = tasks;
       this.tags = Array.isArray(boardResponse.tags) ? boardResponse.tags : [];
+      this.readiness = readiness;
       this.setQueuedSessions(queuedSessions);
       this.render();
       const target = options.pendingTaskId || "";
@@ -192,6 +223,10 @@ export class BoardView {
 
   renderEmpty(message, testId = "board-state") {
     clear(this.refs.meta);
+    if (this.refs.onboarding) {
+      this.refs.onboarding.replaceChildren();
+      this.refs.onboarding.hidden = true;
+    }
     this.onCount(0);
     if (this.refs.columns) {
       clear(this.refs.columns);
@@ -206,6 +241,10 @@ export class BoardView {
 
   renderError(err) {
     clear(this.refs.meta);
+    if (this.refs.onboarding) {
+      this.refs.onboarding.replaceChildren();
+      this.refs.onboarding.hidden = true;
+    }
     this.onCount(0);
     if (this.refs.columns) {
       clear(this.refs.columns);
@@ -241,9 +280,111 @@ export class BoardView {
     }
     renderBoardMeta(this);
     renderTagFilters(this);
+    this.renderOnboarding();
     renderColumns(this);
     this.updateToolbar();
     if (this.selectedTaskId) this.renderTaskDetail();
+  }
+
+  onboardingDismissKey(workspaceId) {
+    return `agentmesh.onboarding.dismissed.${workspaceId}`;
+  }
+
+  isOnboardingDismissed(workspaceId) {
+    try {
+      return Boolean(workspaceId && localStorage.getItem(this.onboardingDismissKey(workspaceId)) === "1");
+    } catch {
+      return false;
+    }
+  }
+
+  dismissOnboarding() {
+    if (!this.workspaceId) return;
+    try {
+      localStorage.setItem(this.onboardingDismissKey(this.workspaceId), "1");
+    } catch {
+      // ignore storage errors
+    }
+    this.renderOnboarding();
+  }
+
+  async fetchReadiness(workspaceId) {
+    if (!workspaceId || this.isOnboardingDismissed(workspaceId)) {
+      return null;
+    }
+    const [modelsRes, agentsRes, devicesRes] = await Promise.allSettled([
+      listModels(),
+      listAgents(workspaceId, { includeGlobal: true }),
+      listDevices(workspaceId, {}),
+    ]);
+    const models = modelsRes.status === "fulfilled" ? modelsRes.value : null;
+    const agents = agentsRes.status === "fulfilled" ? agentsRes.value.agents : null;
+    const devices = devicesRes.status === "fulfilled" ? devicesRes.value.devices : null;
+    if (!models && !agents && !devices) {
+      return null;
+    }
+    const hasModel = Array.isArray(models) ? models.some((m) => m.isEnabled !== false) : true;
+    const hasAgent = Array.isArray(agents) ? agents.length > 0 : true;
+    const hasOnlineNode = Array.isArray(devices)
+      ? devices.some((d) => d.statusKey === "online" || d.statusKey === "busy")
+      : true;
+    return { hasModel, hasAgent, hasOnlineNode };
+  }
+
+  renderOnboarding() {
+    const box = this.refs.onboarding;
+    if (!box) return;
+    box.replaceChildren();
+    if (!this.board || !this.workspaceId || !this.readiness || this.isOnboardingDismissed(this.workspaceId)) {
+      box.hidden = true;
+      return;
+    }
+    const hasTask = this.tasks.some((task) => !isArchivedTask(task));
+    if (hasTask) {
+      box.hidden = true;
+      return;
+    }
+    const { hasModel, hasAgent, hasOnlineNode } = this.readiness;
+
+    const stepRow = (done, label, ctaLabel, onClick) =>
+      el("div", { class: "board-onboarding-step" + (done ? " is-done" : "") }, [
+        el("span", { class: "board-onboarding-label" }, [
+          el("span", { class: "board-onboarding-check", text: done ? "✓" : "○" }),
+          el("span", { text: label }),
+        ]),
+        !done && ctaLabel
+          ? el("button", { class: "btn btn--xs", type: "button", text: ctaLabel, onClick })
+          : null,
+      ]);
+
+    box.appendChild(
+      el("div", { class: "board-onboarding-head" }, [
+        el("span", { class: "board-onboarding-title", text: t("board.onboarding.title") }),
+        el("button", {
+          class: "btn-link",
+          type: "button",
+          text: t("board.onboarding.dismiss"),
+          onClick: () => this.dismissOnboarding(),
+        }),
+      ]),
+    );
+    box.appendChild(
+      el("div", { class: "board-onboarding-steps" }, [
+        stepRow(hasModel, t("board.onboarding.model"), t("board.onboarding.configure"), () =>
+          this.onNavigateAdmin("models"),
+        ),
+        stepRow(hasAgent, t("board.onboarding.agent"), t("board.onboarding.configure"), () =>
+          this.onNavigateAdmin("agents"),
+        ),
+        stepRow(hasOnlineNode, t("board.onboarding.node"), t("board.onboarding.enroll"), () =>
+          this.onNavigateAdmin("devices"),
+        ),
+        stepRow(hasTask, t("board.onboarding.task"), t("board.newTask"), () =>
+          this.openCreateTask(),
+        ),
+      ]),
+    );
+    box.hidden = false;
   }
 
   updateToolbar() {
@@ -456,6 +597,10 @@ export class BoardView {
   }
 
   renderTaskDetail() {
+    // Preserve in-progress task edits when background SSE or graph refreshes arrive.
+    if (this.inspectorState.editing && this.refs.inspector?.querySelector('[data-testid="task-edit-save"]')) {
+      return;
+    }
     renderTaskInspector(this);
   }
 }

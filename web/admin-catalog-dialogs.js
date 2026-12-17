@@ -77,6 +77,68 @@ function checkField(testId, checked, labelText) {
 
 // --- model provider ------------------------------------------------------
 
+const PROVIDER_PRESETS = {
+  anthropic: { name: "Anthropic", baseUrl: "https://api.anthropic.com/v1" },
+  openai_compatible: { name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+  google: { name: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
+  ollama: { name: "Ollama Local", baseUrl: "http://127.0.0.1:11434/v1" },
+};
+
+const MODEL_PRESETS = [
+  {
+    label: "Claude Sonnet 4",
+    providerType: "anthropic",
+    modelCode: "claude-sonnet-4-20250514",
+    displayName: "Claude Sonnet 4",
+    contextWindow: 200000,
+    maxOutputTokens: 16384,
+    capabilitiesJson: "{}",
+    inputUsd: "3.000000",
+    outputUsd: "15.000000",
+    cacheReadUsd: "0.300000",
+    cacheWriteUsd: "3.750000",
+  },
+  {
+    label: "GPT-4.1",
+    providerType: "openai_compatible",
+    modelCode: "gpt-4.1",
+    displayName: "GPT-4.1",
+    contextWindow: 1000000,
+    maxOutputTokens: 32768,
+    capabilitiesJson: '{"stream_options":true}',
+    inputUsd: "2.000000",
+    outputUsd: "8.000000",
+    cacheReadUsd: "0.500000",
+    cacheWriteUsd: "0.000000",
+  },
+  {
+    label: "Gemini 2.5 Pro",
+    providerType: "google",
+    modelCode: "gemini-2.5-pro",
+    displayName: "Gemini 2.5 Pro",
+    contextWindow: 1000000,
+    maxOutputTokens: 65536,
+    capabilitiesJson: "{}",
+    inputUsd: "1.250000",
+    outputUsd: "10.000000",
+    cacheReadUsd: "0.310000",
+    cacheWriteUsd: "0.000000",
+  },
+  {
+    label: "Ollama Qwen Coder",
+    providerType: "ollama",
+    modelCode: "qwen2.5-coder:32b",
+    displayName: "Qwen 2.5 Coder 32B",
+    contextWindow: 32768,
+    maxOutputTokens: 8192,
+    capabilitiesJson: "{}",
+    inputUsd: "0.000000",
+    outputUsd: "0.000000",
+    cacheReadUsd: "0.000000",
+    cacheWriteUsd: "0.000000",
+  },
+];
+
 export function openProviderDialog(view, existing = null) {
   const editing = Boolean(existing && existing.id);
   const { dialog, close } = mountDialog("provider-dialog");
@@ -97,11 +159,34 @@ export function openProviderDialog(view, existing = null) {
     );
   }
   const type = selectControl("provider-type", typeOptions);
-  const name = textField("provider-name", editing ? existing.name : "", { maxlength: 128 });
-  const baseUrl = textField("provider-base-url", editing ? existing.baseUrl : "", {
-    maxlength: 512,
-    placeholder: "https://api.example.com/v1",
+  const initialPreset = !editing ? PROVIDER_PRESETS[type.value] : null;
+  const name = textField("provider-name", editing ? existing.name : initialPreset?.name || "", {
+    maxlength: 128,
   });
+  const baseUrl = textField(
+    "provider-base-url",
+    editing ? existing.baseUrl : initialPreset?.baseUrl || "",
+    {
+      maxlength: 512,
+      placeholder: "https://api.example.com/v1",
+    },
+  );
+  if (!editing) {
+    let lastAutoName = initialPreset?.name || "";
+    let lastAutoUrl = initialPreset?.baseUrl || "";
+    type.addEventListener("change", () => {
+      const preset = PROVIDER_PRESETS[type.value];
+      if (!preset) return;
+      if (!name.value.trim() || name.value === lastAutoName) {
+        name.value = preset.name;
+        lastAutoName = preset.name;
+      }
+      if (!baseUrl.value.trim() || baseUrl.value === lastAutoUrl) {
+        baseUrl.value = preset.baseUrl;
+        lastAutoUrl = preset.baseUrl;
+      }
+    });
+  }
   const endpoint = textField("provider-endpoint", editing ? existing.deviceEndpointId : "", {
     maxlength: 64,
     placeholder: "00000000-0000-0000-0000-000000000000",
@@ -127,6 +212,46 @@ export function openProviderDialog(view, existing = null) {
     );
   }
   const secret = selectControl("provider-secret", secretOptions);
+
+  // Inline global API key creator so admins don't need to leave the Provider dialog first.
+  const canInlineSecret = canWriteGlobalSecrets(view);
+  let inlineSecretOpen = false;
+  const inlineSecretName = textField("provider-inline-secret-name", "", {
+    maxlength: 128,
+    placeholder: "e.g. anthropic-api-key",
+  });
+  const inlineSecretValue = el("input", {
+    class: "input",
+    type: "password",
+    autocomplete: "new-password",
+    attrs: { "data-testid": "provider-inline-secret-value" },
+  });
+  const inlineSecretBox = el("div", { class: "inline-secret-box", hidden: true }, [
+    field(t("admin.secrets.create.name"), inlineSecretName),
+    field(t("admin.secrets.create.plaintext"), inlineSecretValue),
+  ]);
+  const inlineSecretToggle = canInlineSecret
+    ? el("button", {
+        class: "btn btn--xs",
+        type: "button",
+        text: t("admin.models.inlineSecretToggle"),
+        onClick: () => {
+          inlineSecretOpen = !inlineSecretOpen;
+          inlineSecretBox.hidden = !inlineSecretOpen;
+          if (inlineSecretOpen && !inlineSecretName.value.trim()) {
+            const slug = (name.value.trim() || type.value || "provider")
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, "-")
+              .replace(/^-|-$/g, "");
+            inlineSecretName.value = `${slug}-api-key`;
+          }
+        },
+      })
+    : null;
+  dialog.addEventListener("close", () => {
+    inlineSecretValue.value = "";
+  });
+
   const headers = textArea("provider-headers", editing ? existing.extraHeadersJson : "{}");
   const enabled = checkField("provider-enabled", editing ? existing.isEnabled : true, t("admin.models.form.enabled"));
 
@@ -146,13 +271,24 @@ export function openProviderDialog(view, existing = null) {
         clearError(error);
         submit.disabled = true;
         try {
+          let chosenSecretId = secret.value;
+          if (inlineSecretOpen && inlineSecretValue.value) {
+            const createdSecret = await createSecretRecord(view, {
+              scope: "global",
+              name: inlineSecretName.value.trim() || `${type.value}-api-key`,
+              secretType: "api_key",
+              plaintext: inlineSecretValue.value,
+            });
+            if (createdSecret?.id) chosenSecretId = createdSecret.id;
+            inlineSecretValue.value = "";
+          }
           await saveProvider(view, {
             id: editing ? existing.id : "",
             providerType: type.value,
             name: name.value.trim(),
             baseUrl: baseUrl.value.trim(),
             deviceEndpointId: endpoint.value.trim(),
-            secretId: secret.value,
+            secretId: chosenSecretId,
             extraHeadersJson: headers.value,
             isEnabled: enabled.input.checked,
           });
@@ -174,7 +310,13 @@ export function openProviderDialog(view, existing = null) {
         field(t("admin.models.form.type"), type),
         field(t("admin.models.form.name"), name),
         field(t("admin.models.form.baseUrl"), baseUrl),
-        field(t("admin.models.form.secret"), secret),
+        field(
+          t("admin.models.form.secret"),
+          el("div", { class: "stack-sm" }, [
+            el("div", { class: "field-inline" }, [secret, inlineSecretToggle]),
+            inlineSecretBox,
+          ]),
+        ),
         field(t("admin.models.deviceEndpoint"), endpoint),
         field(t("admin.models.form.headers"), headers),
         enabled.node,
@@ -272,6 +414,37 @@ export function openModelDialog(view, existing = null) {
       ),
       el("div", { class: "dialog-body" }, [
         el("p", { class: "small muted", text: t("admin.models.modelCreateSub") }),
+        !editing
+          ? field(
+              t("admin.models.presets"),
+              el(
+                "div",
+                { class: "preset-row" },
+                MODEL_PRESETS.map((preset) =>
+                  el("button", {
+                    class: "btn btn--xs",
+                    type: "button",
+                    text: preset.label,
+                    onClick: () => {
+                      code.value = preset.modelCode;
+                      display.value = preset.displayName;
+                      context.value = String(preset.contextWindow);
+                      maxOutput.value = String(preset.maxOutputTokens);
+                      capabilities.value = preset.capabilitiesJson;
+                      priceInput.value = preset.inputUsd;
+                      priceOutput.value = preset.outputUsd;
+                      priceCacheRead.value = preset.cacheReadUsd;
+                      priceCacheWrite.value = preset.cacheWriteUsd;
+                      const matchProvider = (view.providers || []).find(
+                        (p) => p.providerType === preset.providerType,
+                      );
+                      if (matchProvider) provider.value = matchProvider.id;
+                    },
+                  }),
+                ),
+              ),
+            )
+          : null,
         field(t("admin.models.modelProvider"), provider),
         field(t("admin.models.modelCode"), code),
         field(t("admin.models.displayName"), display),
@@ -326,6 +499,10 @@ export function openSecretDialog(view) {
   const error = errorNode("secret-error");
   const submit = submitButton(t("admin.secrets.create.submit"), "secret-save");
 
+  dialog.addEventListener("close", () => {
+    plaintext.value = "";
+  });
+
   const form = el(
     "form",
     {
@@ -343,11 +520,10 @@ export function openSecretDialog(view) {
             plaintext: plaintext.value,
             expiresAt: expiry.value,
           });
-          // The write-only plaintext never lingers in the DOM.
+          // The write-only plaintext never lingers in the DOM after success.
           plaintext.value = "";
           close();
         } catch (err) {
-          plaintext.value = "";
           showError(error, err);
           submit.disabled = false;
         }
@@ -403,6 +579,10 @@ export function openChannelDialog(view) {
   const error = errorNode("channel-error");
   const submit = submitButton(t("admin.notifications.create.submit"), "channel-save");
 
+  dialog.addEventListener("close", () => {
+    secret.value = "";
+  });
+
   const form = el(
     "form",
     {
@@ -425,7 +605,6 @@ export function openChannelDialog(view) {
           secret.value = "";
           close();
         } catch (err) {
-          secret.value = "";
           showError(error, err);
           submit.disabled = false;
         }

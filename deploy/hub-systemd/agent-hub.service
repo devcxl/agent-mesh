@@ -1,11 +1,8 @@
 [Unit]
 Description=Agent Mesh Control Plane & WireGuard Star Relay Hub
 Documentation=https://github.com/devcxl/agent-mesh/blob/main/docs/ops/self-hosting.md
-After=network-online.target postgresql.service
+After=network-online.target postgresql.service wg-quick@wg0.service
 Wants=network-online.target
-# When the Hub terminates WireGuard itself (wg-quick@wg0), order after the
-# interface so 10.66.0.1:7443 can bind. Uncomment if you use wg-quick:
-# After=wg-quick@wg0.service
 
 [Service]
 Type=simple
@@ -26,9 +23,7 @@ UMask=0077
 #   AGENT_MESH_WG_ENABLED=true
 #   AGENT_MESH_WG_INTERFACE=wg0
 #   AGENT_MESH_WG_UAPI_DIR=/run/wireguard
-ExecStart=/usr/local/bin/agent-hub serve \
-    --public-addr=:443 \
-    --internal-addr=10.66.0.1:7443
+ExecStart=/usr/local/bin/agent-hub serve
 
 # Minimum required Linux capabilities for binding 443/TCP+UDP and managing wg0 + nftables + conntrack
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE

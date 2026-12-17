@@ -14,19 +14,25 @@ import (
 
 	"connectrpc.com/connect"
 
+	adminv1 "github.com/devcxl/agent-mesh/gen/proto/admin/v1"
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	enrollmentv1 "github.com/devcxl/agent-mesh/gen/proto/enrollment/v1"
 )
 
 func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: agent-cli node <token|join|revoke|grant|ungrant> [flags]")
+		fmt.Fprintln(stderr, "Usage: agent-cli node <list|token|join|revoke|grant|ungrant> [flags]")
 		return flag.ErrHelp
 	}
 
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
+	case "help", "-h", "--help":
+		fmt.Fprintln(stdout, "Usage: agent-cli node <list|token|join|revoke|grant|ungrant> [flags]")
+		return nil
+	case "list", "ls":
+		return runNodeList(ctx, rest, stdout, stderr)
 	case "token", "create-token":
 		return runNodeCreateToken(ctx, rest, stdout, stderr)
 	case "join":
@@ -40,6 +46,54 @@ func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	default:
 		return fmt.Errorf("unknown node subcommand %q", sub)
 	}
+}
+
+func runNodeList(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("node list", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var g globalOpts
+	bindGlobalFlags(fs, &g)
+	var (
+		includeRevoked bool
+		limit          int
+		offset         int
+	)
+	fs.BoolVar(&includeRevoked, "include-revoked", false, "Include revoked devices")
+	fs.IntVar(&limit, "limit", 50, "Page size (max 200)")
+	fs.IntVar(&offset, "offset", 0, "Zero-based row offset")
+	if err := parseFlags(fs, &g, args); err != nil {
+		return err
+	}
+	hubURL, token, wsID, _, _, err := resolveClientParams(g)
+	if err != nil {
+		return err
+	}
+	if token == "" {
+		return errors.New("missing access token")
+	}
+	if wsID == "" {
+		return errors.New("--workspace (or AGENT_MESH_WORKSPACE_ID) is required")
+	}
+	client := newAdminClient(hubURL, token, wsID, g.Timeout)
+	callCtx, cancel := context.WithTimeout(ctx, g.Timeout)
+	defer cancel()
+	resp, err := client.ListDevices(callCtx, connect.NewRequest(&adminv1.ListDevicesRequest{
+		WorkspaceId:    wsID,
+		IncludeRevoked: includeRevoked,
+		Limit:          int32(limit),
+		Offset:         int32(offset),
+	}))
+	if err != nil {
+		return err
+	}
+	if g.JSON {
+		return printProtoJSON(stdout, resp.Msg)
+	}
+	for _, d := range resp.Msg.GetDevices() {
+		fmt.Fprintf(stdout, "%s\t%s\tstatus=%s\trole=%s\ttype=%s\tip=%s\n",
+			d.GetId(), d.GetName(), d.GetStatus(), d.GetAclRole(), d.GetDeviceType(), d.GetWgIp())
+	}
+	return nil
 }
 
 func runNodeCreateToken(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -62,7 +116,7 @@ func runNodeCreateToken(ctx context.Context, args []string, stdout, stderr io.Wr
 	fs.StringVar(&note, "note", "", "Optional token note")
 	fs.DurationVar(&ttl, "ttl", 1*time.Hour, "Enrollment token TTL")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 
@@ -140,7 +194,7 @@ func runNodeJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	fs.StringVar(&protoVer, "protocol-version", "v1", "Protocol version")
 	fs.StringVar(&tokenOut, "token-out", "", "Write device/session credentials to this file with mode 0600 instead of printing them")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(enrollToken) == "" || strings.TrimSpace(wgPubKey) == "" {
@@ -217,7 +271,7 @@ func runNodeJoin(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	fmt.Fprintf(stdout, "ACL Role:     %s\n", creds.ACLRole)
 	fmt.Fprintf(stdout, "Session Token: %s\n", creds.SessionToken)
 	fmt.Fprintf(stdout, "Hub Public Key: %s\n", creds.HubPublicKey)
-	fmt.Fprintln(stdout, "注意：会话令牌只下发一次；建议下次使用 --token-out <file>，避免留在终端历史中。")
+	fmt.Fprintln(stdout, "Note: the session token is shown once; use --token-out <file> next time to avoid leaving it in shell history.")
 	return nil
 }
 
@@ -272,7 +326,7 @@ func runNodeRevoke(ctx context.Context, args []string, stdout, stderr io.Writer)
 	fs.StringVar(&deviceID, "device-id", "", "Device UUID to revoke")
 	fs.StringVar(&reason, "reason", "", "Revocation reason")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(deviceID) == "" {
@@ -322,7 +376,7 @@ func runNodeWorkspaceAccess(
 	fs.StringVar(&deviceID, "device-id", "", "Target device UUID")
 	fs.StringVar(&mode, "mode", "execute", "Device access mode: execute or read_only")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(deviceID) == "" {

@@ -141,6 +141,14 @@ export class AttachmentUploader {
         }),
       ]),
     );
+    row.appendChild(
+      el("button", {
+        class: "icon-btn",
+        type: "button",
+        attrs: { "aria-label": t("common.close") },
+        onClick: () => row.remove(),
+      }, [el("svg", { width: 12, height: 12, attrs: { "aria-hidden": "true" } }, [el("use", { attrs: { href: "#i-close" } })])]),
+    );
     this.progress?.prepend(row);
     return row;
   }

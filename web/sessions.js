@@ -50,6 +50,8 @@ export class SessionsView {
     this.onSessionOpened = options.onSessionOpened || (() => {});
     this.onSessions = options.onSessions || (() => {});
     this.onApprovalRequired = options.onApprovalRequired || (() => {});
+    this.onOpenInbox = options.onOpenInbox || (() => {});
+    this.onOpenTask = options.onOpenTask || (() => {});
     this.refs = {
       list: document.getElementById("sessions-list"),
       live: document.getElementById("sessions-live"),
@@ -67,6 +69,7 @@ export class SessionsView {
     this.transcript = new SessionTranscript({
       showToast: this.showToast,
       onApprovalRequired: this.onApprovalRequired,
+      onOpenInbox: this.onOpenInbox,
       onSessionOpened: (id) => this.onSessionOpened(id),
       onSessionClosed: () => {
         this.load(this.workspaceId, { silent: true, keepSelection: true });
@@ -298,7 +301,11 @@ export class SessionsView {
 
   sessionRow(session) {
     const id = session.id || "";
-    const status = normalizeSessionStatus(session.status);
+    const rawStatus =
+      this.transcript.sessionId === id && this.transcript.snapshotStatus
+        ? this.transcript.snapshotStatus
+        : session.status;
+    const status = normalizeSessionStatus(rawStatus);
     const title =
       session.title || t("sessions.fallbackTitle", { id: shortID(id, 8) });
     const selected = id && id === this.selectedId;
@@ -388,7 +395,11 @@ export class SessionsView {
     if (!container) return;
     clear(container);
 
-    const status = normalizeSessionStatus(session.status);
+    const rawStatus =
+      this.transcript.sessionId === id && this.transcript.snapshotStatus
+        ? this.transcript.snapshotStatus
+        : session.status;
+    const status = normalizeSessionStatus(rawStatus);
     const statusLabel =
       humanizeEnum(`SESSION_STATUS_${status}`, "SESSION_STATUS_") || t("session.statusFallback");
     const title =
@@ -454,7 +465,29 @@ export class SessionsView {
       body.appendChild(
         el("section", { class: "insp-section" }, [
           el("div", { class: "section-head" }, [el("h3", { text: t("board.meta.task") })]),
-          el("p", { class: "insp-desc mono", text: "#" + shortID(task, 12) }),
+          el("button", {
+            class: "btn-link mono",
+            type: "button",
+            text: "#" + shortID(task, 12),
+            onClick: () => this.onOpenTask(task, this.workspaceId),
+          }),
+        ]),
+      );
+    }
+
+    if (status === "QUEUED") {
+      body.appendChild(
+        el("section", { class: "insp-section" }, [
+          el("div", { class: "section-head" }, [el("h3", { text: t("session.cancelQueued") })]),
+          el("div", { class: "insp-actions" }, [
+            el("button", {
+              class: "btn btn--sm btn--danger",
+              type: "button",
+              text: t("session.cancelQueued"),
+              attrs: { "data-testid": "session-abort-queued-inspector" },
+              onClick: () => this.closeSessionFromInspector(id, true),
+            }),
+          ]),
         ]),
       );
     }

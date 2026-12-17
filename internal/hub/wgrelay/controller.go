@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -345,11 +346,19 @@ func (c *Controller) CreateEnrollmentToken(
 		wsStrs[i] = id.String()
 	}
 
-	joinTarget := c.cfg.HubJoinURL
+	joinTarget := strings.TrimSpace(c.cfg.HubJoinURL)
 	if joinTarget == "" {
-		joinTarget = c.cfg.HubEndpoint
+		if ep := strings.TrimSpace(c.cfg.HubEndpoint); ep != "" {
+			if strings.Contains(ep, "://") {
+				joinTarget = ep
+			} else {
+				joinTarget = "https://" + ep
+			}
+		} else {
+			joinTarget = "<HUB_URL>"
+		}
 	}
-	joinCmd := fmt.Sprintf("agent-node join --hub %s --token %s", joinTarget, plaintextToken)
+	joinCmd := fmt.Sprintf("agent-node setup --hub %s --enroll-token %s", joinTarget, plaintextToken)
 
 	return connect.NewResponse(&enrollmentv1.CreateEnrollmentTokenResponse{
 		TokenId:        tokenID.String(),
@@ -927,7 +936,9 @@ func (c *Controller) Start(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			_ = c.RefreshHandshakes(ctx)
+			if err := c.RefreshHandshakes(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				slog.Warn("wgrelay handshake refresh failed", slog.Any("error", err))
+			}
 		}
 	}
 }

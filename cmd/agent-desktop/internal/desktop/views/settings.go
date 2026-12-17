@@ -18,7 +18,11 @@ func (s *Shell) settingsView(c *ui.Context, st app.State) {
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).FillWidth().MaxWidth(980).Gap(12).Children(func() {
 			if s.settingsNotice != "" {
-				ui.Text(c, s.settingsNotice).FontSize(10).TextColor(t.Danger).Wrap()
+				color := t.Danger
+				if s.settingsNoticeInfo {
+					color = t.TextMuted
+				}
+				ui.Text(c, s.settingsNotice).FontSize(10).TextColor(color).Wrap()
 			}
 			s.settingsLanguage(c, st)
 			s.settingsAppearance(c, st)
@@ -142,7 +146,17 @@ func (s *Shell) settingsHub(c *ui.Context, st app.State) {
 				ui.Text(c, value).FontSize(11).Grow(1).Wrap()
 			})
 		}
-		row(i18n.T("settings.hub.url"), st.HubURL)
+		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, i18n.T("settings.hub.url")).FontSize(10).TextColor(t.TextMuted).Width(200)
+			ui.Text(c, st.HubURL).FontSize(11).Grow(1).Wrap()
+			ui.Button(c, i18n.T("settings.hub.change")).OnClick(func() {
+				if s.Actions != nil {
+					s.hubURL = st.HubURL
+					s.setupErr = ""
+					s.Actions.OpenHubSetup()
+				}
+			})
+		})
 		state := i18n.T("connection.live")
 		if st.Offline {
 			state = i18n.T("connection.offline")
@@ -248,10 +262,59 @@ func (s *Shell) settingsHub(c *ui.Context, st app.State) {
 			})
 		})
 
+		if !s.nodeBinInit && s.Actions != nil {
+			s.nodeBinInput = s.Actions.NodeBin()
+			s.nodeBinInit = true
+		}
+		ui.Field(c, i18n.T("settings.node.bin"), func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c, &s.nodeBinInput).Placeholder(i18n.T("settings.node.binPlaceholder")).Width(320)
+				ui.Button(c, i18n.T("settings.node.saveBin")).OnClick(func() {
+					if s.Actions == nil {
+						return
+					}
+					if err := s.Actions.SetNodeBin(s.nodeBinInput); err != nil {
+						s.settingsNotice = err.Error()
+						s.settingsNoticeInfo = false
+						return
+					}
+					s.settingsNotice = i18n.T("settings.node.binSaved")
+					s.settingsNoticeInfo = true
+				})
+				ui.Button(c, i18n.T("settings.node.autoDetectBin")).OnClick(func() {
+					if s.Actions == nil {
+						return
+					}
+					detected := s.Actions.DetectNodeBin()
+					if detected == "" {
+						s.settingsNotice = i18n.T("settings.node.binNotFound")
+						s.settingsNoticeInfo = false
+						return
+					}
+					s.nodeBinInput = detected
+					if err := s.Actions.SetNodeBin(detected); err != nil {
+						s.settingsNotice = err.Error()
+						s.settingsNoticeInfo = false
+						return
+					}
+					s.settingsNotice = i18n.T("settings.node.binSaved")
+					s.settingsNoticeInfo = true
+				})
+			})
+		})
+
 		ui.Text(c, i18n.T("settings.node.daemonHelp")).FontSize(10).TextColor(t.TextMuted).Wrap()
+		externalRunning := st.Node.Reachable && !st.Node.Supervised
 		ui.Button(c, i18n.T("node.restart")).Width(220).OnClick(func() {
 			if s.Actions != nil {
 				s.Actions.RestartNode()
+			}
+			if externalRunning {
+				s.settingsNotice = i18n.T("settings.node.restartExternalError")
+				s.settingsNoticeInfo = false
+			} else if !desired.Autostart {
+				s.settingsNotice = i18n.T("settings.node.restartNeedsAutostart")
+				s.settingsNoticeInfo = false
 			}
 		})
 	})

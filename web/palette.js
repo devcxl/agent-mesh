@@ -153,6 +153,13 @@ export class CommandPalette {
     }
     if (event.key === "Enter") {
       event.preventDefault();
+      const focused = document.activeElement;
+      if (focused && focused.classList?.contains("palette-item")) {
+        const index = Number(focused.dataset.index);
+        if (Number.isInteger(index) && index >= 0) {
+          this.activeIndex = index;
+        }
+      }
       this.run();
       return;
     }

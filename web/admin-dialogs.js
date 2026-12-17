@@ -231,7 +231,9 @@ export function openEnrollment(view) {
     class: "admin-checks",
     attrs: { "data-testid": "enroll-workspaces" },
   });
-  const selectableWorkspaces = (view.workspaces || []).filter((ws) => ws.statusKey !== "archived");
+  const fallbackWorkspaces = (typeof view.getState === "function" && view.getState()?.workspaces) || [];
+  const rawWorkspaces = view.workspaces && view.workspaces.length ? view.workspaces : fallbackWorkspaces;
+  const selectableWorkspaces = rawWorkspaces.filter((ws) => ws.statusKey !== "archived");
   if (selectableWorkspaces.length === 0) {
     workspaceList.appendChild(el("p", { class: "set-note", text: t("admin.workspaces.empty") }));
   }

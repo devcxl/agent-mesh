@@ -4,8 +4,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"io/fs"
 	"strings"
 	"testing"
+
+	sqlfs "github.com/devcxl/agent-mesh/sql"
 )
 
 func TestLoadConfigMemoryExtractorDefaults(t *testing.T) {
@@ -192,5 +195,106 @@ func TestLoadConfigOIDCEnabled(t *testing.T) {
 	}
 	if err := cfg.ValidateServe(); err != nil {
 		t.Fatalf("valid OIDC config rejected: %v", err)
+	}
+}
+
+func TestResolveLocalStorageBaseURL(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     Config
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "explicit base url wins",
+			cfg: Config{
+				StorageLocalBaseURL: "https://files.example.com/",
+				HubJoinURL:          "https://hub.example.com",
+				PublicAddr:          ":443",
+			},
+			want: "https://files.example.com",
+		},
+		{
+			name: "falls back to hub join url",
+			cfg: Config{
+				HubJoinURL: "https://hub.example.com/",
+				PublicAddr: ":443",
+			},
+			want: "https://hub.example.com",
+		},
+		{
+			name: "falls back to acme domain on wildcard addr",
+			cfg: Config{
+				ACMEDomains: []string{"hub.example.com"},
+				PublicAddr:  "0.0.0.0:443",
+			},
+			want: "https://hub.example.com",
+		},
+		{
+			name: "rejects wildcard public addr without explicit base or domain",
+			cfg: Config{
+				PublicAddr: ":443",
+			},
+			wantErr: true,
+		},
+		{
+			name: "uses explicit localhost public addr",
+			cfg: Config{
+				PublicAddr:              "127.0.0.1:8443",
+				AllowInsecurePublicHTTP: true,
+			},
+			want: "http://127.0.0.1:8443",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveLocalStorageBaseURL(tc.cfg)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %q", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadConfigRecordsParseWarningsAndLogLevel(t *testing.T) {
+	t.Setenv("AGENT_MESH_WG_ENABLED", "definitely-not-bool")
+	t.Setenv("AGENT_MESH_SHUTDOWN_TIMEOUT", "30")
+	t.Setenv("AGENT_MESH_LOG_LEVEL", "DEBUG")
+	t.Setenv("AGENT_MESH_AUTO_MIGRATE", "true")
+
+	cfg := LoadConfigFromEnv()
+	if cfg.WGEnabled {
+		t.Fatal("malformed boolean should fall back to false")
+	}
+	if len(cfg.ParseWarnings) < 2 {
+		t.Fatalf("expected parse warnings for malformed env vars, got %v", cfg.ParseWarnings)
+	}
+	if !cfg.AutoMigrate || cfg.LogLevel != "debug" {
+		t.Fatalf("unexpected runtime flags: autoMigrate=%v logLevel=%q", cfg.AutoMigrate, cfg.LogLevel)
+	}
+	if _, err := parseSlogLevel(cfg.LogLevel); err != nil {
+		t.Fatalf("parseSlogLevel(%q): %v", cfg.LogLevel, err)
+	}
+	if _, err := parseSlogLevel("verbose"); err == nil {
+		t.Fatal("expected unsupported log level error")
+	}
+}
+
+func TestEmbeddedMigrationsPresent(t *testing.T) {
+	entries, err := fs.ReadDir(sqlfs.Migrations, "migrations")
+	if err != nil {
+		t.Fatalf("read embedded migrations: %v", err)
+	}
+	if len(entries) < 20 {
+		t.Fatalf("expected embedded migrations, got %d", len(entries))
 	}
 }

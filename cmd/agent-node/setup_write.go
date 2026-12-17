@@ -60,7 +60,9 @@ func buildSetupConfig(
 	out.WorkspaceID = setupStrPtr(workspaceID)
 	out.DeviceID = setupStrPtr(deviceID)
 	out.Daemon = setupBoolPtr(true)
-	out.MaxSessions = setupIntPtr(opts.MaxSessions)
+	if opts.MaxSessionsExplicit || out.MaxSessions == nil {
+		out.MaxSessions = setupIntPtr(opts.MaxSessions)
+	}
 	out.StateDir = setupStrPtr(logicalStateDir)
 	if logicalSocket != "" {
 		out.Socket = setupStrPtr(logicalSocket)

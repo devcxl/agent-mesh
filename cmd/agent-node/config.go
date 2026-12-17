@@ -208,6 +208,9 @@ func LoadConfig(args []string, stderr io.Writer) (*Config, error) {
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
+	if fs.NArg() > 0 {
+		return nil, fmt.Errorf("agent-node: unexpected arguments %v (run agent-node --help for usage)", fs.Args())
+	}
 	flagsSet := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { flagsSet[f.Name] = true })
 	cfg.ConfigPath = configPath
@@ -475,7 +478,7 @@ func (c *Config) Validate() error {
 	case c.HubURL == "":
 		return errors.New("agent-node: --hub-url or AGENT_MESH_HUB_URL is required")
 	case c.Token == "":
-		return errors.New("agent-node: --token or AGENT_MESH_TOKEN is required")
+		return errors.New("agent-node: --token, --token-file, AGENT_MESH_TOKEN, or AGENT_MESH_TOKEN_FILE is required")
 	}
 	if c.Daemon {
 		return c.validateDaemon()

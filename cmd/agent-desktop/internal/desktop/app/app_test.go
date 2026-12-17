@@ -363,7 +363,8 @@ func TestRestoreOfflineShowsCachedBoard(t *testing.T) {
 }
 
 func TestNeedsHubSetupStartsInSetupAndConfigureFlipsPhase(t *testing.T) {
-	a := New(Options{NeedsHubSetup: true, Now: func() time.Time { return time.Unix(1000, 0) }})
+	dialogs := &fakeFileDialogs{}
+	a := New(Options{NeedsHubSetup: true, Dialogs: dialogs, Now: func() time.Time { return time.Unix(1000, 0) }})
 	if st := a.State(); st.Phase != PhaseSetup {
 		t.Fatalf("phase = %q, want setup", st.Phase)
 	}
@@ -374,6 +375,9 @@ func TestNeedsHubSetupStartsInSetupAndConfigureFlipsPhase(t *testing.T) {
 	board := &fakeBoard{snap: testSnapshot()}
 	if err := a.Configure("https://hub.example.com/", Options{Auth: auth, Board: board}); err != nil {
 		t.Fatal(err)
+	}
+	if a.dialogs != dialogs {
+		t.Fatal("Configure with nil Dialogs must preserve existing file dialogs")
 	}
 	st := a.State()
 	if st.Phase != PhaseLoggedOut {

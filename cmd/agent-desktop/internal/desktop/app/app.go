@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -545,7 +547,9 @@ func (a *App) Configure(hubURL string, opts Options) error {
 	a.files = opts.Files
 	a.sessionHistory = opts.SessionHistory
 	a.composer = opts.Composer
-	a.dialogs = opts.Dialogs
+	if opts.Dialogs != nil {
+		a.dialogs = opts.Dialogs
+	}
 	a.streams = opts.Streams
 	a.state.HubURL = hubURL
 	a.state.Phase = PhaseLoggedOut
@@ -561,6 +565,47 @@ func (a *App) Configure(hubURL string, opts Options) error {
 // SetStartupError surfaces a configuration error on the login/setup screen.
 func (a *App) SetStartupError(msg string) {
 	a.update(func(s *State) { s.LastError = msg })
+}
+
+// SetBanner surfaces a non-fatal startup or runtime notice banner.
+func (a *App) SetBanner(msg string) {
+	a.update(func(s *State) { s.Banner = msg })
+}
+
+// DismissBanner clears the active global banner.
+func (a *App) DismissBanner() {
+	a.update(func(s *State) { s.Banner = "" })
+}
+
+// OpenHubSetup switches the UI to the Hub URL setup screen while keeping the
+// current Hub URL prefilled for editing.
+func (a *App) OpenHubSetup() {
+	a.cancelStreams()
+	a.update(func(s *State) {
+		s.Phase = PhaseSetup
+		s.LastError = ""
+	})
+}
+
+// NodeBin returns the configured local agent-node binary path.
+func (a *App) NodeBin() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.nodeLaunch.Path
+}
+
+// SetNodeBin updates the configured absolute path to the agent-node binary.
+func (a *App) SetNodeBin(path string) error {
+	trimmed := strings.TrimSpace(path)
+	if trimmed != "" && !filepath.IsAbs(trimmed) {
+		return fmt.Errorf("app: agent-node binary path must be absolute, got %q", trimmed)
+	}
+	a.mu.Lock()
+	a.nodeLaunch.Path = trimmed
+	a.mu.Unlock()
+	a.publishNodePolicy()
+	a.signalNodeWake()
+	return nil
 }
 
 // SetLocale activates locale for this process and publishes it in State so a

@@ -20,6 +20,14 @@ export function buildCommands({ state, getLocale, getThemeChoice, actions, canAd
     });
   }
   commands.push({
+    id: "action.newTask",
+    group: t("palette.actions"),
+    label: t("board.newTask"),
+    icon: "#i-board",
+    keywords: "task create new",
+    run: () => actions.createTask?.(),
+  });
+  commands.push({
     id: "action.refresh",
     group: t("palette.actions"),
     label: t("palette.refresh"),

@@ -307,6 +307,9 @@ func (s *Shell) createTaskPanel(c *ui.Context, board app.BoardState) {
 					if s.Actions == nil {
 						return
 					}
+					if strings.TrimSpace(s.createTitle) == "" {
+						return
+					}
 					col := cols[s.createColumn]
 					s.Actions.CreateTask(col.ID, s.createTitle, s.createDesc, fmt.Sprintf("P%d", s.createPriority))
 					s.createOpen = false
