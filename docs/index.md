@@ -49,7 +49,7 @@ Agent-Mesh 是一个**多设备协同的 AI 编程工作台**。你可以把它�
 
 ## 现在是什么状态？
 
-项目处于 **v0.0.1-beta** 早期阶段（当前 beta.11）：核心后端、CLI、Web/PWA 与桌面端已经可用；节点入网主路径是独立 `agent-node` 的 `agent-node setup --hub <URL>`（交互登录、自动 workspace/入网/worktree/WG 密钥/配置并默认启动 daemon，Linux 可用 `--system` 安装 hardened systemd 服务，`status`/`doctor` 自检；`agent-cli` 仍只管 Hub 侧、不运行节点）；破坏性工作树恢复默认停用（仅 `agentmesh_restore_dev` 开发/CI 能力，跟踪 #84）。开始之前请先读[第一次运行](/guide/first-run)里的“已知限制”，避免踩坑。
+项目处于 **v0.0.1-beta** 早期阶段（当前 beta.12）：核心后端、CLI、Web/PWA 与桌面端已经可用，管理控制台与 `agent-cli` 已支持智能体创建/编辑/删除与工具授权（全局智能体保持只读）；节点入网主路径是独立 `agent-node` 的 `agent-node setup --hub <URL>`（交互登录、自动 workspace/入网/worktree/WG 密钥/配置并默认启动 daemon，Linux 可用 `--system` 安装 hardened systemd 服务，`status`/`doctor` 自检；`agent-cli` 仍只管 Hub 侧、不运行节点）；破坏性工作树恢复默认停用（仅 `agentmesh_restore_dev` 开发/CI 能力，跟踪 #84）。开始之前请先读[第一次运行](/guide/first-run)里的“已知限制”，避免踩坑。
 
 ## 从哪里开始？
 

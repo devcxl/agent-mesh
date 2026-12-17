@@ -63,7 +63,7 @@ goose -dir sql/migrations postgres "$DATABASE_URL" status   # 最终版本应为
 goose -dir sql/migrations postgres "$DATABASE_URL" version
 ```
 
-- 迁移版本与本次发布一致（beta.10/beta.11 = v24，beta.11 无 schema 变更，44 张表 / 38 张 FORCE RLS）；
+- 迁移版本与本次发布一致（beta.10–beta.12 = v24，beta.11/beta.12 无 schema 变更，44 张表 / 38 张 FORCE RLS）；
 - Hub、分类 worker、节点续租都运行同一协议版本，没有旧客户端混跑（审批 claim-protocol 尤其要先升级并排空旧节点，不能混跑同一审批暂停会话）；
 - 抽查的任务数、标签关联数、分类记录数、会话数与金额在迁移前后能对上；
 - 应用账号仍是 `NOBYPASSRLS`，每个事务都注入 RLS 上下文；`agent_mesh_app` 对 `approval_waiters`/`approval_execution_claims` 有 SELECT/INSERT/UPDATE/DELETE 权限。

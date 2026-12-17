@@ -201,7 +201,7 @@ AGENT_MESH_HUB_URL=https://hub.example.com agent-desktop
 > **一句话提醒**：下面这些不是“以后会修的小 bug”，而是使用前必须知道的边界。
 
 - **节点模式与接单**：默认/`--follow` 仍是一会话一进程；自动接单使用 `agent-node --daemon --max-sessions N`（`WaitForWork` 发现、每轮后回到 `waiting_input`），`agent-node setup` 默认即按 daemon 模式（`max_sessions=4`）运行。没有在线 daemon/follow 节点时，追问停留在 `pending_turn_at`；单会话自动交接仍跟踪 [#85](https://github.com/devcxl/agent-mesh/issues/85)，A2A daemon 模式与 Windows live daemon E2E 仍跟踪 [#154](https://github.com/devcxl/agent-mesh/issues/154)。
-- **`agent-node setup` 平台与连通性边界（beta.11）**：`--system` 仅支持 Linux systemd；macOS/Windows 继续使用既有安装脚本/plist。远程 Hub 的 setup 会生成用户态 WireGuard + 公网 443/TCP WSS 回退配置，但远程真实用户态 WireGuard 握手未在默认 E2E/CI 中实测；`agent-cli` 仍只管理 Hub 侧、不运行节点。
+- **`agent-node setup` 平台与连通性边界（beta.11 起）**：`--system` 仅支持 Linux systemd；macOS/Windows 继续使用既有安装脚本/plist。远程 Hub 的 setup 会生成用户态 WireGuard + 公网 443/TCP WSS 回退配置，但远程真实用户态 WireGuard 握手未在默认 E2E/CI 中实测；`agent-cli` 仍只管理 Hub 侧、不运行节点。
 - **桌面端默认只观察节点**：只有显式配置 `AGENT_MESH_NODE_AUTOSTART=1` 与绝对路径 `AGENT_MESH_NODE_BIN` 才会拉起；设置页的本地节点设置会持久化并在自有子进程上热应用，外部节点需手动重启（Restart required）。
 - **检查点恢复默认只恢复对话**：beta.10 起默认/发布构建不执行破坏性工作树恢复，不改本地文件或 Git 工作树；破坏性恢复仅 `agentmesh_restore_dev` 开发/CI 能力，[#84](https://github.com/devcxl/agent-mesh/issues/84) 仍开放待后续独立 PR 启用。未解决/损坏 `restore-state` 会隔离受影响工作树并保留 artifact。审批跨节点重启已支持，但 legacy/pre-cutover 审批 fail-closed、需人工核对，且升级需 Hub-first 并避免旧/新节点混跑同一审批暂停会话。
 - **发布产物未签名**：macOS 需要右键“打开”，Windows 需要绕过 SmartScreen。

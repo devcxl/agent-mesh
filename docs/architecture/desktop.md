@@ -125,7 +125,8 @@ cmd/agent-desktop/internal/desktop/
 - `⌘K` / `Ctrl+K` 命令面板：切换视图、打开任务/会话、切换主题与语言；
 - 设置页包含语言、主题、账户、Passkey、Web Push、Hub/工作区信息，以及 beta.10 的本地节点设置（autostart、single/daemon、max-sessions；展示运行态 vs 保存值、应用状态与 Restart required 横幅，EN/ZH 可访问标签）；
 - 看板右侧检查器负责任务编辑、手动标签、分类策略/重分类、依赖、检查点与文件；
-- 会话视图支持 `ListSessions` 列表、状态筛选、历史分页与检查点恢复。
+- 会话视图支持 `ListSessions` 列表、状态筛选、历史分页与检查点恢复；
+- 管理控制台（Owner/Admin）包含工作区/成员/设备/入网、智能体创建/编辑/删除与工具授权（beta.12 起，全局智能体只读）、模型目录/密钥/通知渠道、用量/记忆/A2A 与审计流。
 
 看板交互：
 

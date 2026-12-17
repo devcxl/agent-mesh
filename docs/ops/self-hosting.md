@@ -1,6 +1,6 @@
 # 自托管部署指南（v0.0.1-beta）
 
-> 适用版本：**v0.0.1-beta**（当前 beta.11）。数据库 schema 版本 **v24**（迁移 `00001`~`00024`，`00017` 为空号；44 张表 / 38 张 FORCE RLS；beta.11 无 schema 变更）。
+> 适用版本：**v0.0.1-beta**（当前 beta.12）。数据库 schema 版本 **v24**（迁移 `00001`~`00024`，`00017` 为空号；44 张表 / 38 张 FORCE RLS；beta.11/beta.12 无 schema 变更）。
 > 适用范围：单机公网 Hub（Linux VPS）+ PostgreSQL 16/pgvector + WireGuard 星型中继；Node 支持 Linux/macOS/Windows；Desktop 支持 Linux/macOS/Windows。
 >
 > 本文只覆盖**部署与运维**。架构与协议见 [overview.md](../architecture/overview.md)、[hub.md](../architecture/hub.md)、[node.md](../architecture/node.md)。数据库升级见 [migrations.md](../database/migrations.md)，密钥托管见 [backup-secrets.md](backup-secrets.md)，灾难恢复见 [dr-runbook.md](dr-runbook.md)，观测见 [observability.md](observability.md)。
@@ -92,7 +92,7 @@ goose -dir sql/migrations postgres "$MIGRATION_URL" status
 goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 24（schema v24，44 张表 / 38 张 FORCE RLS）
 ```
 
-> 升级到 v24 会新增 `approval_waiters`（`00022`）、`approval_execution_claims`（`00023`）并应用 `00024` 的 cutover/复合外键约束。若 `agent_mesh_app` 角色在迁移前已存在，`00022`/`00023` 会条件性授予该表 DML；否则请按 §3.2 的 `GRANT ... ON ALL TABLES` 补授权。详见 §6.1 的 beta.9→beta.10 升级步骤与回滚说明；beta.10→beta.11 无 schema 迁移，见同节 beta.11 说明。
+> 升级到 v24 会新增 `approval_waiters`（`00022`）、`approval_execution_claims`（`00023`）并应用 `00024` 的 cutover/复合外键约束。若 `agent_mesh_app` 角色在迁移前已存在，`00022`/`00023` 会条件性授予该表 DML；否则请按 §3.2 的 `GRANT ... ON ALL TABLES` 补授权。详见 §6.1 的 beta.9→beta.10 升级步骤与回滚说明；beta.10→beta.11 与 beta.11→beta.12 无 schema 迁移，见同节说明。
 
 > 迁移文件与部署模板以仓库 `main` 分支为准；v0.0.1-beta tag 内的 systemd 单元含已废弃的 `--wg-*` 标志，本指南的 `deploy/hub-systemd/agent-hub.service` 已修正。迁移只允许前进；不要把 `goose down` 当恢复手段，详见 [migrations.md](../database/migrations.md)。
 
@@ -768,6 +768,14 @@ journalctl -u agent-hub -n 50 --no-pager
 3. **Hub 可选升级/版本对齐**：把 `agent-hub` 替换为 beta.11 Linux 产物（校验 `SHA256SUMS`、`agent-hub version` = `0.0.1-beta.11`，原子替换后 `systemctl restart agent-hub`），验证 `/healthz`、`/readyz` 200，`goose version`=24，日志无 error/panic/fatal。beta.11 没有 Hub 行为/协议变化，因此该二进制替换是可选的版本对齐；若要使用新节点功能只需升级 `agent-node`，Hub 可继续运行 beta.10（同 schema v24）。
 4. **节点升级**：下载新 `agent-node` 并校验 `SHA256SUMS`，`agent-node version` 应为 `0.0.1-beta.11`。新节点可直接用 `agent-node setup --hub <URL>` 入网；已有手工配置节点可继续使用既有 flag/env 或改用 `--config`。远程 Hub 的 setup 生成用户态 WireGuard 配置 + 公网 443/TCP WSS 回退；loopback Hub 使用本地直连内网地址。`--system` 仅 Linux systemd，Windows/macOS 继续既有安装脚本/plist。升级后用 `agent-node status` / `agent-node doctor` 验证，不输出秘密。
 5. **回滚**：数据库未变（仍为 v24，且未应用新迁移），回滚到 beta.10 只需恢复旧二进制并重启：`cp /usr/local/bin/agent-hub.bak-beta.10 /usr/local/bin/agent-hub && systemctl restart agent-hub`；节点可换回 beta.10 `agent-node`，既有 flag/env/token 文件仍兼容。增加的 `node.json`/`node.token`/`node.key` 与 `--system` 单元可保留或手工移除；回滚前如已创建新的 setup 设备/worktree/配置，按需在 Hub 侧吊销设备或清理记录。升级前 dump 仅作意外恢复保险。
+
+**beta.11 → beta.12（schema v24 不变，无数据库迁移）**：
+
+1. **无需迁移**：beta.12 新增 `AdminService.GetAgent`/`CreateAgent`/`UpdateAgent`/`DeleteAgent`、`agent-cli agent list|get|create|update|delete` 与 bootstrap `--default-agent-model`，并更新 Web/Desktop 管理台智能体表单；SQL 迁移未变化，`goose version` 保持 **24**（44 张表 / 38 张 FORCE RLS）。
+2. **备份（建议保留）**：`pg_dump -Fc` 到 `/root/backups/agent_mesh_pre_beta12_<UTC>.dump`（`pg_restore -l` 校验可读），复制当前 `/usr/local/bin/agent-hub` 为 `/usr/local/bin/agent-hub.bak-beta.11`（记录 SHA-256），备份 `/etc/agent-mesh/hub.env.bak-beta12-<UTC>`。
+3. **Hub 升级（推荐，含 Web 管理台）**：替换 `/usr/local/bin/agent-hub` 为 beta.12 Linux 产物（校验 `SHA256SUMS`、`agent-hub version` = `0.0.1-beta.12`，原子替换后 `systemctl restart agent-hub`），验证 `/healthz`、`/readyz` 200、`goose version`=24、日志无 error/panic/fatal。`agent-hub` 内嵌 Web 资源，升级后确认 `admin-agents.js`/`admin-agents-dialogs.js` 可访问且 Service Worker 缓存版本为 `agentmesh-shell-v11`；在管理台「智能体」页验证新建/编辑/删除与工具授权。旧版 Hub 没有新 RPC，但数据库行保持兼容，可回滚二进制。
+4. **CLI / Desktop 可选升级**：`agent-cli` 升级后可用 `agent-cli agent list|get|create|update|delete`（删除需 `--yes`）与 `bootstrap --default-agent-model <model-uuid|model_code>`；Desktop 升级后管理台提供智能体创建/编辑/删除表单。`agent-node` 无变化，可保持 beta.11。
+5. **回滚**：数据库未变（仍为 v24，且未应用新迁移），回滚到 beta.11 只需恢复旧二进制并重启：`cp /usr/local/bin/agent-hub.bak-beta.11 /usr/local/bin/agent-hub && systemctl restart agent-hub`；beta.12 新建/修改的智能体行仍是合法 `agents`/`agent_tools` 数据，beta.11 可读但管理台只读；升级前 dump 仅作意外恢复保险。
 
 ### 6.2 密钥轮换
 
