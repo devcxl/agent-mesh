@@ -17,11 +17,13 @@ import {
   blockTypeName,
   compareCursor,
   extractSessionId,
+  extractToolName,
   isNearBottom,
   isTerminalSessionStatus,
   normalizeMessageRole,
   normalizeSessionStatus,
   prettyPayload,
+  renderMarkdownInto,
   scrollToBottom,
   statusLabelsAsState,
   updateBlockContent,
@@ -47,6 +49,7 @@ export class SessionTranscript {
   constructor(options = {}) {
     this.showToast = options.showToast || (() => {});
     this.onApprovalRequired = options.onApprovalRequired || (() => {});
+    this.onOpenInbox = options.onOpenInbox || (() => {});
     this.onSessionOpened = options.onSessionOpened || (() => {});
     this.onSessionClosed = options.onSessionClosed || (() => {});
     this.refs = {
@@ -84,7 +87,21 @@ export class SessionTranscript {
     this.historyToken = 0;
     this.reloadInFlight = false;
     this.pendingRestore = null;
-    this.composer = new SessionComposer(this, { showToast: this.showToast });
+    this.composer = new SessionComposer(this, {
+      showToast: this.showToast,
+      onOpenInbox: this.onOpenInbox,
+    });
+  }
+
+  copyText(text) {
+    if (!navigator.clipboard?.writeText) {
+      this.showToast(t("error.clipboard"), "error");
+      return;
+    }
+    navigator.clipboard
+      .writeText(String(text || ""))
+      .then(() => this.showToast(t("toast.copied")))
+      .catch((err) => this.showToast(describeError(err), "error"));
   }
 
   // open connects a session and starts both the live stream and a first
@@ -301,16 +318,20 @@ export class SessionTranscript {
   // boundaries, checkpoint restores and failed appends use this path: resuming
   // from a cursor whose base messages are no longer held replays deltas into a
   // blank panel (the beta.8 regression that removed this method).
-  reloadTranscript() {
+  reloadTranscript(options = {}) {
     if (!this.sessionId) return false;
     if (this.reloadInFlight) return false;
     this.reloadInFlight = true;
     try {
       this.lastCursor = "";
-      this.resetLog();
-      this.renderConnecting();
+      if (!options.preserveView) {
+        this.resetLog();
+        this.renderConnecting();
+      }
       this.connectStream();
-      this.loadInitialHistory();
+      if (!options.preserveView) {
+        this.loadInitialHistory();
+      }
       return true;
     } finally {
       this.reloadInFlight = false;
@@ -557,7 +578,12 @@ export class SessionTranscript {
     const key = blockKey(message.id || article.dataset.messageId, seq);
     const existing = this.blockEls.get(key);
     if (existing) {
-      updateBlockContent(existing, block.content || "", block.payloadJson ?? block.payload_json ?? "");
+      updateBlockContent(
+        existing,
+        block.content || "",
+        block.payloadJson ?? block.payload_json ?? "",
+        (text) => this.copyText(text),
+      );
       return existing;
     }
     const element = this.createBlockElement(
@@ -623,22 +649,67 @@ export class SessionTranscript {
         );
       }
       wrapper.appendChild(node);
+      if (link && String(meta.mimeType || "").startsWith("image/")) {
+        wrapper.appendChild(
+          el("a", {
+            href: link,
+            class: "block-image-link",
+            attrs: { target: "_blank", rel: "noopener noreferrer" },
+          }, [
+            el("img", {
+              class: "block-image-preview",
+              attrs: { src: link, alt: name, loading: "lazy" },
+            }),
+          ]),
+        );
+      }
       return wrapper;
     }
 
-    const label = blockLabel(type);
+    const toolName = (type === "tool_use" || type === "tool_result") ? extractToolName(payload) : "";
+    const label = toolName ? `${blockLabel(type)} · ${toolName}` : blockLabel(type);
+    if (type === "thinking") {
+      const details = el("details", { class: "thinking-details" }, [
+        el("summary", { class: "block-label", text: label }),
+        el("div", { class: "block-content", text: content || "", attrs: { "data-role": "content" } }),
+      ]);
+      wrapper.appendChild(details);
+      return wrapper;
+    }
+
     wrapper.appendChild(
       el("div", { class: "block-head" }, [
         el("span", { class: "block-label", text: label }),
         toolCallId ? el("span", { class: "muted mono", text: shortID(toolCallId, 12) }) : null,
+        type === "text" && content
+          ? el("button", {
+              class: "btn-link md-copy-btn",
+              type: "button",
+              text: t("common.copy"),
+              onClick: () => this.copyText(wrapper.dataset.rawText || content),
+            })
+          : null,
       ]),
     );
 
-    const contentNode =
-      type === "thinking"
-        ? el("div", { class: "block-content", text: content || "", attrs: { "data-role": "content" } })
-        : el("pre", { class: "block-content", text: content || "", attrs: { "data-role": "content" } });
-    wrapper.appendChild(contentNode);
+    if (type === "text") {
+      const contentNode = el("div", {
+        class: "block-content md-body",
+        attrs: { "data-role": "content" },
+      });
+      if (content) {
+        wrapper.dataset.rawText = content;
+        renderMarkdownInto(contentNode, content, (text) => this.copyText(text));
+      }
+      wrapper.appendChild(contentNode);
+    } else {
+      const contentNode = el("pre", {
+        class: "block-content",
+        text: content || "",
+        attrs: { "data-role": "content" },
+      });
+      wrapper.appendChild(contentNode);
+    }
 
     if (type === "tool_use" || type === "tool_result") {
       const payloadText = prettyPayload(payload);
@@ -690,20 +761,33 @@ export class SessionTranscript {
     if (contentDelta) {
       const content = block.querySelector('[data-role="content"]');
       if (content) {
-        const existing = content.textContent || "";
+        const existing = block.dataset.rawText || content.textContent || "";
+        let nextText = existing;
         if (existing && contentDelta !== existing && contentDelta.startsWith(existing)) {
-          content.textContent = contentDelta;
+          nextText = contentDelta;
         } else if (contentDelta !== existing) {
-          content.textContent = existing + contentDelta;
+          nextText = existing + contentDelta;
+        }
+        block.dataset.rawText = nextText;
+        if (type === "text" && (delta.isFinal || delta.is_final)) {
+          renderMarkdownInto(content, nextText, (text) => this.copyText(text));
+        } else {
+          content.textContent = nextText;
         }
         block.classList.add("has-content");
       }
     }
     const payload = delta.payloadJson ?? delta.payload_json ?? "";
     if (payload) {
-      updateBlockContent(block, "", payload);
+      updateBlockContent(block, "", payload, (text) => this.copyText(text));
     }
-    if (delta.isFinal || delta.is_final) block.classList.add("is-final");
+    if (delta.isFinal || delta.is_final) {
+      block.classList.add("is-final");
+      if (type === "text" && block.dataset.rawText) {
+        const content = block.querySelector('[data-role="content"]');
+        if (content) renderMarkdownInto(content, block.dataset.rawText, (text) => this.copyText(text));
+      }
+    }
     if (nearBottom) scrollToBottom(this.refs.scroll);
   }
 
@@ -735,7 +819,7 @@ export class SessionTranscript {
       !this.composer.isSending() &&
       (normalized === "WAITING_INPUT" || isTerminalSessionStatus(normalized))
     ) {
-      this.reloadTranscript();
+      this.reloadTranscript({ preserveView: true });
     }
   }
 

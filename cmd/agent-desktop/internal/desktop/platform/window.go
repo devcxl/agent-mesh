@@ -65,6 +65,13 @@ func (w *Window) Show() {
 	}
 }
 
+// Hide minimizes/hides the window without quitting the application.
+func (w *Window) Hide() {
+	if w != nil && w.win != nil {
+		w.win.Hide()
+	}
+}
+
 // Focus raises and focuses the window.
 func (w *Window) Focus() {
 	if w != nil && w.win != nil {
@@ -86,6 +93,14 @@ func (w *Window) OnClose(fn func()) func() {
 		return func() {}
 	}
 	return w.win.OnClose(func(*mygo.CloseEvent) { fn() })
+}
+
+// OnCloseEvent registers a cancellable callback for close requests.
+func (w *Window) OnCloseEvent(fn func(*mygo.CloseEvent)) func() {
+	if w == nil || w.win == nil {
+		return func() {}
+	}
+	return w.win.OnClose(fn)
 }
 
 // Update runs fn on the UI thread and redraws the window. It is the only

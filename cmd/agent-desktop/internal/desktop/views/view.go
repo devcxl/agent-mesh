@@ -17,6 +17,26 @@ func (s *Shell) View(c *ui.Context) {
 	theme.Apply(c, st.Theme)
 	t := c.Theme()
 	c.OnWindowShortcut(ui.Cmd, ui.KeyK, func() { s.palette.Open = true })
+	c.OnWindowShortcut(0, ui.KeyEscape, func() {
+		if s.palette.Open {
+			s.palette.Open = false
+			return
+		}
+		if s.previewOpen {
+			s.previewOpen = false
+			if s.Actions != nil {
+				s.Actions.ClosePreview()
+			}
+			return
+		}
+		if s.approvalDraft != nil {
+			s.approvalDraft = nil
+			return
+		}
+		if s.createOpen {
+			s.createOpen = false
+		}
+	})
 
 	if st.Phase != app.PhaseReady {
 		if s.workspaceInit {
@@ -47,7 +67,14 @@ func (s *Shell) View(c *ui.Context) {
 					s.offlineBanner(c, st)
 				} else if st.Banner != "" {
 					ui.Box(c).Padding(8, 12).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
-						ui.Text(c, st.Banner).FontSize(12).TextColor(t.Warning).Wrap()
+						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, st.Banner).FontSize(12).TextColor(t.Warning).Wrap().Grow(1)
+							ui.Button(c, i18n.T("common.dismiss")).OnClick(func() {
+								if s.Actions != nil {
+									s.Actions.DismissBanner()
+								}
+							})
+						})
 					})
 				}
 				switch st.Tab {

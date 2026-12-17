@@ -14,7 +14,8 @@
 | 你的目标 | 需要准备 | 预计时间 | 从这里开始 |
 |---|---|---|---|
 | **只想看看** | 一个浏览器 | 5~10 分钟 | 读[它是什么](what-is-agent-mesh.md)和[核心概念](core-concepts.md)，再翻翻[架构总览](../architecture/overview.md) |
-| **本地体验** | Go 1.27+、PostgreSQL 16 + pgvector、本机 443/8443 端口可用 | 30~60 分钟 | 下面的“路线 B” |
+| **本地快速体验（推荐）** | Docker + Go 1.27+ | 5 分钟 | 运行 `./scripts/dev-quickstart.sh` 或 `docker compose up -d` |
+| **本地手工体验** | Go 1.27+、PostgreSQL 16 + pgvector、本机 8443/7443 端口可用 | 20 分钟 | 下面的“路线 B” |
 | **正式自部署** | 一台公网 Linux VPS、域名、PostgreSQL、WireGuard | 1~2 小时 | [自托管部署指南](../ops/self-hosting.md) |
 | **只想装桌面端** | 已有一个 Hub 地址和账号 | 10 分钟 | 下面的“路线 D” |
 
@@ -33,13 +34,27 @@
 
 ## 路线 B：本地体验（单机跑通）
 
-这条路线的目标不是生产可用，而是**在一台电脑上看到 Hub 起来、CLI 能登录**。Windows 建议用 WSL2，macOS/Linux 直接开终端。
+这条路线的目标是**在一台电脑上启动 Hub、打开控制台并让本机 Node 跑完第一轮 AI 任务**。
+
+### 方式一：一键脚本 / Docker Compose（5 分钟，推荐）
+
+如果你装有 Docker：
+
+```bash
+./scripts/dev-quickstart.sh
+```
+
+脚本会自动启动 `pgvector/pgvector:0.8.7-pg16`、应用 `agent-hub` 内嵌数据库迁移、初始化管理员账号并打印 Web 控制台地址（默认 `http://127.0.0.1:8443`）。之后直接跳到 **B6（接入节点）** 与 **B7（跑通第一轮任务）** 即可。
+
+### 方式二：手工步骤（无 Docker）
+
+Windows 建议用 WSL2，macOS/Linux 直接开终端。
 
 ### B1. 准备依赖
 
 - **Go 1.27+**（仓库 `go.mod` 要求 1.27.4）
 - **PostgreSQL 16+**，并安装 `vector`（pgvector）与 `pg_trgm` 扩展
-- **goose v3.30.2**（数据库迁移工具）
+（`agent-hub migrate` 已内嵌全部迁移脚本，无需单独安装 `goose`）
 
 ```bash
 # macOS（Homebrew）示例
@@ -63,8 +78,8 @@ psql -d agent_mesh -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm;'
 go install github.com/pressly/goose/v3/cmd/goose@v3.30.2
 
 export DATABASE_URL='postgres://localhost:5432/agent_mesh?sslmode=disable'
-goose -dir sql/migrations postgres "$DATABASE_URL" up
-goose -dir sql/migrations postgres "$DATABASE_URL" version   # 期望输出 24（schema v24）
+go run ./cmd/agent-hub migrate up --db-url "$DATABASE_URL"
+go run ./cmd/agent-hub migrate version --db-url "$DATABASE_URL"   # 期望输出 Schema version: 24
 ```
 
 ### B3. 初始化第一个账号
@@ -88,6 +103,8 @@ go run ./cmd/agent-hub bootstrap \
 export AGENT_MESH_JWT_SIGNING_KEY="$(openssl rand -hex 32)"
 # Required: `agent-hub serve` loads the vault KEK at startup and exits without it.
 export AGENT_MESH_VAULT_KEK="$(openssl rand -base64 32)"
+# Required for local loopback node setup/daemon without WireGuard:
+export AGENT_MESH_ALLOW_LOOPBACK_DEVICE_AUTH=true
 
 go run ./cmd/agent-hub serve \
   --public-addr 127.0.0.1:8443 \
@@ -154,6 +171,18 @@ agent-node setup --hub https://hub.example.com --enroll-token '<token>' --no-run
 agent-node status   # 读取配置/本地令牌/socket，调用本地 /v1/status（可加 --json）
 agent-node doctor   # 检查配置与密钥权限、worktree、Hub 连通/鉴权、沙箱、恢复隔离等
 ```
+
+### B7. 打开 Web 控制台并完成第一轮 AI 任务
+
+`agent-hub` 已内嵌 Web/PWA 控制台，无需额外启动前端服务：
+
+1. 浏览器打开 `http://127.0.0.1:8443`，用 B3 拿到的邮箱和密码登录；
+2. 点击顶部/左侧 **管理（Admin） → 模型（Models） → 添加供应商（Add provider）**：
+   - 选择供应商类型（如 Anthropic / OpenAI / Google / Ollama，已预填默认 Base URL）；
+   - 点击密码下拉框旁的 **+ 新建 API Key** 内联填写并保存模型供应商密钥；
+3. 切换到 **模型** 子页签，点击 **添加模型（Add model）**，可直接点常用预设一键填入参数；
+4. 进入 **智能体（Agents） → 新建智能体**，选择刚才的模型并勾选为工作区默认智能体；
+5. 回到 **看板（Board）**，看板顶部的上手清单应全部打勾就绪。点击 **新建任务** → 打开任务详情 → **运行（Run）**，即可实时观看 AI 执行与工具审批流。
 
 `agent-node` 配置优先级为 **显式 CLI flag > 环境变量 > 配置文件 > 默认值**；相对路径按配置文件目录解析。已有有效 token 时重复执行 setup 会复用设备和密钥，仅补充新 worktree；`--force-rejoin` 可强制重新登录/入网。
 

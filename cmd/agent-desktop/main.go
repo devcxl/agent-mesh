@@ -10,11 +10,15 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/egoist/mygo"
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/cache"
@@ -80,8 +84,20 @@ func main() {
 
 	platform.OnOpenURL(forward)
 	platform.OnSecondInstance(func(args []string, _ string) {
-		for _, url := range platform.ExtractDeepLinks(args) {
+		links := platform.ExtractDeepLinks(args)
+		for _, url := range links {
 			forward(url)
+		}
+		if len(links) == 0 {
+			mu.Lock()
+			r := rt
+			mu.Unlock()
+			if r != nil && r.win != nil {
+				r.win.Update(func() {
+					r.win.Show()
+					r.win.Focus()
+				})
+			}
 		}
 	})
 
@@ -97,7 +113,14 @@ func main() {
 		queuedURLs := queued
 		queued = nil
 		mu.Unlock()
-		r.win.OnClose(func() { r.shutdown(cancel) })
+		r.win.OnCloseEvent(func(ev *mygo.CloseEvent) {
+			if r.tray != nil && !r.quitting {
+				ev.PreventDefault()
+				r.win.Hide()
+				return
+			}
+			r.shutdown(cancel)
+		})
 
 		r.app.Start(ctx)
 		go func() {
@@ -131,6 +154,7 @@ type desktopRuntime struct {
 	cfg          config
 	logger       *slog.Logger
 	ctx          context.Context
+	quitting     bool
 	shutdownOnce sync.Once
 }
 
@@ -298,7 +322,10 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 			})
 		}},
 		{ID: "quit", Label: i18n.T("tray.quit"), Enabled: true, OnSelect: func() {
-			rt.win.Update(func() { rt.shutdown(nil) })
+			rt.win.Update(func() {
+				rt.quitting = true
+				rt.shutdown(nil)
+			})
 		}},
 	})
 	if terr != nil {
@@ -308,6 +335,9 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 	rt.tray = tray
 	if startupErr != nil {
 		rt.app.SetStartupError(i18n.T("setup.startupError", startupErr.Error()))
+	}
+	if cfg.nodeAutostartNotice != "" {
+		rt.app.SetBanner(cfg.nodeAutostartNotice)
 	}
 	return rt, nil
 }
@@ -322,7 +352,7 @@ func (r *desktopRuntime) configureHub(raw string) string {
 	if err != nil {
 		return i18n.T("setup.invalidURL", err.Error())
 	}
-	opts := app.Options{HubURL: url}
+	opts := app.Options{HubURL: url, Dialogs: platform.FileDialogs{}}
 	withHub(&opts, hub)
 	if err := r.app.Configure(url, opts); err != nil {
 		return err.Error()
@@ -355,6 +385,8 @@ func (s *shellActions) ConfigureHub(url string) string {
 	}
 	return s.configureHub(url)
 }
+func (s *shellActions) OpenHubSetup()              { s.app.OpenHubSetup() }
+func (s *shellActions) DismissBanner()             { s.app.DismissBanner() }
 func (s *shellActions) Login(email, password string) { s.app.LoginAsync(email, password) }
 func (s *shellActions) Logout()                      { s.app.LogoutAsync() }
 func (s *shellActions) SelectWorkspace(id string)    { s.app.SelectWorkspaceAsync(id) }
@@ -526,6 +558,17 @@ func (s *shellActions) RestartNode() { s.app.RestartNode() }
 func (s *shellActions) SetNodeSettings(settings app.NodeSettings) error {
 	return s.app.SetNodeSettings(settings)
 }
+func (s *shellActions) NodeBin() string { return s.app.NodeBin() }
+func (s *shellActions) SetNodeBin(path string) error {
+	if err := s.app.SetNodeBin(path); err != nil {
+		return err
+	}
+	if strings.TrimSpace(s.dataDir) != "" {
+		return saveNodeBin(s.dataDir, path)
+	}
+	return nil
+}
+func (s *shellActions) DetectNodeBin() string { return detectAgentNodeBinary() }
 
 // Admin console (issue #123).
 func (s *shellActions) RefreshAdmin() { s.app.RefreshAdmin() }
@@ -835,9 +878,10 @@ type config struct {
 	NodeMaxSessions int
 	// NodeDeviceID is the explicit device scope forwarded to the supervised
 	// node (empty for the default single-device layout).
-	NodeDeviceID       string
-	nodeSocketExplicit bool
-	nodeTokenExplicit  bool
+	NodeDeviceID        string
+	nodeSocketExplicit  bool
+	nodeTokenExplicit   bool
+	nodeAutostartNotice string
 }
 
 func loadConfig() config {
@@ -902,6 +946,11 @@ func loadConfig() config {
 		cfg.NodeDeviceID = strings.TrimSpace(cfg.DeviceID)
 	}
 
+	if cfg.NodeBin == "" {
+		if savedBin, err := readNodeBin(cfg.DataDir); err == nil && savedBin != "" {
+			cfg.NodeBin = savedBin
+		}
+	}
 	// Persisted node intent is merged over defaults, then explicit environment
 	// and CLI overrides win for this launch: CLI flag > env > persisted > defaults.
 	baseSettings := app.NodeSettings{Mode: app.NodeModeSingle, MaxSessions: app.DefaultNodeMaxSessions}
@@ -950,14 +999,26 @@ func loadConfig() config {
 			os.Exit(2)
 		}
 	}
+	explicitAutostart := envAutostartSet || envDaemonSet || visited["node-autostart"] || visited["node-daemon"]
 	if cfg.NodeAutostart {
 		if cfg.NodeBin == "" {
-			fmt.Fprintln(os.Stderr, "agent-desktop: --node-autostart requires AGENT_MESH_NODE_BIN or --node-bin")
-			os.Exit(2)
-		}
-		if !filepath.IsAbs(cfg.NodeBin) {
-			fmt.Fprintf(os.Stderr, "agent-desktop: --node-bin must be an absolute path, got %q\n", cfg.NodeBin)
-			os.Exit(2)
+			if explicitAutostart {
+				fmt.Fprintln(os.Stderr, "agent-desktop: --node-autostart requires AGENT_MESH_NODE_BIN or --node-bin")
+				os.Exit(2)
+			}
+			// Persisted autostart without a configured binary path must not
+			// abort a GUI launch before opening a window.
+			cfg.NodeAutostart = false
+			cfg.nodeAutostartNotice = "agent-desktop: local node autostart skipped because --node-bin / AGENT_MESH_NODE_BIN is not set"
+			fmt.Fprintln(os.Stderr, cfg.nodeAutostartNotice)
+		} else if !filepath.IsAbs(cfg.NodeBin) {
+			if explicitAutostart {
+				fmt.Fprintf(os.Stderr, "agent-desktop: --node-bin must be an absolute path, got %q\n", cfg.NodeBin)
+				os.Exit(2)
+			}
+			cfg.NodeAutostart = false
+			cfg.nodeAutostartNotice = fmt.Sprintf("agent-desktop: local node autostart skipped because --node-bin %q is not an absolute path", cfg.NodeBin)
+			fmt.Fprintln(os.Stderr, cfg.nodeAutostartNotice)
 		}
 	}
 	if cfg.NodeSocket == "" {
@@ -1131,6 +1192,52 @@ func saveNotifications(dataDir string, enabled bool) error {
 		value = "on"
 	}
 	return writePreference(notificationsPath(dataDir), value)
+}
+
+func nodeBinPath(dataDir string) string {
+	return filepath.Join(dataDir, "node-bin")
+}
+
+func readNodeBin(dataDir string) (string, error) {
+	data, err := os.ReadFile(nodeBinPath(dataDir))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+func saveNodeBin(dataDir, path string) error {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		if err := os.Remove(nodeBinPath(dataDir)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return writePreference(nodeBinPath(dataDir), trimmed)
+}
+
+func detectAgentNodeBinary() string {
+	name := "agent-node"
+	if runtime.GOOS == "windows" {
+		name = "agent-node.exe"
+	}
+	if exe, err := os.Executable(); err == nil {
+		sibling := filepath.Join(filepath.Dir(exe), name)
+		if info, statErr := os.Stat(sibling); statErr == nil && !info.IsDir() {
+			if abs, absErr := filepath.Abs(sibling); absErr == nil {
+				return abs
+			}
+			return sibling
+		}
+	}
+	if found, err := exec.LookPath(name); err == nil {
+		if abs, absErr := filepath.Abs(found); absErr == nil {
+			return abs
+		}
+		return found
+	}
+	return ""
 }
 
 func writePreference(path, value string) error {

@@ -291,9 +291,22 @@ func (a *App) RestartNode() {
 	a.mu.Lock()
 	launch := a.nodeLaunch
 	root := a.rootCtx
+	if !launch.Enabled || a.nodeRunner == nil {
+		a.mu.Unlock()
+		return
+	}
+	if a.nodeRun.proc != nil {
+		a.nodeRun.restartFailed = false
+		a.nodeRun.restartPending = true
+		a.mu.Unlock()
+		a.logger.Info("manual live agent-node restart requested")
+		a.publishNodePolicy()
+		a.signalNodeWake()
+		return
+	}
 	phase := a.state.Node.SupervisorPhase
 	stopped := phase == supervisorGaveUp || phase == supervisorExited || phase == supervisorAuthFailed
-	if a.nodeRun.proc != nil || a.nodeRun.starting || !stopped || !launch.Enabled || a.nodeRunner == nil {
+	if a.nodeRun.starting || !stopped {
 		a.mu.Unlock()
 		return
 	}
@@ -503,8 +516,7 @@ func (a *App) reconcileNodeSettings(ctx context.Context) {
 	}
 	launch := a.nodeLaunch
 	childLaunch := a.nodeRun.launch
-	if !nodeLaunchArgsDiffer(childLaunch, launch) {
-		a.nodeRun.restartPending = false
+	if !a.nodeRun.restartPending && !nodeLaunchArgsDiffer(childLaunch, launch) {
 		a.mu.Unlock()
 		return
 	}

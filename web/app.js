@@ -62,6 +62,7 @@ function boot() {
     inbox: new InboxView({
       showToast,
       workspaceLabel: workspaceName,
+      onOpenSession: (sessionId, workspaceId) => openSession(sessionId, workspaceId),
       onCount: (count) => {
         state.approvals = count;
         renderCounts();
@@ -80,6 +81,10 @@ function boot() {
       },
       onOpenSession: (sessionId, workspaceId) => openSession(sessionId, workspaceId),
       onOpenSessions: (options) => openSessions(options),
+      onNavigateAdmin: async (section) => {
+        await switchView("admin", { autoWorkspace: true });
+        if (section) views.admin?.setSection(section);
+      },
       onUnauthorized: async () => {
         try {
           await refreshAccessToken();
@@ -91,6 +96,9 @@ function boot() {
     }),
     sessions: new SessionsView({
       showToast,
+      onOpenInbox: () => switchView("inbox", { autoWorkspace: true }),
+      onOpenTask: (taskId, workspaceId) =>
+        applyLink({ taskId, workspaceId: workspaceId || state.workspaceId }),
       onSessionOpened: (sessionId) => {
         state.sessionId = sessionId;
         rewriteSessionURL(sessionId);
@@ -164,6 +172,12 @@ function boot() {
       updateConnection();
       showToast(t("toast.online"));
       refreshMesh();
+      if (state.view === "board" && state.workspaceId) {
+        views.board.stopStream();
+        views.board.startStream();
+      } else if (state.view === "session" && views.sessions.transcript.sessionId) {
+        views.sessions.transcript.reloadTranscript({ preserveView: true });
+      }
     });
     window.addEventListener("offline", () => {
       updateConnection();
@@ -781,7 +795,18 @@ function buildCommands() {
     getLocale,
     getThemeChoice,
     canAdmin: Boolean(views?.admin?.hasAccess(state.workspaceId)),
-    actions: { switchView, switchWorkspace, refreshAll, toggleTheme, setLocaleChoice, signOut },
+    actions: {
+      switchView,
+      switchWorkspace,
+      refreshAll,
+      toggleTheme,
+      setLocaleChoice,
+      signOut,
+      createTask: async () => {
+        await switchView("board", { autoWorkspace: true });
+        views.board.openCreateTask();
+      },
+    },
   });
 }
 

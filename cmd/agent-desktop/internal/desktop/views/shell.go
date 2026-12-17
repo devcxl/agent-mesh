@@ -35,6 +35,8 @@ type Actions interface {
 	// ConfigureHub validates and persists the Hub URL on the setup screen. It
 	// returns a human-readable error, or "" on success.
 	ConfigureHub(url string) string
+	OpenHubSetup()
+	DismissBanner()
 	Login(email, password string)
 	Logout()
 	SelectWorkspace(id string)
@@ -146,6 +148,9 @@ type Actions interface {
 	// Node supervision and persisted local-node settings.
 	RestartNode()
 	SetNodeSettings(settings app.NodeSettings) error
+	NodeBin() string
+	SetNodeBin(path string) error
+	DetectNodeBin() string
 
 	// Admin console (issue #123).
 	RefreshAdmin()
@@ -241,7 +246,10 @@ type Shell struct {
 
 	palette        command.State
 	sessionsList   *ui.ListState
-	settingsNotice string
+	settingsNotice     string
+	nodeBinInput       string
+	nodeBinInit        bool
+	settingsNoticeInfo bool
 
 	sessionList     *ui.ListState
 	sessionDraft    string

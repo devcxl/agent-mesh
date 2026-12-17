@@ -15,19 +15,24 @@ import (
 
 func runWorkspaceCmd(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: agent-cli workspace <create|list> [flags]")
+		fmt.Fprintln(stderr, "Usage: agent-cli workspace <create|list|use> [flags]")
 		return flag.ErrHelp
 	}
 
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
+	case "help", "-h", "--help":
+		fmt.Fprintln(stdout, "Usage: agent-cli workspace <create|list|use> [flags]")
+		return nil
 	case "create":
 		return runWorkspaceCreate(ctx, rest, stdout, stderr)
-	case "list":
+	case "list", "ls":
 		return runWorkspaceList(ctx, rest, stdout, stderr)
+	case "use":
+		return runWorkspaceUse(ctx, rest, stdout, stderr)
 	default:
-		return fmt.Errorf("unknown workspace subcommand %q (expected create or list)", sub)
+		return fmt.Errorf("unknown workspace subcommand %q (expected create, list, or use)", sub)
 	}
 }
 
@@ -55,7 +60,7 @@ func runWorkspaceCreate(ctx context.Context, args []string, stdout, stderr io.Wr
 	fs.StringVar(&monthlyBudget, "monthly-budget", "", "Monthly USD budget (fixed-point, e.g. 100.000000)")
 	fs.IntVar(&maxSessions, "max-sessions", 10, "Maximum concurrent sessions (1-200)")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(name) == "" {
@@ -116,7 +121,7 @@ func runWorkspaceList(ctx context.Context, args []string, stdout, stderr io.Writ
 	fs.IntVar(&pageSize, "page-size", 50, "Page size")
 	fs.StringVar(&pageToken, "page-token", "", "Pagination token")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 
@@ -151,6 +156,38 @@ func runWorkspaceList(ctx context.Context, args []string, stdout, stderr io.Writ
 	if next := resp.Msg.GetNextPageToken(); next != "" {
 		fmt.Fprintf(stdout, "next_page_token=%s\n", next)
 	}
+	return nil
+}
+
+func runWorkspaceUse(_ context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("workspace use", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var g globalOpts
+	bindGlobalFlags(fs, &g)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	wsID := strings.TrimSpace(g.Workspace)
+	if fs.NArg() == 1 && wsID == "" {
+		wsID = strings.TrimSpace(fs.Arg(0))
+	} else if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	if wsID == "" {
+		return errors.New("workspace ID is required (pass --workspace <UUID> or positional <UUID>)")
+	}
+	cfg, cfgPath, err := loadConfig(g.ConfigPath)
+	if err != nil {
+		return err
+	}
+	cfg.WorkspaceID = wsID
+	if err := saveConfig(cfgPath, cfg); err != nil {
+		return err
+	}
+	if g.JSON {
+		return printValueJSON(stdout, map[string]string{"workspace_id": wsID, "config_path": cfgPath})
+	}
+	fmt.Fprintf(stdout, "Active workspace set to %s\n", wsID)
 	return nil
 }
 

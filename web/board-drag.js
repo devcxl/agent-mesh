@@ -7,6 +7,7 @@
 // clicks working.
 
 const DRAG_THRESHOLD = 5;
+const TOUCH_HOLD_MS = 250;
 
 export class BoardDragController {
   constructor({ root, onMove }) {
@@ -14,6 +15,7 @@ export class BoardDragController {
     this.onMove = onMove || (() => {});
     this.pending = null;
     this.drag = null;
+    this.touchTimer = null;
     this.suppressClick = false;
     this.bind();
   }
@@ -30,13 +32,21 @@ export class BoardDragController {
     if (card.classList.contains("is-archived")) return;
     if (card.classList.contains("is-dragging")) return;
 
+    const isTouch = event.pointerType === "touch";
     this.pending = {
       card,
       taskId: card.dataset.taskId || "",
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
+      isTouch,
+      touchReady: !isTouch,
     };
+    if (isTouch) {
+      this.touchTimer = setTimeout(() => {
+        if (this.pending) this.pending.touchReady = true;
+      }, TOUCH_HOLD_MS);
+    }
     this.moveHandler = (moveEvent) => this.onPointerMove(moveEvent);
     this.upHandler = (upEvent) => this.onPointerUp(upEvent);
     this.cancelHandler = () => this.cancel();
@@ -56,6 +66,10 @@ export class BoardDragController {
     const dy = event.clientY - this.pending.startY;
     if (!this.drag) {
       if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+      if (this.pending.isTouch && !this.pending.touchReady) {
+        this.cancel();
+        return;
+      }
       this.startDrag(event);
     }
     if (!this.drag) return;
@@ -180,6 +194,10 @@ export class BoardDragController {
   }
 
   teardown() {
+    if (this.touchTimer) {
+      clearTimeout(this.touchTimer);
+      this.touchTimer = null;
+    }
     this.pending = null;
     window.removeEventListener("pointermove", this.moveHandler);
     window.removeEventListener("pointerup", this.upHandler);

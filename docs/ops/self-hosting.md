@@ -21,7 +21,7 @@ Node ── HTTP 10.66.0.1:7443 ───┘         │
 | `10.66.0.1:7443/TCP` | 明文 h2c ConnectRPC | Node 心跳/租约/LLM 代理/流式 Block | 仅 WireGuard 内网 |
 | `5432/TCP` | PostgreSQL | 仅本机或私网 | 不暴露公网 |
 
-**Hub 前置条件**：Linux（x86_64/arm64）、root/sudo、PostgreSQL 16 + `vector` + `pg_trgm` 扩展、`wireguard-tools`、`nftables`、可用的 `wg`/`nft` 命令、公网 443/TCP+UDP、域名与证书（ACME 或自有证书）、Go 1.27+（仅用于安装 goose）。
+**Hub 前置条件**：Linux（x86_64/arm64）、root/sudo、PostgreSQL 16 + `vector` + `pg_trgm` 扩展、`wireguard-tools`、`nftables`、`conntrack-tools`（`conntrack`，吊销设备时清理连接跟踪）、可用的 `wg`/`nft`/`conntrack` 命令、公网 443/TCP+UDP、域名与证书（ACME 或自有证书）、Go 1.27+（仅用于安装 goose）。
 
 **Node 前置条件**：Linux/macOS/Windows；出站 443/UDP 与 443/TCP；Linux 需要 `wireguard-tools`；Windows 需要 Wintun（或只用 443/TCP 回退）；目标 worktree 目录可读写。
 
@@ -151,7 +151,7 @@ sudo editor /etc/agent-mesh/hub.env
 sudo chmod 0600 /etc/agent-mesh/hub.env
 ```
 
-`AGENT_MESH_VAULT_KEK` 必须是 **32 原始字节**：64 位 hex（`openssl rand -hex 32`）或 base64（标准/URL-safe，带/不带 padding 均可）。默认版本标签 `v1`；轮换时把旧 KEK 放到 `AGENT_MESH_VAULT_KEK_PREVIOUS`，必要时用 `AGENT_MESH_VAULT_KEK_PREVIOUS_VERSION` 显式标注旧版本。JWT 签名密钥也会签 A2A Delegation Ticket，因此 Node 的 `AGENT_MESH_A2A_TICKET_KEY` 必须与它相同。
+`AGENT_MESH_VAULT_KEK` 必须是 **32 原始字节**：64 位 hex（`openssl rand -hex 32`）或 base64（标准/URL-safe，带/不带 padding 均可）。默认版本标签 `v1`；轮换时把旧 KEK 放到 `AGENT_MESH_VAULT_KEK_PREVIOUS`，必要时用 `AGENT_MESH_VAULT_KEK_PREVIOUS_VERSION` 显式标注旧版本。若启用跨设备 A2A 委派，必须使用独立的 `AGENT_MESH_A2A_TICKET_ED25519_PRIVATE_KEY`（推荐，节点端配对应公钥）或独立 `AGENT_MESH_A2A_TICKET_KEY`，**切勿与 `AGENT_MESH_JWT_SIGNING_KEY` 共用**（见 [a2a-delegation.md](a2a-delegation.md)）。
 
 ### 3.5 WireGuard 中继（Hub 侧）
 
@@ -168,12 +168,10 @@ ListenPort = 443
 PrivateKey = $(sudo cat /etc/wireguard/wg0.key)
 MTU = 1280
 SaveConfig = false
+PostUp = sysctl -p /etc/agent-mesh/wg0.sysctl
 EOF
-sudo systemctl enable --now wg-quick@wg0
-
-# wg0 专属 sysctl 必须在接口存在之后应用；放在 /etc/sysctl.d 会在开机时
-# 因 “cannot stat /proc/sys/net/ipv4/conf/wg0” 报错。
 sudo install -m 0644 deploy/hub-systemd/agent-mesh-wg0.sysctl /etc/agent-mesh/wg0.sysctl
+sudo systemctl enable --now wg-quick@wg0
 sudo sysctl -p /etc/agent-mesh/wg0.sysctl
 ```
 
@@ -245,8 +243,8 @@ chmod 600 /etc/agent-mesh/vapid.pem
 VAPID_HEX=$(openssl ec -in /etc/agent-mesh/vapid.pem -text -noout 2>/dev/null \
   | awk '/priv:/{f=1;next}/pub:/{f=0}f' | tr -d ' :\n')
 # 3) 写入 hub.env（只写私钥；公钥由 Hub 推导）
-echo "AGENT_MESH_VAPID_PRIVATE_KEY=${VAPID_HEX}" >> /etc/agent-mesh/hub.env
-systemctl restart agent-hub
+echo "AGENT_MESH_VAPID_PRIVATE_KEY=${VAPID_HEX}" | sudo tee -a /etc/agent-mesh/hub.env >/dev/null
+sudo systemctl restart agent-hub
 ```
 
 验证：`https://<hub>/config.json` 的 `vapidPublicKey` 是 base64url 编码且长度 > 80；`/readyz` 仍返回 200；浏览器设置页的 Alerts/Web Push 可以订阅并收到测试通知。`AGENT_MESH_VAPID_PUBLIC_KEY` 可选，设置时必须与推导值一致。私钥不得写进仓库、日志或发布产物。
@@ -779,7 +777,7 @@ journalctl -u agent-hub -n 50 --no-pager
 
 ### 6.2 密钥轮换
 
-- **JWT 签名密钥**：没有 kid/双密钥并存机制。更换后所有 access/refresh/device token 立即失效；用户需重新登录，Node 需重新 `node join`。安排在维护窗口；若启用 A2A，同步更新 Node 的 `AGENT_MESH_A2A_TICKET_KEY`。
+- **JWT 签名密钥**：没有 kid/双密钥并存机制。更换后所有 access/refresh/device token 立即失效；用户需重新登录，Node 需重新 `agent-node setup --force-rejoin`（或 `node join`）。安排在维护窗口；A2A 票据使用独立的 `AGENT_MESH_A2A_TICKET_ED25519_PRIVATE_KEY`（或 `AGENT_MESH_A2A_TICKET_KEY`），不与 JWT 密钥共用。
 - **Vault KEK**：新 KEK 设为 `AGENT_MESH_VAULT_KEK`，旧 KEK 设为 `AGENT_MESH_VAULT_KEK_PREVIOUS` 并标注版本（`AGENT_MESH_VAULT_KEK_VERSION` / `AGENT_MESH_VAULT_KEK_PREVIOUS_VERSION`），重启后旧密文仍可解密。`agent-hub vault rotate-kek`（#91 起提供）用迁移/系统角色重加密全部密文：先加 `--dry-run` 确认可解密行数，再正式执行；轮换完成且 `RotatedCount=0` 前不要移除 previous KEK。
 - **Hub WG 私钥**：轮换后更新 `AGENT_MESH_HUB_WG_PUBLIC_KEY`，节点重新 join 获取新 `hubPublicKey`；旧私钥归档销毁。
 
@@ -911,5 +909,5 @@ go test -count=1 ./tests/e2e/webui/... -v -timeout 12m
 - **无签名/公证**：macOS `.app`、Windows `.exe` 均未签名；无 `.dmg`、无 Windows 安装器。平台签名/公证由 [#87](https://github.com/devcxl/agent-mesh/issues/87) 跟踪。
 - **`#4` 手工视觉检查**：macOS/Windows 的 IME、拖拽、大 Diff、流式 Markdown、剪贴板截图仍需人工验证。
 - **A2A 端点**：默认关闭；开启即远程命令执行入口，必须只在 WireGuard 内网监听并保持短 TTL。
-- **KEK 重加密无 CLI**：轮换期间保留 previous KEK；不要删除旧密钥。
-- **入网命令提示**：`CreateEnrollmentTokenResponse.join_command` 是提示字符串；推荐使用 `agent-node setup --hub <URL>`（内部完成入网），手工/自动化路径使用 `agent-cli node token/join`（不存在 `agent-node join` 子命令）。
+- **KEK 重加密**：使用 `agent-hub vault rotate-kek`（支持 `--dry-run`），轮换期间保留 `AGENT_MESH_VAULT_KEK_PREVIOUS`，确认全部密文重加密后再移除旧密钥。
+- **入网命令提示**：`CreateEnrollmentTokenResponse.join_command` 返回 `agent-node setup --hub <URL> --enroll-token <TOKEN>`（推荐直接使用）；手工/自动化路径也可使用 `agent-cli node token/join`。

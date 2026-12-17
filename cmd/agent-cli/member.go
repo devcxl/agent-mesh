@@ -10,25 +10,79 @@ import (
 
 	"connectrpc.com/connect"
 
+	adminv1 "github.com/devcxl/agent-mesh/gen/proto/admin/v1"
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 )
 
 func runMemberCmd(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: agent-cli member <upsert|remove> [flags]")
+		fmt.Fprintln(stderr, "Usage: agent-cli member <list|upsert|remove> [flags]")
 		return flag.ErrHelp
 	}
 
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
+	case "help", "-h", "--help":
+		fmt.Fprintln(stdout, "Usage: agent-cli member <list|upsert|remove> [flags]")
+		return nil
+	case "list", "ls":
+		return runMemberList(ctx, rest, stdout, stderr)
 	case "upsert", "add":
 		return runMemberManage(ctx, rest, authv1.MembershipAction_MEMBERSHIP_ACTION_UPSERT, stdout, stderr)
 	case "remove", "rm":
 		return runMemberManage(ctx, rest, authv1.MembershipAction_MEMBERSHIP_ACTION_REMOVE, stdout, stderr)
 	default:
-		return fmt.Errorf("unknown member subcommand %q (expected upsert or remove)", sub)
+		return fmt.Errorf("unknown member subcommand %q (expected list, upsert, or remove)", sub)
 	}
+}
+
+func runMemberList(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("member list", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var g globalOpts
+	bindGlobalFlags(fs, &g)
+	var (
+		query  string
+		limit  int
+		offset int
+	)
+	fs.StringVar(&query, "query", "", "Filter by email or display name")
+	fs.IntVar(&limit, "limit", 50, "Page size (max 200)")
+	fs.IntVar(&offset, "offset", 0, "Zero-based row offset")
+	if err := parseFlags(fs, &g, args); err != nil {
+		return err
+	}
+	hubURL, token, wsID, _, _, err := resolveClientParams(g)
+	if err != nil {
+		return err
+	}
+	if token == "" {
+		return errors.New("missing access token")
+	}
+	if wsID == "" {
+		return errors.New("--workspace (or AGENT_MESH_WORKSPACE_ID) is required")
+	}
+	client := newAdminClient(hubURL, token, wsID, g.Timeout)
+	callCtx, cancel := context.WithTimeout(ctx, g.Timeout)
+	defer cancel()
+	resp, err := client.ListWorkspaceMembers(callCtx, connect.NewRequest(&adminv1.ListWorkspaceMembersRequest{
+		WorkspaceId: wsID,
+		Query:       query,
+		Limit:       int32(limit),
+		Offset:      int32(offset),
+	}))
+	if err != nil {
+		return err
+	}
+	if g.JSON {
+		return printProtoJSON(stdout, resp.Msg)
+	}
+	for _, m := range resp.Msg.GetMembers() {
+		fmt.Fprintf(stdout, "%s\t%s\t%s\trole=%s\n",
+			m.GetUserId(), m.GetEmail(), m.GetDisplayName(), m.GetRole())
+	}
+	return nil
 }
 
 func runMemberManage(
@@ -48,7 +102,7 @@ func runMemberManage(
 	fs.StringVar(&email, "email", "", "Target user email")
 	fs.StringVar(&role, "role", "member", "Workspace role: owner, admin, member, viewer")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(userID) == "" && strings.TrimSpace(email) == "" {

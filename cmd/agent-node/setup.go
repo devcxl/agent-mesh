@@ -36,8 +36,9 @@ type setupOptions struct {
 	BaseBranch  string
 	Name        string
 	Fingerprint string
-	MaxSessions int
-	ConfigPath  string
+	MaxSessions         int
+	MaxSessionsExplicit bool
+	ConfigPath          string
 	NoRun       bool
 	System      bool
 	SystemRoot  string
@@ -98,6 +99,11 @@ Flags:
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "max-sessions" {
+			opts.MaxSessionsExplicit = true
+		}
+	})
 	if fs.NArg() > 0 {
 		return nil, &setupArgumentError{err: fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))}
 	}

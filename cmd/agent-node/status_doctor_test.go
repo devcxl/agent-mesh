@@ -146,7 +146,7 @@ func TestRenderStatusTextNoSecrets(t *testing.T) {
 		"Config:       /tmp/node.json",
 		"Mode:         daemon",
 		"State:        running",
-		"Sessions:     1 active / max 4",
+		"Session cap:  1 active / max 4",
 		"session=s1 kind=queued state=starting worktree=wt1",
 		"session=s2 kind=pending_turn state=failed error=boom",
 		"Last error:   none",
@@ -364,7 +364,7 @@ func TestRunStatusQueriesUnixLocalService(t *testing.T) {
 	if err := runStatus(context.Background(), []string{"--config", cfgPath}, &stdout, &stderr); err != nil {
 		t.Fatalf("runStatus text: %v", err)
 	}
-	if !strings.Contains(stdout.String(), "Mode:         daemon") || !strings.Contains(stdout.String(), "State:        discovering") || !strings.Contains(stdout.String(), "Sessions:     0 active / max 4") {
+	if !strings.Contains(stdout.String(), "Mode:         daemon") || !strings.Contains(stdout.String(), "State:        discovering") || !strings.Contains(stdout.String(), "Session cap:  0 active / max 4") {
 		t.Fatalf("status text output unexpected:\n%s", stdout.String())
 	}
 	// Daemon-scoped local token path helper stays consistent with runtime.
@@ -396,5 +396,25 @@ func TestRunWithIOHelpAndMissingConfig(t *testing.T) {
 	stderr.Reset()
 	if code := runWithIO(context.Background(), []string{"status", "--json"}, &stdout, &stderr); code == 0 {
 		t.Fatalf("status without config unexpectedly succeeded")
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := runWithIO(context.Background(), []string{"statu"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("typoed subcommand exit = %d, want 2\nstderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), `unknown subcommand "statu"`) {
+		t.Fatalf("missing unknown subcommand error:\n%s", stderr.String())
+	}
+	if _, err := LoadConfig([]string{"statu"}, &stderr); err == nil || !strings.Contains(err.Error(), "unexpected arguments") {
+		t.Fatalf("LoadConfig unexpected arg err = %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	cfgPath, _, _, _, _, _ := newDoctorTestEnv(t)
+	if code := runWithIO(context.Background(), []string{"doctor", "--config", cfgPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runWithIO doctor exit = %d\nstderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "doctor: passed with 2 warning(s)") {
+		t.Fatalf("expected warning summary for <7d token expiry, got:\n%s", stdout.String())
 	}
 }

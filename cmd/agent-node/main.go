@@ -111,7 +111,7 @@ func runWithIO(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		case "help", "-h", "--help":
 			printRootUsage(stdout)
 			return 0
-		case "version", "--version", "-version":
+		case "version", "--version", "-version", "-v":
 			if len(args) == 1 {
 				fmt.Fprintln(stdout, buildVersion())
 				return 0
@@ -154,6 +154,12 @@ func runWithIO(ctx context.Context, args []string, stdout, stderr io.Writer) int
 				return 2
 			}
 			return 0
+		default:
+			if !strings.HasPrefix(args[0], "-") {
+				fmt.Fprintf(stderr, "unknown subcommand %q\n\n", args[0])
+				printRootUsage(stderr)
+				return 2
+			}
 		}
 	}
 	return runNodeRuntime(ctx, args, stderr)

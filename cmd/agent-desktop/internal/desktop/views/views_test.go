@@ -175,6 +175,8 @@ type taskEdit struct {
 }
 
 func (f *fakeActions) ConfigureHub(string) string { return "" }
+func (f *fakeActions) OpenHubSetup()              {}
+func (f *fakeActions) DismissBanner()             {}
 func (f *fakeActions) Login(string, string)       {}
 func (f *fakeActions) Logout()                    {}
 func (f *fakeActions) SelectWorkspace(string)     {}
@@ -303,6 +305,9 @@ func (f *fakeActions) SetNodeSettings(settings app.NodeSettings) error {
 	f.nodeSettings = append(f.nodeSettings, settings)
 	return nil
 }
+func (f *fakeActions) NodeBin() string            { return "" }
+func (f *fakeActions) SetNodeBin(string) error    { return nil }
+func (f *fakeActions) DetectNodeBin() string      { return "" }
 
 func (f *fakeActions) RefreshAdmin()                         { f.adminRefreshes++ }
 func (f *fakeActions) SelectAdminSection(s app.AdminSection) { f.adminSection = s }

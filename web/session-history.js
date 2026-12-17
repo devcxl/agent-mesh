@@ -115,6 +115,9 @@ export async function loadOlder(transcript) {
       transcript.showToast(t("toast.noEarlier"));
       return;
     }
+    const scrollEl = transcript.refs.scroll;
+    const prevHeight = scrollEl ? scrollEl.scrollHeight : 0;
+    const prevTop = scrollEl ? scrollEl.scrollTop : 0;
     const anchor = transcript.refs.log?.querySelector("[data-message-id]") || null;
     const fragment = document.createDocumentFragment();
     for (const message of messages) {
@@ -126,6 +129,9 @@ export async function loadOlder(transcript) {
       fragment.appendChild(article);
     }
     transcript.refs.log?.insertBefore(fragment, anchor);
+    if (scrollEl) {
+      scrollEl.scrollTop = prevTop + (scrollEl.scrollHeight - prevHeight);
+    }
     transcript.earliestId = messages[0]?.id || transcript.earliestId;
   } catch (err) {
     transcript.showToast(describeError(err) || t("sessions.history.error"), "error");

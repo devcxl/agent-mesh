@@ -12,6 +12,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"golang.org/x/term"
 
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
@@ -50,7 +51,7 @@ func runBootstrapCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	fs.BoolVar(&forceNewTok, "new-enrollment-token", false, "Issue a fresh enrollment token even if an active one exists")
 	fs.StringVar(&defaultAgentMod, "default-agent-model", "", "Seed a default workspace agent with this model UUID or unique enabled model_code")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 
@@ -154,14 +155,29 @@ func runLoginCmd(ctx context.Context, args []string, stdout, stderr io.Writer) e
 
 	var email, password, fingerprint string
 	fs.StringVar(&email, "email", "", "User email")
-	fs.StringVar(&password, "password", "", "User password")
+	fs.StringVar(&password, "password", "", "User password (reads interactively on TTY if omitted)")
 	fs.StringVar(&fingerprint, "fingerprint", defaultClientFingerprint(), "Client device fingerprint")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
-	if strings.TrimSpace(email) == "" || password == "" {
-		return errors.New("--email and --password are required")
+	if strings.TrimSpace(email) == "" {
+		return errors.New("--email is required")
+	}
+	if password == "" {
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return errors.New("--password is required when stdin is not a terminal")
+		}
+		fmt.Fprint(stderr, "Password: ")
+		pwBytes, perr := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(stderr)
+		if perr != nil {
+			return fmt.Errorf("read password: %w", perr)
+		}
+		password = string(pwBytes)
+		if password == "" {
+			return errors.New("password cannot be empty")
+		}
 	}
 
 	hubURL, _, wsID, cfg, cfgPath, err := resolveClientParams(g)
@@ -188,6 +204,13 @@ func runLoginCmd(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	cfg.UserEmail = resp.Msg.GetUser().GetEmail()
 	if wsID != "" {
 		cfg.WorkspaceID = wsID
+	} else if cfg.WorkspaceID == "" {
+		authClient := newAuthClient(hubURL, cfg.AccessToken, "", g.Timeout)
+		if wsResp, werr := authClient.ListWorkspaces(callCtx, connect.NewRequest(&authv1.ListWorkspacesRequest{PageSize: 10})); werr == nil {
+			if list := wsResp.Msg.GetWorkspaces(); len(list) == 1 {
+				cfg.WorkspaceID = list[0].GetId()
+			}
+		}
 	}
 	if err := saveConfig(cfgPath, cfg); err != nil {
 		return err
@@ -208,7 +231,7 @@ func runRefreshCmd(ctx context.Context, args []string, stdout, stderr io.Writer)
 	var g globalOpts
 	bindGlobalFlags(fs, &g)
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 
@@ -252,16 +275,26 @@ func runLogoutCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	var g globalOpts
 	bindGlobalFlags(fs, &g)
 
-	var allFamily bool
+	var allFamily, localOnly bool
 	fs.BoolVar(&allFamily, "all-family", false, "Revoke the entire refresh token family")
+	fs.BoolVar(&localOnly, "local", false, "Clear local CLI credentials without calling Hub")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 
 	hubURL, token, wsID, cfg, cfgPath, err := resolveClientParams(g)
 	if err != nil {
 		return err
+	}
+	if localOnly {
+		cfg.AccessToken = ""
+		cfg.RefreshToken = ""
+		if err := saveConfig(cfgPath, cfg); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "Cleared local CLI credentials.")
+		return nil
 	}
 	if token == "" {
 		return errors.New("not logged in (missing access token)")
@@ -276,6 +309,13 @@ func runLogoutCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		RevokeAllFamily: allFamily,
 	}))
 	if err != nil {
+		if connect.CodeOf(err) == connect.CodeUnauthenticated {
+			cfg.AccessToken = ""
+			cfg.RefreshToken = ""
+			_ = saveConfig(cfgPath, cfg)
+			fmt.Fprintln(stdout, "Access token already expired; cleared local CLI credentials.")
+			return nil
+		}
 		return err
 	}
 
@@ -299,7 +339,7 @@ func runMeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	var g globalOpts
 	bindGlobalFlags(fs, &g)
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, &g, args); err != nil {
 		return err
 	}
 

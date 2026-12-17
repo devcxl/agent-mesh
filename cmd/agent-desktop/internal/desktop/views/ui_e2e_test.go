@@ -51,6 +51,8 @@ import (
 type liveActions struct{ app *app.App }
 
 func (a *liveActions) ConfigureHub(string) string { return "" }
+func (a *liveActions) OpenHubSetup()              { a.app.OpenHubSetup() }
+func (a *liveActions) DismissBanner()             { a.app.DismissBanner() }
 func (a *liveActions) Login(email, password string) {
 	a.app.LoginAsync(email, password)
 }
@@ -200,6 +202,9 @@ func (a *liveActions) RestartNode() { a.app.RestartNode() }
 func (a *liveActions) SetNodeSettings(settings app.NodeSettings) error {
 	return a.app.SetNodeSettings(settings)
 }
+func (a *liveActions) NodeBin() string            { return a.app.NodeBin() }
+func (a *liveActions) SetNodeBin(path string) error { return a.app.SetNodeBin(path) }
+func (a *liveActions) DetectNodeBin() string      { return "" }
 
 // Admin console (issue #123).
 func (a *liveActions) RefreshAdmin() { a.app.RefreshAdmin() }

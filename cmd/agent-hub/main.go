@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -86,6 +87,24 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			return 0
+		case "migrate":
+			if err := runMigrate(ctx, args[1:], stdout, stderr); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return 0
+				}
+				fmt.Fprintf(stderr, "error: %v\n", err)
+				return 1
+			}
+			return 0
+		case "doctor":
+			if err := runDoctor(ctx, args[1:], stdout, stderr); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return 0
+				}
+				fmt.Fprintf(stderr, "error: %v\n", err)
+				return 1
+			}
+			return 0
 		case "vault":
 			if err := runVault(ctx, args[1:], stdout, stderr); err != nil {
 				if errors.Is(err, flag.ErrHelp) {
@@ -127,13 +146,17 @@ func printUsage(w io.Writer) {
 
 Usage:
   agent-hub [serve] [flags]
+  agent-hub migrate [up|status|version] [flags]
   agent-hub bootstrap [flags]
+  agent-hub doctor [flags]
   agent-hub vault rotate-kek [flags]
   agent-hub version
 
 Subcommands:
   serve                Start the Hub dual-plane ConnectRPC/SSE gateway, reaper, and wgrelay
+  migrate              Apply or inspect embedded PostgreSQL schema migrations
   bootstrap            Idempotently seed initial owner, personal workspace, 5-column board, and enrollment token
+  doctor               Verify Hub configuration, secrets, database schema, storage, and WireGuard tools
   vault rotate-kek     Re-encrypt all vault secrets under the configured primary KEK
   version              Print the build version
 
@@ -316,6 +339,8 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	fs.StringVar(&cfg.PublicAddr, "public-addr", cfg.PublicAddr, "Public HTTPS/HTTP listen address")
 	fs.BoolVar(&cfg.AllowInsecurePublicHTTP, "allow-insecure-http", cfg.AllowInsecurePublicHTTP, "Allow plain HTTP on public plane (dev/test only)")
 	fs.BoolVar(&cfg.WGEnabled, "wg-enabled", cfg.WGEnabled, "Enable kernel WireGuard peer replay and handshake polling")
+	fs.BoolVar(&cfg.AutoMigrate, "auto-migrate", cfg.AutoMigrate, "Apply embedded database migrations before starting")
+	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "Log level (debug|info|warn|error)")
 	fs.DurationVar(&cfg.QueueDispatchInterval, "queue-dispatch-interval", cfg.QueueDispatchInterval, "Offline queued-session dispatch interval (0 disables)")
 	fs.DurationVar(&cfg.UsageSnapshotSweepInterval, "usage-snapshot-sweep-interval", cfg.UsageSnapshotSweepInterval, "Idle-workspace usage-period snapshot sweep interval (0 disables)")
 	if err := fs.Parse(args); err != nil {
@@ -325,8 +350,43 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err := cfg.ValidateServe(); err != nil {
 		return err
 	}
+	if err := validatePublicListenerConfig(cfg); err != nil {
+		return err
+	}
 
-	logger := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logLevel, err := parseSlogLevel(cfg.LogLevel)
+	if err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: logLevel}))
+	for _, w := range cfg.ParseWarnings {
+		logger.Warn("environment variable parse warning", slog.String("warning", w))
+	}
+
+	// Pre-validate Vault KEK, Storage, and VAPID before opening or mutating DB state.
+	keyring, err := vault.LoadKeyringFromEnv()
+	if err != nil {
+		return fmt.Errorf("load vault keyring: %w", err)
+	}
+	storageBackend, localHandler, err := buildStorageBackend(cfg)
+	if err != nil {
+		return fmt.Errorf("init storage backend: %w", err)
+	}
+	var webPushVAPID *approval.VAPIDKeyPair
+	if cfg.VAPIDPrivateKey != "" {
+		webPushVAPID, err = approval.ParseVAPIDKeyPair(cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey)
+		if err != nil {
+			return fmt.Errorf("load Web Push VAPID key: %w", err)
+		}
+	} else if cfg.VAPIDAllowEphemeral {
+		webPushVAPID, err = approval.GenerateVAPIDKeyPair()
+		if err != nil {
+			return fmt.Errorf("generate ephemeral Web Push VAPID key: %w", err)
+		}
+		logger.Warn("web push is using an ephemeral VAPID key; existing subscriptions break on restart",
+			slog.String("hint", "set AGENT_MESH_VAPID_PRIVATE_KEY"))
+	}
+
 	provider, logger, err := initTelemetry(ctx, "agent-hub", logger)
 	if err != nil {
 		return fmt.Errorf("init telemetry: %w", err)
@@ -334,6 +394,14 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	defer shutdownTelemetry(provider, logger)
 	instruments := provider.Instruments()
 	tracer := provider.Tracer("github.com/devcxl/agent-mesh/cmd/agent-hub")
+
+	if cfg.AutoMigrate {
+		ver, applied, merr := applyEmbeddedMigrations(ctx, cfg.DatabaseURL)
+		if merr != nil {
+			return fmt.Errorf("auto-migrate: %w", merr)
+		}
+		logger.Info("embedded database migrations checked", slog.Int64("schema_version", ver), slog.Int("applied", applied))
+	}
 
 	pool, err := db.NewPool(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -427,10 +495,6 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 
 	// 3. Initialize Vault & Model Catalog (wired to auth.ScopeFromContext).
-	keyring, err := vault.LoadKeyringFromEnv()
-	if err != nil {
-		return fmt.Errorf("load vault keyring: %w", err)
-	}
 	catalogSvc, err := catalog.NewService(pool, catalog.WithScopeExtractor(auth.ScopeFromContext))
 	if err != nil {
 		return fmt.Errorf("init catalog service: %w", err)
@@ -458,11 +522,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		return fmt.Errorf("init admin service: %w", err)
 	}
 
-	// 4. Initialize Object Storage backend & StorageService.
-	storageBackend, localHandler, err := buildStorageBackend(cfg)
-	if err != nil {
-		return fmt.Errorf("init storage backend: %w", err)
-	}
+	// 4. Initialize StorageService (backend pre-validated before DB pool init).
 	storageSvc, err := storage.NewService(storage.ServiceConfig{
 		Pool:        pool,
 		Backend:     storageBackend,
@@ -681,23 +741,6 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	})
 	if err != nil {
 		return fmt.Errorf("init flusher: %w", err)
-	}
-
-	// Hub-managed Web Push signing key. A configured key is validated at startup;
-	// an ephemeral key is generated only for explicit local development.
-	var webPushVAPID *approval.VAPIDKeyPair
-	if cfg.VAPIDPrivateKey != "" {
-		webPushVAPID, err = approval.ParseVAPIDKeyPair(cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey)
-		if err != nil {
-			return fmt.Errorf("load Web Push VAPID key: %w", err)
-		}
-	} else if cfg.VAPIDAllowEphemeral {
-		webPushVAPID, err = approval.GenerateVAPIDKeyPair()
-		if err != nil {
-			return fmt.Errorf("generate ephemeral Web Push VAPID key: %w", err)
-		}
-		logger.Warn("web push is using an ephemeral VAPID key; existing subscriptions break on restart",
-			slog.String("hint", "set AGENT_MESH_VAPID_PRIVATE_KEY"))
 	}
 
 	// Approval notifier dispatches redacted summaries asynchronously; Wait drains in-flight sends on shutdown.
@@ -1033,16 +1076,50 @@ func newTaggingEnqueueHook(worker *tagging.Worker, logger *slog.Logger) func(ctx
 	}
 }
 
+func validatePublicListenerConfig(cfg Config) error {
+	if (cfg.PublicTLSCertFile != "") != (cfg.PublicTLSKeyFile != "") {
+		return errors.New("AGENT_MESH_TLS_CERT and AGENT_MESH_TLS_KEY must both be set")
+	}
+	if cfg.PublicTLSCertFile == "" && len(cfg.ACMEDomains) == 0 && !cfg.AllowInsecurePublicHTTP {
+		return errors.New("public plane requires AGENT_MESH_TLS_CERT/KEY, AGENT_MESH_ACME_DOMAINS, or --allow-insecure-http")
+	}
+	return nil
+}
+
+func resolveLocalStorageBaseURL(cfg Config) (string, error) {
+	if baseURL := strings.TrimRight(strings.TrimSpace(cfg.StorageLocalBaseURL), "/"); baseURL != "" {
+		return baseURL, nil
+	}
+	if joinURL := strings.TrimRight(strings.TrimSpace(cfg.HubJoinURL), "/"); joinURL != "" {
+		return joinURL, nil
+	}
+	scheme := "https"
+	if cfg.AllowInsecurePublicHTTP && cfg.PublicTLSCertFile == "" && len(cfg.ACMEDomains) == 0 {
+		scheme = "http"
+	}
+	host, port, err := net.SplitHostPort(cfg.PublicAddr)
+	if err == nil {
+		if (host == "" || host == "0.0.0.0" || host == "::") && len(cfg.ACMEDomains) > 0 {
+			if domain := strings.TrimSpace(cfg.ACMEDomains[0]); domain != "" {
+				if port == "" || (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+					return fmt.Sprintf("%s://%s", scheme, domain), nil
+				}
+				return fmt.Sprintf("%s://%s:%s", scheme, domain, port), nil
+			}
+		}
+		if host == "" || host == "0.0.0.0" || host == "::" {
+			return "", fmt.Errorf("AGENT_MESH_STORAGE_LOCAL_BASE_URL or AGENT_MESH_HUB_JOIN_URL is required when AGENT_MESH_STORAGE_BACKEND=local and --public-addr (%q) uses an empty/wildcard host", cfg.PublicAddr)
+		}
+	}
+	return fmt.Sprintf("%s://%s", scheme, cfg.PublicAddr), nil
+}
+
 func buildStorageBackend(cfg Config) (storage.Backend, http.Handler, error) {
 	switch cfg.StorageBackend {
 	case "local":
-		baseURL := cfg.StorageLocalBaseURL
-		if baseURL == "" {
-			scheme := "https"
-			if cfg.AllowInsecurePublicHTTP && cfg.PublicTLSCertFile == "" && len(cfg.ACMEDomains) == 0 {
-				scheme = "http"
-			}
-			baseURL = fmt.Sprintf("%s://%s", scheme, cfg.PublicAddr)
+		baseURL, err := resolveLocalStorageBaseURL(cfg)
+		if err != nil {
+			return nil, nil, err
 		}
 		signingSecret := cfg.StorageSigningSecret
 		if signingSecret == "" {

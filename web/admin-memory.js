@@ -6,7 +6,7 @@
 // Members and viewers are read-only (the Hub returns PermissionDenied for every
 // write). Content is untrusted text and always reaches the DOM as a text node.
 
-import { describeError, rpc } from "./api.js";
+import { describeError, newIdempotencyKey, rpc } from "./api.js";
 import { el, formatTime } from "./dom.js";
 import { t, tn } from "./i18n/index.js";
 import {
@@ -189,7 +189,7 @@ export async function reembedMemories(workspaceId, limit) {
 }
 
 function idempotencyKey() {
-  return crypto.randomUUID();
+  return newIdempotencyKey();
 }
 
 export async function verifyMemory(workspaceId, memoryId, trustLevel) {

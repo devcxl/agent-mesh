@@ -8,7 +8,7 @@
 
 import { t } from "./i18n/index.js";
 
-const CACHE = "agentmesh-shell-v11";
+const CACHE = "agentmesh-shell-v12";
 const SHELL = [
   "./",
   "./index.html",
@@ -25,6 +25,11 @@ const SHELL = [
   "./admin-catalog-render.js",
   "./admin-catalog-dialogs.js",
   "./admin-kit.js",
+  "./admin-usage.js",
+  "./admin-memory.js",
+  "./admin-a2a.js",
+  "./admin-audit.js",
+  "./admin-delivery.js",
   "./api.js",
   "./board.js",
   "./board-drag.js",
@@ -150,6 +155,7 @@ async function networkFirst(request, fallbackUrl, cacheKey) {
 function isApiRequest(pathname) {
   return (
     pathname.startsWith("/auth.v1.") ||
+    pathname.startsWith("/admin.v1.") ||
     pathname.startsWith("/hub.v1.") ||
     pathname.startsWith("/task.v1.") ||
     pathname.startsWith("/tool.v1.") ||

@@ -383,7 +383,7 @@ export class TaskDialogs {
         error.hidden = false;
         this.showToast(describeError(err), "error");
         // The dependency view may have changed; refresh it for the next attempt.
-        this.view.loadGraph(task.id);
+        this.view.loadGraphFor(task.id);
       } finally {
         submit.disabled = false;
       }

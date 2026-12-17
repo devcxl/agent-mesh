@@ -181,9 +181,16 @@ func (s *Shell) approvalArguments(c *ui.Context, item hubclient.Approval) {
 	if len(findings) > 0 {
 		label = i18n.T("approval.argumentsRedacted", len(findings))
 	}
-	ui.Collapsible(c, label, s.thinkingState("approval:"+item.ID), func() {
-		ui.Box(c).FillWidth().Padding(6, 8).Radius(6).Background(c.Theme().Background).Children(func() {
-			ui.Text(c, string(redacted)).FontSize(10).Wrap()
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Box(c).Grow(1).Children(func() {
+			ui.Collapsible(c, label, s.thinkingState("approval:"+item.ID), func() {
+				ui.Box(c).FillWidth().Padding(6, 8).Radius(6).Background(c.Theme().Background).Children(func() {
+					ui.Text(c, string(redacted)).FontSize(10).Wrap()
+				})
+			})
+		})
+		ui.Button(c, i18n.T("approval.copyArgs")).OnClick(func() {
+			c.WriteClipboard(string(redacted))
 		})
 	})
 }

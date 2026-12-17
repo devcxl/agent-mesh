@@ -53,6 +53,9 @@ func canonicalExistingPath(path string) (string, error) {
 func gitWorktreeRoot(path string) (string, error) {
 	out, err := runGitReadOnly(path, "rev-parse", "--show-toplevel")
 	if err != nil {
+		if out != "" {
+			return "", fmt.Errorf("not a Git worktree: %s (%v)", out, err)
+		}
 		return "", fmt.Errorf("not a Git worktree: %v", err)
 	}
 	if out == "" {
@@ -136,7 +139,7 @@ func inferWorktrees(paths []string, cwd string, baseBranchOverride string) ([]in
 		}
 		root, err := gitWorktreeRoot(cwd)
 		if err != nil {
-			return nil, errors.New("not inside a Git repository; pass --worktree PATH (repeatable) or --no-worktree")
+			return nil, fmt.Errorf("not inside a Git repository (%v); pass --worktree PATH (repeatable) or --no-worktree", err)
 		}
 		candidates = append(candidates, root)
 	} else {
@@ -176,6 +179,9 @@ func inferWorktrees(paths []string, cwd string, baseBranchOverride string) ([]in
 		seen[path] = struct{}{}
 		head, err := runGitReadOnly(path, "rev-parse", "HEAD")
 		if err != nil || strings.TrimSpace(head) == "" {
+			if head != "" {
+				return nil, fmt.Errorf("worktree %q has no HEAD commit: %s (%v)", path, head, err)
+			}
 			return nil, fmt.Errorf("worktree %q has no HEAD commit: %v", path, err)
 		}
 		branch := deriveWorktreeBranch(path)

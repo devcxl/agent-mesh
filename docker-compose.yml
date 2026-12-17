@@ -1,0 +1,56 @@
+# Local evaluation / quickstart stack for Agent Mesh.
+# For production VPS deployments, follow docs/ops/self-hosting.md instead.
+#
+# Quick start:
+#   docker compose up -d --build
+#   docker compose exec hub agent-hub bootstrap \
+#     --owner-email admin@example.com --owner-password 'ChangeMe123!'
+#   Open http://127.0.0.1:8443 in your browser.
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agent_mesh}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agent_mesh_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-agent_mesh}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agent_mesh} -d ${POSTGRES_DB:-agent_mesh}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  hub:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-agent_mesh}:${POSTGRES_PASSWORD:-agent_mesh_dev}@postgres:5432/${POSTGRES_DB:-agent_mesh}?sslmode=disable
+      AGENT_MESH_AUTO_MIGRATE: "true"
+      AGENT_MESH_PUBLIC_ADDR: 0.0.0.0:8443
+      AGENT_MESH_INTERNAL_ADDR: 0.0.0.0:7443
+      AGENT_MESH_ALLOW_INSECURE_HTTP: "true"
+      AGENT_MESH_ALLOW_LOOPBACK_DEVICE_AUTH: "true"
+      AGENT_MESH_STORAGE_BACKEND: local
+      AGENT_MESH_STORAGE_LOCAL_DIR: /var/lib/agent-hub/objects
+      AGENT_MESH_STORAGE_LOCAL_BASE_URL: http://127.0.0.1:8443
+      AGENT_MESH_VAPID_ALLOW_EPHEMERAL: "true"
+      # Replace these defaults if running outside localhost:
+      AGENT_MESH_JWT_SIGNING_KEY: ${AGENT_MESH_JWT_SIGNING_KEY:-dev-jwt-signing-key-change-me-32bytes!}
+      AGENT_MESH_VAULT_KEK: ${AGENT_MESH_VAULT_KEK:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+    ports:
+      - "127.0.0.1:8443:8443"
+      - "127.0.0.1:7443:7443"
+    volumes:
+      - hubdata:/var/lib/agent-hub
+
+volumes:
+  pgdata:
+  hubdata:

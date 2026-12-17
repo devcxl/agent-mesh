@@ -1,6 +1,6 @@
 // Pure formatting/parsing helpers for the session transcript.
 
-import { isUUID } from "./dom.js";
+import { el, isUUID } from "./dom.js";
 import { formatBytes } from "./file-transfer.js";
 import { enumLabel, formatNumber, t } from "./i18n/index.js";
 
@@ -137,9 +137,16 @@ function parsePayload(payload) {
   return parsed && typeof parsed === "object" ? parsed : null;
 }
 
-export function updateBlockContent(block, content, payload) {
+export function updateBlockContent(block, content, payload, onCopy) {
   const contentNode = block.querySelector('[data-role="content"]');
-  if (contentNode && content) contentNode.textContent = content;
+  if (contentNode && content) {
+    if (block.dataset.blockType === "text") {
+      block.dataset.rawText = content;
+      renderMarkdownInto(contentNode, content, onCopy);
+    } else {
+      contentNode.textContent = content;
+    }
+  }
   const payloadNode = block.querySelector('[data-role="payload"]');
   if (payloadNode && payload) payloadNode.textContent = prettyPayload(payload);
   if (block.dataset.blockType === "attachment" && payload) {
@@ -153,6 +160,150 @@ export function updateBlockContent(block, content, payload) {
     if (meta.mimeType) block.dataset.mimeType = meta.mimeType;
     const metaNode = block.querySelector('[data-role="attachment-meta"]');
     if (metaNode) metaNode.textContent = attachmentMetaLabel(meta);
+  }
+}
+
+export function extractToolName(payload) {
+  const parsed = parsePayload(payload);
+  if (!parsed) return "";
+  const candidate = parsed.toolName || parsed.tool_name || parsed.tool || parsed.name || "";
+  return typeof candidate === "string" ? candidate.trim() : "";
+}
+
+// renderMarkdownInto safely formats plain text (headings, lists, inline code,
+// bold, https links, and fenced code blocks with copy buttons) using DOM nodes.
+export function renderMarkdownInto(container, text, onCopy) {
+  if (!container) return;
+  container.replaceChildren();
+  const source = String(text || "");
+  if (!source) return;
+
+  const lines = source.split("\n");
+  let i = 0;
+  let paragraphLines = [];
+
+  const flushParagraph = () => {
+    if (paragraphLines.length === 0) return;
+    const p = el("p", { class: "md-p" });
+    appendInlineMarkdown(p, paragraphLines.join("\n"));
+    container.appendChild(p);
+    paragraphLines = [];
+  };
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = line.match(/^```([A-Za-z0-9_.+-]*)\s*$/);
+    if (fence) {
+      flushParagraph();
+      const lang = fence[1] || "";
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      const codeText = codeLines.join("\n");
+      const copyBtn = el("button", {
+        class: "btn-link md-copy-btn",
+        type: "button",
+        text: t("common.copy"),
+        onClick: () => {
+          if (onCopy) onCopy(codeText);
+        },
+      });
+      container.appendChild(
+        el("div", { class: "md-code-wrap" }, [
+          el("div", { class: "md-code-head" }, [
+            el("span", { class: "mono small muted", text: lang || "text" }),
+            copyBtn,
+          ]),
+          el("pre", { class: "md-code" }, [el("code", { text: codeText })]),
+        ]),
+      );
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    if (heading) {
+      flushParagraph();
+      const tag = heading[1].length === 1 ? "h3" : heading[1].length === 2 ? "h4" : "h5";
+      const node = el(tag, { class: "md-h" });
+      appendInlineMarkdown(node, heading[2]);
+      container.appendChild(node);
+      i += 1;
+      continue;
+    }
+
+    if (/^\s*[-*]\s+/.test(line)) {
+      flushParagraph();
+      const ul = el("ul", { class: "md-list" });
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        const li = el("li");
+        appendInlineMarkdown(li, lines[i].replace(/^\s*[-*]\s+/, ""));
+        ul.appendChild(li);
+        i += 1;
+      }
+      container.appendChild(ul);
+      continue;
+    }
+
+    if (/^\s*\d+\.\s+/.test(line)) {
+      flushParagraph();
+      const ol = el("ol", { class: "md-list" });
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        const li = el("li");
+        appendInlineMarkdown(li, lines[i].replace(/^\s*\d+\.\s+/, ""));
+        ol.appendChild(li);
+        i += 1;
+      }
+      container.appendChild(ol);
+      continue;
+    }
+
+    if (line.trim() === "") {
+      flushParagraph();
+      i += 1;
+      continue;
+    }
+
+    paragraphLines.push(line);
+    i += 1;
+  }
+  flushParagraph();
+}
+
+function appendInlineMarkdown(parent, text) {
+  const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;
+  let last = 0;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) {
+      parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+    }
+    const token = match[0];
+    if (token.startsWith("`") && token.endsWith("`")) {
+      parent.appendChild(el("code", { class: "md-inline-code", text: token.slice(1, -1) }));
+    } else if (token.startsWith("**") && token.endsWith("**")) {
+      parent.appendChild(el("strong", { text: token.slice(2, -2) }));
+    } else {
+      const linkMatch = token.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (linkMatch) {
+        parent.appendChild(
+          el("a", {
+            href: linkMatch[2],
+            text: linkMatch[1],
+            attrs: { target: "_blank", rel: "noopener noreferrer" },
+          }),
+        );
+      } else {
+        parent.appendChild(document.createTextNode(token));
+      }
+    }
+    last = match.index + token.length;
+  }
+  if (last < text.length) {
+    parent.appendChild(document.createTextNode(text.slice(last)));
   }
 }
 

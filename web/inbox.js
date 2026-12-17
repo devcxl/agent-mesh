@@ -14,6 +14,7 @@ export class InboxView {
     this.showToast = options.showToast || (() => {});
     this.onResolved = options.onResolved || (() => {});
     this.onCount = options.onCount || (() => {});
+    this.onOpenSession = options.onOpenSession || (() => {});
     this.workspaceLabel = options.workspaceLabel || ((id) => id);
 
     this.refs = {
@@ -177,9 +178,6 @@ export class InboxView {
           class: "ar-tool",
           text: approval.toolName || approval.tool_name || t("inbox.card.toolFallback"),
         }),
-        el("span", { class: "ar-risk" }, [
-          el("span", { class: "chip chip--warn", text: risk }),
-        ]),
       ]),
     );
     button.appendChild(el("span", { class: "ar-title", text: risk }));
@@ -220,7 +218,6 @@ export class InboxView {
           text: t("approval.status.pending"),
           attrs: { "data-testid": "approval-status", "data-status": "pending" },
         }),
-        el("span", { class: "chip", text: risk }),
         el("span", { class: "ctx-spacer" }),
         el("span", {
           class: "set-note",
@@ -243,10 +240,23 @@ export class InboxView {
       }),
     );
 
+    const sessionItem = el("div", { class: "ad-meta" }, [
+      el("dt", { text: t("inbox.meta.session") }),
+      el("dd", {}, [
+        sessionId
+          ? el("button", {
+              class: "btn-link mono",
+              type: "button",
+              text: "#" + shortID(sessionId, 8),
+              onClick: () => this.onOpenSession(sessionId, workspaceId),
+            })
+          : el("span", { text: "—" }),
+      ]),
+    ]);
     card.appendChild(
       el("div", { class: "ad-grid" }, [
         metaItem(t("inbox.meta.workspace"), this.workspaceLabel(workspaceId) || shortID(workspaceId)),
-        metaItem(t("inbox.meta.session"), "#" + shortID(sessionId, 8)),
+        sessionItem,
         metaItem(t("inbox.meta.device"), shortID(deviceId, 14)),
       ]),
     );
@@ -314,8 +324,8 @@ export class InboxView {
     try {
       await navigator.clipboard.writeText(text);
       this.showToast(t("toast.copied"));
-    } catch {
-      this.showToast(t("toast.copied"));
+    } catch (err) {
+      this.showToast(describeError(err) || t("error.clipboard"), "error");
     }
   }
 

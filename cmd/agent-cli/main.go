@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -21,12 +22,25 @@ import (
 	adminv1connect "github.com/devcxl/agent-mesh/gen/proto/admin/v1/adminv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/enrollment/v1/enrollmentv1connect"
+	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 )
 
 // version is set at build time with -ldflags "-X main.version=<version>";
 // release builds inject the git tag.
 var version = "dev"
+
+func buildVersion() string {
+	if v := strings.TrimSpace(version); v != "" && v != "dev" {
+		return v
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if v := strings.TrimSpace(info.Main.Version); v != "" && v != "(devel)" {
+			return v
+		}
+	}
+	return version
+}
 
 type cliConfig struct {
 	HubURL       string `json:"hub_url"`
@@ -38,12 +52,13 @@ type cliConfig struct {
 }
 
 type globalOpts struct {
-	HubURL     string
-	Token      string
-	Workspace  string
-	ConfigPath string
-	JSON       bool
-	Timeout    time.Duration
+	HubURL      string
+	HubExplicit bool
+	Token       string
+	Workspace   string
+	ConfigPath  string
+	JSON        bool
+	Timeout     time.Duration
 }
 
 func main() {
@@ -83,8 +98,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = runNodeCmd(ctx, rest, stdout, stderr)
 	case "worktree":
 		err = runWorktreeCmd(ctx, rest, stdout, stderr)
-	case "version", "--version":
-		fmt.Fprintln(stdout, version)
+	case "model":
+		err = runModelCmd(ctx, rest, stdout, stderr)
+	case "config":
+		err = runConfigCmd(ctx, rest, stdout, stderr)
+	case "version", "--version", "-version", "-v":
+		fmt.Fprintln(stdout, buildVersion())
 		return 0
 	case "help", "-h", "--help":
 		printUsage(stdout)
@@ -117,11 +136,13 @@ Commands:
   refresh     Rotate stored refresh token and update access token
   logout      Revoke stored refresh token on Hub
   me          Show authenticated user profile and workspace memberships
-  workspace   Manage workspaces (create, list)
+  workspace   Manage workspaces (create, list, use)
   agent       Manage workspace agents (list, get, create, update, delete)
-  member      Manage workspace members (upsert, remove)
-  node        Manage WireGuard mesh nodes & device workspace access (token, join, revoke, grant, ungrant)
+  member      Manage workspace members (list, upsert, remove)
+  node        Manage WireGuard mesh nodes & device workspace access (list, token, join, revoke, grant, ungrant)
+  model       Inspect model catalog (list)
   worktree    Register/list device-local worktrees for agent-node execution
+  config      Inspect CLI config (show, path)
   version     Print the build version
 
 Environment variables:
@@ -140,6 +161,21 @@ func bindGlobalFlags(fs *flag.FlagSet, g *globalOpts) {
 	fs.StringVar(&g.ConfigPath, "config", os.Getenv("AGENT_MESH_CONFIG"), "Path to CLI config JSON")
 	fs.BoolVar(&g.JSON, "json", false, "Output JSON")
 	fs.DurationVar(&g.Timeout, "timeout", 30*time.Second, "RPC timeout")
+}
+
+func parseFlags(fs *flag.FlagSet, g *globalOpts, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	if visited["hub"] || strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_URL")) != "" {
+		g.HubExplicit = true
+	}
+	return nil
 }
 
 func envOrDefault(key, fallback string) string {
@@ -214,10 +250,8 @@ func resolveClientParams(g globalOpts) (hubURL, token, workspaceID string, cfg c
 		return "", "", "", cfg, "", err
 	}
 	hubURL = strings.TrimRight(strings.TrimSpace(g.HubURL), "/")
-	if hubURL == "" || (hubURL == "http://127.0.0.1:8443" && cfg.HubURL != "") {
-		if cfg.HubURL != "" {
-			hubURL = strings.TrimRight(cfg.HubURL, "/")
-		}
+	if !g.HubExplicit && cfg.HubURL != "" {
+		hubURL = strings.TrimRight(cfg.HubURL, "/")
 	}
 	token = strings.TrimSpace(g.Token)
 	if token == "" {
@@ -298,6 +332,129 @@ func newEnrollmentClient(hubURL, token, workspaceID string, timeout time.Duratio
 		hubURL,
 		connect.WithInterceptors(&clientAuthInterceptor{token: token, workspaceID: workspaceID}),
 	)
+}
+
+func newVaultClient(hubURL, token, workspaceID string, timeout time.Duration) hubv1connect.VaultServiceClient {
+	httpClient := &http.Client{Timeout: timeout}
+	return hubv1connect.NewVaultServiceClient(
+		httpClient,
+		hubURL,
+		connect.WithInterceptors(&clientAuthInterceptor{token: token, workspaceID: workspaceID}),
+	)
+}
+
+func runModelCmd(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "Usage: agent-cli model <list> [flags]")
+		return flag.ErrHelp
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Fprintln(stdout, "Usage: agent-cli model <list> [flags]")
+		return nil
+	case "list", "ls":
+		fs := flag.NewFlagSet("model list", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var g globalOpts
+		bindGlobalFlags(fs, &g)
+		var (
+			providerID  string
+			enabledOnly bool
+			pageSize    int
+		)
+		fs.StringVar(&providerID, "provider-id", "", "Filter by provider UUID")
+		fs.BoolVar(&enabledOnly, "enabled-only", false, "Only list enabled models")
+		fs.IntVar(&pageSize, "page-size", 50, "Page size (max 200)")
+		if err := parseFlags(fs, &g, args[1:]); err != nil {
+			return err
+		}
+		hubURL, token, wsID, _, _, err := resolveClientParams(g)
+		if err != nil {
+			return err
+		}
+		if token == "" {
+			return errors.New("missing access token")
+		}
+		client := newVaultClient(hubURL, token, wsID, g.Timeout)
+		callCtx, cancel := context.WithTimeout(ctx, g.Timeout)
+		defer cancel()
+		resp, err := client.ListModels(callCtx, connect.NewRequest(&hubv1.ListModelsRequest{
+			ProviderId:  providerID,
+			EnabledOnly: enabledOnly,
+			PageSize:    int32(pageSize),
+		}))
+		if err != nil {
+			return err
+		}
+		if g.JSON {
+			return printProtoJSON(stdout, resp.Msg)
+		}
+		for _, m := range resp.Msg.GetModels() {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\tprovider=%s\tenabled=%t\n",
+				m.GetId(), m.GetModelCode(), m.GetDisplayName(), m.GetProviderId(), m.GetIsEnabled())
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown model subcommand %q (expected list)", args[0])
+	}
+}
+
+func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "Usage: agent-cli config <show|path> [flags]")
+		return flag.ErrHelp
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Fprintln(stdout, "Usage: agent-cli config <show|path> [flags]")
+		return nil
+	case "path":
+		fs := flag.NewFlagSet("config path", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var g globalOpts
+		bindGlobalFlags(fs, &g)
+		if err := parseFlags(fs, &g, args[1:]); err != nil {
+			return err
+		}
+		p, err := resolveConfigPath(g.ConfigPath)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, p)
+		return nil
+	case "show":
+		fs := flag.NewFlagSet("config show", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var g globalOpts
+		bindGlobalFlags(fs, &g)
+		if err := parseFlags(fs, &g, args[1:]); err != nil {
+			return err
+		}
+		hubURL, token, wsID, cfg, cfgPath, err := resolveClientParams(g)
+		if err != nil {
+			return err
+		}
+		if g.JSON {
+			return printValueJSON(stdout, map[string]any{
+				"config_path":   cfgPath,
+				"hub_url":       hubURL,
+				"workspace_id":  wsID,
+				"device_id":     cfg.DeviceID,
+				"user_email":    cfg.UserEmail,
+				"has_token":     token != "",
+				"has_refresh":   cfg.RefreshToken != "",
+			})
+		}
+		fmt.Fprintf(stdout, "Config:       %s\n", cfgPath)
+		fmt.Fprintf(stdout, "Hub URL:      %s\n", hubURL)
+		fmt.Fprintf(stdout, "User Email:   %s\n", cfg.UserEmail)
+		fmt.Fprintf(stdout, "Workspace ID: %s\n", wsID)
+		fmt.Fprintf(stdout, "Device ID:    %s\n", cfg.DeviceID)
+		fmt.Fprintf(stdout, "Logged In:    %t\n", token != "")
+		return nil
+	default:
+		return fmt.Errorf("unknown config subcommand %q (expected show or path)", args[0])
+	}
 }
 
 func printProtoJSON(w io.Writer, msg proto.Message) error {

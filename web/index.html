@@ -449,7 +449,7 @@
 
           <div class="mesh-foot">
             <span id="mesh-synced" data-testid="mesh-synced">—</span>
-            <button class="btn-link" type="button" data-view-target="session" data-i18n="mesh.open">
+            <button class="btn-link" type="button" data-view="session" data-i18n="mesh.open">
               All sessions
             </button>
           </div>
@@ -632,6 +632,7 @@
               </button>
             </div>
             <div id="board-tag-filters" class="board-tag-filters" data-testid="board-tag-filters" hidden></div>
+            <div id="board-onboarding" class="board-onboarding" data-testid="board-onboarding" hidden></div>
             <div class="board-scroll">
               <div id="board-columns" class="board" data-testid="board-columns" aria-live="polite"></div>
               <p id="board-drag-hint" class="sr-only" data-testid="board-drag-hint" data-i18n="board.drag.hint">
@@ -737,6 +738,22 @@
                         data-i18n="session.composer.disabled.none"
                       >Open a session to send a follow-up.</span>
                       <span class="ctx-spacer"></span>
+                      <button
+                        class="btn btn--sm"
+                        type="button"
+                        id="session-review-approval"
+                        data-testid="session-review-approval"
+                        data-i18n="session.review"
+                        hidden
+                      >Review approval</button>
+                      <button
+                        class="btn btn--sm btn--danger"
+                        type="button"
+                        id="session-cancel-queued"
+                        data-testid="session-cancel-queued"
+                        data-i18n="session.cancelQueued"
+                        hidden
+                      >Cancel queued</button>
                       <button
                         class="btn btn--sm"
                         type="button"
@@ -1221,7 +1238,7 @@
     </div>
 
     <!-- Bottom nav (mobile) -->
-    <nav class="bottomnav" aria-label="Primary views" data-i18n-attr="aria-label:nav.label" data-testid="bottom-nav">
+    <nav class="bottomnav" id="bottom-nav" aria-label="Primary views" data-i18n-attr="aria-label:nav.label" data-testid="bottom-nav">
       <button class="bn-item is-active" type="button" data-view="board" data-testid="bn-board">
         <svg width="18" height="18" aria-hidden="true"><use href="#i-board" /></svg>
         <span data-i18n="nav.board">Board</span>

@@ -3,9 +3,27 @@
 [![文档站点](https://img.shields.io/badge/%E6%96%87%E6%A1%A3-GitHub%20Pages-0f766e?logo=readthedocs&logoColor=white)](https://devcxl.github.io/agent-mesh/)
 [![新手入门](https://img.shields.io/badge/%E6%96%B0%E6%89%8B%E5%85%A5%E9%97%A8-5%20%E5%88%86%E9%92%9F%E7%9C%8B%E6%87%82-0ea5e9)](https://devcxl.github.io/agent-mesh/guide/what-is-agent-mesh)
 
-多端协同 AI Coding Agent 工作台：**公网 Hub 星型 WireGuard 中继 + 端侧零出站沙箱执行节点 + MyGo 原生桌面端**，同时支持**个人零配置**与**小团队 RBAC 隔离**的多设备并行编码、跨机多 AI 委派、远程审批、任务看板与工作空间标签管理场景。
+多端协同 AI Coding Agent 工作台：**公网 Hub 星型 WireGuard 中继 + 端侧零出站沙箱执行节点 + Web/PWA 与 MyGo 原生桌面端**，同时支持**个人零配置**与**小团队 RBAC 隔离**的多设备并行编码、跨机多 AI 委派、远程审批、任务看板与工作空间标签管理。
 
-仓库已进入**实现阶段**：`agent-hub`、`agent-node`、`agent-cli`、Web/PWA 轻客户端与 MyGo 桌面端均已落地。当前集成版本为 **`v0.0.1-beta.12`**（智能体管理：`AdminService` 智能体 CRUD + 工具授权/审批策略 + Web/Desktop 管理台 + `agent-cli agent` + bootstrap 默认智能体种子；Hub proto 新增 RPC，数据库 schema 仍为 v24 无迁移）。CI 覆盖真实 PostgreSQL 16 迁移与契约测试、Go race 测试、真实二进制 E2E、真实 Hub 浏览器 E2E、桌面真实 UI E2E，以及桌面端独立模块（`GOWORK=off`）的跨平台编译；另有 `dev-capability-restore` 独立 job 仅在 `agentmesh_restore_dev` 构建标签下验证破坏性工作树恢复实现。数据库迁移 `00001`~`00024`（schema **v24**，44 张表 / 38 张 FORCE RLS）覆盖复合外键与 Fail-Closed RLS、执行生命周期与队列契约、统一启动对账、双向 Git 同步、标签策略、附件墓碑、Passkey 凭据、多轮 `waiting_input` 会话、统一容量启动、通知投递/审计事件/用量快照、嵌入状态、审批 waiter 租约、Hub 权威审批执行声明与 cutover 约束。分期进度见[实施路线图](docs/architecture/roadmap.md)，仍开放的前置验证与欠账跟踪于 [#4](https://github.com/devcxl/agent-mesh/issues/4)、[#84](https://github.com/devcxl/agent-mesh/issues/84) 与 [#42–#52](https://github.com/devcxl/agent-mesh/issues/42)。
+> **当前版本**：`v0.0.1-beta.12`（PostgreSQL 16 + pgvector schema **v24**；`agent-hub` 已内置数据库迁移与 Web/PWA 控制台）。完整分期进度与测试基线见[实施路线图](docs/architecture/roadmap.md)与[验收矩阵](docs/dev/architecture/acceptance-matrix.md)。
+
+## 5 分钟本地快速体验
+
+只需 Docker 与 Go 1.27+，一条命令即可在本机启动 PostgreSQL + pgvector、自动执行数据库迁移、初始化账号并打开 Web 控制台：
+
+```bash
+./scripts/dev-quickstart.sh
+```
+
+或使用 Docker Compose：
+
+```bash
+docker compose up -d --build
+docker compose exec hub agent-hub bootstrap \
+  --owner-email admin@local.dev --owner-password 'ChangeMe123!'
+```
+
+启动后访问 `http://127.0.0.1:8443` 登录 Web 控制台；在另一终端进入任意 Git 仓库执行 `go run ./cmd/agent-node setup --hub http://127.0.0.1:8443` 即可接入本机执行节点。详细图文路径与生产自部署请先看 **[第一次运行指南](docs/guide/first-run.md)** 与 **[自托管部署指南](docs/ops/self-hosting.md)**。
 
 ## 实现状态
 
@@ -52,7 +70,11 @@ v0.0.1-beta 支持在单台 Linux VPS 上自托管 Hub（PostgreSQL 16 + pgvecto
 
 | 文档 | 内容 |
 |---|---|
-| [docs/architecture/overview.md](docs/architecture/overview.md) | 系统总览、拓扑分层、三条流量平面与个人/小团队定位 |
+| [docs/guide/what-is-agent-mesh.md](docs/guide/what-is-agent-mesh.md) | **新手必读**：5 分钟看懂定位、术语与核心场景 |
+| [docs/guide/first-run.md](docs/guide/first-run.md) | **第一次运行**：本地 5 分钟试跑、Web/Desktop 接入与第一轮 AI 任务 |
+| [docs/guide/core-concepts.md](docs/guide/core-concepts.md) | 核心概念速查（Hub / Node / Worktree / 审批 / 检查点） |
+| [docs/ops/self-hosting.md](docs/ops/self-hosting.md) | **自托管部署指南**：Linux VPS 部署、WireGuard、TLS、升级与故障排查 |
+| [docs/architecture/overview.md](docs/architecture/overview.md) | 系统总览、拓扑分层与三条流量平面 |
 | [docs/architecture/roadmap.md](docs/architecture/roadmap.md) | MVP 三期实施路线图、`go.work` 解耦与 MyGo 前置 Spike |
 | [docs/architecture/hub.md](docs/architecture/hub.md) | 中心控制面 `agent-hub`（Auth/RBAC、LLM Gateway、Reaper 与对账） |
 | [docs/architecture/node.md](docs/architecture/node.md) | 设备执行节点 `agent-node`（零出站沙箱、AST 策略、双向 GitOps、MCP 宿主） |

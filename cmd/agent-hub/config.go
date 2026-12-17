@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -115,6 +116,11 @@ type Config struct {
 	// disables OIDC; a partial configuration fails ValidateServe.
 	OIDC oidcprovider.OIDCConfig
 
+	// Runtime operations & diagnostics
+	AutoMigrate   bool
+	LogLevel      string
+	ParseWarnings []string
+
 	// oidcConfigErr carries a parse/validation failure from LoadConfigFromEnv so
 	// ValidateServe can fail closed with an actionable message.
 	oidcConfigErr error
@@ -123,11 +129,12 @@ type Config struct {
 // LoadConfigFromEnv populates Config from environment variables with safe defaults.
 func LoadConfigFromEnv() Config {
 	oidcCfg, oidcErr := oidcprovider.LoadOIDCConfigFromEnv(os.Getenv)
-	return Config{
+	var warnings []string
+	cfg := Config{
 		DatabaseURL:                strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		JWTSigningKey:              strings.TrimSpace(os.Getenv("AGENT_MESH_JWT_SIGNING_KEY")),
 		JWTIssuer:                  envOrDefault("AGENT_MESH_JWT_ISSUER", "agent-mesh-hub"),
-		AllowLoopbackDeviceAuth:    envBool("AGENT_MESH_ALLOW_LOOPBACK_DEVICE_AUTH", false),
+		AllowLoopbackDeviceAuth:    envBoolWarn("AGENT_MESH_ALLOW_LOOPBACK_DEVICE_AUTH", false, &warnings),
 		PasskeyRPID:                strings.TrimSpace(os.Getenv("AGENT_MESH_PASSKEY_RP_ID")),
 		PasskeyRPName:              envOrDefault("AGENT_MESH_PASSKEY_RP_NAME", "Agent Mesh"),
 		PasskeyOrigins:             splitCSV(os.Getenv("AGENT_MESH_PASSKEY_ORIGINS")),
@@ -141,12 +148,12 @@ func LoadConfigFromEnv() Config {
 		ACMEDomains:                splitCSV(os.Getenv("AGENT_MESH_ACME_DOMAINS")),
 		ACMECacheDir:               envOrDefault("AGENT_MESH_ACME_CACHE_DIR", "/var/lib/agent-mesh/acme"),
 		ACMEEmail:                  strings.TrimSpace(os.Getenv("AGENT_MESH_ACME_EMAIL")),
-		AllowInsecurePublicHTTP:    envBool("AGENT_MESH_ALLOW_INSECURE_HTTP", false),
-		RateLimitRPS:               envFloat("AGENT_MESH_RATE_LIMIT_RPS", gateway.DefaultRateLimitRPS),
-		RateLimitBurst:             envInt("AGENT_MESH_RATE_LIMIT_BURST", gateway.DefaultRateLimitBurst),
-		MaxBodyBytes:               envInt64("AGENT_MESH_MAX_BODY_BYTES", gateway.DefaultMaxBodyBytes),
-		TrustedProxyHeaders:        envBool("AGENT_MESH_TRUSTED_PROXY_HEADERS", false),
-		WGEnabled:                  envBool("AGENT_MESH_WG_ENABLED", false),
+		AllowInsecurePublicHTTP:    envBoolWarn("AGENT_MESH_ALLOW_INSECURE_HTTP", false, &warnings),
+		RateLimitRPS:               envFloatWarn("AGENT_MESH_RATE_LIMIT_RPS", gateway.DefaultRateLimitRPS, &warnings),
+		RateLimitBurst:             envIntWarn("AGENT_MESH_RATE_LIMIT_BURST", gateway.DefaultRateLimitBurst, &warnings),
+		MaxBodyBytes:               envInt64Warn("AGENT_MESH_MAX_BODY_BYTES", gateway.DefaultMaxBodyBytes, &warnings),
+		TrustedProxyHeaders:        envBoolWarn("AGENT_MESH_TRUSTED_PROXY_HEADERS", false, &warnings),
+		WGEnabled:                  envBoolWarn("AGENT_MESH_WG_ENABLED", false, &warnings),
 		WGInterfaceName:            envOrDefault("AGENT_MESH_WG_INTERFACE", "wg0"),
 		WGUAPISocketDir:            envOrDefault("AGENT_MESH_WG_UAPI_DIR", "/var/run/wireguard"),
 		HubWGPublicKey:             strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_WG_PUBLIC_KEY")),
@@ -154,7 +161,7 @@ func LoadConfigFromEnv() Config {
 		HubJoinURL:                 strings.TrimSpace(os.Getenv("AGENT_MESH_HUB_JOIN_URL")),
 		VAPIDPublicKey:             strings.TrimSpace(os.Getenv("AGENT_MESH_VAPID_PUBLIC_KEY")),
 		VAPIDPrivateKey:            strings.TrimSpace(os.Getenv("AGENT_MESH_VAPID_PRIVATE_KEY")),
-		VAPIDAllowEphemeral:        envBool("AGENT_MESH_VAPID_ALLOW_EPHEMERAL", false),
+		VAPIDAllowEphemeral:        envBoolWarn("AGENT_MESH_VAPID_ALLOW_EPHEMERAL", false, &warnings),
 		StorageBackend:             strings.ToLower(envOrDefault("AGENT_MESH_STORAGE_BACKEND", "local")),
 		StorageLocalDir:            envOrDefault("AGENT_MESH_STORAGE_LOCAL_DIR", "./data/objects"),
 		StorageLocalBaseURL:        strings.TrimSpace(os.Getenv("AGENT_MESH_STORAGE_LOCAL_BASE_URL")),
@@ -165,16 +172,16 @@ func LoadConfigFromEnv() Config {
 		S3AccessKeyID:              strings.TrimSpace(os.Getenv("AGENT_MESH_S3_ACCESS_KEY_ID")),
 		S3SecretAccessKey:          strings.TrimSpace(os.Getenv("AGENT_MESH_S3_SECRET_ACCESS_KEY")),
 		S3SessionToken:             strings.TrimSpace(os.Getenv("AGENT_MESH_S3_SESSION_TOKEN")),
-		S3ForcePathStyle:           envBool("AGENT_MESH_S3_FORCE_PATH_STYLE", false),
-		StorageGCInterval:          envDurationAllowZero("AGENT_MESH_STORAGE_GC_INTERVAL", time.Minute),
-		ReaperInterval:             envDuration("AGENT_MESH_REAPER_INTERVAL", reaper.DefaultInterval),
-		QueueDispatchInterval:      envDurationAllowZero("AGENT_MESH_QUEUE_DISPATCH_INTERVAL", orchestrator.DefaultQueueDispatchInterval),
-		QueueMetricsInterval:       envDurationAllowZero("AGENT_MESH_QUEUE_METRICS_INTERVAL", defaultQueueMetricsInterval),
-		UsageSnapshotSweepInterval: envDurationAllowZero("AGENT_MESH_USAGE_SNAPSHOT_SWEEP_INTERVAL", admin.DefaultUsageSnapshotSweepInterval),
-		ReaperLimit:                int32(envInt("AGENT_MESH_REAPER_LIMIT", int(reaper.DefaultLimit))),
-		ReaperLeaseGraceSeconds:    int32(envInt("AGENT_MESH_REAPER_LEASE_GRACE_SECONDS", int(reaper.DefaultLeaseGraceSeconds))),
-		BlockFlushInterval:         envDuration("AGENT_MESH_BLOCK_FLUSH_INTERVAL", 750*time.Millisecond),
-		ShutdownTimeout:            envDuration("AGENT_MESH_SHUTDOWN_TIMEOUT", gateway.DefaultShutdownTimeout),
+		S3ForcePathStyle:           envBoolWarn("AGENT_MESH_S3_FORCE_PATH_STYLE", false, &warnings),
+		StorageGCInterval:          envDurationAllowZeroWarn("AGENT_MESH_STORAGE_GC_INTERVAL", time.Minute, &warnings),
+		ReaperInterval:             envDurationWarn("AGENT_MESH_REAPER_INTERVAL", reaper.DefaultInterval, &warnings),
+		QueueDispatchInterval:      envDurationAllowZeroWarn("AGENT_MESH_QUEUE_DISPATCH_INTERVAL", orchestrator.DefaultQueueDispatchInterval, &warnings),
+		QueueMetricsInterval:       envDurationAllowZeroWarn("AGENT_MESH_QUEUE_METRICS_INTERVAL", defaultQueueMetricsInterval, &warnings),
+		UsageSnapshotSweepInterval: envDurationAllowZeroWarn("AGENT_MESH_USAGE_SNAPSHOT_SWEEP_INTERVAL", admin.DefaultUsageSnapshotSweepInterval, &warnings),
+		ReaperLimit:                int32(envIntWarn("AGENT_MESH_REAPER_LIMIT", int(reaper.DefaultLimit), &warnings)),
+		ReaperLeaseGraceSeconds:    int32(envIntWarn("AGENT_MESH_REAPER_LEASE_GRACE_SECONDS", int(reaper.DefaultLeaseGraceSeconds), &warnings)),
+		BlockFlushInterval:         envDurationWarn("AGENT_MESH_BLOCK_FLUSH_INTERVAL", 750*time.Millisecond, &warnings),
+		ShutdownTimeout:            envDurationWarn("AGENT_MESH_SHUTDOWN_TIMEOUT", gateway.DefaultShutdownTimeout, &warnings),
 		MemoryExtractor:            strings.ToLower(envOrDefault("AGENT_MESH_MEMORY_EXTRACTOR", "deterministic")),
 		MemoryModelID:              strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_MODEL_ID")),
 		MemoryModelCode:            strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_MODEL_CODE")),
@@ -182,9 +189,13 @@ func LoadConfigFromEnv() Config {
 		MemoryEmbeddingModelID:     strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_EMBEDDING_MODEL_ID")),
 		MemoryEmbeddingModelCode:   strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_EMBEDDING_MODEL_CODE")),
 		MemoryEmbeddingProvider:    strings.TrimSpace(os.Getenv("AGENT_MESH_MEMORY_EMBEDDING_PROVIDER")),
+		AutoMigrate:                envBoolWarn("AGENT_MESH_AUTO_MIGRATE", false, &warnings),
+		LogLevel:                   strings.ToLower(envOrDefault("AGENT_MESH_LOG_LEVEL", "info")),
 		OIDC:                       oidcCfg,
 		oidcConfigErr:              oidcErr,
 	}
+	cfg.ParseWarnings = warnings
+	return cfg
 }
 
 // ValidateServe checks that required secrets and listeners for `agent-hub serve` are configured.
@@ -225,6 +236,12 @@ func (c Config) ValidateServe() error {
 		c.MemoryEmbeddingModelID == "" && c.MemoryEmbeddingModelCode == "" {
 		return errors.New("AGENT_MESH_MEMORY_EMBEDDING_PROVIDER requires AGENT_MESH_MEMORY_EMBEDDING_MODEL_ID or AGENT_MESH_MEMORY_EMBEDDING_MODEL_CODE")
 	}
+	if (c.PublicTLSCertFile != "") != (c.PublicTLSKeyFile != "") {
+		return errors.New("AGENT_MESH_TLS_CERT and AGENT_MESH_TLS_KEY must both be set")
+	}
+	if _, err := parseSlogLevel(c.LogLevel); err != nil {
+		return err
+	}
 	if c.oidcConfigErr != nil {
 		return fmt.Errorf("invalid OIDC configuration: %w", c.oidcConfigErr)
 	}
@@ -232,6 +249,21 @@ func (c Config) ValidateServe() error {
 		return fmt.Errorf("invalid OIDC configuration: %w", err)
 	}
 	return nil
+}
+
+func parseSlogLevel(raw string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "info":
+		return slog.LevelInfo, nil
+	case "debug":
+		return slog.LevelDebug, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("unsupported log level %q (want debug|info|warn|error)", raw)
+	}
 }
 
 func envOrDefault(key, fallback string) string {
@@ -255,75 +287,86 @@ func splitCSV(raw string) []string {
 	return out
 }
 
-func envBool(key string, fallback bool) bool {
+func envBoolWarn(key string, fallback bool, warnings *[]string) bool {
 	raw := strings.TrimSpace(os.Getenv(key))
 	if raw == "" {
 		return fallback
 	}
 	v, err := strconv.ParseBool(raw)
 	if err != nil {
+		*warnings = append(*warnings, fmt.Sprintf("%s=%q is not a valid boolean; using default %v", key, raw, fallback))
 		return fallback
 	}
 	return v
 }
 
-func envInt(key string, fallback int) int {
+func envIntWarn(key string, fallback int, warnings *[]string) int {
 	raw := strings.TrimSpace(os.Getenv(key))
 	if raw == "" {
 		return fallback
 	}
 	v, err := strconv.Atoi(raw)
 	if err != nil {
+		*warnings = append(*warnings, fmt.Sprintf("%s=%q is not a valid integer; using default %d", key, raw, fallback))
 		return fallback
 	}
 	return v
 }
 
-func envInt64(key string, fallback int64) int64 {
+func envInt64Warn(key string, fallback int64, warnings *[]string) int64 {
 	raw := strings.TrimSpace(os.Getenv(key))
 	if raw == "" {
 		return fallback
 	}
 	v, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
+		*warnings = append(*warnings, fmt.Sprintf("%s=%q is not a valid integer; using default %d", key, raw, fallback))
 		return fallback
 	}
 	return v
 }
 
 func envFloat(key string, fallback float64) float64 {
+	var ignored []string
+	return envFloatWarn(key, fallback, &ignored)
+}
+
+func envFloatWarn(key string, fallback float64, warnings *[]string) float64 {
 	raw := strings.TrimSpace(os.Getenv(key))
 	if raw == "" {
 		return fallback
 	}
 	v, err := strconv.ParseFloat(raw, 64)
 	if err != nil {
+		*warnings = append(*warnings, fmt.Sprintf("%s=%q is not a valid number; using default %v", key, raw, fallback))
 		return fallback
 	}
 	return v
 }
 
-// envDurationAllowZero mirrors envDuration but treats an explicit "0" as a
+// envDurationAllowZeroWarn mirrors envDurationWarn but treats an explicit "0" as a
 // deliberate disable instead of falling back to the default.
-func envDurationAllowZero(key string, fallback time.Duration) time.Duration {
+func envDurationAllowZeroWarn(key string, fallback time.Duration, warnings *[]string) time.Duration {
 	raw := strings.TrimSpace(os.Getenv(key))
 	if raw == "" {
 		return fallback
 	}
 	v, err := time.ParseDuration(raw)
 	if err != nil || v < 0 {
+		*warnings = append(*warnings, fmt.Sprintf("%s=%q is not a valid non-negative duration (e.g. 15s, 0); using default %s", key, raw, fallback))
 		return fallback
 	}
 	return v
 }
 
-func envDuration(key string, fallback time.Duration) time.Duration {
+func envDurationWarn(key string, fallback time.Duration, warnings *[]string) time.Duration {
 	raw := strings.TrimSpace(os.Getenv(key))
 	if raw == "" {
 		return fallback
 	}
 	v, err := time.ParseDuration(raw)
 	if err != nil || v <= 0 {
+		*warnings = append(*warnings, fmt.Sprintf("%s=%q is not a valid positive duration (e.g. 15s); using default %s", key, raw, fallback))
 		return fallback
 	}
 	return v

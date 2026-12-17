@@ -45,7 +45,13 @@ export class CheckpointPanel {
         }),
       ]),
       el("p", { class: "insp-desc muted", text: t("checkpoints.desc") }),
-      el("div", { class: "checkpoint-form" }, [
+      el("form", {
+        class: "checkpoint-form",
+        onSubmit: (event) => {
+          event.preventDefault();
+          this.create();
+        },
+      }, [
         el("label", { class: "sr-only", text: t("checkpoints.label"), attrs: { for: "checkpoint-label" } }),
         el("input", {
           class: "input",
@@ -58,10 +64,9 @@ export class CheckpointPanel {
         }),
         el("button", {
           class: "btn btn--sm btn--primary",
-          type: "button",
+          type: "submit",
           text: t("checkpoints.create"),
           attrs: { "data-testid": "checkpoint-create" },
-          onClick: () => this.create(),
         }),
       ]),
       el("div", {
