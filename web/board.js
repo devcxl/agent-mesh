@@ -162,6 +162,10 @@ export class BoardView {
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
+      if (this.drag?.drag || this.drag?.pending) {
+        this.scheduleRefresh();
+        return;
+      }
       if (this.workspaceId) this.load(this.workspaceId, { fromStream: true });
     }, 250);
   }
@@ -175,27 +179,32 @@ export class BoardView {
       this.board = null;
       this.columns = [];
       this.tasks = [];
+      this.readiness = null;
       this.renderEmpty(t("board.selectWorkspace"), "board-state");
       return;
     }
 
-    if (!options.fromStream || switched) this.renderLoading();
+    if (!options.fromStream || switched) {
+      this.renderOnboarding();
+      this.renderLoading();
+    }
     try {
-      const [boardResponse, tasks, queuedSessions] = await Promise.all([
+      const [boardResponse, tasks, queuedSessions, readiness] = await Promise.all([
         rpc(GET_BOARD_PATH, { workspaceId: this.workspaceId }, { workspaceId: this.workspaceId }),
         fetchAllTasks(this.workspaceId, { includeArchived: true }),
         fetchQueuedSessions(this.workspaceId).catch(() => []),
+        !options.fromStream || switched
+          ? this.fetchReadiness(this.workspaceId)
+          : Promise.resolve(this.readiness),
       ]);
       if (seq !== this.loadSeq) return;
       this.board = boardResponse.board || null;
       this.columns = boardResponse.columns || [];
       this.tasks = tasks;
       this.tags = Array.isArray(boardResponse.tags) ? boardResponse.tags : [];
+      this.readiness = readiness;
       this.setQueuedSessions(queuedSessions);
       this.render();
-      if (!options.fromStream) {
-        this.refreshReadiness(seq, this.workspaceId);
-      }
       const target = options.pendingTaskId || "";
       if (target) this.selectTask(target, { reveal: true });
       this.startStream();
@@ -214,6 +223,10 @@ export class BoardView {
 
   renderEmpty(message, testId = "board-state") {
     clear(this.refs.meta);
+    if (this.refs.onboarding) {
+      this.refs.onboarding.replaceChildren();
+      this.refs.onboarding.hidden = true;
+    }
     this.onCount(0);
     if (this.refs.columns) {
       clear(this.refs.columns);
@@ -228,6 +241,10 @@ export class BoardView {
 
   renderError(err) {
     clear(this.refs.meta);
+    if (this.refs.onboarding) {
+      this.refs.onboarding.replaceChildren();
+      this.refs.onboarding.hidden = true;
+    }
     this.onCount(0);
     if (this.refs.columns) {
       clear(this.refs.columns);
@@ -291,33 +308,27 @@ export class BoardView {
     this.renderOnboarding();
   }
 
-  async refreshReadiness(seq, workspaceId) {
+  async fetchReadiness(workspaceId) {
     if (!workspaceId || this.isOnboardingDismissed(workspaceId)) {
-      this.readiness = null;
-      this.renderOnboarding();
-      return;
+      return null;
     }
     const [modelsRes, agentsRes, devicesRes] = await Promise.allSettled([
       listModels(),
       listAgents(workspaceId, { includeGlobal: true }),
       listDevices(workspaceId, {}),
     ]);
-    if (seq !== this.loadSeq || workspaceId !== this.workspaceId) return;
     const models = modelsRes.status === "fulfilled" ? modelsRes.value : null;
     const agents = agentsRes.status === "fulfilled" ? agentsRes.value.agents : null;
     const devices = devicesRes.status === "fulfilled" ? devicesRes.value.devices : null;
     if (!models && !agents && !devices) {
-      this.readiness = null;
-      this.renderOnboarding();
-      return;
+      return null;
     }
     const hasModel = Array.isArray(models) ? models.some((m) => m.isEnabled !== false) : true;
     const hasAgent = Array.isArray(agents) ? agents.length > 0 : true;
     const hasOnlineNode = Array.isArray(devices)
       ? devices.some((d) => d.statusKey === "online" || d.statusKey === "busy")
       : true;
-    this.readiness = { hasModel, hasAgent, hasOnlineNode };
-    this.renderOnboarding();
+    return { hasModel, hasAgent, hasOnlineNode };
   }
 
   renderOnboarding() {
@@ -329,11 +340,11 @@ export class BoardView {
       return;
     }
     const hasTask = this.tasks.some((task) => !isArchivedTask(task));
-    const { hasModel, hasAgent, hasOnlineNode } = this.readiness;
-    if (hasModel && hasAgent && hasOnlineNode && hasTask) {
+    if (hasTask) {
       box.hidden = true;
       return;
     }
+    const { hasModel, hasAgent, hasOnlineNode } = this.readiness;
 
     const stepRow = (done, label, ctaLabel, onClick) =>
       el("div", { class: "board-onboarding-step" + (done ? " is-done" : "") }, [

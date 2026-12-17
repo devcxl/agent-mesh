@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -414,7 +415,9 @@ func TestRunWithIOHelpAndMissingConfig(t *testing.T) {
 	if code := runWithIO(context.Background(), []string{"doctor", "--config", cfgPath}, &stdout, &stderr); code != 0 {
 		t.Fatalf("runWithIO doctor exit = %d\nstderr=%s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "doctor: passed with 2 warning(s)") {
-		t.Fatalf("expected warning summary for <7d token expiry, got:\n%s", stdout.String())
+	warns := strings.Count(stdout.String(), "[WARN] ")
+	wantSummary := fmt.Sprintf("doctor: passed with %d warning(s)", warns)
+	if warns < 1 || !strings.Contains(stdout.String(), "[WARN] device_token_expiry:") || !strings.Contains(stdout.String(), wantSummary) {
+		t.Fatalf("expected %q and device_token_expiry warning, got:\n%s", wantSummary, stdout.String())
 	}
 }

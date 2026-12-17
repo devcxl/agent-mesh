@@ -3702,14 +3702,18 @@ body {
 }
 
 .board-onboarding {
-  margin: var(--s3) var(--s4) 0;
-  padding: var(--s3) var(--s4);
+  margin: var(--s2) var(--s4) 0;
+  padding: var(--s2) var(--s3);
   border: 1px solid var(--border);
   border-radius: var(--r2);
   background: var(--surface-2, var(--surface));
   display: flex;
   flex-direction: column;
-  gap: var(--s2);
+  gap: var(--s1);
+}
+
+.board-onboarding[hidden] {
+  display: none;
 }
 
 .board-onboarding-head {
@@ -3726,7 +3730,7 @@ body {
 
 .board-onboarding-steps {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
   gap: var(--s2);
 }
 
