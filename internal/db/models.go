@@ -247,6 +247,17 @@ type EnrollmentToken struct {
 	WorkspaceIds      []pgtype.UUID      `json:"workspace_ids"`
 }
 
+type GlobalIdempotencyKey struct {
+	IdempotencyKey  string             `json:"idempotency_key"`
+	Operation       string             `json:"operation"`
+	RequestHash     string             `json:"request_hash"`
+	Status          string             `json:"status"`
+	ResponsePayload []byte             `json:"response_payload"`
+	ExpiresAt       pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
 type HubIdempotencyKey struct {
 	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
 	IdempotencyKey  string             `json:"idempotency_key"`
@@ -354,6 +365,7 @@ type Model struct {
 	IsEnabled       bool               `json:"is_enabled"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
 }
 
 type ModelProvider struct {
@@ -367,6 +379,7 @@ type ModelProvider struct {
 	IsEnabled        bool               `json:"is_enabled"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
 }
 
 type NotificationChannel struct {

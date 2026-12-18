@@ -208,9 +208,9 @@ fi
 # ---------------------------------------------------------------------------
 GOOSE_DSN="host=$SCRATCH_SOCK port=$SCRATCH_PORT user=$DB_USER dbname=$DB_NAME sslmode=disable"
 MAXV="$(psql "${DSN_HOST_ARGS[@]}" -tAc "SELECT COALESCE(max(version_id),0) FROM goose_db_version;" || echo 0)"
-# >= 24: current schema baseline (44 tables / FORCE RLS). A backup older than
+# >= 25: current schema baseline (45 tables / FORCE RLS). A backup older than
 # this must be migrated before serving.
-[ "$MAXV" -ge 24 ] || fail "goose_db_version max=$MAXV, expected >= 24"
+[ "$MAXV" -ge 25 ] || fail "goose_db_version max=$MAXV, expected >= 25"
 
 if command -v goose >/dev/null 2>&1; then
   log "goose version: $(goose version 2>&1)"

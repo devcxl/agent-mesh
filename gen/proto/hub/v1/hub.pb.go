@@ -1155,6 +1155,57 @@ func (WorkKind) EnumDescriptor() ([]byte, []int) {
 	return file_hub_v1_hub_proto_rawDescGZIP(), []int{19}
 }
 
+// CheckpointRestoreScope explicitly distinguishes conversation-branch rewinds
+// from worktree-mutating restores.
+type CheckpointRestoreScope int32
+
+const (
+	CheckpointRestoreScope_CHECKPOINT_RESTORE_SCOPE_UNSPECIFIED               CheckpointRestoreScope = 0
+	CheckpointRestoreScope_CHECKPOINT_RESTORE_SCOPE_CONVERSATION_ONLY         CheckpointRestoreScope = 1
+	CheckpointRestoreScope_CHECKPOINT_RESTORE_SCOPE_CONVERSATION_AND_WORKTREE CheckpointRestoreScope = 2
+)
+
+// Enum value maps for CheckpointRestoreScope.
+var (
+	CheckpointRestoreScope_name = map[int32]string{
+		0: "CHECKPOINT_RESTORE_SCOPE_UNSPECIFIED",
+		1: "CHECKPOINT_RESTORE_SCOPE_CONVERSATION_ONLY",
+		2: "CHECKPOINT_RESTORE_SCOPE_CONVERSATION_AND_WORKTREE",
+	}
+	CheckpointRestoreScope_value = map[string]int32{
+		"CHECKPOINT_RESTORE_SCOPE_UNSPECIFIED":               0,
+		"CHECKPOINT_RESTORE_SCOPE_CONVERSATION_ONLY":         1,
+		"CHECKPOINT_RESTORE_SCOPE_CONVERSATION_AND_WORKTREE": 2,
+	}
+)
+
+func (x CheckpointRestoreScope) Enum() *CheckpointRestoreScope {
+	p := new(CheckpointRestoreScope)
+	*p = x
+	return p
+}
+
+func (x CheckpointRestoreScope) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CheckpointRestoreScope) Descriptor() protoreflect.EnumDescriptor {
+	return file_hub_v1_hub_proto_enumTypes[20].Descriptor()
+}
+
+func (CheckpointRestoreScope) Type() protoreflect.EnumType {
+	return &file_hub_v1_hub_proto_enumTypes[20]
+}
+
+func (x CheckpointRestoreScope) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CheckpointRestoreScope.Descriptor instead.
+func (CheckpointRestoreScope) EnumDescriptor() ([]byte, []int) {
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{20}
+}
+
 type AcquireWorktreeLeaseRequest struct {
 	state                   protoimpl.MessageState `protogen:"open.v1"`
 	WorktreeId              string                 `protobuf:"bytes,1,opt,name=worktree_id,json=worktreeId,proto3" json:"worktree_id,omitempty"`
@@ -6738,8 +6789,11 @@ type ModelProvider struct {
 	IsEnabled        bool                   `protobuf:"varint,8,opt,name=is_enabled,json=isEnabled,proto3" json:"is_enabled,omitempty"`
 	CreatedAt        *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt        *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Empty for global platform providers; workspace UUID for workspace-owned providers.
+	WorkspaceId   string            `protobuf:"bytes,11,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ExtraHeaders  map[string]string `protobuf:"bytes,12,rep,name=extra_headers,json=extraHeaders,proto3" json:"extra_headers,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ModelProvider) Reset() {
@@ -6842,6 +6896,20 @@ func (x *ModelProvider) GetUpdatedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *ModelProvider) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *ModelProvider) GetExtraHeaders() map[string]string {
+	if x != nil {
+		return x.ExtraHeaders
+	}
+	return nil
+}
+
 type UpsertModelProviderRequest struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	Id               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -6853,8 +6921,11 @@ type UpsertModelProviderRequest struct {
 	ExtraHeadersJson string                 `protobuf:"bytes,7,opt,name=extra_headers_json,json=extraHeadersJson,proto3" json:"extra_headers_json,omitempty"`
 	IsEnabled        bool                   `protobuf:"varint,8,opt,name=is_enabled,json=isEnabled,proto3" json:"is_enabled,omitempty"`
 	IdempotencyKey   string                 `protobuf:"bytes,9,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Empty targets global catalog (system admin only); set to manage a workspace provider.
+	WorkspaceId   string            `protobuf:"bytes,10,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ExtraHeaders  map[string]string `protobuf:"bytes,11,rep,name=extra_headers,json=extraHeaders,proto3" json:"extra_headers,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpsertModelProviderRequest) Reset() {
@@ -6950,6 +7021,20 @@ func (x *UpsertModelProviderRequest) GetIdempotencyKey() string {
 	return ""
 }
 
+func (x *UpsertModelProviderRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *UpsertModelProviderRequest) GetExtraHeaders() map[string]string {
+	if x != nil {
+		return x.ExtraHeaders
+	}
+	return nil
+}
+
 type UpsertModelProviderResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Provider      *ModelProvider         `protobuf:"bytes,1,opt,name=provider,proto3" json:"provider,omitempty"`
@@ -7000,7 +7085,10 @@ type ListModelProvidersRequest struct {
 	// 0 selects the server default (50); the server caps values at 200.
 	PageSize int32 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// Opaque cursor returned as next_page_token by a previous ListModelProviders call.
-	PageToken     string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	PageToken   string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	WorkspaceId string `protobuf:"bytes,4,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	// When true (default when unset), includes global providers alongside workspace providers.
+	IncludeGlobal *bool `protobuf:"varint,5,opt,name=include_global,json=includeGlobal,proto3,oneof" json:"include_global,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -7054,6 +7142,20 @@ func (x *ListModelProvidersRequest) GetPageToken() string {
 		return x.PageToken
 	}
 	return ""
+}
+
+func (x *ListModelProvidersRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *ListModelProvidersRequest) GetIncludeGlobal() bool {
+	if x != nil && x.IncludeGlobal != nil {
+		return *x.IncludeGlobal
+	}
+	return false
 }
 
 type ListModelProvidersResponse struct {
@@ -7113,6 +7215,7 @@ type DeleteModelProviderRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	IdempotencyKey string                 `protobuf:"bytes,2,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	WorkspaceId    string                 `protobuf:"bytes,3,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -7157,6 +7260,13 @@ func (x *DeleteModelProviderRequest) GetId() string {
 func (x *DeleteModelProviderRequest) GetIdempotencyKey() string {
 	if x != nil {
 		return x.IdempotencyKey
+	}
+	return ""
+}
+
+func (x *DeleteModelProviderRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
 	}
 	return ""
 }
@@ -7286,6 +7396,98 @@ func (x *ModelPricing) GetCacheWriteUsd() string {
 	return ""
 }
 
+type ModelCapabilities struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Tools            *bool                  `protobuf:"varint,1,opt,name=tools,proto3,oneof" json:"tools,omitempty"`
+	Reasoning        *bool                  `protobuf:"varint,2,opt,name=reasoning,proto3,oneof" json:"reasoning,omitempty"`
+	PromptCache      *bool                  `protobuf:"varint,3,opt,name=prompt_cache,json=promptCache,proto3,oneof" json:"prompt_cache,omitempty"`
+	Vision           *bool                  `protobuf:"varint,4,opt,name=vision,proto3,oneof" json:"vision,omitempty"`
+	Streaming        *bool                  `protobuf:"varint,5,opt,name=streaming,proto3,oneof" json:"streaming,omitempty"`
+	StructuredOutput *bool                  `protobuf:"varint,6,opt,name=structured_output,json=structuredOutput,proto3,oneof" json:"structured_output,omitempty"`
+	ExtraFlags       map[string]bool        `protobuf:"bytes,7,rep,name=extra_flags,json=extraFlags,proto3" json:"extra_flags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ModelCapabilities) Reset() {
+	*x = ModelCapabilities{}
+	mi := &file_hub_v1_hub_proto_msgTypes[76]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ModelCapabilities) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ModelCapabilities) ProtoMessage() {}
+
+func (x *ModelCapabilities) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_hub_proto_msgTypes[76]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ModelCapabilities.ProtoReflect.Descriptor instead.
+func (*ModelCapabilities) Descriptor() ([]byte, []int) {
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{76}
+}
+
+func (x *ModelCapabilities) GetTools() bool {
+	if x != nil && x.Tools != nil {
+		return *x.Tools
+	}
+	return false
+}
+
+func (x *ModelCapabilities) GetReasoning() bool {
+	if x != nil && x.Reasoning != nil {
+		return *x.Reasoning
+	}
+	return false
+}
+
+func (x *ModelCapabilities) GetPromptCache() bool {
+	if x != nil && x.PromptCache != nil {
+		return *x.PromptCache
+	}
+	return false
+}
+
+func (x *ModelCapabilities) GetVision() bool {
+	if x != nil && x.Vision != nil {
+		return *x.Vision
+	}
+	return false
+}
+
+func (x *ModelCapabilities) GetStreaming() bool {
+	if x != nil && x.Streaming != nil {
+		return *x.Streaming
+	}
+	return false
+}
+
+func (x *ModelCapabilities) GetStructuredOutput() bool {
+	if x != nil && x.StructuredOutput != nil {
+		return *x.StructuredOutput
+	}
+	return false
+}
+
+func (x *ModelCapabilities) GetExtraFlags() map[string]bool {
+	if x != nil {
+		return x.ExtraFlags
+	}
+	return nil
+}
+
 type Model struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	Id               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -7299,13 +7501,15 @@ type Model struct {
 	IsEnabled        bool                   `protobuf:"varint,9,opt,name=is_enabled,json=isEnabled,proto3" json:"is_enabled,omitempty"`
 	CreatedAt        *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt        *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	WorkspaceId      string                 `protobuf:"bytes,12,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	Capabilities     *ModelCapabilities     `protobuf:"bytes,13,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Model) Reset() {
 	*x = Model{}
-	mi := &file_hub_v1_hub_proto_msgTypes[76]
+	mi := &file_hub_v1_hub_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7317,7 +7521,7 @@ func (x *Model) String() string {
 func (*Model) ProtoMessage() {}
 
 func (x *Model) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[76]
+	mi := &file_hub_v1_hub_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7330,7 +7534,7 @@ func (x *Model) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Model.ProtoReflect.Descriptor instead.
 func (*Model) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{76}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *Model) GetId() string {
@@ -7410,6 +7614,20 @@ func (x *Model) GetUpdatedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *Model) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *Model) GetCapabilities() *ModelCapabilities {
+	if x != nil {
+		return x.Capabilities
+	}
+	return nil
+}
+
 type UpsertModelRequest struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	Id               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -7422,13 +7640,16 @@ type UpsertModelRequest struct {
 	PricingPer_1M    *ModelPricing          `protobuf:"bytes,8,opt,name=pricing_per_1m,json=pricingPer1m,proto3" json:"pricing_per_1m,omitempty"`
 	IsEnabled        bool                   `protobuf:"varint,9,opt,name=is_enabled,json=isEnabled,proto3" json:"is_enabled,omitempty"`
 	IdempotencyKey   string                 `protobuf:"bytes,10,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Optional; when set must match the target provider's workspace_id.
+	WorkspaceId   string             `protobuf:"bytes,11,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	Capabilities  *ModelCapabilities `protobuf:"bytes,12,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpsertModelRequest) Reset() {
 	*x = UpsertModelRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[77]
+	mi := &file_hub_v1_hub_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7440,7 +7661,7 @@ func (x *UpsertModelRequest) String() string {
 func (*UpsertModelRequest) ProtoMessage() {}
 
 func (x *UpsertModelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[77]
+	mi := &file_hub_v1_hub_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7453,7 +7674,7 @@ func (x *UpsertModelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertModelRequest.ProtoReflect.Descriptor instead.
 func (*UpsertModelRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{77}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *UpsertModelRequest) GetId() string {
@@ -7526,6 +7747,20 @@ func (x *UpsertModelRequest) GetIdempotencyKey() string {
 	return ""
 }
 
+func (x *UpsertModelRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *UpsertModelRequest) GetCapabilities() *ModelCapabilities {
+	if x != nil {
+		return x.Capabilities
+	}
+	return nil
+}
+
 type UpsertModelResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Model         *Model                 `protobuf:"bytes,1,opt,name=model,proto3" json:"model,omitempty"`
@@ -7535,7 +7770,7 @@ type UpsertModelResponse struct {
 
 func (x *UpsertModelResponse) Reset() {
 	*x = UpsertModelResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[78]
+	mi := &file_hub_v1_hub_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7547,7 +7782,7 @@ func (x *UpsertModelResponse) String() string {
 func (*UpsertModelResponse) ProtoMessage() {}
 
 func (x *UpsertModelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[78]
+	mi := &file_hub_v1_hub_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7560,7 +7795,7 @@ func (x *UpsertModelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertModelResponse.ProtoReflect.Descriptor instead.
 func (*UpsertModelResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{78}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *UpsertModelResponse) GetModel() *Model {
@@ -7578,13 +7813,15 @@ type ListModelsRequest struct {
 	PageSize int32 `protobuf:"varint,3,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// Opaque cursor returned as next_page_token by a previous ListModels call.
 	PageToken     string `protobuf:"bytes,4,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	WorkspaceId   string `protobuf:"bytes,5,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	IncludeGlobal *bool  `protobuf:"varint,6,opt,name=include_global,json=includeGlobal,proto3,oneof" json:"include_global,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListModelsRequest) Reset() {
 	*x = ListModelsRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[79]
+	mi := &file_hub_v1_hub_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7596,7 +7833,7 @@ func (x *ListModelsRequest) String() string {
 func (*ListModelsRequest) ProtoMessage() {}
 
 func (x *ListModelsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[79]
+	mi := &file_hub_v1_hub_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7609,7 +7846,7 @@ func (x *ListModelsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListModelsRequest.ProtoReflect.Descriptor instead.
 func (*ListModelsRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{79}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *ListModelsRequest) GetProviderId() string {
@@ -7640,6 +7877,20 @@ func (x *ListModelsRequest) GetPageToken() string {
 	return ""
 }
 
+func (x *ListModelsRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *ListModelsRequest) GetIncludeGlobal() bool {
+	if x != nil && x.IncludeGlobal != nil {
+		return *x.IncludeGlobal
+	}
+	return false
+}
+
 type ListModelsResponse struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Models []*Model               `protobuf:"bytes,1,rep,name=models,proto3" json:"models,omitempty"`
@@ -7651,7 +7902,7 @@ type ListModelsResponse struct {
 
 func (x *ListModelsResponse) Reset() {
 	*x = ListModelsResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[80]
+	mi := &file_hub_v1_hub_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7663,7 +7914,7 @@ func (x *ListModelsResponse) String() string {
 func (*ListModelsResponse) ProtoMessage() {}
 
 func (x *ListModelsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[80]
+	mi := &file_hub_v1_hub_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7676,7 +7927,7 @@ func (x *ListModelsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListModelsResponse.ProtoReflect.Descriptor instead.
 func (*ListModelsResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{80}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *ListModelsResponse) GetModels() []*Model {
@@ -7697,13 +7948,14 @@ type DeleteModelRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	IdempotencyKey string                 `protobuf:"bytes,2,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	WorkspaceId    string                 `protobuf:"bytes,3,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
 
 func (x *DeleteModelRequest) Reset() {
 	*x = DeleteModelRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[81]
+	mi := &file_hub_v1_hub_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7715,7 +7967,7 @@ func (x *DeleteModelRequest) String() string {
 func (*DeleteModelRequest) ProtoMessage() {}
 
 func (x *DeleteModelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[81]
+	mi := &file_hub_v1_hub_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7728,7 +7980,7 @@ func (x *DeleteModelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteModelRequest.ProtoReflect.Descriptor instead.
 func (*DeleteModelRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{81}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *DeleteModelRequest) GetId() string {
@@ -7745,6 +7997,13 @@ func (x *DeleteModelRequest) GetIdempotencyKey() string {
 	return ""
 }
 
+func (x *DeleteModelRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
 type DeleteModelResponse struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	ModelId string                 `protobuf:"bytes,1,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
@@ -7756,7 +8015,7 @@ type DeleteModelResponse struct {
 
 func (x *DeleteModelResponse) Reset() {
 	*x = DeleteModelResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[82]
+	mi := &file_hub_v1_hub_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7768,7 +8027,7 @@ func (x *DeleteModelResponse) String() string {
 func (*DeleteModelResponse) ProtoMessage() {}
 
 func (x *DeleteModelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[82]
+	mi := &file_hub_v1_hub_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7781,7 +8040,7 @@ func (x *DeleteModelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteModelResponse.ProtoReflect.Descriptor instead.
 func (*DeleteModelResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{82}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *DeleteModelResponse) GetModelId() string {
@@ -7822,7 +8081,7 @@ type Attachment struct {
 
 func (x *Attachment) Reset() {
 	*x = Attachment{}
-	mi := &file_hub_v1_hub_proto_msgTypes[83]
+	mi := &file_hub_v1_hub_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7834,7 +8093,7 @@ func (x *Attachment) String() string {
 func (*Attachment) ProtoMessage() {}
 
 func (x *Attachment) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[83]
+	mi := &file_hub_v1_hub_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7847,7 +8106,7 @@ func (x *Attachment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Attachment.ProtoReflect.Descriptor instead.
 func (*Attachment) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{83}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *Attachment) GetId() string {
@@ -7979,7 +8238,7 @@ type CreateUploadURLRequest struct {
 
 func (x *CreateUploadURLRequest) Reset() {
 	*x = CreateUploadURLRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[84]
+	mi := &file_hub_v1_hub_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7991,7 +8250,7 @@ func (x *CreateUploadURLRequest) String() string {
 func (*CreateUploadURLRequest) ProtoMessage() {}
 
 func (x *CreateUploadURLRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[84]
+	mi := &file_hub_v1_hub_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8004,7 +8263,7 @@ func (x *CreateUploadURLRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateUploadURLRequest.ProtoReflect.Descriptor instead.
 func (*CreateUploadURLRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{84}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *CreateUploadURLRequest) GetWorkspaceId() string {
@@ -8083,7 +8342,7 @@ type CreateUploadURLResponse struct {
 
 func (x *CreateUploadURLResponse) Reset() {
 	*x = CreateUploadURLResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[85]
+	mi := &file_hub_v1_hub_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8095,7 +8354,7 @@ func (x *CreateUploadURLResponse) String() string {
 func (*CreateUploadURLResponse) ProtoMessage() {}
 
 func (x *CreateUploadURLResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[85]
+	mi := &file_hub_v1_hub_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8108,7 +8367,7 @@ func (x *CreateUploadURLResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateUploadURLResponse.ProtoReflect.Descriptor instead.
 func (*CreateUploadURLResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{85}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *CreateUploadURLResponse) GetAttachmentId() string {
@@ -8157,7 +8416,7 @@ type ConfirmUploadRequest struct {
 
 func (x *ConfirmUploadRequest) Reset() {
 	*x = ConfirmUploadRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[86]
+	mi := &file_hub_v1_hub_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8169,7 +8428,7 @@ func (x *ConfirmUploadRequest) String() string {
 func (*ConfirmUploadRequest) ProtoMessage() {}
 
 func (x *ConfirmUploadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[86]
+	mi := &file_hub_v1_hub_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8182,7 +8441,7 @@ func (x *ConfirmUploadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfirmUploadRequest.ProtoReflect.Descriptor instead.
 func (*ConfirmUploadRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{86}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *ConfirmUploadRequest) GetWorkspaceId() string {
@@ -8215,7 +8474,7 @@ type ConfirmUploadResponse struct {
 
 func (x *ConfirmUploadResponse) Reset() {
 	*x = ConfirmUploadResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[87]
+	mi := &file_hub_v1_hub_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8227,7 +8486,7 @@ func (x *ConfirmUploadResponse) String() string {
 func (*ConfirmUploadResponse) ProtoMessage() {}
 
 func (x *ConfirmUploadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[87]
+	mi := &file_hub_v1_hub_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8240,7 +8499,7 @@ func (x *ConfirmUploadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfirmUploadResponse.ProtoReflect.Descriptor instead.
 func (*ConfirmUploadResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{87}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *ConfirmUploadResponse) GetAttachment() *Attachment {
@@ -8260,7 +8519,7 @@ type CreateDownloadURLRequest struct {
 
 func (x *CreateDownloadURLRequest) Reset() {
 	*x = CreateDownloadURLRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[88]
+	mi := &file_hub_v1_hub_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8272,7 +8531,7 @@ func (x *CreateDownloadURLRequest) String() string {
 func (*CreateDownloadURLRequest) ProtoMessage() {}
 
 func (x *CreateDownloadURLRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[88]
+	mi := &file_hub_v1_hub_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8285,7 +8544,7 @@ func (x *CreateDownloadURLRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateDownloadURLRequest.ProtoReflect.Descriptor instead.
 func (*CreateDownloadURLRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{88}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *CreateDownloadURLRequest) GetWorkspaceId() string {
@@ -8313,7 +8572,7 @@ type CreateDownloadURLResponse struct {
 
 func (x *CreateDownloadURLResponse) Reset() {
 	*x = CreateDownloadURLResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[89]
+	mi := &file_hub_v1_hub_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8325,7 +8584,7 @@ func (x *CreateDownloadURLResponse) String() string {
 func (*CreateDownloadURLResponse) ProtoMessage() {}
 
 func (x *CreateDownloadURLResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[89]
+	mi := &file_hub_v1_hub_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8338,7 +8597,7 @@ func (x *CreateDownloadURLResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateDownloadURLResponse.ProtoReflect.Descriptor instead.
 func (*CreateDownloadURLResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{89}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *CreateDownloadURLResponse) GetDownloadUrl() string {
@@ -8380,7 +8639,7 @@ type ListAttachmentsRequest struct {
 
 func (x *ListAttachmentsRequest) Reset() {
 	*x = ListAttachmentsRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[90]
+	mi := &file_hub_v1_hub_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8392,7 +8651,7 @@ func (x *ListAttachmentsRequest) String() string {
 func (*ListAttachmentsRequest) ProtoMessage() {}
 
 func (x *ListAttachmentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[90]
+	mi := &file_hub_v1_hub_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8405,7 +8664,7 @@ func (x *ListAttachmentsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAttachmentsRequest.ProtoReflect.Descriptor instead.
 func (*ListAttachmentsRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{90}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *ListAttachmentsRequest) GetWorkspaceId() string {
@@ -8470,7 +8729,7 @@ type ListAttachmentsResponse struct {
 
 func (x *ListAttachmentsResponse) Reset() {
 	*x = ListAttachmentsResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[91]
+	mi := &file_hub_v1_hub_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8482,7 +8741,7 @@ func (x *ListAttachmentsResponse) String() string {
 func (*ListAttachmentsResponse) ProtoMessage() {}
 
 func (x *ListAttachmentsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[91]
+	mi := &file_hub_v1_hub_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8495,7 +8754,7 @@ func (x *ListAttachmentsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAttachmentsResponse.ProtoReflect.Descriptor instead.
 func (*ListAttachmentsResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{91}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *ListAttachmentsResponse) GetAttachments() []*Attachment {
@@ -8530,7 +8789,7 @@ type DeleteAttachmentRequest struct {
 
 func (x *DeleteAttachmentRequest) Reset() {
 	*x = DeleteAttachmentRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[92]
+	mi := &file_hub_v1_hub_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8542,7 +8801,7 @@ func (x *DeleteAttachmentRequest) String() string {
 func (*DeleteAttachmentRequest) ProtoMessage() {}
 
 func (x *DeleteAttachmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[92]
+	mi := &file_hub_v1_hub_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8555,7 +8814,7 @@ func (x *DeleteAttachmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAttachmentRequest.ProtoReflect.Descriptor instead.
 func (*DeleteAttachmentRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{92}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{93}
 }
 
 func (x *DeleteAttachmentRequest) GetWorkspaceId() string {
@@ -8592,7 +8851,7 @@ type DeleteAttachmentResponse struct {
 
 func (x *DeleteAttachmentResponse) Reset() {
 	*x = DeleteAttachmentResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[93]
+	mi := &file_hub_v1_hub_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8604,7 +8863,7 @@ func (x *DeleteAttachmentResponse) String() string {
 func (*DeleteAttachmentResponse) ProtoMessage() {}
 
 func (x *DeleteAttachmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[93]
+	mi := &file_hub_v1_hub_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8617,7 +8876,7 @@ func (x *DeleteAttachmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAttachmentResponse.ProtoReflect.Descriptor instead.
 func (*DeleteAttachmentResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{93}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *DeleteAttachmentResponse) GetAttachmentId() string {
@@ -8650,7 +8909,7 @@ type GetStorageUsageRequest struct {
 
 func (x *GetStorageUsageRequest) Reset() {
 	*x = GetStorageUsageRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[94]
+	mi := &file_hub_v1_hub_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8662,7 +8921,7 @@ func (x *GetStorageUsageRequest) String() string {
 func (*GetStorageUsageRequest) ProtoMessage() {}
 
 func (x *GetStorageUsageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[94]
+	mi := &file_hub_v1_hub_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8675,7 +8934,7 @@ func (x *GetStorageUsageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStorageUsageRequest.ProtoReflect.Descriptor instead.
 func (*GetStorageUsageRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{94}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *GetStorageUsageRequest) GetWorkspaceId() string {
@@ -8703,7 +8962,7 @@ type GetStorageUsageResponse struct {
 
 func (x *GetStorageUsageResponse) Reset() {
 	*x = GetStorageUsageResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[95]
+	mi := &file_hub_v1_hub_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8715,7 +8974,7 @@ func (x *GetStorageUsageResponse) String() string {
 func (*GetStorageUsageResponse) ProtoMessage() {}
 
 func (x *GetStorageUsageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[95]
+	mi := &file_hub_v1_hub_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8728,7 +8987,7 @@ func (x *GetStorageUsageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStorageUsageResponse.ProtoReflect.Descriptor instead.
 func (*GetStorageUsageResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{95}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *GetStorageUsageResponse) GetTotalBytes() int64 {
@@ -8800,7 +9059,7 @@ type ToolApproval struct {
 
 func (x *ToolApproval) Reset() {
 	*x = ToolApproval{}
-	mi := &file_hub_v1_hub_proto_msgTypes[96]
+	mi := &file_hub_v1_hub_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8812,7 +9071,7 @@ func (x *ToolApproval) String() string {
 func (*ToolApproval) ProtoMessage() {}
 
 func (x *ToolApproval) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[96]
+	mi := &file_hub_v1_hub_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8825,7 +9084,7 @@ func (x *ToolApproval) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolApproval.ProtoReflect.Descriptor instead.
 func (*ToolApproval) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{96}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *ToolApproval) GetId() string {
@@ -9009,7 +9268,7 @@ type ApprovalItemInput struct {
 
 func (x *ApprovalItemInput) Reset() {
 	*x = ApprovalItemInput{}
-	mi := &file_hub_v1_hub_proto_msgTypes[97]
+	mi := &file_hub_v1_hub_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9021,7 +9280,7 @@ func (x *ApprovalItemInput) String() string {
 func (*ApprovalItemInput) ProtoMessage() {}
 
 func (x *ApprovalItemInput) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[97]
+	mi := &file_hub_v1_hub_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9034,7 +9293,7 @@ func (x *ApprovalItemInput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalItemInput.ProtoReflect.Descriptor instead.
 func (*ApprovalItemInput) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{97}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{98}
 }
 
 func (x *ApprovalItemInput) GetMessageBlockId() string {
@@ -9096,7 +9355,7 @@ type CreateApprovalBatchRequest struct {
 
 func (x *CreateApprovalBatchRequest) Reset() {
 	*x = CreateApprovalBatchRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[98]
+	mi := &file_hub_v1_hub_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9108,7 +9367,7 @@ func (x *CreateApprovalBatchRequest) String() string {
 func (*CreateApprovalBatchRequest) ProtoMessage() {}
 
 func (x *CreateApprovalBatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[98]
+	mi := &file_hub_v1_hub_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9121,7 +9380,7 @@ func (x *CreateApprovalBatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateApprovalBatchRequest.ProtoReflect.Descriptor instead.
 func (*CreateApprovalBatchRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{98}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{99}
 }
 
 func (x *CreateApprovalBatchRequest) GetWorkspaceId() string {
@@ -9204,7 +9463,7 @@ type CreateApprovalBatchResponse struct {
 
 func (x *CreateApprovalBatchResponse) Reset() {
 	*x = CreateApprovalBatchResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[99]
+	mi := &file_hub_v1_hub_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9216,7 +9475,7 @@ func (x *CreateApprovalBatchResponse) String() string {
 func (*CreateApprovalBatchResponse) ProtoMessage() {}
 
 func (x *CreateApprovalBatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[99]
+	mi := &file_hub_v1_hub_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9229,7 +9488,7 @@ func (x *CreateApprovalBatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateApprovalBatchResponse.ProtoReflect.Descriptor instead.
 func (*CreateApprovalBatchResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{99}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *CreateApprovalBatchResponse) GetApprovalBatchId() string {
@@ -9259,7 +9518,7 @@ type ListPendingApprovalsRequest struct {
 
 func (x *ListPendingApprovalsRequest) Reset() {
 	*x = ListPendingApprovalsRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[100]
+	mi := &file_hub_v1_hub_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9271,7 +9530,7 @@ func (x *ListPendingApprovalsRequest) String() string {
 func (*ListPendingApprovalsRequest) ProtoMessage() {}
 
 func (x *ListPendingApprovalsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[100]
+	mi := &file_hub_v1_hub_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9284,7 +9543,7 @@ func (x *ListPendingApprovalsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPendingApprovalsRequest.ProtoReflect.Descriptor instead.
 func (*ListPendingApprovalsRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{100}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *ListPendingApprovalsRequest) GetWorkspaceId() string {
@@ -9325,7 +9584,7 @@ type ListPendingApprovalsResponse struct {
 
 func (x *ListPendingApprovalsResponse) Reset() {
 	*x = ListPendingApprovalsResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[101]
+	mi := &file_hub_v1_hub_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9337,7 +9596,7 @@ func (x *ListPendingApprovalsResponse) String() string {
 func (*ListPendingApprovalsResponse) ProtoMessage() {}
 
 func (x *ListPendingApprovalsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[101]
+	mi := &file_hub_v1_hub_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9350,7 +9609,7 @@ func (x *ListPendingApprovalsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPendingApprovalsResponse.ProtoReflect.Descriptor instead.
 func (*ListPendingApprovalsResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{101}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{102}
 }
 
 func (x *ListPendingApprovalsResponse) GetApprovals() []*ToolApproval {
@@ -9378,7 +9637,7 @@ type GetApprovalRequest struct {
 
 func (x *GetApprovalRequest) Reset() {
 	*x = GetApprovalRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[102]
+	mi := &file_hub_v1_hub_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9390,7 +9649,7 @@ func (x *GetApprovalRequest) String() string {
 func (*GetApprovalRequest) ProtoMessage() {}
 
 func (x *GetApprovalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[102]
+	mi := &file_hub_v1_hub_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9403,7 +9662,7 @@ func (x *GetApprovalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetApprovalRequest.ProtoReflect.Descriptor instead.
 func (*GetApprovalRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{102}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *GetApprovalRequest) GetApprovalId() string {
@@ -9434,7 +9693,7 @@ type GetApprovalResponse struct {
 
 func (x *GetApprovalResponse) Reset() {
 	*x = GetApprovalResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[103]
+	mi := &file_hub_v1_hub_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9446,7 +9705,7 @@ func (x *GetApprovalResponse) String() string {
 func (*GetApprovalResponse) ProtoMessage() {}
 
 func (x *GetApprovalResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[103]
+	mi := &file_hub_v1_hub_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9459,7 +9718,7 @@ func (x *GetApprovalResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetApprovalResponse.ProtoReflect.Descriptor instead.
 func (*GetApprovalResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{103}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *GetApprovalResponse) GetApproval() *ToolApproval {
@@ -9500,7 +9759,7 @@ type ListSessionApprovalsRequest struct {
 
 func (x *ListSessionApprovalsRequest) Reset() {
 	*x = ListSessionApprovalsRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[104]
+	mi := &file_hub_v1_hub_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9512,7 +9771,7 @@ func (x *ListSessionApprovalsRequest) String() string {
 func (*ListSessionApprovalsRequest) ProtoMessage() {}
 
 func (x *ListSessionApprovalsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[104]
+	mi := &file_hub_v1_hub_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9525,7 +9784,7 @@ func (x *ListSessionApprovalsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSessionApprovalsRequest.ProtoReflect.Descriptor instead.
 func (*ListSessionApprovalsRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{104}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *ListSessionApprovalsRequest) GetWorkspaceId() string {
@@ -9580,7 +9839,7 @@ type ListSessionApprovalsResponse struct {
 
 func (x *ListSessionApprovalsResponse) Reset() {
 	*x = ListSessionApprovalsResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[105]
+	mi := &file_hub_v1_hub_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9592,7 +9851,7 @@ func (x *ListSessionApprovalsResponse) String() string {
 func (*ListSessionApprovalsResponse) ProtoMessage() {}
 
 func (x *ListSessionApprovalsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[105]
+	mi := &file_hub_v1_hub_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9605,7 +9864,7 @@ func (x *ListSessionApprovalsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSessionApprovalsResponse.ProtoReflect.Descriptor instead.
 func (*ListSessionApprovalsResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{105}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{106}
 }
 
 func (x *ListSessionApprovalsResponse) GetApprovals() []*ToolApproval {
@@ -9650,7 +9909,7 @@ type ResolveApprovalRequest struct {
 
 func (x *ResolveApprovalRequest) Reset() {
 	*x = ResolveApprovalRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[106]
+	mi := &file_hub_v1_hub_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9662,7 +9921,7 @@ func (x *ResolveApprovalRequest) String() string {
 func (*ResolveApprovalRequest) ProtoMessage() {}
 
 func (x *ResolveApprovalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[106]
+	mi := &file_hub_v1_hub_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9675,7 +9934,7 @@ func (x *ResolveApprovalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveApprovalRequest.ProtoReflect.Descriptor instead.
 func (*ResolveApprovalRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{106}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{107}
 }
 
 func (x *ResolveApprovalRequest) GetWorkspaceId() string {
@@ -9732,7 +9991,7 @@ type ResolveApprovalResponse struct {
 
 func (x *ResolveApprovalResponse) Reset() {
 	*x = ResolveApprovalResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[107]
+	mi := &file_hub_v1_hub_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9744,7 +10003,7 @@ func (x *ResolveApprovalResponse) String() string {
 func (*ResolveApprovalResponse) ProtoMessage() {}
 
 func (x *ResolveApprovalResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[107]
+	mi := &file_hub_v1_hub_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9757,7 +10016,7 @@ func (x *ResolveApprovalResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveApprovalResponse.ProtoReflect.Descriptor instead.
 func (*ResolveApprovalResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{107}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *ResolveApprovalResponse) GetApproval() *ToolApproval {
@@ -9817,7 +10076,7 @@ type ApprovalExecution struct {
 
 func (x *ApprovalExecution) Reset() {
 	*x = ApprovalExecution{}
-	mi := &file_hub_v1_hub_proto_msgTypes[108]
+	mi := &file_hub_v1_hub_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9829,7 +10088,7 @@ func (x *ApprovalExecution) String() string {
 func (*ApprovalExecution) ProtoMessage() {}
 
 func (x *ApprovalExecution) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[108]
+	mi := &file_hub_v1_hub_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9842,7 +10101,7 @@ func (x *ApprovalExecution) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalExecution.ProtoReflect.Descriptor instead.
 func (*ApprovalExecution) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{108}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{109}
 }
 
 func (x *ApprovalExecution) GetApprovalId() string {
@@ -9969,7 +10228,7 @@ type GetApprovalExecutionRequest struct {
 
 func (x *GetApprovalExecutionRequest) Reset() {
 	*x = GetApprovalExecutionRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[109]
+	mi := &file_hub_v1_hub_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9981,7 +10240,7 @@ func (x *GetApprovalExecutionRequest) String() string {
 func (*GetApprovalExecutionRequest) ProtoMessage() {}
 
 func (x *GetApprovalExecutionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[109]
+	mi := &file_hub_v1_hub_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9994,7 +10253,7 @@ func (x *GetApprovalExecutionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetApprovalExecutionRequest.ProtoReflect.Descriptor instead.
 func (*GetApprovalExecutionRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{109}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *GetApprovalExecutionRequest) GetWorkspaceId() string {
@@ -10035,7 +10294,7 @@ type GetApprovalExecutionResponse struct {
 
 func (x *GetApprovalExecutionResponse) Reset() {
 	*x = GetApprovalExecutionResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[110]
+	mi := &file_hub_v1_hub_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10047,7 +10306,7 @@ func (x *GetApprovalExecutionResponse) String() string {
 func (*GetApprovalExecutionResponse) ProtoMessage() {}
 
 func (x *GetApprovalExecutionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[110]
+	mi := &file_hub_v1_hub_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10060,7 +10319,7 @@ func (x *GetApprovalExecutionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetApprovalExecutionResponse.ProtoReflect.Descriptor instead.
 func (*GetApprovalExecutionResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{110}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{111}
 }
 
 func (x *GetApprovalExecutionResponse) GetFound() bool {
@@ -10093,7 +10352,7 @@ type ClaimApprovalExecutionRequest struct {
 
 func (x *ClaimApprovalExecutionRequest) Reset() {
 	*x = ClaimApprovalExecutionRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[111]
+	mi := &file_hub_v1_hub_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10105,7 +10364,7 @@ func (x *ClaimApprovalExecutionRequest) String() string {
 func (*ClaimApprovalExecutionRequest) ProtoMessage() {}
 
 func (x *ClaimApprovalExecutionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[111]
+	mi := &file_hub_v1_hub_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10118,7 +10377,7 @@ func (x *ClaimApprovalExecutionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimApprovalExecutionRequest.ProtoReflect.Descriptor instead.
 func (*ClaimApprovalExecutionRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{111}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *ClaimApprovalExecutionRequest) GetWorkspaceId() string {
@@ -10188,7 +10447,7 @@ type ClaimApprovalExecutionResponse struct {
 
 func (x *ClaimApprovalExecutionResponse) Reset() {
 	*x = ClaimApprovalExecutionResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[112]
+	mi := &file_hub_v1_hub_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10200,7 +10459,7 @@ func (x *ClaimApprovalExecutionResponse) String() string {
 func (*ClaimApprovalExecutionResponse) ProtoMessage() {}
 
 func (x *ClaimApprovalExecutionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[112]
+	mi := &file_hub_v1_hub_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10213,7 +10472,7 @@ func (x *ClaimApprovalExecutionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimApprovalExecutionResponse.ProtoReflect.Descriptor instead.
 func (*ClaimApprovalExecutionResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{112}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{113}
 }
 
 func (x *ClaimApprovalExecutionResponse) GetState() ApprovalExecutionClaimState {
@@ -10254,7 +10513,7 @@ type CompleteApprovalExecutionRequest struct {
 
 func (x *CompleteApprovalExecutionRequest) Reset() {
 	*x = CompleteApprovalExecutionRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[113]
+	mi := &file_hub_v1_hub_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10266,7 +10525,7 @@ func (x *CompleteApprovalExecutionRequest) String() string {
 func (*CompleteApprovalExecutionRequest) ProtoMessage() {}
 
 func (x *CompleteApprovalExecutionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[113]
+	mi := &file_hub_v1_hub_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10279,7 +10538,7 @@ func (x *CompleteApprovalExecutionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteApprovalExecutionRequest.ProtoReflect.Descriptor instead.
 func (*CompleteApprovalExecutionRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{113}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{114}
 }
 
 func (x *CompleteApprovalExecutionRequest) GetWorkspaceId() string {
@@ -10354,7 +10613,7 @@ type CompleteApprovalExecutionResponse struct {
 
 func (x *CompleteApprovalExecutionResponse) Reset() {
 	*x = CompleteApprovalExecutionResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[114]
+	mi := &file_hub_v1_hub_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10366,7 +10625,7 @@ func (x *CompleteApprovalExecutionResponse) String() string {
 func (*CompleteApprovalExecutionResponse) ProtoMessage() {}
 
 func (x *CompleteApprovalExecutionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[114]
+	mi := &file_hub_v1_hub_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10379,7 +10638,7 @@ func (x *CompleteApprovalExecutionResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use CompleteApprovalExecutionResponse.ProtoReflect.Descriptor instead.
 func (*CompleteApprovalExecutionResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{114}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{115}
 }
 
 func (x *CompleteApprovalExecutionResponse) GetExecution() *ApprovalExecution {
@@ -10418,7 +10677,7 @@ type Checkpoint struct {
 
 func (x *Checkpoint) Reset() {
 	*x = Checkpoint{}
-	mi := &file_hub_v1_hub_proto_msgTypes[115]
+	mi := &file_hub_v1_hub_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10430,7 +10689,7 @@ func (x *Checkpoint) String() string {
 func (*Checkpoint) ProtoMessage() {}
 
 func (x *Checkpoint) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[115]
+	mi := &file_hub_v1_hub_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10443,7 +10702,7 @@ func (x *Checkpoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Checkpoint.ProtoReflect.Descriptor instead.
 func (*Checkpoint) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{115}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *Checkpoint) GetId() string {
@@ -10621,7 +10880,7 @@ type CreateCheckpointRequest struct {
 
 func (x *CreateCheckpointRequest) Reset() {
 	*x = CreateCheckpointRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[116]
+	mi := &file_hub_v1_hub_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10633,7 +10892,7 @@ func (x *CreateCheckpointRequest) String() string {
 func (*CreateCheckpointRequest) ProtoMessage() {}
 
 func (x *CreateCheckpointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[116]
+	mi := &file_hub_v1_hub_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10646,7 +10905,7 @@ func (x *CreateCheckpointRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateCheckpointRequest.ProtoReflect.Descriptor instead.
 func (*CreateCheckpointRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{116}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *CreateCheckpointRequest) GetWorkspaceId() string {
@@ -10798,7 +11057,7 @@ type CreateCheckpointResponse struct {
 
 func (x *CreateCheckpointResponse) Reset() {
 	*x = CreateCheckpointResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[117]
+	mi := &file_hub_v1_hub_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10810,7 +11069,7 @@ func (x *CreateCheckpointResponse) String() string {
 func (*CreateCheckpointResponse) ProtoMessage() {}
 
 func (x *CreateCheckpointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[117]
+	mi := &file_hub_v1_hub_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10823,7 +11082,7 @@ func (x *CreateCheckpointResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateCheckpointResponse.ProtoReflect.Descriptor instead.
 func (*CreateCheckpointResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{117}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *CreateCheckpointResponse) GetCheckpoint() *Checkpoint {
@@ -10851,7 +11110,7 @@ type ListCheckpointsRequest struct {
 
 func (x *ListCheckpointsRequest) Reset() {
 	*x = ListCheckpointsRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[118]
+	mi := &file_hub_v1_hub_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10863,7 +11122,7 @@ func (x *ListCheckpointsRequest) String() string {
 func (*ListCheckpointsRequest) ProtoMessage() {}
 
 func (x *ListCheckpointsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[118]
+	mi := &file_hub_v1_hub_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10876,7 +11135,7 @@ func (x *ListCheckpointsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCheckpointsRequest.ProtoReflect.Descriptor instead.
 func (*ListCheckpointsRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{118}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{119}
 }
 
 func (x *ListCheckpointsRequest) GetWorkspaceId() string {
@@ -10931,7 +11190,7 @@ type ListCheckpointsResponse struct {
 
 func (x *ListCheckpointsResponse) Reset() {
 	*x = ListCheckpointsResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[119]
+	mi := &file_hub_v1_hub_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10943,7 +11202,7 @@ func (x *ListCheckpointsResponse) String() string {
 func (*ListCheckpointsResponse) ProtoMessage() {}
 
 func (x *ListCheckpointsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[119]
+	mi := &file_hub_v1_hub_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10956,7 +11215,7 @@ func (x *ListCheckpointsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCheckpointsResponse.ProtoReflect.Descriptor instead.
 func (*ListCheckpointsResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{119}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *ListCheckpointsResponse) GetCheckpoints() []*Checkpoint {
@@ -10987,7 +11246,7 @@ type PreflightRestoreCheckpointRequest struct {
 
 func (x *PreflightRestoreCheckpointRequest) Reset() {
 	*x = PreflightRestoreCheckpointRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[120]
+	mi := &file_hub_v1_hub_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10999,7 +11258,7 @@ func (x *PreflightRestoreCheckpointRequest) String() string {
 func (*PreflightRestoreCheckpointRequest) ProtoMessage() {}
 
 func (x *PreflightRestoreCheckpointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[120]
+	mi := &file_hub_v1_hub_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11012,7 +11271,7 @@ func (x *PreflightRestoreCheckpointRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use PreflightRestoreCheckpointRequest.ProtoReflect.Descriptor instead.
 func (*PreflightRestoreCheckpointRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{120}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *PreflightRestoreCheckpointRequest) GetWorkspaceId() string {
@@ -11051,18 +11310,20 @@ func (x *PreflightRestoreCheckpointRequest) GetWorktreeId() string {
 }
 
 type PreflightRestoreCheckpointResponse struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	Checkpoint           *Checkpoint            `protobuf:"bytes,1,opt,name=checkpoint,proto3" json:"checkpoint,omitempty"`
-	CurrentHeadMessageId string                 `protobuf:"bytes,2,opt,name=current_head_message_id,json=currentHeadMessageId,proto3" json:"current_head_message_id,omitempty"`
-	SessionStatus        string                 `protobuf:"bytes,3,opt,name=session_status,json=sessionStatus,proto3" json:"session_status,omitempty"`
-	WorktreeId           string                 `protobuf:"bytes,4,opt,name=worktree_id,json=worktreeId,proto3" json:"worktree_id,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	Checkpoint               *Checkpoint            `protobuf:"bytes,1,opt,name=checkpoint,proto3" json:"checkpoint,omitempty"`
+	CurrentHeadMessageId     string                 `protobuf:"bytes,2,opt,name=current_head_message_id,json=currentHeadMessageId,proto3" json:"current_head_message_id,omitempty"`
+	SessionStatus            string                 `protobuf:"bytes,3,opt,name=session_status,json=sessionStatus,proto3" json:"session_status,omitempty"`
+	WorktreeId               string                 `protobuf:"bytes,4,opt,name=worktree_id,json=worktreeId,proto3" json:"worktree_id,omitempty"`
+	RestoreScope             CheckpointRestoreScope `protobuf:"varint,5,opt,name=restore_scope,json=restoreScope,proto3,enum=hub.v1.CheckpointRestoreScope" json:"restore_scope,omitempty"`
+	WorktreeRestoreSupported bool                   `protobuf:"varint,6,opt,name=worktree_restore_supported,json=worktreeRestoreSupported,proto3" json:"worktree_restore_supported,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *PreflightRestoreCheckpointResponse) Reset() {
 	*x = PreflightRestoreCheckpointResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[121]
+	mi := &file_hub_v1_hub_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11074,7 +11335,7 @@ func (x *PreflightRestoreCheckpointResponse) String() string {
 func (*PreflightRestoreCheckpointResponse) ProtoMessage() {}
 
 func (x *PreflightRestoreCheckpointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[121]
+	mi := &file_hub_v1_hub_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11087,7 +11348,7 @@ func (x *PreflightRestoreCheckpointResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use PreflightRestoreCheckpointResponse.ProtoReflect.Descriptor instead.
 func (*PreflightRestoreCheckpointResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{121}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{122}
 }
 
 func (x *PreflightRestoreCheckpointResponse) GetCheckpoint() *Checkpoint {
@@ -11118,6 +11379,20 @@ func (x *PreflightRestoreCheckpointResponse) GetWorktreeId() string {
 	return ""
 }
 
+func (x *PreflightRestoreCheckpointResponse) GetRestoreScope() CheckpointRestoreScope {
+	if x != nil {
+		return x.RestoreScope
+	}
+	return CheckpointRestoreScope_CHECKPOINT_RESTORE_SCOPE_UNSPECIFIED
+}
+
+func (x *PreflightRestoreCheckpointResponse) GetWorktreeRestoreSupported() bool {
+	if x != nil {
+		return x.WorktreeRestoreSupported
+	}
+	return false
+}
+
 type RestoreCheckpointRequest struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
 	WorkspaceId          string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
@@ -11126,13 +11401,14 @@ type RestoreCheckpointRequest struct {
 	FencingToken         int64                  `protobuf:"varint,4,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
 	IdempotencyKey       string                 `protobuf:"bytes,5,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	CreateSafetySnapshot bool                   `protobuf:"varint,6,opt,name=create_safety_snapshot,json=createSafetySnapshot,proto3" json:"create_safety_snapshot,omitempty"`
+	RestoreScope         CheckpointRestoreScope `protobuf:"varint,7,opt,name=restore_scope,json=restoreScope,proto3,enum=hub.v1.CheckpointRestoreScope" json:"restore_scope,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
 
 func (x *RestoreCheckpointRequest) Reset() {
 	*x = RestoreCheckpointRequest{}
-	mi := &file_hub_v1_hub_proto_msgTypes[122]
+	mi := &file_hub_v1_hub_proto_msgTypes[123]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11144,7 +11420,7 @@ func (x *RestoreCheckpointRequest) String() string {
 func (*RestoreCheckpointRequest) ProtoMessage() {}
 
 func (x *RestoreCheckpointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[122]
+	mi := &file_hub_v1_hub_proto_msgTypes[123]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11157,7 +11433,7 @@ func (x *RestoreCheckpointRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestoreCheckpointRequest.ProtoReflect.Descriptor instead.
 func (*RestoreCheckpointRequest) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{122}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{123}
 }
 
 func (x *RestoreCheckpointRequest) GetWorkspaceId() string {
@@ -11202,6 +11478,13 @@ func (x *RestoreCheckpointRequest) GetCreateSafetySnapshot() bool {
 	return false
 }
 
+func (x *RestoreCheckpointRequest) GetRestoreScope() CheckpointRestoreScope {
+	if x != nil {
+		return x.RestoreScope
+	}
+	return CheckpointRestoreScope_CHECKPOINT_RESTORE_SCOPE_UNSPECIFIED
+}
+
 type RestoreCheckpointResponse struct {
 	state                          protoimpl.MessageState `protogen:"open.v1"`
 	RestoredCheckpoint             *Checkpoint            `protobuf:"bytes,1,opt,name=restored_checkpoint,json=restoredCheckpoint,proto3" json:"restored_checkpoint,omitempty"`
@@ -11215,7 +11498,7 @@ type RestoreCheckpointResponse struct {
 
 func (x *RestoreCheckpointResponse) Reset() {
 	*x = RestoreCheckpointResponse{}
-	mi := &file_hub_v1_hub_proto_msgTypes[123]
+	mi := &file_hub_v1_hub_proto_msgTypes[124]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11227,7 +11510,7 @@ func (x *RestoreCheckpointResponse) String() string {
 func (*RestoreCheckpointResponse) ProtoMessage() {}
 
 func (x *RestoreCheckpointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_hub_proto_msgTypes[123]
+	mi := &file_hub_v1_hub_proto_msgTypes[124]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11240,7 +11523,7 @@ func (x *RestoreCheckpointResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestoreCheckpointResponse.ProtoReflect.Descriptor instead.
 func (*RestoreCheckpointResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_hub_proto_rawDescGZIP(), []int{123}
+	return file_hub_v1_hub_proto_rawDescGZIP(), []int{124}
 }
 
 func (x *RestoreCheckpointResponse) GetRestoredCheckpoint() *Checkpoint {
@@ -11803,7 +12086,7 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\x1aListSecretsMetadataRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\"O\n" +
 	"\x1bListSecretsMetadataResponse\x120\n" +
-	"\asecrets\x18\x01 \x03(\v2\x16.hub.v1.SecretMetadataR\asecrets\"\x9c\x03\n" +
+	"\asecrets\x18\x01 \x03(\v2\x16.hub.v1.SecretMetadataR\asecrets\"\xce\x04\n" +
 	"\rModelProvider\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12>\n" +
@@ -11818,7 +12101,12 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"created_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
 	"\n" +
 	"updated_at\x18\n" +
-	" \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xdc\x02\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12!\n" +
+	"\fworkspace_id\x18\v \x01(\tR\vworkspaceId\x12L\n" +
+	"\rextra_headers\x18\f \x03(\v2'.hub.v1.ModelProvider.ExtraHeadersEntryR\fextraHeaders\x1a?\n" +
+	"\x11ExtraHeadersEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x9b\x04\n" +
 	"\x1aUpsertModelProviderRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12>\n" +
@@ -11829,20 +12117,30 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\x12extra_headers_json\x18\a \x01(\tR\x10extraHeadersJson\x12\x1d\n" +
 	"\n" +
 	"is_enabled\x18\b \x01(\bR\tisEnabled\x12'\n" +
-	"\x0fidempotency_key\x18\t \x01(\tR\x0eidempotencyKey\"P\n" +
+	"\x0fidempotency_key\x18\t \x01(\tR\x0eidempotencyKey\x12!\n" +
+	"\fworkspace_id\x18\n" +
+	" \x01(\tR\vworkspaceId\x12Y\n" +
+	"\rextra_headers\x18\v \x03(\v24.hub.v1.UpsertModelProviderRequest.ExtraHeadersEntryR\fextraHeaders\x1a?\n" +
+	"\x11ExtraHeadersEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"P\n" +
 	"\x1bUpsertModelProviderResponse\x121\n" +
-	"\bprovider\x18\x01 \x01(\v2\x15.hub.v1.ModelProviderR\bprovider\"z\n" +
+	"\bprovider\x18\x01 \x01(\v2\x15.hub.v1.ModelProviderR\bprovider\"\xdc\x01\n" +
 	"\x19ListModelProvidersRequest\x12!\n" +
 	"\fenabled_only\x18\x01 \x01(\bR\venabledOnly\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\x05R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x03 \x01(\tR\tpageToken\"y\n" +
+	"page_token\x18\x03 \x01(\tR\tpageToken\x12!\n" +
+	"\fworkspace_id\x18\x04 \x01(\tR\vworkspaceId\x12*\n" +
+	"\x0einclude_global\x18\x05 \x01(\bH\x00R\rincludeGlobal\x88\x01\x01B\x11\n" +
+	"\x0f_include_global\"y\n" +
 	"\x1aListModelProvidersResponse\x123\n" +
 	"\tproviders\x18\x01 \x03(\v2\x15.hub.v1.ModelProviderR\tproviders\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"U\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"x\n" +
 	"\x1aDeleteModelProviderRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12'\n" +
-	"\x0fidempotency_key\x18\x02 \x01(\tR\x0eidempotencyKey\"X\n" +
+	"\x0fidempotency_key\x18\x02 \x01(\tR\x0eidempotencyKey\x12!\n" +
+	"\fworkspace_id\x18\x03 \x01(\tR\vworkspaceId\"X\n" +
 	"\x1bDeleteModelProviderResponse\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12\x18\n" +
@@ -11852,7 +12150,27 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\n" +
 	"output_usd\x18\x02 \x01(\tR\toutputUsd\x12$\n" +
 	"\x0ecache_read_usd\x18\x03 \x01(\tR\fcacheReadUsd\x12&\n" +
-	"\x0fcache_write_usd\x18\x04 \x01(\tR\rcacheWriteUsd\"\xcb\x03\n" +
+	"\x0fcache_write_usd\x18\x04 \x01(\tR\rcacheWriteUsd\"\xce\x03\n" +
+	"\x11ModelCapabilities\x12\x19\n" +
+	"\x05tools\x18\x01 \x01(\bH\x00R\x05tools\x88\x01\x01\x12!\n" +
+	"\treasoning\x18\x02 \x01(\bH\x01R\treasoning\x88\x01\x01\x12&\n" +
+	"\fprompt_cache\x18\x03 \x01(\bH\x02R\vpromptCache\x88\x01\x01\x12\x1b\n" +
+	"\x06vision\x18\x04 \x01(\bH\x03R\x06vision\x88\x01\x01\x12!\n" +
+	"\tstreaming\x18\x05 \x01(\bH\x04R\tstreaming\x88\x01\x01\x120\n" +
+	"\x11structured_output\x18\x06 \x01(\bH\x05R\x10structuredOutput\x88\x01\x01\x12J\n" +
+	"\vextra_flags\x18\a \x03(\v2).hub.v1.ModelCapabilities.ExtraFlagsEntryR\n" +
+	"extraFlags\x1a=\n" +
+	"\x0fExtraFlagsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01B\b\n" +
+	"\x06_toolsB\f\n" +
+	"\n" +
+	"_reasoningB\x0f\n" +
+	"\r_prompt_cacheB\t\n" +
+	"\a_visionB\f\n" +
+	"\n" +
+	"_streamingB\x14\n" +
+	"\x12_structured_output\"\xad\x04\n" +
 	"\x05Model\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vprovider_id\x18\x02 \x01(\tR\n" +
@@ -11870,7 +12188,9 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"created_at\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
 	"\n" +
-	"updated_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\x8b\x03\n" +
+	"updated_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12!\n" +
+	"\fworkspace_id\x18\f \x01(\tR\vworkspaceId\x12=\n" +
+	"\fcapabilities\x18\r \x01(\v2\x19.hub.v1.ModelCapabilitiesR\fcapabilities\"\xed\x03\n" +
 	"\x12UpsertModelRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vprovider_id\x18\x02 \x01(\tR\n" +
@@ -11885,22 +12205,28 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\n" +
 	"is_enabled\x18\t \x01(\bR\tisEnabled\x12'\n" +
 	"\x0fidempotency_key\x18\n" +
-	" \x01(\tR\x0eidempotencyKey\":\n" +
+	" \x01(\tR\x0eidempotencyKey\x12!\n" +
+	"\fworkspace_id\x18\v \x01(\tR\vworkspaceId\x12=\n" +
+	"\fcapabilities\x18\f \x01(\v2\x19.hub.v1.ModelCapabilitiesR\fcapabilities\":\n" +
 	"\x13UpsertModelResponse\x12#\n" +
-	"\x05model\x18\x01 \x01(\v2\r.hub.v1.ModelR\x05model\"\x93\x01\n" +
+	"\x05model\x18\x01 \x01(\v2\r.hub.v1.ModelR\x05model\"\xf5\x01\n" +
 	"\x11ListModelsRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12!\n" +
 	"\fenabled_only\x18\x02 \x01(\bR\venabledOnly\x12\x1b\n" +
 	"\tpage_size\x18\x03 \x01(\x05R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x04 \x01(\tR\tpageToken\"c\n" +
+	"page_token\x18\x04 \x01(\tR\tpageToken\x12!\n" +
+	"\fworkspace_id\x18\x05 \x01(\tR\vworkspaceId\x12*\n" +
+	"\x0einclude_global\x18\x06 \x01(\bH\x00R\rincludeGlobal\x88\x01\x01B\x11\n" +
+	"\x0f_include_global\"c\n" +
 	"\x12ListModelsResponse\x12%\n" +
 	"\x06models\x18\x01 \x03(\v2\r.hub.v1.ModelR\x06models\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"M\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"p\n" +
 	"\x12DeleteModelRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12'\n" +
-	"\x0fidempotency_key\x18\x02 \x01(\tR\x0eidempotencyKey\"J\n" +
+	"\x0fidempotency_key\x18\x02 \x01(\tR\x0eidempotencyKey\x12!\n" +
+	"\fworkspace_id\x18\x03 \x01(\tR\vworkspaceId\"J\n" +
 	"\x13DeleteModelResponse\x12\x19\n" +
 	"\bmodel_id\x18\x01 \x01(\tR\amodelId\x12\x18\n" +
 	"\adeleted\x18\x02 \x01(\bR\adeleted\"\x9b\x05\n" +
@@ -12254,7 +12580,7 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\rcheckpoint_id\x18\x03 \x01(\tR\fcheckpointId\x12#\n" +
 	"\rfencing_token\x18\x04 \x01(\x03R\ffencingToken\x12\x1f\n" +
 	"\vworktree_id\x18\x05 \x01(\tR\n" +
-	"worktreeId\"\xd7\x01\n" +
+	"worktreeId\"\xda\x02\n" +
 	"\"PreflightRestoreCheckpointResponse\x122\n" +
 	"\n" +
 	"checkpoint\x18\x01 \x01(\v2\x12.hub.v1.CheckpointR\n" +
@@ -12262,7 +12588,9 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\x17current_head_message_id\x18\x02 \x01(\tR\x14currentHeadMessageId\x12%\n" +
 	"\x0esession_status\x18\x03 \x01(\tR\rsessionStatus\x12\x1f\n" +
 	"\vworktree_id\x18\x04 \x01(\tR\n" +
-	"worktreeId\"\x85\x02\n" +
+	"worktreeId\x12C\n" +
+	"\rrestore_scope\x18\x05 \x01(\x0e2\x1e.hub.v1.CheckpointRestoreScopeR\frestoreScope\x12<\n" +
+	"\x1aworktree_restore_supported\x18\x06 \x01(\bR\x18worktreeRestoreSupported\"\xca\x02\n" +
 	"\x18RestoreCheckpointRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x1d\n" +
 	"\n" +
@@ -12270,7 +12598,8 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\rcheckpoint_id\x18\x03 \x01(\tR\fcheckpointId\x12#\n" +
 	"\rfencing_token\x18\x04 \x01(\x03R\ffencingToken\x12'\n" +
 	"\x0fidempotency_key\x18\x05 \x01(\tR\x0eidempotencyKey\x124\n" +
-	"\x16create_safety_snapshot\x18\x06 \x01(\bR\x14createSafetySnapshot\"\xb2\x02\n" +
+	"\x16create_safety_snapshot\x18\x06 \x01(\bR\x14createSafetySnapshot\x12C\n" +
+	"\rrestore_scope\x18\a \x01(\x0e2\x1e.hub.v1.CheckpointRestoreScopeR\frestoreScope\"\xb2\x02\n" +
 	"\x19RestoreCheckpointResponse\x12C\n" +
 	"\x13restored_checkpoint\x18\x01 \x01(\v2\x12.hub.v1.CheckpointR\x12restoredCheckpoint\x12-\n" +
 	"\x13new_head_message_id\x18\x02 \x01(\tR\x10newHeadMessageId\x12)\n" +
@@ -12405,7 +12734,11 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\x15WORK_KIND_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10WORK_KIND_QUEUED\x10\x01\x12\x1a\n" +
 	"\x16WORK_KIND_PENDING_TURN\x10\x02\x12\x1d\n" +
-	"\x19WORK_KIND_APPROVAL_RESUME\x10\x032\xdb\f\n" +
+	"\x19WORK_KIND_APPROVAL_RESUME\x10\x03*\xaa\x01\n" +
+	"\x16CheckpointRestoreScope\x12(\n" +
+	"$CHECKPOINT_RESTORE_SCOPE_UNSPECIFIED\x10\x00\x12.\n" +
+	"*CHECKPOINT_RESTORE_SCOPE_CONVERSATION_ONLY\x10\x01\x126\n" +
+	"2CHECKPOINT_RESTORE_SCOPE_CONVERSATION_AND_WORKTREE\x10\x022\xdb\f\n" +
 	"\x11HubControlService\x12a\n" +
 	"\x14AcquireWorktreeLease\x12#.hub.v1.AcquireWorktreeLeaseRequest\x1a$.hub.v1.AcquireWorktreeLeaseResponse\x12[\n" +
 	"\x12RenewWorktreeLease\x12!.hub.v1.RenewWorktreeLeaseRequest\x1a\".hub.v1.RenewWorktreeLeaseResponse\x12a\n" +
@@ -12474,8 +12807,8 @@ func file_hub_v1_hub_proto_rawDescGZIP() []byte {
 	return file_hub_v1_hub_proto_rawDescData
 }
 
-var file_hub_v1_hub_proto_enumTypes = make([]protoimpl.EnumInfo, 20)
-var file_hub_v1_hub_proto_msgTypes = make([]protoimpl.MessageInfo, 125)
+var file_hub_v1_hub_proto_enumTypes = make([]protoimpl.EnumInfo, 21)
+var file_hub_v1_hub_proto_msgTypes = make([]protoimpl.MessageInfo, 129)
 var file_hub_v1_hub_proto_goTypes = []any{
 	(SessionTerminalStatus)(0),                 // 0: hub.v1.SessionTerminalStatus
 	(SessionStatus)(0),                         // 1: hub.v1.SessionStatus
@@ -12497,369 +12830,381 @@ var file_hub_v1_hub_proto_goTypes = []any{
 	(ApprovalExecutionClaimState)(0),           // 17: hub.v1.ApprovalExecutionClaimState
 	(CheckpointRefStatus)(0),                   // 18: hub.v1.CheckpointRefStatus
 	(WorkKind)(0),                              // 19: hub.v1.WorkKind
-	(*AcquireWorktreeLeaseRequest)(nil),        // 20: hub.v1.AcquireWorktreeLeaseRequest
-	(*AcquireWorktreeLeaseResponse)(nil),       // 21: hub.v1.AcquireWorktreeLeaseResponse
-	(*RenewWorktreeLeaseRequest)(nil),          // 22: hub.v1.RenewWorktreeLeaseRequest
-	(*RenewWorktreeLeaseResponse)(nil),         // 23: hub.v1.RenewWorktreeLeaseResponse
-	(*ReleaseWorktreeLeaseRequest)(nil),        // 24: hub.v1.ReleaseWorktreeLeaseRequest
-	(*ReleaseWorktreeLeaseResponse)(nil),       // 25: hub.v1.ReleaseWorktreeLeaseResponse
-	(*SessionClaimRequest)(nil),                // 26: hub.v1.SessionClaimRequest
-	(*SessionClaimResponse)(nil),               // 27: hub.v1.SessionClaimResponse
-	(*SessionHeartbeatRequest)(nil),            // 28: hub.v1.SessionHeartbeatRequest
-	(*SessionHeartbeatResponse)(nil),           // 29: hub.v1.SessionHeartbeatResponse
-	(*SessionFinishRequest)(nil),               // 30: hub.v1.SessionFinishRequest
-	(*SessionFinishResponse)(nil),              // 31: hub.v1.SessionFinishResponse
-	(*DeviceEndpointInput)(nil),                // 32: hub.v1.DeviceEndpointInput
-	(*DeviceEndpoint)(nil),                     // 33: hub.v1.DeviceEndpoint
-	(*ReportDeviceEndpointsRequest)(nil),       // 34: hub.v1.ReportDeviceEndpointsRequest
-	(*ReportDeviceEndpointsResponse)(nil),      // 35: hub.v1.ReportDeviceEndpointsResponse
-	(*ChatMessageBlock)(nil),                   // 36: hub.v1.ChatMessageBlock
-	(*ChatMessage)(nil),                        // 37: hub.v1.ChatMessage
-	(*ChatToolDefinition)(nil),                 // 38: hub.v1.ChatToolDefinition
-	(*StreamChatRequest)(nil),                  // 39: hub.v1.StreamChatRequest
-	(*ChatTextDelta)(nil),                      // 40: hub.v1.ChatTextDelta
-	(*ChatThinkingDelta)(nil),                  // 41: hub.v1.ChatThinkingDelta
-	(*ChatToolUseDelta)(nil),                   // 42: hub.v1.ChatToolUseDelta
-	(*ChatUsage)(nil),                          // 43: hub.v1.ChatUsage
-	(*ChatCompleted)(nil),                      // 44: hub.v1.ChatCompleted
-	(*ChatError)(nil),                          // 45: hub.v1.ChatError
-	(*StreamChatResponse)(nil),                 // 46: hub.v1.StreamChatResponse
-	(*MessageBlockInput)(nil),                  // 47: hub.v1.MessageBlockInput
-	(*PushMessageBlocksRequest)(nil),           // 48: hub.v1.PushMessageBlocksRequest
-	(*PushMessageBlocksResponse)(nil),          // 49: hub.v1.PushMessageBlocksResponse
-	(*PersistedMessageBlock)(nil),              // 50: hub.v1.PersistedMessageBlock
-	(*AppendUserMessageRequest)(nil),           // 51: hub.v1.AppendUserMessageRequest
-	(*AppendUserMessageResponse)(nil),          // 52: hub.v1.AppendUserMessageResponse
-	(*SessionTurnEndRequest)(nil),              // 53: hub.v1.SessionTurnEndRequest
-	(*SessionTurnEndResponse)(nil),             // 54: hub.v1.SessionTurnEndResponse
-	(*WaitForTurnRequest)(nil),                 // 55: hub.v1.WaitForTurnRequest
-	(*WaitForTurnResponse)(nil),                // 56: hub.v1.WaitForTurnResponse
-	(*WaitForWorkRequest)(nil),                 // 57: hub.v1.WaitForWorkRequest
-	(*WaitForWorkResponse)(nil),                // 58: hub.v1.WaitForWorkResponse
-	(*SessionWork)(nil),                        // 59: hub.v1.SessionWork
-	(*CloseSessionRequest)(nil),                // 60: hub.v1.CloseSessionRequest
-	(*CloseSessionResponse)(nil),               // 61: hub.v1.CloseSessionResponse
-	(*ListMessagesRequest)(nil),                // 62: hub.v1.ListMessagesRequest
-	(*ListMessagesResponse)(nil),               // 63: hub.v1.ListMessagesResponse
-	(*ListSessionsRequest)(nil),                // 64: hub.v1.ListSessionsRequest
-	(*ListSessionsResponse)(nil),               // 65: hub.v1.ListSessionsResponse
-	(*SessionSummary)(nil),                     // 66: hub.v1.SessionSummary
-	(*Worktree)(nil),                           // 67: hub.v1.Worktree
-	(*RegisterWorktreeRequest)(nil),            // 68: hub.v1.RegisterWorktreeRequest
-	(*RegisterWorktreeResponse)(nil),           // 69: hub.v1.RegisterWorktreeResponse
-	(*ListWorktreesRequest)(nil),               // 70: hub.v1.ListWorktreesRequest
-	(*ListWorktreesResponse)(nil),              // 71: hub.v1.ListWorktreesResponse
-	(*MessageBlock)(nil),                       // 72: hub.v1.MessageBlock
-	(*SessionMessage)(nil),                     // 73: hub.v1.SessionMessage
-	(*SessionSnapshot)(nil),                    // 74: hub.v1.SessionSnapshot
-	(*BlockDeltaEvent)(nil),                    // 75: hub.v1.BlockDeltaEvent
-	(*SessionStatusEvent)(nil),                 // 76: hub.v1.SessionStatusEvent
-	(*ApprovalRequiredEvent)(nil),              // 77: hub.v1.ApprovalRequiredEvent
-	(*ReconnectHintEvent)(nil),                 // 78: hub.v1.ReconnectHintEvent
-	(*SubscribeSessionStreamRequest)(nil),      // 79: hub.v1.SubscribeSessionStreamRequest
-	(*SubscribeSessionStreamResponse)(nil),     // 80: hub.v1.SubscribeSessionStreamResponse
-	(*SecretMetadata)(nil),                     // 81: hub.v1.SecretMetadata
-	(*CreateSecretRequest)(nil),                // 82: hub.v1.CreateSecretRequest
-	(*CreateSecretResponse)(nil),               // 83: hub.v1.CreateSecretResponse
-	(*DeleteSecretRequest)(nil),                // 84: hub.v1.DeleteSecretRequest
-	(*DeleteSecretResponse)(nil),               // 85: hub.v1.DeleteSecretResponse
-	(*ListSecretsMetadataRequest)(nil),         // 86: hub.v1.ListSecretsMetadataRequest
-	(*ListSecretsMetadataResponse)(nil),        // 87: hub.v1.ListSecretsMetadataResponse
-	(*ModelProvider)(nil),                      // 88: hub.v1.ModelProvider
-	(*UpsertModelProviderRequest)(nil),         // 89: hub.v1.UpsertModelProviderRequest
-	(*UpsertModelProviderResponse)(nil),        // 90: hub.v1.UpsertModelProviderResponse
-	(*ListModelProvidersRequest)(nil),          // 91: hub.v1.ListModelProvidersRequest
-	(*ListModelProvidersResponse)(nil),         // 92: hub.v1.ListModelProvidersResponse
-	(*DeleteModelProviderRequest)(nil),         // 93: hub.v1.DeleteModelProviderRequest
-	(*DeleteModelProviderResponse)(nil),        // 94: hub.v1.DeleteModelProviderResponse
-	(*ModelPricing)(nil),                       // 95: hub.v1.ModelPricing
-	(*Model)(nil),                              // 96: hub.v1.Model
-	(*UpsertModelRequest)(nil),                 // 97: hub.v1.UpsertModelRequest
-	(*UpsertModelResponse)(nil),                // 98: hub.v1.UpsertModelResponse
-	(*ListModelsRequest)(nil),                  // 99: hub.v1.ListModelsRequest
-	(*ListModelsResponse)(nil),                 // 100: hub.v1.ListModelsResponse
-	(*DeleteModelRequest)(nil),                 // 101: hub.v1.DeleteModelRequest
-	(*DeleteModelResponse)(nil),                // 102: hub.v1.DeleteModelResponse
-	(*Attachment)(nil),                         // 103: hub.v1.Attachment
-	(*CreateUploadURLRequest)(nil),             // 104: hub.v1.CreateUploadURLRequest
-	(*CreateUploadURLResponse)(nil),            // 105: hub.v1.CreateUploadURLResponse
-	(*ConfirmUploadRequest)(nil),               // 106: hub.v1.ConfirmUploadRequest
-	(*ConfirmUploadResponse)(nil),              // 107: hub.v1.ConfirmUploadResponse
-	(*CreateDownloadURLRequest)(nil),           // 108: hub.v1.CreateDownloadURLRequest
-	(*CreateDownloadURLResponse)(nil),          // 109: hub.v1.CreateDownloadURLResponse
-	(*ListAttachmentsRequest)(nil),             // 110: hub.v1.ListAttachmentsRequest
-	(*ListAttachmentsResponse)(nil),            // 111: hub.v1.ListAttachmentsResponse
-	(*DeleteAttachmentRequest)(nil),            // 112: hub.v1.DeleteAttachmentRequest
-	(*DeleteAttachmentResponse)(nil),           // 113: hub.v1.DeleteAttachmentResponse
-	(*GetStorageUsageRequest)(nil),             // 114: hub.v1.GetStorageUsageRequest
-	(*GetStorageUsageResponse)(nil),            // 115: hub.v1.GetStorageUsageResponse
-	(*ToolApproval)(nil),                       // 116: hub.v1.ToolApproval
-	(*ApprovalItemInput)(nil),                  // 117: hub.v1.ApprovalItemInput
-	(*CreateApprovalBatchRequest)(nil),         // 118: hub.v1.CreateApprovalBatchRequest
-	(*CreateApprovalBatchResponse)(nil),        // 119: hub.v1.CreateApprovalBatchResponse
-	(*ListPendingApprovalsRequest)(nil),        // 120: hub.v1.ListPendingApprovalsRequest
-	(*ListPendingApprovalsResponse)(nil),       // 121: hub.v1.ListPendingApprovalsResponse
-	(*GetApprovalRequest)(nil),                 // 122: hub.v1.GetApprovalRequest
-	(*GetApprovalResponse)(nil),                // 123: hub.v1.GetApprovalResponse
-	(*ListSessionApprovalsRequest)(nil),        // 124: hub.v1.ListSessionApprovalsRequest
-	(*ListSessionApprovalsResponse)(nil),       // 125: hub.v1.ListSessionApprovalsResponse
-	(*ResolveApprovalRequest)(nil),             // 126: hub.v1.ResolveApprovalRequest
-	(*ResolveApprovalResponse)(nil),            // 127: hub.v1.ResolveApprovalResponse
-	(*ApprovalExecution)(nil),                  // 128: hub.v1.ApprovalExecution
-	(*GetApprovalExecutionRequest)(nil),        // 129: hub.v1.GetApprovalExecutionRequest
-	(*GetApprovalExecutionResponse)(nil),       // 130: hub.v1.GetApprovalExecutionResponse
-	(*ClaimApprovalExecutionRequest)(nil),      // 131: hub.v1.ClaimApprovalExecutionRequest
-	(*ClaimApprovalExecutionResponse)(nil),     // 132: hub.v1.ClaimApprovalExecutionResponse
-	(*CompleteApprovalExecutionRequest)(nil),   // 133: hub.v1.CompleteApprovalExecutionRequest
-	(*CompleteApprovalExecutionResponse)(nil),  // 134: hub.v1.CompleteApprovalExecutionResponse
-	(*Checkpoint)(nil),                         // 135: hub.v1.Checkpoint
-	(*CreateCheckpointRequest)(nil),            // 136: hub.v1.CreateCheckpointRequest
-	(*CreateCheckpointResponse)(nil),           // 137: hub.v1.CreateCheckpointResponse
-	(*ListCheckpointsRequest)(nil),             // 138: hub.v1.ListCheckpointsRequest
-	(*ListCheckpointsResponse)(nil),            // 139: hub.v1.ListCheckpointsResponse
-	(*PreflightRestoreCheckpointRequest)(nil),  // 140: hub.v1.PreflightRestoreCheckpointRequest
-	(*PreflightRestoreCheckpointResponse)(nil), // 141: hub.v1.PreflightRestoreCheckpointResponse
-	(*RestoreCheckpointRequest)(nil),           // 142: hub.v1.RestoreCheckpointRequest
-	(*RestoreCheckpointResponse)(nil),          // 143: hub.v1.RestoreCheckpointResponse
-	nil,                                        // 144: hub.v1.CreateUploadURLResponse.UploadHeadersEntry
-	(*timestamppb.Timestamp)(nil),              // 145: google.protobuf.Timestamp
+	(CheckpointRestoreScope)(0),                // 20: hub.v1.CheckpointRestoreScope
+	(*AcquireWorktreeLeaseRequest)(nil),        // 21: hub.v1.AcquireWorktreeLeaseRequest
+	(*AcquireWorktreeLeaseResponse)(nil),       // 22: hub.v1.AcquireWorktreeLeaseResponse
+	(*RenewWorktreeLeaseRequest)(nil),          // 23: hub.v1.RenewWorktreeLeaseRequest
+	(*RenewWorktreeLeaseResponse)(nil),         // 24: hub.v1.RenewWorktreeLeaseResponse
+	(*ReleaseWorktreeLeaseRequest)(nil),        // 25: hub.v1.ReleaseWorktreeLeaseRequest
+	(*ReleaseWorktreeLeaseResponse)(nil),       // 26: hub.v1.ReleaseWorktreeLeaseResponse
+	(*SessionClaimRequest)(nil),                // 27: hub.v1.SessionClaimRequest
+	(*SessionClaimResponse)(nil),               // 28: hub.v1.SessionClaimResponse
+	(*SessionHeartbeatRequest)(nil),            // 29: hub.v1.SessionHeartbeatRequest
+	(*SessionHeartbeatResponse)(nil),           // 30: hub.v1.SessionHeartbeatResponse
+	(*SessionFinishRequest)(nil),               // 31: hub.v1.SessionFinishRequest
+	(*SessionFinishResponse)(nil),              // 32: hub.v1.SessionFinishResponse
+	(*DeviceEndpointInput)(nil),                // 33: hub.v1.DeviceEndpointInput
+	(*DeviceEndpoint)(nil),                     // 34: hub.v1.DeviceEndpoint
+	(*ReportDeviceEndpointsRequest)(nil),       // 35: hub.v1.ReportDeviceEndpointsRequest
+	(*ReportDeviceEndpointsResponse)(nil),      // 36: hub.v1.ReportDeviceEndpointsResponse
+	(*ChatMessageBlock)(nil),                   // 37: hub.v1.ChatMessageBlock
+	(*ChatMessage)(nil),                        // 38: hub.v1.ChatMessage
+	(*ChatToolDefinition)(nil),                 // 39: hub.v1.ChatToolDefinition
+	(*StreamChatRequest)(nil),                  // 40: hub.v1.StreamChatRequest
+	(*ChatTextDelta)(nil),                      // 41: hub.v1.ChatTextDelta
+	(*ChatThinkingDelta)(nil),                  // 42: hub.v1.ChatThinkingDelta
+	(*ChatToolUseDelta)(nil),                   // 43: hub.v1.ChatToolUseDelta
+	(*ChatUsage)(nil),                          // 44: hub.v1.ChatUsage
+	(*ChatCompleted)(nil),                      // 45: hub.v1.ChatCompleted
+	(*ChatError)(nil),                          // 46: hub.v1.ChatError
+	(*StreamChatResponse)(nil),                 // 47: hub.v1.StreamChatResponse
+	(*MessageBlockInput)(nil),                  // 48: hub.v1.MessageBlockInput
+	(*PushMessageBlocksRequest)(nil),           // 49: hub.v1.PushMessageBlocksRequest
+	(*PushMessageBlocksResponse)(nil),          // 50: hub.v1.PushMessageBlocksResponse
+	(*PersistedMessageBlock)(nil),              // 51: hub.v1.PersistedMessageBlock
+	(*AppendUserMessageRequest)(nil),           // 52: hub.v1.AppendUserMessageRequest
+	(*AppendUserMessageResponse)(nil),          // 53: hub.v1.AppendUserMessageResponse
+	(*SessionTurnEndRequest)(nil),              // 54: hub.v1.SessionTurnEndRequest
+	(*SessionTurnEndResponse)(nil),             // 55: hub.v1.SessionTurnEndResponse
+	(*WaitForTurnRequest)(nil),                 // 56: hub.v1.WaitForTurnRequest
+	(*WaitForTurnResponse)(nil),                // 57: hub.v1.WaitForTurnResponse
+	(*WaitForWorkRequest)(nil),                 // 58: hub.v1.WaitForWorkRequest
+	(*WaitForWorkResponse)(nil),                // 59: hub.v1.WaitForWorkResponse
+	(*SessionWork)(nil),                        // 60: hub.v1.SessionWork
+	(*CloseSessionRequest)(nil),                // 61: hub.v1.CloseSessionRequest
+	(*CloseSessionResponse)(nil),               // 62: hub.v1.CloseSessionResponse
+	(*ListMessagesRequest)(nil),                // 63: hub.v1.ListMessagesRequest
+	(*ListMessagesResponse)(nil),               // 64: hub.v1.ListMessagesResponse
+	(*ListSessionsRequest)(nil),                // 65: hub.v1.ListSessionsRequest
+	(*ListSessionsResponse)(nil),               // 66: hub.v1.ListSessionsResponse
+	(*SessionSummary)(nil),                     // 67: hub.v1.SessionSummary
+	(*Worktree)(nil),                           // 68: hub.v1.Worktree
+	(*RegisterWorktreeRequest)(nil),            // 69: hub.v1.RegisterWorktreeRequest
+	(*RegisterWorktreeResponse)(nil),           // 70: hub.v1.RegisterWorktreeResponse
+	(*ListWorktreesRequest)(nil),               // 71: hub.v1.ListWorktreesRequest
+	(*ListWorktreesResponse)(nil),              // 72: hub.v1.ListWorktreesResponse
+	(*MessageBlock)(nil),                       // 73: hub.v1.MessageBlock
+	(*SessionMessage)(nil),                     // 74: hub.v1.SessionMessage
+	(*SessionSnapshot)(nil),                    // 75: hub.v1.SessionSnapshot
+	(*BlockDeltaEvent)(nil),                    // 76: hub.v1.BlockDeltaEvent
+	(*SessionStatusEvent)(nil),                 // 77: hub.v1.SessionStatusEvent
+	(*ApprovalRequiredEvent)(nil),              // 78: hub.v1.ApprovalRequiredEvent
+	(*ReconnectHintEvent)(nil),                 // 79: hub.v1.ReconnectHintEvent
+	(*SubscribeSessionStreamRequest)(nil),      // 80: hub.v1.SubscribeSessionStreamRequest
+	(*SubscribeSessionStreamResponse)(nil),     // 81: hub.v1.SubscribeSessionStreamResponse
+	(*SecretMetadata)(nil),                     // 82: hub.v1.SecretMetadata
+	(*CreateSecretRequest)(nil),                // 83: hub.v1.CreateSecretRequest
+	(*CreateSecretResponse)(nil),               // 84: hub.v1.CreateSecretResponse
+	(*DeleteSecretRequest)(nil),                // 85: hub.v1.DeleteSecretRequest
+	(*DeleteSecretResponse)(nil),               // 86: hub.v1.DeleteSecretResponse
+	(*ListSecretsMetadataRequest)(nil),         // 87: hub.v1.ListSecretsMetadataRequest
+	(*ListSecretsMetadataResponse)(nil),        // 88: hub.v1.ListSecretsMetadataResponse
+	(*ModelProvider)(nil),                      // 89: hub.v1.ModelProvider
+	(*UpsertModelProviderRequest)(nil),         // 90: hub.v1.UpsertModelProviderRequest
+	(*UpsertModelProviderResponse)(nil),        // 91: hub.v1.UpsertModelProviderResponse
+	(*ListModelProvidersRequest)(nil),          // 92: hub.v1.ListModelProvidersRequest
+	(*ListModelProvidersResponse)(nil),         // 93: hub.v1.ListModelProvidersResponse
+	(*DeleteModelProviderRequest)(nil),         // 94: hub.v1.DeleteModelProviderRequest
+	(*DeleteModelProviderResponse)(nil),        // 95: hub.v1.DeleteModelProviderResponse
+	(*ModelPricing)(nil),                       // 96: hub.v1.ModelPricing
+	(*ModelCapabilities)(nil),                  // 97: hub.v1.ModelCapabilities
+	(*Model)(nil),                              // 98: hub.v1.Model
+	(*UpsertModelRequest)(nil),                 // 99: hub.v1.UpsertModelRequest
+	(*UpsertModelResponse)(nil),                // 100: hub.v1.UpsertModelResponse
+	(*ListModelsRequest)(nil),                  // 101: hub.v1.ListModelsRequest
+	(*ListModelsResponse)(nil),                 // 102: hub.v1.ListModelsResponse
+	(*DeleteModelRequest)(nil),                 // 103: hub.v1.DeleteModelRequest
+	(*DeleteModelResponse)(nil),                // 104: hub.v1.DeleteModelResponse
+	(*Attachment)(nil),                         // 105: hub.v1.Attachment
+	(*CreateUploadURLRequest)(nil),             // 106: hub.v1.CreateUploadURLRequest
+	(*CreateUploadURLResponse)(nil),            // 107: hub.v1.CreateUploadURLResponse
+	(*ConfirmUploadRequest)(nil),               // 108: hub.v1.ConfirmUploadRequest
+	(*ConfirmUploadResponse)(nil),              // 109: hub.v1.ConfirmUploadResponse
+	(*CreateDownloadURLRequest)(nil),           // 110: hub.v1.CreateDownloadURLRequest
+	(*CreateDownloadURLResponse)(nil),          // 111: hub.v1.CreateDownloadURLResponse
+	(*ListAttachmentsRequest)(nil),             // 112: hub.v1.ListAttachmentsRequest
+	(*ListAttachmentsResponse)(nil),            // 113: hub.v1.ListAttachmentsResponse
+	(*DeleteAttachmentRequest)(nil),            // 114: hub.v1.DeleteAttachmentRequest
+	(*DeleteAttachmentResponse)(nil),           // 115: hub.v1.DeleteAttachmentResponse
+	(*GetStorageUsageRequest)(nil),             // 116: hub.v1.GetStorageUsageRequest
+	(*GetStorageUsageResponse)(nil),            // 117: hub.v1.GetStorageUsageResponse
+	(*ToolApproval)(nil),                       // 118: hub.v1.ToolApproval
+	(*ApprovalItemInput)(nil),                  // 119: hub.v1.ApprovalItemInput
+	(*CreateApprovalBatchRequest)(nil),         // 120: hub.v1.CreateApprovalBatchRequest
+	(*CreateApprovalBatchResponse)(nil),        // 121: hub.v1.CreateApprovalBatchResponse
+	(*ListPendingApprovalsRequest)(nil),        // 122: hub.v1.ListPendingApprovalsRequest
+	(*ListPendingApprovalsResponse)(nil),       // 123: hub.v1.ListPendingApprovalsResponse
+	(*GetApprovalRequest)(nil),                 // 124: hub.v1.GetApprovalRequest
+	(*GetApprovalResponse)(nil),                // 125: hub.v1.GetApprovalResponse
+	(*ListSessionApprovalsRequest)(nil),        // 126: hub.v1.ListSessionApprovalsRequest
+	(*ListSessionApprovalsResponse)(nil),       // 127: hub.v1.ListSessionApprovalsResponse
+	(*ResolveApprovalRequest)(nil),             // 128: hub.v1.ResolveApprovalRequest
+	(*ResolveApprovalResponse)(nil),            // 129: hub.v1.ResolveApprovalResponse
+	(*ApprovalExecution)(nil),                  // 130: hub.v1.ApprovalExecution
+	(*GetApprovalExecutionRequest)(nil),        // 131: hub.v1.GetApprovalExecutionRequest
+	(*GetApprovalExecutionResponse)(nil),       // 132: hub.v1.GetApprovalExecutionResponse
+	(*ClaimApprovalExecutionRequest)(nil),      // 133: hub.v1.ClaimApprovalExecutionRequest
+	(*ClaimApprovalExecutionResponse)(nil),     // 134: hub.v1.ClaimApprovalExecutionResponse
+	(*CompleteApprovalExecutionRequest)(nil),   // 135: hub.v1.CompleteApprovalExecutionRequest
+	(*CompleteApprovalExecutionResponse)(nil),  // 136: hub.v1.CompleteApprovalExecutionResponse
+	(*Checkpoint)(nil),                         // 137: hub.v1.Checkpoint
+	(*CreateCheckpointRequest)(nil),            // 138: hub.v1.CreateCheckpointRequest
+	(*CreateCheckpointResponse)(nil),           // 139: hub.v1.CreateCheckpointResponse
+	(*ListCheckpointsRequest)(nil),             // 140: hub.v1.ListCheckpointsRequest
+	(*ListCheckpointsResponse)(nil),            // 141: hub.v1.ListCheckpointsResponse
+	(*PreflightRestoreCheckpointRequest)(nil),  // 142: hub.v1.PreflightRestoreCheckpointRequest
+	(*PreflightRestoreCheckpointResponse)(nil), // 143: hub.v1.PreflightRestoreCheckpointResponse
+	(*RestoreCheckpointRequest)(nil),           // 144: hub.v1.RestoreCheckpointRequest
+	(*RestoreCheckpointResponse)(nil),          // 145: hub.v1.RestoreCheckpointResponse
+	nil,                                        // 146: hub.v1.ModelProvider.ExtraHeadersEntry
+	nil,                                        // 147: hub.v1.UpsertModelProviderRequest.ExtraHeadersEntry
+	nil,                                        // 148: hub.v1.ModelCapabilities.ExtraFlagsEntry
+	nil,                                        // 149: hub.v1.CreateUploadURLResponse.UploadHeadersEntry
+	(*timestamppb.Timestamp)(nil),              // 150: google.protobuf.Timestamp
 }
 var file_hub_v1_hub_proto_depIdxs = []int32{
-	145, // 0: hub.v1.AcquireWorktreeLeaseResponse.lease_expires_at:type_name -> google.protobuf.Timestamp
-	145, // 1: hub.v1.AcquireWorktreeLeaseResponse.execution_deadline_at:type_name -> google.protobuf.Timestamp
-	145, // 2: hub.v1.RenewWorktreeLeaseResponse.lease_expires_at:type_name -> google.protobuf.Timestamp
-	145, // 3: hub.v1.RenewWorktreeLeaseResponse.execution_deadline_at:type_name -> google.protobuf.Timestamp
-	145, // 4: hub.v1.SessionClaimResponse.execution_deadline_at:type_name -> google.protobuf.Timestamp
-	145, // 5: hub.v1.SessionHeartbeatResponse.execution_deadline_at:type_name -> google.protobuf.Timestamp
+	150, // 0: hub.v1.AcquireWorktreeLeaseResponse.lease_expires_at:type_name -> google.protobuf.Timestamp
+	150, // 1: hub.v1.AcquireWorktreeLeaseResponse.execution_deadline_at:type_name -> google.protobuf.Timestamp
+	150, // 2: hub.v1.RenewWorktreeLeaseResponse.lease_expires_at:type_name -> google.protobuf.Timestamp
+	150, // 3: hub.v1.RenewWorktreeLeaseResponse.execution_deadline_at:type_name -> google.protobuf.Timestamp
+	150, // 4: hub.v1.SessionClaimResponse.execution_deadline_at:type_name -> google.protobuf.Timestamp
+	150, // 5: hub.v1.SessionHeartbeatResponse.execution_deadline_at:type_name -> google.protobuf.Timestamp
 	0,   // 6: hub.v1.SessionFinishRequest.terminal_status:type_name -> hub.v1.SessionTerminalStatus
-	145, // 7: hub.v1.SessionFinishResponse.terminal_at:type_name -> google.protobuf.Timestamp
+	150, // 7: hub.v1.SessionFinishResponse.terminal_at:type_name -> google.protobuf.Timestamp
 	2,   // 8: hub.v1.DeviceEndpointInput.service_type:type_name -> hub.v1.ServiceType
 	3,   // 9: hub.v1.DeviceEndpointInput.protocol:type_name -> hub.v1.EndpointProtocol
 	4,   // 10: hub.v1.DeviceEndpointInput.health_status:type_name -> hub.v1.EndpointHealthStatus
 	2,   // 11: hub.v1.DeviceEndpoint.service_type:type_name -> hub.v1.ServiceType
 	3,   // 12: hub.v1.DeviceEndpoint.protocol:type_name -> hub.v1.EndpointProtocol
 	4,   // 13: hub.v1.DeviceEndpoint.health_status:type_name -> hub.v1.EndpointHealthStatus
-	145, // 14: hub.v1.DeviceEndpoint.last_health_check_at:type_name -> google.protobuf.Timestamp
-	145, // 15: hub.v1.DeviceEndpoint.updated_at:type_name -> google.protobuf.Timestamp
-	32,  // 16: hub.v1.ReportDeviceEndpointsRequest.endpoints:type_name -> hub.v1.DeviceEndpointInput
-	33,  // 17: hub.v1.ReportDeviceEndpointsResponse.endpoints:type_name -> hub.v1.DeviceEndpoint
-	145, // 18: hub.v1.ReportDeviceEndpointsResponse.updated_at:type_name -> google.protobuf.Timestamp
+	150, // 14: hub.v1.DeviceEndpoint.last_health_check_at:type_name -> google.protobuf.Timestamp
+	150, // 15: hub.v1.DeviceEndpoint.updated_at:type_name -> google.protobuf.Timestamp
+	33,  // 16: hub.v1.ReportDeviceEndpointsRequest.endpoints:type_name -> hub.v1.DeviceEndpointInput
+	34,  // 17: hub.v1.ReportDeviceEndpointsResponse.endpoints:type_name -> hub.v1.DeviceEndpoint
+	150, // 18: hub.v1.ReportDeviceEndpointsResponse.updated_at:type_name -> google.protobuf.Timestamp
 	5,   // 19: hub.v1.ChatMessageBlock.block_type:type_name -> hub.v1.BlockType
 	6,   // 20: hub.v1.ChatMessage.role:type_name -> hub.v1.MessageRole
-	36,  // 21: hub.v1.ChatMessage.blocks:type_name -> hub.v1.ChatMessageBlock
-	37,  // 22: hub.v1.StreamChatRequest.messages:type_name -> hub.v1.ChatMessage
-	38,  // 23: hub.v1.StreamChatRequest.tools:type_name -> hub.v1.ChatToolDefinition
-	40,  // 24: hub.v1.StreamChatResponse.text_delta:type_name -> hub.v1.ChatTextDelta
-	41,  // 25: hub.v1.StreamChatResponse.thinking_delta:type_name -> hub.v1.ChatThinkingDelta
-	42,  // 26: hub.v1.StreamChatResponse.tool_use_delta:type_name -> hub.v1.ChatToolUseDelta
-	43,  // 27: hub.v1.StreamChatResponse.usage:type_name -> hub.v1.ChatUsage
-	44,  // 28: hub.v1.StreamChatResponse.completed:type_name -> hub.v1.ChatCompleted
-	45,  // 29: hub.v1.StreamChatResponse.error:type_name -> hub.v1.ChatError
+	37,  // 21: hub.v1.ChatMessage.blocks:type_name -> hub.v1.ChatMessageBlock
+	38,  // 22: hub.v1.StreamChatRequest.messages:type_name -> hub.v1.ChatMessage
+	39,  // 23: hub.v1.StreamChatRequest.tools:type_name -> hub.v1.ChatToolDefinition
+	41,  // 24: hub.v1.StreamChatResponse.text_delta:type_name -> hub.v1.ChatTextDelta
+	42,  // 25: hub.v1.StreamChatResponse.thinking_delta:type_name -> hub.v1.ChatThinkingDelta
+	43,  // 26: hub.v1.StreamChatResponse.tool_use_delta:type_name -> hub.v1.ChatToolUseDelta
+	44,  // 27: hub.v1.StreamChatResponse.usage:type_name -> hub.v1.ChatUsage
+	45,  // 28: hub.v1.StreamChatResponse.completed:type_name -> hub.v1.ChatCompleted
+	46,  // 29: hub.v1.StreamChatResponse.error:type_name -> hub.v1.ChatError
 	5,   // 30: hub.v1.MessageBlockInput.block_type:type_name -> hub.v1.BlockType
 	6,   // 31: hub.v1.MessageBlockInput.message_role:type_name -> hub.v1.MessageRole
 	7,   // 32: hub.v1.MessageBlockInput.message_status:type_name -> hub.v1.MessageStatus
-	47,  // 33: hub.v1.PushMessageBlocksRequest.blocks:type_name -> hub.v1.MessageBlockInput
-	145, // 34: hub.v1.PushMessageBlocksResponse.persisted_at:type_name -> google.protobuf.Timestamp
-	50,  // 35: hub.v1.PushMessageBlocksResponse.persisted_blocks:type_name -> hub.v1.PersistedMessageBlock
-	47,  // 36: hub.v1.AppendUserMessageRequest.blocks:type_name -> hub.v1.MessageBlockInput
+	48,  // 33: hub.v1.PushMessageBlocksRequest.blocks:type_name -> hub.v1.MessageBlockInput
+	150, // 34: hub.v1.PushMessageBlocksResponse.persisted_at:type_name -> google.protobuf.Timestamp
+	51,  // 35: hub.v1.PushMessageBlocksResponse.persisted_blocks:type_name -> hub.v1.PersistedMessageBlock
+	48,  // 36: hub.v1.AppendUserMessageRequest.blocks:type_name -> hub.v1.MessageBlockInput
 	1,   // 37: hub.v1.AppendUserMessageResponse.status:type_name -> hub.v1.SessionStatus
-	145, // 38: hub.v1.AppendUserMessageResponse.pending_turn_at:type_name -> google.protobuf.Timestamp
-	145, // 39: hub.v1.AppendUserMessageResponse.persisted_at:type_name -> google.protobuf.Timestamp
+	150, // 38: hub.v1.AppendUserMessageResponse.pending_turn_at:type_name -> google.protobuf.Timestamp
+	150, // 39: hub.v1.AppendUserMessageResponse.persisted_at:type_name -> google.protobuf.Timestamp
 	1,   // 40: hub.v1.SessionTurnEndResponse.status:type_name -> hub.v1.SessionStatus
 	1,   // 41: hub.v1.WaitForTurnResponse.status:type_name -> hub.v1.SessionStatus
-	145, // 42: hub.v1.WaitForTurnResponse.pending_turn_at:type_name -> google.protobuf.Timestamp
-	59,  // 43: hub.v1.WaitForWorkResponse.work:type_name -> hub.v1.SessionWork
+	150, // 42: hub.v1.WaitForTurnResponse.pending_turn_at:type_name -> google.protobuf.Timestamp
+	60,  // 43: hub.v1.WaitForWorkResponse.work:type_name -> hub.v1.SessionWork
 	19,  // 44: hub.v1.SessionWork.kind:type_name -> hub.v1.WorkKind
 	1,   // 45: hub.v1.CloseSessionResponse.status:type_name -> hub.v1.SessionStatus
 	8,   // 46: hub.v1.ListMessagesRequest.direction:type_name -> hub.v1.ListMessagesDirection
-	73,  // 47: hub.v1.ListMessagesResponse.messages:type_name -> hub.v1.SessionMessage
+	74,  // 47: hub.v1.ListMessagesResponse.messages:type_name -> hub.v1.SessionMessage
 	1,   // 48: hub.v1.ListSessionsRequest.status:type_name -> hub.v1.SessionStatus
-	66,  // 49: hub.v1.ListSessionsResponse.sessions:type_name -> hub.v1.SessionSummary
+	67,  // 49: hub.v1.ListSessionsResponse.sessions:type_name -> hub.v1.SessionSummary
 	1,   // 50: hub.v1.SessionSummary.status:type_name -> hub.v1.SessionStatus
-	145, // 51: hub.v1.SessionSummary.created_at:type_name -> google.protobuf.Timestamp
-	145, // 52: hub.v1.SessionSummary.updated_at:type_name -> google.protobuf.Timestamp
-	145, // 53: hub.v1.Worktree.created_at:type_name -> google.protobuf.Timestamp
-	145, // 54: hub.v1.Worktree.updated_at:type_name -> google.protobuf.Timestamp
-	67,  // 55: hub.v1.RegisterWorktreeResponse.worktree:type_name -> hub.v1.Worktree
-	67,  // 56: hub.v1.ListWorktreesResponse.worktrees:type_name -> hub.v1.Worktree
+	150, // 51: hub.v1.SessionSummary.created_at:type_name -> google.protobuf.Timestamp
+	150, // 52: hub.v1.SessionSummary.updated_at:type_name -> google.protobuf.Timestamp
+	150, // 53: hub.v1.Worktree.created_at:type_name -> google.protobuf.Timestamp
+	150, // 54: hub.v1.Worktree.updated_at:type_name -> google.protobuf.Timestamp
+	68,  // 55: hub.v1.RegisterWorktreeResponse.worktree:type_name -> hub.v1.Worktree
+	68,  // 56: hub.v1.ListWorktreesResponse.worktrees:type_name -> hub.v1.Worktree
 	5,   // 57: hub.v1.MessageBlock.block_type:type_name -> hub.v1.BlockType
-	145, // 58: hub.v1.MessageBlock.created_at:type_name -> google.protobuf.Timestamp
+	150, // 58: hub.v1.MessageBlock.created_at:type_name -> google.protobuf.Timestamp
 	7,   // 59: hub.v1.MessageBlock.status:type_name -> hub.v1.MessageStatus
 	6,   // 60: hub.v1.SessionMessage.role:type_name -> hub.v1.MessageRole
 	7,   // 61: hub.v1.SessionMessage.status:type_name -> hub.v1.MessageStatus
-	72,  // 62: hub.v1.SessionMessage.blocks:type_name -> hub.v1.MessageBlock
-	145, // 63: hub.v1.SessionMessage.created_at:type_name -> google.protobuf.Timestamp
-	145, // 64: hub.v1.SessionMessage.settled_at:type_name -> google.protobuf.Timestamp
+	73,  // 62: hub.v1.SessionMessage.blocks:type_name -> hub.v1.MessageBlock
+	150, // 63: hub.v1.SessionMessage.created_at:type_name -> google.protobuf.Timestamp
+	150, // 64: hub.v1.SessionMessage.settled_at:type_name -> google.protobuf.Timestamp
 	1,   // 65: hub.v1.SessionSnapshot.status:type_name -> hub.v1.SessionStatus
-	73,  // 66: hub.v1.SessionSnapshot.messages:type_name -> hub.v1.SessionMessage
+	74,  // 66: hub.v1.SessionSnapshot.messages:type_name -> hub.v1.SessionMessage
 	5,   // 67: hub.v1.BlockDeltaEvent.block_type:type_name -> hub.v1.BlockType
 	6,   // 68: hub.v1.BlockDeltaEvent.role:type_name -> hub.v1.MessageRole
 	1,   // 69: hub.v1.SessionStatusEvent.previous_status:type_name -> hub.v1.SessionStatus
 	1,   // 70: hub.v1.SessionStatusEvent.new_status:type_name -> hub.v1.SessionStatus
-	116, // 71: hub.v1.ApprovalRequiredEvent.approvals:type_name -> hub.v1.ToolApproval
-	145, // 72: hub.v1.SubscribeSessionStreamResponse.timestamp:type_name -> google.protobuf.Timestamp
-	74,  // 73: hub.v1.SubscribeSessionStreamResponse.snapshot:type_name -> hub.v1.SessionSnapshot
-	75,  // 74: hub.v1.SubscribeSessionStreamResponse.block_delta:type_name -> hub.v1.BlockDeltaEvent
-	76,  // 75: hub.v1.SubscribeSessionStreamResponse.status_changed:type_name -> hub.v1.SessionStatusEvent
-	77,  // 76: hub.v1.SubscribeSessionStreamResponse.approval_required:type_name -> hub.v1.ApprovalRequiredEvent
-	78,  // 77: hub.v1.SubscribeSessionStreamResponse.reconnect_hint:type_name -> hub.v1.ReconnectHintEvent
+	118, // 71: hub.v1.ApprovalRequiredEvent.approvals:type_name -> hub.v1.ToolApproval
+	150, // 72: hub.v1.SubscribeSessionStreamResponse.timestamp:type_name -> google.protobuf.Timestamp
+	75,  // 73: hub.v1.SubscribeSessionStreamResponse.snapshot:type_name -> hub.v1.SessionSnapshot
+	76,  // 74: hub.v1.SubscribeSessionStreamResponse.block_delta:type_name -> hub.v1.BlockDeltaEvent
+	77,  // 75: hub.v1.SubscribeSessionStreamResponse.status_changed:type_name -> hub.v1.SessionStatusEvent
+	78,  // 76: hub.v1.SubscribeSessionStreamResponse.approval_required:type_name -> hub.v1.ApprovalRequiredEvent
+	79,  // 77: hub.v1.SubscribeSessionStreamResponse.reconnect_hint:type_name -> hub.v1.ReconnectHintEvent
 	9,   // 78: hub.v1.SecretMetadata.secret_type:type_name -> hub.v1.SecretType
-	145, // 79: hub.v1.SecretMetadata.expires_at:type_name -> google.protobuf.Timestamp
-	145, // 80: hub.v1.SecretMetadata.created_at:type_name -> google.protobuf.Timestamp
-	145, // 81: hub.v1.SecretMetadata.updated_at:type_name -> google.protobuf.Timestamp
+	150, // 79: hub.v1.SecretMetadata.expires_at:type_name -> google.protobuf.Timestamp
+	150, // 80: hub.v1.SecretMetadata.created_at:type_name -> google.protobuf.Timestamp
+	150, // 81: hub.v1.SecretMetadata.updated_at:type_name -> google.protobuf.Timestamp
 	9,   // 82: hub.v1.CreateSecretRequest.secret_type:type_name -> hub.v1.SecretType
-	145, // 83: hub.v1.CreateSecretRequest.expires_at:type_name -> google.protobuf.Timestamp
-	81,  // 84: hub.v1.CreateSecretResponse.secret:type_name -> hub.v1.SecretMetadata
-	81,  // 85: hub.v1.ListSecretsMetadataResponse.secrets:type_name -> hub.v1.SecretMetadata
+	150, // 83: hub.v1.CreateSecretRequest.expires_at:type_name -> google.protobuf.Timestamp
+	82,  // 84: hub.v1.CreateSecretResponse.secret:type_name -> hub.v1.SecretMetadata
+	82,  // 85: hub.v1.ListSecretsMetadataResponse.secrets:type_name -> hub.v1.SecretMetadata
 	10,  // 86: hub.v1.ModelProvider.provider_type:type_name -> hub.v1.ModelProviderType
-	145, // 87: hub.v1.ModelProvider.created_at:type_name -> google.protobuf.Timestamp
-	145, // 88: hub.v1.ModelProvider.updated_at:type_name -> google.protobuf.Timestamp
-	10,  // 89: hub.v1.UpsertModelProviderRequest.provider_type:type_name -> hub.v1.ModelProviderType
-	88,  // 90: hub.v1.UpsertModelProviderResponse.provider:type_name -> hub.v1.ModelProvider
-	88,  // 91: hub.v1.ListModelProvidersResponse.providers:type_name -> hub.v1.ModelProvider
-	95,  // 92: hub.v1.Model.pricing_per_1m:type_name -> hub.v1.ModelPricing
-	145, // 93: hub.v1.Model.created_at:type_name -> google.protobuf.Timestamp
-	145, // 94: hub.v1.Model.updated_at:type_name -> google.protobuf.Timestamp
-	95,  // 95: hub.v1.UpsertModelRequest.pricing_per_1m:type_name -> hub.v1.ModelPricing
-	96,  // 96: hub.v1.UpsertModelResponse.model:type_name -> hub.v1.Model
-	96,  // 97: hub.v1.ListModelsResponse.models:type_name -> hub.v1.Model
-	11,  // 98: hub.v1.Attachment.kind:type_name -> hub.v1.AttachmentKind
-	13,  // 99: hub.v1.Attachment.storage_backend:type_name -> hub.v1.StorageBackend
-	12,  // 100: hub.v1.Attachment.upload_status:type_name -> hub.v1.UploadStatus
-	145, // 101: hub.v1.Attachment.verified_at:type_name -> google.protobuf.Timestamp
-	145, // 102: hub.v1.Attachment.expires_at:type_name -> google.protobuf.Timestamp
-	145, // 103: hub.v1.Attachment.created_at:type_name -> google.protobuf.Timestamp
-	11,  // 104: hub.v1.CreateUploadURLRequest.kind:type_name -> hub.v1.AttachmentKind
-	144, // 105: hub.v1.CreateUploadURLResponse.upload_headers:type_name -> hub.v1.CreateUploadURLResponse.UploadHeadersEntry
-	145, // 106: hub.v1.CreateUploadURLResponse.expires_at:type_name -> google.protobuf.Timestamp
-	103, // 107: hub.v1.ConfirmUploadResponse.attachment:type_name -> hub.v1.Attachment
-	145, // 108: hub.v1.CreateDownloadURLResponse.expires_at:type_name -> google.protobuf.Timestamp
-	103, // 109: hub.v1.CreateDownloadURLResponse.attachment:type_name -> hub.v1.Attachment
-	11,  // 110: hub.v1.ListAttachmentsRequest.kind:type_name -> hub.v1.AttachmentKind
-	12,  // 111: hub.v1.ListAttachmentsRequest.upload_status:type_name -> hub.v1.UploadStatus
-	103, // 112: hub.v1.ListAttachmentsResponse.attachments:type_name -> hub.v1.Attachment
-	14,  // 113: hub.v1.ToolApproval.status:type_name -> hub.v1.ApprovalStatus
-	145, // 114: hub.v1.ToolApproval.expires_at:type_name -> google.protobuf.Timestamp
-	145, // 115: hub.v1.ToolApproval.created_at:type_name -> google.protobuf.Timestamp
-	145, // 116: hub.v1.ToolApproval.decided_at:type_name -> google.protobuf.Timestamp
-	15,  // 117: hub.v1.ToolApproval.decision:type_name -> hub.v1.ApprovalDecision
-	117, // 118: hub.v1.CreateApprovalBatchRequest.items:type_name -> hub.v1.ApprovalItemInput
-	116, // 119: hub.v1.CreateApprovalBatchResponse.approvals:type_name -> hub.v1.ToolApproval
-	116, // 120: hub.v1.ListPendingApprovalsResponse.approvals:type_name -> hub.v1.ToolApproval
-	116, // 121: hub.v1.GetApprovalResponse.approval:type_name -> hub.v1.ToolApproval
-	116, // 122: hub.v1.ListSessionApprovalsResponse.approvals:type_name -> hub.v1.ToolApproval
-	15,  // 123: hub.v1.ResolveApprovalRequest.decision:type_name -> hub.v1.ApprovalDecision
-	116, // 124: hub.v1.ResolveApprovalResponse.approval:type_name -> hub.v1.ToolApproval
-	16,  // 125: hub.v1.ApprovalExecution.status:type_name -> hub.v1.ApprovalExecutionStatus
-	145, // 126: hub.v1.ApprovalExecution.created_at:type_name -> google.protobuf.Timestamp
-	145, // 127: hub.v1.ApprovalExecution.completed_at:type_name -> google.protobuf.Timestamp
-	128, // 128: hub.v1.GetApprovalExecutionResponse.execution:type_name -> hub.v1.ApprovalExecution
-	17,  // 129: hub.v1.ClaimApprovalExecutionResponse.state:type_name -> hub.v1.ApprovalExecutionClaimState
-	128, // 130: hub.v1.ClaimApprovalExecutionResponse.execution:type_name -> hub.v1.ApprovalExecution
-	128, // 131: hub.v1.CompleteApprovalExecutionResponse.execution:type_name -> hub.v1.ApprovalExecution
-	18,  // 132: hub.v1.Checkpoint.ref_status:type_name -> hub.v1.CheckpointRefStatus
-	145, // 133: hub.v1.Checkpoint.created_at:type_name -> google.protobuf.Timestamp
-	135, // 134: hub.v1.CreateCheckpointResponse.checkpoint:type_name -> hub.v1.Checkpoint
-	135, // 135: hub.v1.ListCheckpointsResponse.checkpoints:type_name -> hub.v1.Checkpoint
-	135, // 136: hub.v1.PreflightRestoreCheckpointResponse.checkpoint:type_name -> hub.v1.Checkpoint
-	135, // 137: hub.v1.RestoreCheckpointResponse.restored_checkpoint:type_name -> hub.v1.Checkpoint
-	20,  // 138: hub.v1.HubControlService.AcquireWorktreeLease:input_type -> hub.v1.AcquireWorktreeLeaseRequest
-	22,  // 139: hub.v1.HubControlService.RenewWorktreeLease:input_type -> hub.v1.RenewWorktreeLeaseRequest
-	24,  // 140: hub.v1.HubControlService.ReleaseWorktreeLease:input_type -> hub.v1.ReleaseWorktreeLeaseRequest
-	26,  // 141: hub.v1.HubControlService.SessionClaim:input_type -> hub.v1.SessionClaimRequest
-	28,  // 142: hub.v1.HubControlService.SessionHeartbeat:input_type -> hub.v1.SessionHeartbeatRequest
-	30,  // 143: hub.v1.HubControlService.SessionFinish:input_type -> hub.v1.SessionFinishRequest
-	34,  // 144: hub.v1.HubControlService.ReportDeviceEndpoints:input_type -> hub.v1.ReportDeviceEndpointsRequest
-	39,  // 145: hub.v1.HubControlService.StreamChat:input_type -> hub.v1.StreamChatRequest
-	48,  // 146: hub.v1.HubControlService.PushMessageBlocks:input_type -> hub.v1.PushMessageBlocksRequest
-	51,  // 147: hub.v1.HubControlService.AppendUserMessage:input_type -> hub.v1.AppendUserMessageRequest
-	53,  // 148: hub.v1.HubControlService.SessionTurnEnd:input_type -> hub.v1.SessionTurnEndRequest
-	55,  // 149: hub.v1.HubControlService.WaitForTurn:input_type -> hub.v1.WaitForTurnRequest
-	57,  // 150: hub.v1.HubControlService.WaitForWork:input_type -> hub.v1.WaitForWorkRequest
-	60,  // 151: hub.v1.HubControlService.CloseSession:input_type -> hub.v1.CloseSessionRequest
-	62,  // 152: hub.v1.HubControlService.ListMessages:input_type -> hub.v1.ListMessagesRequest
-	64,  // 153: hub.v1.HubControlService.ListSessions:input_type -> hub.v1.ListSessionsRequest
-	79,  // 154: hub.v1.HubControlService.SubscribeSessionStream:input_type -> hub.v1.SubscribeSessionStreamRequest
-	68,  // 155: hub.v1.HubControlService.RegisterWorktree:input_type -> hub.v1.RegisterWorktreeRequest
-	70,  // 156: hub.v1.HubControlService.ListWorktrees:input_type -> hub.v1.ListWorktreesRequest
-	82,  // 157: hub.v1.VaultService.CreateSecret:input_type -> hub.v1.CreateSecretRequest
-	84,  // 158: hub.v1.VaultService.DeleteSecret:input_type -> hub.v1.DeleteSecretRequest
-	86,  // 159: hub.v1.VaultService.ListSecretsMetadata:input_type -> hub.v1.ListSecretsMetadataRequest
-	89,  // 160: hub.v1.VaultService.UpsertModelProvider:input_type -> hub.v1.UpsertModelProviderRequest
-	91,  // 161: hub.v1.VaultService.ListModelProviders:input_type -> hub.v1.ListModelProvidersRequest
-	93,  // 162: hub.v1.VaultService.DeleteModelProvider:input_type -> hub.v1.DeleteModelProviderRequest
-	97,  // 163: hub.v1.VaultService.UpsertModel:input_type -> hub.v1.UpsertModelRequest
-	99,  // 164: hub.v1.VaultService.ListModels:input_type -> hub.v1.ListModelsRequest
-	101, // 165: hub.v1.VaultService.DeleteModel:input_type -> hub.v1.DeleteModelRequest
-	104, // 166: hub.v1.StorageService.CreateUploadURL:input_type -> hub.v1.CreateUploadURLRequest
-	106, // 167: hub.v1.StorageService.ConfirmUpload:input_type -> hub.v1.ConfirmUploadRequest
-	108, // 168: hub.v1.StorageService.CreateDownloadURL:input_type -> hub.v1.CreateDownloadURLRequest
-	110, // 169: hub.v1.StorageService.ListAttachments:input_type -> hub.v1.ListAttachmentsRequest
-	112, // 170: hub.v1.StorageService.DeleteAttachment:input_type -> hub.v1.DeleteAttachmentRequest
-	114, // 171: hub.v1.StorageService.GetStorageUsage:input_type -> hub.v1.GetStorageUsageRequest
-	118, // 172: hub.v1.ApprovalService.CreateApprovalBatch:input_type -> hub.v1.CreateApprovalBatchRequest
-	120, // 173: hub.v1.ApprovalService.ListPendingApprovals:input_type -> hub.v1.ListPendingApprovalsRequest
-	122, // 174: hub.v1.ApprovalService.GetApproval:input_type -> hub.v1.GetApprovalRequest
-	126, // 175: hub.v1.ApprovalService.ResolveApproval:input_type -> hub.v1.ResolveApprovalRequest
-	124, // 176: hub.v1.ApprovalService.ListSessionApprovals:input_type -> hub.v1.ListSessionApprovalsRequest
-	129, // 177: hub.v1.ApprovalService.GetApprovalExecution:input_type -> hub.v1.GetApprovalExecutionRequest
-	131, // 178: hub.v1.ApprovalService.ClaimApprovalExecution:input_type -> hub.v1.ClaimApprovalExecutionRequest
-	133, // 179: hub.v1.ApprovalService.CompleteApprovalExecution:input_type -> hub.v1.CompleteApprovalExecutionRequest
-	136, // 180: hub.v1.CheckpointService.CreateCheckpoint:input_type -> hub.v1.CreateCheckpointRequest
-	138, // 181: hub.v1.CheckpointService.ListCheckpoints:input_type -> hub.v1.ListCheckpointsRequest
-	140, // 182: hub.v1.CheckpointService.PreflightRestoreCheckpoint:input_type -> hub.v1.PreflightRestoreCheckpointRequest
-	142, // 183: hub.v1.CheckpointService.RestoreCheckpoint:input_type -> hub.v1.RestoreCheckpointRequest
-	21,  // 184: hub.v1.HubControlService.AcquireWorktreeLease:output_type -> hub.v1.AcquireWorktreeLeaseResponse
-	23,  // 185: hub.v1.HubControlService.RenewWorktreeLease:output_type -> hub.v1.RenewWorktreeLeaseResponse
-	25,  // 186: hub.v1.HubControlService.ReleaseWorktreeLease:output_type -> hub.v1.ReleaseWorktreeLeaseResponse
-	27,  // 187: hub.v1.HubControlService.SessionClaim:output_type -> hub.v1.SessionClaimResponse
-	29,  // 188: hub.v1.HubControlService.SessionHeartbeat:output_type -> hub.v1.SessionHeartbeatResponse
-	31,  // 189: hub.v1.HubControlService.SessionFinish:output_type -> hub.v1.SessionFinishResponse
-	35,  // 190: hub.v1.HubControlService.ReportDeviceEndpoints:output_type -> hub.v1.ReportDeviceEndpointsResponse
-	46,  // 191: hub.v1.HubControlService.StreamChat:output_type -> hub.v1.StreamChatResponse
-	49,  // 192: hub.v1.HubControlService.PushMessageBlocks:output_type -> hub.v1.PushMessageBlocksResponse
-	52,  // 193: hub.v1.HubControlService.AppendUserMessage:output_type -> hub.v1.AppendUserMessageResponse
-	54,  // 194: hub.v1.HubControlService.SessionTurnEnd:output_type -> hub.v1.SessionTurnEndResponse
-	56,  // 195: hub.v1.HubControlService.WaitForTurn:output_type -> hub.v1.WaitForTurnResponse
-	58,  // 196: hub.v1.HubControlService.WaitForWork:output_type -> hub.v1.WaitForWorkResponse
-	61,  // 197: hub.v1.HubControlService.CloseSession:output_type -> hub.v1.CloseSessionResponse
-	63,  // 198: hub.v1.HubControlService.ListMessages:output_type -> hub.v1.ListMessagesResponse
-	65,  // 199: hub.v1.HubControlService.ListSessions:output_type -> hub.v1.ListSessionsResponse
-	80,  // 200: hub.v1.HubControlService.SubscribeSessionStream:output_type -> hub.v1.SubscribeSessionStreamResponse
-	69,  // 201: hub.v1.HubControlService.RegisterWorktree:output_type -> hub.v1.RegisterWorktreeResponse
-	71,  // 202: hub.v1.HubControlService.ListWorktrees:output_type -> hub.v1.ListWorktreesResponse
-	83,  // 203: hub.v1.VaultService.CreateSecret:output_type -> hub.v1.CreateSecretResponse
-	85,  // 204: hub.v1.VaultService.DeleteSecret:output_type -> hub.v1.DeleteSecretResponse
-	87,  // 205: hub.v1.VaultService.ListSecretsMetadata:output_type -> hub.v1.ListSecretsMetadataResponse
-	90,  // 206: hub.v1.VaultService.UpsertModelProvider:output_type -> hub.v1.UpsertModelProviderResponse
-	92,  // 207: hub.v1.VaultService.ListModelProviders:output_type -> hub.v1.ListModelProvidersResponse
-	94,  // 208: hub.v1.VaultService.DeleteModelProvider:output_type -> hub.v1.DeleteModelProviderResponse
-	98,  // 209: hub.v1.VaultService.UpsertModel:output_type -> hub.v1.UpsertModelResponse
-	100, // 210: hub.v1.VaultService.ListModels:output_type -> hub.v1.ListModelsResponse
-	102, // 211: hub.v1.VaultService.DeleteModel:output_type -> hub.v1.DeleteModelResponse
-	105, // 212: hub.v1.StorageService.CreateUploadURL:output_type -> hub.v1.CreateUploadURLResponse
-	107, // 213: hub.v1.StorageService.ConfirmUpload:output_type -> hub.v1.ConfirmUploadResponse
-	109, // 214: hub.v1.StorageService.CreateDownloadURL:output_type -> hub.v1.CreateDownloadURLResponse
-	111, // 215: hub.v1.StorageService.ListAttachments:output_type -> hub.v1.ListAttachmentsResponse
-	113, // 216: hub.v1.StorageService.DeleteAttachment:output_type -> hub.v1.DeleteAttachmentResponse
-	115, // 217: hub.v1.StorageService.GetStorageUsage:output_type -> hub.v1.GetStorageUsageResponse
-	119, // 218: hub.v1.ApprovalService.CreateApprovalBatch:output_type -> hub.v1.CreateApprovalBatchResponse
-	121, // 219: hub.v1.ApprovalService.ListPendingApprovals:output_type -> hub.v1.ListPendingApprovalsResponse
-	123, // 220: hub.v1.ApprovalService.GetApproval:output_type -> hub.v1.GetApprovalResponse
-	127, // 221: hub.v1.ApprovalService.ResolveApproval:output_type -> hub.v1.ResolveApprovalResponse
-	125, // 222: hub.v1.ApprovalService.ListSessionApprovals:output_type -> hub.v1.ListSessionApprovalsResponse
-	130, // 223: hub.v1.ApprovalService.GetApprovalExecution:output_type -> hub.v1.GetApprovalExecutionResponse
-	132, // 224: hub.v1.ApprovalService.ClaimApprovalExecution:output_type -> hub.v1.ClaimApprovalExecutionResponse
-	134, // 225: hub.v1.ApprovalService.CompleteApprovalExecution:output_type -> hub.v1.CompleteApprovalExecutionResponse
-	137, // 226: hub.v1.CheckpointService.CreateCheckpoint:output_type -> hub.v1.CreateCheckpointResponse
-	139, // 227: hub.v1.CheckpointService.ListCheckpoints:output_type -> hub.v1.ListCheckpointsResponse
-	141, // 228: hub.v1.CheckpointService.PreflightRestoreCheckpoint:output_type -> hub.v1.PreflightRestoreCheckpointResponse
-	143, // 229: hub.v1.CheckpointService.RestoreCheckpoint:output_type -> hub.v1.RestoreCheckpointResponse
-	184, // [184:230] is the sub-list for method output_type
-	138, // [138:184] is the sub-list for method input_type
-	138, // [138:138] is the sub-list for extension type_name
-	138, // [138:138] is the sub-list for extension extendee
-	0,   // [0:138] is the sub-list for field type_name
+	150, // 87: hub.v1.ModelProvider.created_at:type_name -> google.protobuf.Timestamp
+	150, // 88: hub.v1.ModelProvider.updated_at:type_name -> google.protobuf.Timestamp
+	146, // 89: hub.v1.ModelProvider.extra_headers:type_name -> hub.v1.ModelProvider.ExtraHeadersEntry
+	10,  // 90: hub.v1.UpsertModelProviderRequest.provider_type:type_name -> hub.v1.ModelProviderType
+	147, // 91: hub.v1.UpsertModelProviderRequest.extra_headers:type_name -> hub.v1.UpsertModelProviderRequest.ExtraHeadersEntry
+	89,  // 92: hub.v1.UpsertModelProviderResponse.provider:type_name -> hub.v1.ModelProvider
+	89,  // 93: hub.v1.ListModelProvidersResponse.providers:type_name -> hub.v1.ModelProvider
+	148, // 94: hub.v1.ModelCapabilities.extra_flags:type_name -> hub.v1.ModelCapabilities.ExtraFlagsEntry
+	96,  // 95: hub.v1.Model.pricing_per_1m:type_name -> hub.v1.ModelPricing
+	150, // 96: hub.v1.Model.created_at:type_name -> google.protobuf.Timestamp
+	150, // 97: hub.v1.Model.updated_at:type_name -> google.protobuf.Timestamp
+	97,  // 98: hub.v1.Model.capabilities:type_name -> hub.v1.ModelCapabilities
+	96,  // 99: hub.v1.UpsertModelRequest.pricing_per_1m:type_name -> hub.v1.ModelPricing
+	97,  // 100: hub.v1.UpsertModelRequest.capabilities:type_name -> hub.v1.ModelCapabilities
+	98,  // 101: hub.v1.UpsertModelResponse.model:type_name -> hub.v1.Model
+	98,  // 102: hub.v1.ListModelsResponse.models:type_name -> hub.v1.Model
+	11,  // 103: hub.v1.Attachment.kind:type_name -> hub.v1.AttachmentKind
+	13,  // 104: hub.v1.Attachment.storage_backend:type_name -> hub.v1.StorageBackend
+	12,  // 105: hub.v1.Attachment.upload_status:type_name -> hub.v1.UploadStatus
+	150, // 106: hub.v1.Attachment.verified_at:type_name -> google.protobuf.Timestamp
+	150, // 107: hub.v1.Attachment.expires_at:type_name -> google.protobuf.Timestamp
+	150, // 108: hub.v1.Attachment.created_at:type_name -> google.protobuf.Timestamp
+	11,  // 109: hub.v1.CreateUploadURLRequest.kind:type_name -> hub.v1.AttachmentKind
+	149, // 110: hub.v1.CreateUploadURLResponse.upload_headers:type_name -> hub.v1.CreateUploadURLResponse.UploadHeadersEntry
+	150, // 111: hub.v1.CreateUploadURLResponse.expires_at:type_name -> google.protobuf.Timestamp
+	105, // 112: hub.v1.ConfirmUploadResponse.attachment:type_name -> hub.v1.Attachment
+	150, // 113: hub.v1.CreateDownloadURLResponse.expires_at:type_name -> google.protobuf.Timestamp
+	105, // 114: hub.v1.CreateDownloadURLResponse.attachment:type_name -> hub.v1.Attachment
+	11,  // 115: hub.v1.ListAttachmentsRequest.kind:type_name -> hub.v1.AttachmentKind
+	12,  // 116: hub.v1.ListAttachmentsRequest.upload_status:type_name -> hub.v1.UploadStatus
+	105, // 117: hub.v1.ListAttachmentsResponse.attachments:type_name -> hub.v1.Attachment
+	14,  // 118: hub.v1.ToolApproval.status:type_name -> hub.v1.ApprovalStatus
+	150, // 119: hub.v1.ToolApproval.expires_at:type_name -> google.protobuf.Timestamp
+	150, // 120: hub.v1.ToolApproval.created_at:type_name -> google.protobuf.Timestamp
+	150, // 121: hub.v1.ToolApproval.decided_at:type_name -> google.protobuf.Timestamp
+	15,  // 122: hub.v1.ToolApproval.decision:type_name -> hub.v1.ApprovalDecision
+	119, // 123: hub.v1.CreateApprovalBatchRequest.items:type_name -> hub.v1.ApprovalItemInput
+	118, // 124: hub.v1.CreateApprovalBatchResponse.approvals:type_name -> hub.v1.ToolApproval
+	118, // 125: hub.v1.ListPendingApprovalsResponse.approvals:type_name -> hub.v1.ToolApproval
+	118, // 126: hub.v1.GetApprovalResponse.approval:type_name -> hub.v1.ToolApproval
+	118, // 127: hub.v1.ListSessionApprovalsResponse.approvals:type_name -> hub.v1.ToolApproval
+	15,  // 128: hub.v1.ResolveApprovalRequest.decision:type_name -> hub.v1.ApprovalDecision
+	118, // 129: hub.v1.ResolveApprovalResponse.approval:type_name -> hub.v1.ToolApproval
+	16,  // 130: hub.v1.ApprovalExecution.status:type_name -> hub.v1.ApprovalExecutionStatus
+	150, // 131: hub.v1.ApprovalExecution.created_at:type_name -> google.protobuf.Timestamp
+	150, // 132: hub.v1.ApprovalExecution.completed_at:type_name -> google.protobuf.Timestamp
+	130, // 133: hub.v1.GetApprovalExecutionResponse.execution:type_name -> hub.v1.ApprovalExecution
+	17,  // 134: hub.v1.ClaimApprovalExecutionResponse.state:type_name -> hub.v1.ApprovalExecutionClaimState
+	130, // 135: hub.v1.ClaimApprovalExecutionResponse.execution:type_name -> hub.v1.ApprovalExecution
+	130, // 136: hub.v1.CompleteApprovalExecutionResponse.execution:type_name -> hub.v1.ApprovalExecution
+	18,  // 137: hub.v1.Checkpoint.ref_status:type_name -> hub.v1.CheckpointRefStatus
+	150, // 138: hub.v1.Checkpoint.created_at:type_name -> google.protobuf.Timestamp
+	137, // 139: hub.v1.CreateCheckpointResponse.checkpoint:type_name -> hub.v1.Checkpoint
+	137, // 140: hub.v1.ListCheckpointsResponse.checkpoints:type_name -> hub.v1.Checkpoint
+	137, // 141: hub.v1.PreflightRestoreCheckpointResponse.checkpoint:type_name -> hub.v1.Checkpoint
+	20,  // 142: hub.v1.PreflightRestoreCheckpointResponse.restore_scope:type_name -> hub.v1.CheckpointRestoreScope
+	20,  // 143: hub.v1.RestoreCheckpointRequest.restore_scope:type_name -> hub.v1.CheckpointRestoreScope
+	137, // 144: hub.v1.RestoreCheckpointResponse.restored_checkpoint:type_name -> hub.v1.Checkpoint
+	21,  // 145: hub.v1.HubControlService.AcquireWorktreeLease:input_type -> hub.v1.AcquireWorktreeLeaseRequest
+	23,  // 146: hub.v1.HubControlService.RenewWorktreeLease:input_type -> hub.v1.RenewWorktreeLeaseRequest
+	25,  // 147: hub.v1.HubControlService.ReleaseWorktreeLease:input_type -> hub.v1.ReleaseWorktreeLeaseRequest
+	27,  // 148: hub.v1.HubControlService.SessionClaim:input_type -> hub.v1.SessionClaimRequest
+	29,  // 149: hub.v1.HubControlService.SessionHeartbeat:input_type -> hub.v1.SessionHeartbeatRequest
+	31,  // 150: hub.v1.HubControlService.SessionFinish:input_type -> hub.v1.SessionFinishRequest
+	35,  // 151: hub.v1.HubControlService.ReportDeviceEndpoints:input_type -> hub.v1.ReportDeviceEndpointsRequest
+	40,  // 152: hub.v1.HubControlService.StreamChat:input_type -> hub.v1.StreamChatRequest
+	49,  // 153: hub.v1.HubControlService.PushMessageBlocks:input_type -> hub.v1.PushMessageBlocksRequest
+	52,  // 154: hub.v1.HubControlService.AppendUserMessage:input_type -> hub.v1.AppendUserMessageRequest
+	54,  // 155: hub.v1.HubControlService.SessionTurnEnd:input_type -> hub.v1.SessionTurnEndRequest
+	56,  // 156: hub.v1.HubControlService.WaitForTurn:input_type -> hub.v1.WaitForTurnRequest
+	58,  // 157: hub.v1.HubControlService.WaitForWork:input_type -> hub.v1.WaitForWorkRequest
+	61,  // 158: hub.v1.HubControlService.CloseSession:input_type -> hub.v1.CloseSessionRequest
+	63,  // 159: hub.v1.HubControlService.ListMessages:input_type -> hub.v1.ListMessagesRequest
+	65,  // 160: hub.v1.HubControlService.ListSessions:input_type -> hub.v1.ListSessionsRequest
+	80,  // 161: hub.v1.HubControlService.SubscribeSessionStream:input_type -> hub.v1.SubscribeSessionStreamRequest
+	69,  // 162: hub.v1.HubControlService.RegisterWorktree:input_type -> hub.v1.RegisterWorktreeRequest
+	71,  // 163: hub.v1.HubControlService.ListWorktrees:input_type -> hub.v1.ListWorktreesRequest
+	83,  // 164: hub.v1.VaultService.CreateSecret:input_type -> hub.v1.CreateSecretRequest
+	85,  // 165: hub.v1.VaultService.DeleteSecret:input_type -> hub.v1.DeleteSecretRequest
+	87,  // 166: hub.v1.VaultService.ListSecretsMetadata:input_type -> hub.v1.ListSecretsMetadataRequest
+	90,  // 167: hub.v1.VaultService.UpsertModelProvider:input_type -> hub.v1.UpsertModelProviderRequest
+	92,  // 168: hub.v1.VaultService.ListModelProviders:input_type -> hub.v1.ListModelProvidersRequest
+	94,  // 169: hub.v1.VaultService.DeleteModelProvider:input_type -> hub.v1.DeleteModelProviderRequest
+	99,  // 170: hub.v1.VaultService.UpsertModel:input_type -> hub.v1.UpsertModelRequest
+	101, // 171: hub.v1.VaultService.ListModels:input_type -> hub.v1.ListModelsRequest
+	103, // 172: hub.v1.VaultService.DeleteModel:input_type -> hub.v1.DeleteModelRequest
+	106, // 173: hub.v1.StorageService.CreateUploadURL:input_type -> hub.v1.CreateUploadURLRequest
+	108, // 174: hub.v1.StorageService.ConfirmUpload:input_type -> hub.v1.ConfirmUploadRequest
+	110, // 175: hub.v1.StorageService.CreateDownloadURL:input_type -> hub.v1.CreateDownloadURLRequest
+	112, // 176: hub.v1.StorageService.ListAttachments:input_type -> hub.v1.ListAttachmentsRequest
+	114, // 177: hub.v1.StorageService.DeleteAttachment:input_type -> hub.v1.DeleteAttachmentRequest
+	116, // 178: hub.v1.StorageService.GetStorageUsage:input_type -> hub.v1.GetStorageUsageRequest
+	120, // 179: hub.v1.ApprovalService.CreateApprovalBatch:input_type -> hub.v1.CreateApprovalBatchRequest
+	122, // 180: hub.v1.ApprovalService.ListPendingApprovals:input_type -> hub.v1.ListPendingApprovalsRequest
+	124, // 181: hub.v1.ApprovalService.GetApproval:input_type -> hub.v1.GetApprovalRequest
+	128, // 182: hub.v1.ApprovalService.ResolveApproval:input_type -> hub.v1.ResolveApprovalRequest
+	126, // 183: hub.v1.ApprovalService.ListSessionApprovals:input_type -> hub.v1.ListSessionApprovalsRequest
+	131, // 184: hub.v1.ApprovalService.GetApprovalExecution:input_type -> hub.v1.GetApprovalExecutionRequest
+	133, // 185: hub.v1.ApprovalService.ClaimApprovalExecution:input_type -> hub.v1.ClaimApprovalExecutionRequest
+	135, // 186: hub.v1.ApprovalService.CompleteApprovalExecution:input_type -> hub.v1.CompleteApprovalExecutionRequest
+	138, // 187: hub.v1.CheckpointService.CreateCheckpoint:input_type -> hub.v1.CreateCheckpointRequest
+	140, // 188: hub.v1.CheckpointService.ListCheckpoints:input_type -> hub.v1.ListCheckpointsRequest
+	142, // 189: hub.v1.CheckpointService.PreflightRestoreCheckpoint:input_type -> hub.v1.PreflightRestoreCheckpointRequest
+	144, // 190: hub.v1.CheckpointService.RestoreCheckpoint:input_type -> hub.v1.RestoreCheckpointRequest
+	22,  // 191: hub.v1.HubControlService.AcquireWorktreeLease:output_type -> hub.v1.AcquireWorktreeLeaseResponse
+	24,  // 192: hub.v1.HubControlService.RenewWorktreeLease:output_type -> hub.v1.RenewWorktreeLeaseResponse
+	26,  // 193: hub.v1.HubControlService.ReleaseWorktreeLease:output_type -> hub.v1.ReleaseWorktreeLeaseResponse
+	28,  // 194: hub.v1.HubControlService.SessionClaim:output_type -> hub.v1.SessionClaimResponse
+	30,  // 195: hub.v1.HubControlService.SessionHeartbeat:output_type -> hub.v1.SessionHeartbeatResponse
+	32,  // 196: hub.v1.HubControlService.SessionFinish:output_type -> hub.v1.SessionFinishResponse
+	36,  // 197: hub.v1.HubControlService.ReportDeviceEndpoints:output_type -> hub.v1.ReportDeviceEndpointsResponse
+	47,  // 198: hub.v1.HubControlService.StreamChat:output_type -> hub.v1.StreamChatResponse
+	50,  // 199: hub.v1.HubControlService.PushMessageBlocks:output_type -> hub.v1.PushMessageBlocksResponse
+	53,  // 200: hub.v1.HubControlService.AppendUserMessage:output_type -> hub.v1.AppendUserMessageResponse
+	55,  // 201: hub.v1.HubControlService.SessionTurnEnd:output_type -> hub.v1.SessionTurnEndResponse
+	57,  // 202: hub.v1.HubControlService.WaitForTurn:output_type -> hub.v1.WaitForTurnResponse
+	59,  // 203: hub.v1.HubControlService.WaitForWork:output_type -> hub.v1.WaitForWorkResponse
+	62,  // 204: hub.v1.HubControlService.CloseSession:output_type -> hub.v1.CloseSessionResponse
+	64,  // 205: hub.v1.HubControlService.ListMessages:output_type -> hub.v1.ListMessagesResponse
+	66,  // 206: hub.v1.HubControlService.ListSessions:output_type -> hub.v1.ListSessionsResponse
+	81,  // 207: hub.v1.HubControlService.SubscribeSessionStream:output_type -> hub.v1.SubscribeSessionStreamResponse
+	70,  // 208: hub.v1.HubControlService.RegisterWorktree:output_type -> hub.v1.RegisterWorktreeResponse
+	72,  // 209: hub.v1.HubControlService.ListWorktrees:output_type -> hub.v1.ListWorktreesResponse
+	84,  // 210: hub.v1.VaultService.CreateSecret:output_type -> hub.v1.CreateSecretResponse
+	86,  // 211: hub.v1.VaultService.DeleteSecret:output_type -> hub.v1.DeleteSecretResponse
+	88,  // 212: hub.v1.VaultService.ListSecretsMetadata:output_type -> hub.v1.ListSecretsMetadataResponse
+	91,  // 213: hub.v1.VaultService.UpsertModelProvider:output_type -> hub.v1.UpsertModelProviderResponse
+	93,  // 214: hub.v1.VaultService.ListModelProviders:output_type -> hub.v1.ListModelProvidersResponse
+	95,  // 215: hub.v1.VaultService.DeleteModelProvider:output_type -> hub.v1.DeleteModelProviderResponse
+	100, // 216: hub.v1.VaultService.UpsertModel:output_type -> hub.v1.UpsertModelResponse
+	102, // 217: hub.v1.VaultService.ListModels:output_type -> hub.v1.ListModelsResponse
+	104, // 218: hub.v1.VaultService.DeleteModel:output_type -> hub.v1.DeleteModelResponse
+	107, // 219: hub.v1.StorageService.CreateUploadURL:output_type -> hub.v1.CreateUploadURLResponse
+	109, // 220: hub.v1.StorageService.ConfirmUpload:output_type -> hub.v1.ConfirmUploadResponse
+	111, // 221: hub.v1.StorageService.CreateDownloadURL:output_type -> hub.v1.CreateDownloadURLResponse
+	113, // 222: hub.v1.StorageService.ListAttachments:output_type -> hub.v1.ListAttachmentsResponse
+	115, // 223: hub.v1.StorageService.DeleteAttachment:output_type -> hub.v1.DeleteAttachmentResponse
+	117, // 224: hub.v1.StorageService.GetStorageUsage:output_type -> hub.v1.GetStorageUsageResponse
+	121, // 225: hub.v1.ApprovalService.CreateApprovalBatch:output_type -> hub.v1.CreateApprovalBatchResponse
+	123, // 226: hub.v1.ApprovalService.ListPendingApprovals:output_type -> hub.v1.ListPendingApprovalsResponse
+	125, // 227: hub.v1.ApprovalService.GetApproval:output_type -> hub.v1.GetApprovalResponse
+	129, // 228: hub.v1.ApprovalService.ResolveApproval:output_type -> hub.v1.ResolveApprovalResponse
+	127, // 229: hub.v1.ApprovalService.ListSessionApprovals:output_type -> hub.v1.ListSessionApprovalsResponse
+	132, // 230: hub.v1.ApprovalService.GetApprovalExecution:output_type -> hub.v1.GetApprovalExecutionResponse
+	134, // 231: hub.v1.ApprovalService.ClaimApprovalExecution:output_type -> hub.v1.ClaimApprovalExecutionResponse
+	136, // 232: hub.v1.ApprovalService.CompleteApprovalExecution:output_type -> hub.v1.CompleteApprovalExecutionResponse
+	139, // 233: hub.v1.CheckpointService.CreateCheckpoint:output_type -> hub.v1.CreateCheckpointResponse
+	141, // 234: hub.v1.CheckpointService.ListCheckpoints:output_type -> hub.v1.ListCheckpointsResponse
+	143, // 235: hub.v1.CheckpointService.PreflightRestoreCheckpoint:output_type -> hub.v1.PreflightRestoreCheckpointResponse
+	145, // 236: hub.v1.CheckpointService.RestoreCheckpoint:output_type -> hub.v1.RestoreCheckpointResponse
+	191, // [191:237] is the sub-list for method output_type
+	145, // [145:191] is the sub-list for method input_type
+	145, // [145:145] is the sub-list for extension type_name
+	145, // [145:145] is the sub-list for extension extendee
+	0,   // [0:145] is the sub-list for field type_name
 }
 
 func init() { file_hub_v1_hub_proto_init() }
@@ -12887,16 +13232,19 @@ func file_hub_v1_hub_proto_init() {
 		(*SubscribeSessionStreamResponse_ApprovalRequired)(nil),
 		(*SubscribeSessionStreamResponse_ReconnectHint)(nil),
 	}
-	file_hub_v1_hub_proto_msgTypes[100].OneofWrappers = []any{}
-	file_hub_v1_hub_proto_msgTypes[102].OneofWrappers = []any{}
-	file_hub_v1_hub_proto_msgTypes[104].OneofWrappers = []any{}
+	file_hub_v1_hub_proto_msgTypes[71].OneofWrappers = []any{}
+	file_hub_v1_hub_proto_msgTypes[76].OneofWrappers = []any{}
+	file_hub_v1_hub_proto_msgTypes[80].OneofWrappers = []any{}
+	file_hub_v1_hub_proto_msgTypes[101].OneofWrappers = []any{}
+	file_hub_v1_hub_proto_msgTypes[103].OneofWrappers = []any{}
+	file_hub_v1_hub_proto_msgTypes[105].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hub_v1_hub_proto_rawDesc), len(file_hub_v1_hub_proto_rawDesc)),
-			NumEnums:      20,
-			NumMessages:   125,
+			NumEnums:      21,
+			NumMessages:   129,
 			NumExtensions: 0,
 			NumServices:   5,
 		},

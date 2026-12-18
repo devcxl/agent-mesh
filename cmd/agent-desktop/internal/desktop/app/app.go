@@ -274,6 +274,10 @@ type Options struct {
 	// active launch mode. It lets a live single<->daemon switch follow the
 	// node's mode-scoped default socket/token paths.
 	NodeEndpointForMode func(mode string) (socketPath, tokenFile string)
+	// NodeConfigPath and NodeConfigSource record any discovered node.json
+	// (empty when the node has not been enrolled yet).
+	NodeConfigPath   string
+	NodeConfigSource string
 	// SaveNodeSettings persists a validated/requested settings intent before
 	// the app applies it. Nil keeps settings in memory (tests).
 	SaveNodeSettings   func(NodeSettings) error
@@ -512,6 +516,8 @@ func New(opts Options) *App {
 				DesiredAutostart:      desired.Autostart,
 				DesiredMode:           desired.Mode,
 				DesiredMaxSessions:    desired.MaxSessions,
+				ConfigPath:            strings.TrimSpace(opts.NodeConfigPath),
+				ConfigSource:          strings.TrimSpace(opts.NodeConfigSource),
 			},
 		},
 	}

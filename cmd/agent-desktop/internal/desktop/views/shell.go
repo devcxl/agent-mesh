@@ -151,6 +151,7 @@ type Actions interface {
 	NodeBin() string
 	SetNodeBin(path string) error
 	DetectNodeBin() string
+	SetupLocalNode() error
 
 	// Admin console (issue #123).
 	RefreshAdmin()
@@ -244,8 +245,8 @@ type Shell struct {
 
 	boardLists map[string]*ui.ListState
 
-	palette        command.State
-	sessionsList   *ui.ListState
+	palette            command.State
+	sessionsList       *ui.ListState
 	settingsNotice     string
 	nodeBinInput       string
 	nodeBinInit        bool
@@ -336,6 +337,7 @@ type Shell struct {
 	// they are cleared on submit and never copied into app.State.
 	adminProviderOpen       bool
 	adminProviderEditID     string
+	adminProviderScope      int
 	adminProviderName       string
 	adminProviderType       int
 	adminProviderBaseURL    string
@@ -494,6 +496,7 @@ func (s *Shell) resetWorkspaceScoped() {
 	s.adminTokenTTL = ""
 	s.adminProviderOpen = false
 	s.adminProviderEditID = ""
+	s.adminProviderScope = 0
 	s.adminProviderSecret = 0
 	s.adminModelOpen = false
 	s.adminModelEditID = ""

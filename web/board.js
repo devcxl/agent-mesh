@@ -313,7 +313,7 @@ export class BoardView {
       return null;
     }
     const [modelsRes, agentsRes, devicesRes] = await Promise.allSettled([
-      listModels(),
+      listModels({ workspaceId, includeGlobal: true }),
       listAgents(workspaceId, { includeGlobal: true }),
       listDevices(workspaceId, {}),
     ]);

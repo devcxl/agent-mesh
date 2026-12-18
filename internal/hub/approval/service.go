@@ -988,8 +988,12 @@ func (s *Service) CreateNotificationChannel(
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", maxIdempotencyKeyLen))
 	}
 
+	rawCfg, err := ChannelConfigToJSON(msg.GetChannelType(), msg.GetConfig(), msg.GetConfigJson())
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
 	cfgBytes := []byte("{}")
-	if rawCfg := strings.TrimSpace(msg.GetConfigJson()); rawCfg != "" {
+	if strings.TrimSpace(rawCfg) != "" {
 		if !json.Valid([]byte(rawCfg)) {
 			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("config_json must be valid JSON"))
 		}
@@ -3293,12 +3297,163 @@ func (r ChannelRecord) toProto() *authv1.NotificationChannel {
 		ChannelType: r.ChannelType,
 		Name:        r.Name,
 		ConfigJson:  string(r.ConfigJSON),
+		Config:      ChannelConfigFromJSON(r.ChannelType, r.ConfigJSON),
 		SecretId:    uuidPtrString(r.SecretID),
 		IsEnabled:   r.IsEnabled,
 		CreatedAt:   timestamppb.New(r.CreatedAt.UTC()),
 		UpdatedAt:   timestamppb.New(r.UpdatedAt.UTC()),
 	}
 	return out
+}
+
+// ChannelConfigToJSON converts a typed NotificationChannelConfig into canonical JSON,
+// falling back to fallbackJSON when cfg is nil.
+func ChannelConfigToJSON(ct authv1.NotificationChannelType, cfg *authv1.NotificationChannelConfig, fallbackJSON string) (string, error) {
+	if cfg == nil || cfg.Config == nil {
+		return fallbackJSON, nil
+	}
+	m := make(map[string]any)
+	switch v := cfg.Config.(type) {
+	case *authv1.NotificationChannelConfig_Webhook:
+		if ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_UNSPECIFIED && ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEBHOOK {
+			return "", errors.New("config.webhook does not match channel_type")
+		}
+		m["url"] = strings.TrimSpace(v.Webhook.GetUrl())
+	case *authv1.NotificationChannelConfig_WebPush:
+		if ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_UNSPECIFIED && ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEB_PUSH {
+			return "", errors.New("config.web_push does not match channel_type")
+		}
+		m["endpoint"] = strings.TrimSpace(v.WebPush.GetEndpoint())
+		if k := v.WebPush.GetKeys(); k != nil {
+			m["keys"] = map[string]string{
+				"p256dh": strings.TrimSpace(k.GetP256Dh()),
+				"auth":   strings.TrimSpace(k.GetAuth()),
+			}
+		}
+	case *authv1.NotificationChannelConfig_Ntfy:
+		if ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_UNSPECIFIED && ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_NTFY {
+			return "", errors.New("config.ntfy does not match channel_type")
+		}
+		setIfNonEmpty(m, "server_url", v.Ntfy.GetServerUrl())
+		setIfNonEmpty(m, "topic", v.Ntfy.GetTopic())
+		setIfNonEmpty(m, "url", v.Ntfy.GetUrl())
+		setIfNonEmpty(m, "priority", v.Ntfy.GetPriority())
+	case *authv1.NotificationChannelConfig_Bark:
+		if ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_UNSPECIFIED && ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_BARK {
+			return "", errors.New("config.bark does not match channel_type")
+		}
+		setIfNonEmpty(m, "server_url", v.Bark.GetServerUrl())
+		setIfNonEmpty(m, "sound", v.Bark.GetSound())
+		setIfNonEmpty(m, "group", v.Bark.GetGroup())
+	case *authv1.NotificationChannelConfig_Telegram:
+		if ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_UNSPECIFIED && ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_TELEGRAM {
+			return "", errors.New("config.telegram does not match channel_type")
+		}
+		setIfNonEmpty(m, "chat_id", v.Telegram.GetChatId())
+		setIfNonEmpty(m, "api_base_url", v.Telegram.GetApiBaseUrl())
+	case *authv1.NotificationChannelConfig_Slack:
+		if ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_UNSPECIFIED && ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_SLACK {
+			return "", errors.New("config.slack does not match channel_type")
+		}
+		setIfNonEmpty(m, "webhook_url", v.Slack.GetWebhookUrl())
+		setIfNonEmpty(m, "channel", v.Slack.GetChannel())
+	case *authv1.NotificationChannelConfig_Feishu:
+		if ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_UNSPECIFIED && ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_FEISHU {
+			return "", errors.New("config.feishu does not match channel_type")
+		}
+		setIfNonEmpty(m, "webhook_url", v.Feishu.GetWebhookUrl())
+	case *authv1.NotificationChannelConfig_Wecom:
+		if ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_UNSPECIFIED && ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WECOM {
+			return "", errors.New("config.wecom does not match channel_type")
+		}
+		setIfNonEmpty(m, "webhook_url", v.Wecom.GetWebhookUrl())
+	case *authv1.NotificationChannelConfig_Email:
+		if ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_UNSPECIFIED && ct != authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_EMAIL {
+			return "", errors.New("config.email does not match channel_type")
+		}
+		setIfNonEmpty(m, "smtp_addr", v.Email.GetSmtpAddr())
+		setIfNonEmpty(m, "from", v.Email.GetFrom())
+		if len(v.Email.GetTo()) > 0 {
+			m["to"] = v.Email.GetTo()
+		}
+		setIfNonEmpty(m, "username", v.Email.GetUsername())
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "", fmt.Errorf("encode config: %w", err)
+	}
+	return string(b), nil
+}
+
+// ChannelConfigFromJSON parses raw channel config JSON into its typed oneof representation.
+func ChannelConfigFromJSON(ct authv1.NotificationChannelType, raw []byte) *authv1.NotificationChannelConfig {
+	if len(raw) == 0 {
+		return nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || len(obj) == 0 {
+		return nil
+	}
+	str := func(k string) string {
+		s, _ := obj[k].(string)
+		return s
+	}
+	switch ct {
+	case authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEBHOOK:
+		return &authv1.NotificationChannelConfig{Config: &authv1.NotificationChannelConfig_Webhook{
+			Webhook: &authv1.WebhookChannelConfig{Url: str("url")},
+		}}
+	case authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEB_PUSH:
+		var keys *authv1.WebPushKeys
+		if km, ok := obj["keys"].(map[string]any); ok {
+			p256dh, _ := km["p256dh"].(string)
+			auth, _ := km["auth"].(string)
+			keys = &authv1.WebPushKeys{P256Dh: p256dh, Auth: auth}
+		}
+		return &authv1.NotificationChannelConfig{Config: &authv1.NotificationChannelConfig_WebPush{
+			WebPush: &authv1.WebPushChannelConfig{Endpoint: str("endpoint"), Keys: keys},
+		}}
+	case authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_NTFY:
+		return &authv1.NotificationChannelConfig{Config: &authv1.NotificationChannelConfig_Ntfy{
+			Ntfy: &authv1.NtfyChannelConfig{ServerUrl: str("server_url"), Topic: str("topic"), Url: str("url"), Priority: str("priority")},
+		}}
+	case authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_BARK:
+		return &authv1.NotificationChannelConfig{Config: &authv1.NotificationChannelConfig_Bark{
+			Bark: &authv1.BarkChannelConfig{ServerUrl: str("server_url"), Sound: str("sound"), Group: str("group")},
+		}}
+	case authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_TELEGRAM:
+		return &authv1.NotificationChannelConfig{Config: &authv1.NotificationChannelConfig_Telegram{
+			Telegram: &authv1.TelegramChannelConfig{ChatId: str("chat_id"), ApiBaseUrl: str("api_base_url")},
+		}}
+	case authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_SLACK:
+		return &authv1.NotificationChannelConfig{Config: &authv1.NotificationChannelConfig_Slack{
+			Slack: &authv1.SlackChannelConfig{WebhookUrl: str("webhook_url"), Channel: str("channel")},
+		}}
+	case authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_FEISHU:
+		return &authv1.NotificationChannelConfig{Config: &authv1.NotificationChannelConfig_Feishu{
+			Feishu: &authv1.FeishuChannelConfig{WebhookUrl: str("webhook_url")},
+		}}
+	case authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WECOM:
+		return &authv1.NotificationChannelConfig{Config: &authv1.NotificationChannelConfig_Wecom{
+			Wecom: &authv1.WeComChannelConfig{WebhookUrl: str("webhook_url")},
+		}}
+	case authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_EMAIL:
+		var ec emailConfig
+		if err := json.Unmarshal(raw, &ec); err != nil {
+			return nil
+		}
+		return &authv1.NotificationChannelConfig{Config: &authv1.NotificationChannelConfig_Email{
+			Email: &authv1.EmailChannelConfig{SmtpAddr: ec.SMTPAddr, From: ec.From, To: ec.To, Username: ec.Username},
+		}}
+	default:
+		return nil
+	}
+}
+
+func setIfNonEmpty(m map[string]any, key, value string) {
+	if trimmed := strings.TrimSpace(value); trimmed != "" {
+		m[key] = trimmed
+	}
 }
 
 func protoToChannelRecord(pb *authv1.NotificationChannel) ChannelRecord {

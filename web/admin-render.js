@@ -56,6 +56,7 @@ import {
   renderDeliveryFilters,
   renderDeliveryList,
 } from "./admin-delivery.js";
+import { canCreateCatalog } from "./admin-catalog.js";
 import { canEditAgent, canWriteAgents } from "./admin-agents.js";
 import { confirmDeleteAgent, openAgentEditDialog } from "./admin-agents-dialogs.js";
 
@@ -163,10 +164,10 @@ function renderToolbar(view) {
     } else if (section === "models") {
       if (view.modelView === "models") {
         primary.textContent = t("admin.models.addModel");
-        primary.hidden = !view.isSystemAdmin();
+        primary.hidden = !canCreateCatalog(view);
       } else {
         primary.textContent = t("admin.models.add");
-        primary.hidden = !view.isSystemAdmin();
+        primary.hidden = !canCreateCatalog(view);
       }
     } else if (section === "secrets") {
       primary.textContent = t("admin.secrets.add");

@@ -202,9 +202,10 @@ func (a *liveActions) RestartNode() { a.app.RestartNode() }
 func (a *liveActions) SetNodeSettings(settings app.NodeSettings) error {
 	return a.app.SetNodeSettings(settings)
 }
-func (a *liveActions) NodeBin() string            { return a.app.NodeBin() }
+func (a *liveActions) NodeBin() string              { return a.app.NodeBin() }
 func (a *liveActions) SetNodeBin(path string) error { return a.app.SetNodeBin(path) }
-func (a *liveActions) DetectNodeBin() string      { return "" }
+func (a *liveActions) DetectNodeBin() string        { return "" }
+func (a *liveActions) SetupLocalNode() error        { return nil }
 
 // Admin console (issue #123).
 func (a *liveActions) RefreshAdmin() { a.app.RefreshAdmin() }
@@ -2888,8 +2889,8 @@ func TestUIE2EAdminCatalog(t *testing.T) {
 	if !secondary.tt.HasText("Read-only: a system owner/admin") {
 		t.Fatalf("workspace admin missing read-only notice; texts=%v", secondary.tt.Texts())
 	}
-	if _, ok := secondary.tt.AccessByRole(ui.RoleButton, "New provider"); ok {
-		t.Fatalf("workspace admin sees catalog write controls")
+	if _, ok := secondary.tt.AccessByRole(ui.RoleButton, "New provider"); !ok {
+		t.Fatalf("workspace admin missing workspace catalog create control")
 	}
 
 	clickRole(t, secondary.tt, ui.RoleTab, "Secrets")
@@ -2938,10 +2939,23 @@ func TestUIE2EAdminCatalog(t *testing.T) {
 	if _, err := denied.LoginLocal(ctx, f.hub.WorkspaceAdminEmail, f.hub.WorkspaceAdminPassword); err != nil {
 		t.Fatalf("workspace admin login: %v", err)
 	}
+	// Global catalog writes are rejected for a workspace admin, while workspace-scoped providers are allowed.
 	if _, err := denied.UpsertModelProvider(ctx, workspaceID, hubclient.UpsertModelProviderInput{
 		Name: providerName + "-denied", ProviderType: "openai_compatible", BaseURL: "https://denied.example.invalid",
 	}); !hubclient.IsPermissionDenied(err) {
-		t.Fatalf("workspace admin UpsertModelProvider = %v, want PermissionDenied", err)
+		t.Fatalf("workspace admin global UpsertModelProvider = %v, want PermissionDenied", err)
+	}
+	wsProvider, err := denied.UpsertModelProvider(ctx, workspaceID, hubclient.UpsertModelProviderInput{
+		WorkspaceID: workspaceID, Name: providerName + "-ws-admin", ProviderType: "openai_compatible", BaseURL: "https://ws.example.invalid", IsEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("workspace admin workspace UpsertModelProvider = %v", err)
+	}
+	if wsProvider.WorkspaceID != workspaceID {
+		t.Fatalf("workspace provider scope = %q, want %q", wsProvider.WorkspaceID, workspaceID)
+	}
+	if _, err := denied.DeleteModelProvider(ctx, workspaceID, wsProvider.ID, uuid.NewString()); err != nil {
+		t.Fatalf("workspace admin cleanup DeleteModelProvider = %v", err)
 	}
 }
 

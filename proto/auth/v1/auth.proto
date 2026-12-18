@@ -33,11 +33,21 @@ service AuthService {
   rpc DeletePasskey(DeletePasskeyRequest) returns (DeletePasskeyResponse);
 }
 
+// Deprecated: use notification.v1.NotificationService instead.
 service NotificationChannelService {
-  rpc CreateNotificationChannel(CreateNotificationChannelRequest) returns (CreateNotificationChannelResponse);
-  rpc ListNotificationChannels(ListNotificationChannelsRequest) returns (ListNotificationChannelsResponse);
-  rpc DeleteNotificationChannel(DeleteNotificationChannelRequest) returns (DeleteNotificationChannelResponse);
-  rpc TestNotificationChannel(TestNotificationChannelRequest) returns (TestNotificationChannelResponse);
+  option deprecated = true;
+  rpc CreateNotificationChannel(CreateNotificationChannelRequest) returns (CreateNotificationChannelResponse) {
+    option deprecated = true;
+  }
+  rpc ListNotificationChannels(ListNotificationChannelsRequest) returns (ListNotificationChannelsResponse) {
+    option deprecated = true;
+  }
+  rpc DeleteNotificationChannel(DeleteNotificationChannelRequest) returns (DeleteNotificationChannelResponse) {
+    option deprecated = true;
+  }
+  rpc TestNotificationChannel(TestNotificationChannelRequest) returns (TestNotificationChannelResponse) {
+    option deprecated = true;
+  }
 }
 
 enum SystemRole {
@@ -158,6 +168,72 @@ message DeviceWorkspace {
   google.protobuf.Timestamp created_at = 5;
 }
 
+message WebhookChannelConfig {
+  string url = 1;
+}
+
+message WebPushKeys {
+  string p256dh = 1;
+  string auth = 2;
+}
+
+message WebPushChannelConfig {
+  string endpoint = 1;
+  WebPushKeys keys = 2;
+}
+
+message NtfyChannelConfig {
+  string server_url = 1;
+  string topic = 2;
+  string url = 3;
+  string priority = 4;
+}
+
+message BarkChannelConfig {
+  string server_url = 1;
+  string sound = 2;
+  string group = 3;
+}
+
+message TelegramChannelConfig {
+  string chat_id = 1;
+  string api_base_url = 2;
+}
+
+message SlackChannelConfig {
+  string webhook_url = 1;
+  string channel = 2;
+}
+
+message FeishuChannelConfig {
+  string webhook_url = 1;
+}
+
+message WeComChannelConfig {
+  string webhook_url = 1;
+}
+
+message EmailChannelConfig {
+  string smtp_addr = 1;
+  string from = 2;
+  repeated string to = 3;
+  string username = 4;
+}
+
+message NotificationChannelConfig {
+  oneof config {
+    WebhookChannelConfig webhook = 1;
+    WebPushChannelConfig web_push = 2;
+    NtfyChannelConfig ntfy = 3;
+    BarkChannelConfig bark = 4;
+    TelegramChannelConfig telegram = 5;
+    SlackChannelConfig slack = 6;
+    FeishuChannelConfig feishu = 7;
+    WeComChannelConfig wecom = 8;
+    EmailChannelConfig email = 9;
+  }
+}
+
 message NotificationChannel {
   string id = 1;
   string user_id = 2;
@@ -170,6 +246,7 @@ message NotificationChannel {
   bool is_enabled = 9;
   google.protobuf.Timestamp created_at = 10;
   google.protobuf.Timestamp updated_at = 11;
+  NotificationChannelConfig config = 12;
 }
 
 message LoginLocalRequest {
@@ -420,6 +497,7 @@ message CreateNotificationChannelRequest {
   string secret_plaintext = 7;
   bool is_enabled = 8;
   string idempotency_key = 9;
+  NotificationChannelConfig config = 10;
 }
 
 message CreateNotificationChannelResponse {

@@ -38,6 +38,7 @@ type ModelPricing struct {
 // reference only; the secret value never crosses this boundary.
 type ModelProvider struct {
 	ID               string
+	WorkspaceID      string
 	Name             string
 	ProviderType     string
 	BaseURL          string
@@ -49,9 +50,13 @@ type ModelProvider struct {
 	UpdatedAt        time.Time
 }
 
+// IsGlobal reports whether the provider belongs to the global catalog.
+func (p ModelProvider) IsGlobal() bool { return strings.TrimSpace(p.WorkspaceID) == "" }
+
 // Model is the admin projection of one catalog model row.
 type Model struct {
 	ID               string
+	WorkspaceID      string
 	ProviderID       string
 	ModelCode        string
 	DisplayName      string
@@ -63,6 +68,9 @@ type Model struct {
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 }
+
+// IsGlobal reports whether the model belongs to the global catalog.
+func (m Model) IsGlobal() bool { return strings.TrimSpace(m.WorkspaceID) == "" }
 
 // SecretMetadata is non-secret vault metadata. Plaintext is never returned by
 // the Hub and never stored here.
@@ -109,6 +117,7 @@ type NotificationTestResult struct {
 // UpsertModelProviderInput is the create/edit form payload.
 type UpsertModelProviderInput struct {
 	ID               string
+	WorkspaceID      string
 	Name             string
 	ProviderType     string
 	BaseURL          string
@@ -122,6 +131,7 @@ type UpsertModelProviderInput struct {
 // UpsertModelInput is the create/edit form payload for a catalog model.
 type UpsertModelInput struct {
 	ID               string
+	WorkspaceID      string
 	ProviderID       string
 	ModelCode        string
 	DisplayName      string
@@ -223,20 +233,23 @@ func (c *Client) withWorkspace[T any](req *connect.Request[T], workspaceID strin
 	return req
 }
 
-// ListModelProviders pages through the global provider catalog.
+// ListModelProviders pages through visible model providers (workspace + global).
 func (c *Client) ListModelProviders(ctx context.Context, workspaceID string, enabledOnly bool) ([]ModelProvider, error) {
 	if err := c.ensureFresh(ctx, false); err != nil {
 		return nil, err
 	}
 	var out []ModelProvider
 	pageToken := ""
+	includeGlobal := true
 	for {
 		token := pageToken
 		resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[hubv1.ListModelProvidersResponse], error) {
 			return c.vault.ListModelProviders(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&hubv1.ListModelProvidersRequest{
-				EnabledOnly: enabledOnly,
-				PageSize:    200,
-				PageToken:   token,
+				WorkspaceId:   strings.TrimSpace(workspaceID),
+				IncludeGlobal: &includeGlobal,
+				EnabledOnly:   enabledOnly,
+				PageSize:      200,
+				PageToken:     token,
 			})), workspaceID))
 		})
 		if err != nil {
@@ -254,7 +267,7 @@ func (c *Client) ListModelProviders(ctx context.Context, workspaceID string, ena
 	return out, nil
 }
 
-// UpsertModelProvider creates or edits a provider. System owner/admin only.
+// UpsertModelProvider creates or edits a global (system admin) or workspace provider.
 func (c *Client) UpsertModelProvider(ctx context.Context, workspaceID string, in UpsertModelProviderInput) (ModelProvider, error) {
 	if err := c.ensureFresh(ctx, false); err != nil {
 		return ModelProvider{}, err
@@ -266,6 +279,7 @@ func (c *Client) UpsertModelProvider(ctx context.Context, workspaceID string, in
 	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[hubv1.UpsertModelProviderResponse], error) {
 		return c.vault.UpsertModelProvider(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&hubv1.UpsertModelProviderRequest{
 			Id:               strings.TrimSpace(in.ID),
+			WorkspaceId:      strings.TrimSpace(in.WorkspaceID),
 			Name:             strings.TrimSpace(in.Name),
 			ProviderType:     providerType,
 			BaseUrl:          strings.TrimSpace(in.BaseURL),
@@ -290,6 +304,7 @@ func (c *Client) DeleteModelProvider(ctx context.Context, workspaceID, providerI
 	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[hubv1.DeleteModelProviderResponse], error) {
 		return c.vault.DeleteModelProvider(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&hubv1.DeleteModelProviderRequest{
 			Id:             strings.TrimSpace(providerID),
+			WorkspaceId:    strings.TrimSpace(workspaceID),
 			IdempotencyKey: idempotencyKey,
 		})), workspaceID))
 	})
@@ -299,21 +314,24 @@ func (c *Client) DeleteModelProvider(ctx context.Context, workspaceID, providerI
 	return resp.GetDeleted(), nil
 }
 
-// ListModels pages through catalog models, optionally filtered by provider.
+// ListModels pages through visible catalog models (workspace + global), optionally filtered by provider.
 func (c *Client) ListModels(ctx context.Context, workspaceID, providerID string, enabledOnly bool) ([]Model, error) {
 	if err := c.ensureFresh(ctx, false); err != nil {
 		return nil, err
 	}
 	var out []Model
 	pageToken := ""
+	includeGlobal := true
 	for {
 		token := pageToken
 		resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[hubv1.ListModelsResponse], error) {
 			return c.vault.ListModels(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&hubv1.ListModelsRequest{
-				ProviderId:  strings.TrimSpace(providerID),
-				EnabledOnly: enabledOnly,
-				PageSize:    200,
-				PageToken:   token,
+				WorkspaceId:   strings.TrimSpace(workspaceID),
+				IncludeGlobal: &includeGlobal,
+				ProviderId:    strings.TrimSpace(providerID),
+				EnabledOnly:   enabledOnly,
+				PageSize:      200,
+				PageToken:     token,
 			})), workspaceID))
 		})
 		if err != nil {
@@ -331,7 +349,7 @@ func (c *Client) ListModels(ctx context.Context, workspaceID, providerID string,
 	return out, nil
 }
 
-// UpsertModel creates or edits a catalog model. System owner/admin only.
+// UpsertModel creates or edits a global or workspace catalog model.
 func (c *Client) UpsertModel(ctx context.Context, workspaceID string, in UpsertModelInput) (Model, error) {
 	if err := c.ensureFresh(ctx, false); err != nil {
 		return Model{}, err
@@ -339,6 +357,7 @@ func (c *Client) UpsertModel(ctx context.Context, workspaceID string, in UpsertM
 	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[hubv1.UpsertModelResponse], error) {
 		return c.vault.UpsertModel(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&hubv1.UpsertModelRequest{
 			Id:               strings.TrimSpace(in.ID),
+			WorkspaceId:      strings.TrimSpace(in.WorkspaceID),
 			ProviderId:       strings.TrimSpace(in.ProviderID),
 			ModelCode:        strings.TrimSpace(in.ModelCode),
 			DisplayName:      strings.TrimSpace(in.DisplayName),
@@ -369,6 +388,7 @@ func (c *Client) DeleteModel(ctx context.Context, workspaceID, modelID, idempote
 	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[hubv1.DeleteModelResponse], error) {
 		return c.vault.DeleteModel(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&hubv1.DeleteModelRequest{
 			Id:             strings.TrimSpace(modelID),
+			WorkspaceId:    strings.TrimSpace(workspaceID),
 			IdempotencyKey: idempotencyKey,
 		})), workspaceID))
 	})
@@ -541,6 +561,7 @@ func modelProviderFromProto(p *hubv1.ModelProvider) ModelProvider {
 	}
 	return ModelProvider{
 		ID:               p.GetId(),
+		WorkspaceID:      p.GetWorkspaceId(),
 		Name:             p.GetName(),
 		ProviderType:     normalizeEnum(p.GetProviderType().String(), "MODEL_PROVIDER_TYPE_"),
 		BaseURL:          p.GetBaseUrl(),
@@ -560,6 +581,7 @@ func modelFromProto(m *hubv1.Model) Model {
 	pricing := m.GetPricingPer_1M()
 	return Model{
 		ID:               m.GetId(),
+		WorkspaceID:      m.GetWorkspaceId(),
 		ProviderID:       m.GetProviderId(),
 		ModelCode:        m.GetModelCode(),
 		DisplayName:      m.GetDisplayName(),

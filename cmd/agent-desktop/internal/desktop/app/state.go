@@ -951,6 +951,15 @@ type NodeState struct {
 	// live restart failed). RestartReason is "external" or "apply-failed".
 	RestartRequired bool
 	RestartReason   string
+	// ConfigPath and ConfigSource record the active node.json discovered from
+	// AGENT_MESH_NODE_CONFIG, $XDG_CONFIG_HOME/agent-mesh/node.json, or
+	// /etc/agent-node/node.json.
+	ConfigPath   string
+	ConfigSource string
+	// SetupBusy/SetupErr/SetupNotice track guided local node initialization.
+	SetupBusy   bool
+	SetupErr    string
+	SetupNotice string
 	// Attempts counts consecutive failed starts/restarts.
 	Attempts  int
 	LastError string
@@ -1032,6 +1041,22 @@ func (s State) AdminWorkspaceAdmin() bool {
 		return true
 	}
 	return false
+}
+
+// AdminCanCreateCatalog reports whether the user can create catalog entries
+// in either the global catalog (system admins) or the active workspace.
+func (s State) AdminCanCreateCatalog() bool {
+	return s.SystemAdmin() || (s.AdminWorkspaceAdmin() && strings.TrimSpace(s.CurrentWorkspace) != "")
+}
+
+// AdminCanWriteCatalogItem reports whether the user can edit or delete a catalog
+// item with itemWorkspaceID (empty means global).
+func (s State) AdminCanWriteCatalogItem(itemWorkspaceID string) bool {
+	wsID := strings.TrimSpace(itemWorkspaceID)
+	if wsID == "" {
+		return s.SystemAdmin()
+	}
+	return s.SystemAdmin() || (wsID == s.CurrentWorkspace && s.AdminWorkspaceAdmin())
 }
 
 // AdminSecretDependents counts catalog providers and notification channels that

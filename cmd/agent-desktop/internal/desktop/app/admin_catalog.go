@@ -13,18 +13,27 @@ import (
 // (issue #123 Phase A remainder). Writes never put plaintext secret material
 // into State: the one-time value is passed straight from the form to the RPC.
 
-// adminSystemContext mirrors adminContext but additionally requires a system
-// owner/admin. The Hub enforces the same rule for catalog writes.
-func (a *App) adminSystemContext() (AdminAPI, string, uint64, bool) {
+// adminCatalogContext validates whether the signed-in user may mutate catalog
+// entries in targetWorkspaceID (empty = global catalog, non-empty = workspace).
+func (a *App) adminCatalogContext(targetWorkspaceID string) (AdminAPI, string, uint64, bool) {
 	api, workspaceID, epoch, ok := a.adminContext()
 	if !ok {
 		return nil, workspaceID, epoch, false
 	}
+	targetWS := strings.TrimSpace(targetWorkspaceID)
 	a.mu.Lock()
 	system := a.state.SystemAdmin()
+	wsAdmin := a.state.AdminWorkspaceAdmin()
 	a.mu.Unlock()
-	if !system {
-		a.update(func(s *State) { s.Admin.Err = i18n.T("admin.error.systemOnly") })
+	if targetWS == "" {
+		if !system {
+			a.update(func(s *State) { s.Admin.Err = i18n.T("admin.error.systemOnly") })
+			return nil, workspaceID, epoch, false
+		}
+		return api, workspaceID, epoch, true
+	}
+	if !system && (!wsAdmin || targetWS != workspaceID) {
+		a.update(func(s *State) { s.Admin.Err = i18n.T("admin.error.forbidden") })
 		return nil, workspaceID, epoch, false
 	}
 	return api, workspaceID, epoch, true
@@ -32,16 +41,27 @@ func (a *App) adminSystemContext() (AdminAPI, string, uint64, bool) {
 
 // UpsertModelProvider creates or edits a model provider.
 func (a *App) UpsertModelProvider(in hubclient.UpsertModelProviderInput) {
-	api, workspaceID, epoch, ok := a.adminSystemContext()
-	if !ok {
-		return
-	}
 	in.ID = strings.TrimSpace(in.ID)
+	in.WorkspaceID = strings.TrimSpace(in.WorkspaceID)
 	in.Name = strings.TrimSpace(in.Name)
 	in.BaseURL = strings.TrimSpace(in.BaseURL)
 	in.ProviderType = strings.TrimSpace(in.ProviderType)
 	in.SecretID = strings.TrimSpace(in.SecretID)
 	in.ExtraHeadersJSON = strings.TrimSpace(in.ExtraHeadersJSON)
+	if in.ID != "" && in.WorkspaceID == "" {
+		a.mu.Lock()
+		for _, p := range a.state.Admin.Providers {
+			if p.ID == in.ID {
+				in.WorkspaceID = strings.TrimSpace(p.WorkspaceID)
+				break
+			}
+		}
+		a.mu.Unlock()
+	}
+	api, workspaceID, epoch, ok := a.adminCatalogContext(in.WorkspaceID)
+	if !ok {
+		return
+	}
 	switch {
 	case in.Name == "":
 		a.update(func(s *State) { s.Admin.Err = i18n.T("admin.error.nameRequired") })
@@ -77,13 +97,27 @@ func (a *App) UpsertModelProvider(in hubclient.UpsertModelProviderInput) {
 
 // DeleteModelProvider deletes a provider (and its models by cascade).
 func (a *App) DeleteModelProvider(providerID string) {
-	api, workspaceID, epoch, ok := a.adminSystemContext()
-	if !ok {
-		return
-	}
 	providerID = strings.TrimSpace(providerID)
 	if providerID == "" {
 		a.update(func(s *State) { s.Admin.Err = i18n.T("admin.error.providerRequired") })
+		return
+	}
+	targetWS := ""
+	found := false
+	a.mu.Lock()
+	for _, p := range a.state.Admin.Providers {
+		if p.ID == providerID {
+			targetWS = strings.TrimSpace(p.WorkspaceID)
+			found = true
+			break
+		}
+	}
+	if !found && !a.state.SystemAdmin() {
+		targetWS = strings.TrimSpace(a.state.CurrentWorkspace)
+	}
+	a.mu.Unlock()
+	api, workspaceID, epoch, ok := a.adminCatalogContext(targetWS)
+	if !ok {
 		return
 	}
 	key := newIdempotencyKey()
@@ -91,7 +125,7 @@ func (a *App) DeleteModelProvider(providerID string) {
 	go func() {
 		ctx, cancel := a.actionContext(25 * time.Second)
 		defer cancel()
-		if _, err := api.DeleteModelProvider(ctx, workspaceID, providerID, key); err != nil {
+		if _, err := api.DeleteModelProvider(ctx, targetWS, providerID, key); err != nil {
 			a.updateAdmin(workspaceID, epoch, func(s *State) {
 				s.Admin.Err = adminCatalogError("admin.error.deleteProvider", err)
 			})
@@ -106,15 +140,26 @@ func (a *App) DeleteModelProvider(providerID string) {
 
 // UpsertModel creates or edits a catalog model.
 func (a *App) UpsertModel(in hubclient.UpsertModelInput) {
-	api, workspaceID, epoch, ok := a.adminSystemContext()
-	if !ok {
-		return
-	}
 	in.ID = strings.TrimSpace(in.ID)
+	in.WorkspaceID = strings.TrimSpace(in.WorkspaceID)
 	in.ProviderID = strings.TrimSpace(in.ProviderID)
 	in.ModelCode = strings.TrimSpace(in.ModelCode)
 	in.DisplayName = strings.TrimSpace(in.DisplayName)
 	in.CapabilitiesJSON = strings.TrimSpace(in.CapabilitiesJSON)
+	if in.WorkspaceID == "" && in.ProviderID != "" {
+		a.mu.Lock()
+		for _, p := range a.state.Admin.Providers {
+			if p.ID == in.ProviderID {
+				in.WorkspaceID = strings.TrimSpace(p.WorkspaceID)
+				break
+			}
+		}
+		a.mu.Unlock()
+	}
+	api, workspaceID, epoch, ok := a.adminCatalogContext(in.WorkspaceID)
+	if !ok {
+		return
+	}
 	in.Pricing = hubclient.ModelPricing{
 		InputUSD:      strings.TrimSpace(in.Pricing.InputUSD),
 		OutputUSD:     strings.TrimSpace(in.Pricing.OutputUSD),
@@ -165,13 +210,27 @@ func (a *App) UpsertModel(in hubclient.UpsertModelInput) {
 
 // DeleteModel deletes one catalog model.
 func (a *App) DeleteModel(modelID string) {
-	api, workspaceID, epoch, ok := a.adminSystemContext()
-	if !ok {
-		return
-	}
 	modelID = strings.TrimSpace(modelID)
 	if modelID == "" {
 		a.update(func(s *State) { s.Admin.Err = i18n.T("admin.error.modelRequired") })
+		return
+	}
+	targetWS := ""
+	found := false
+	a.mu.Lock()
+	for _, m := range a.state.Admin.Models {
+		if m.ID == modelID {
+			targetWS = strings.TrimSpace(m.WorkspaceID)
+			found = true
+			break
+		}
+	}
+	if !found && !a.state.SystemAdmin() {
+		targetWS = strings.TrimSpace(a.state.CurrentWorkspace)
+	}
+	a.mu.Unlock()
+	api, workspaceID, epoch, ok := a.adminCatalogContext(targetWS)
+	if !ok {
 		return
 	}
 	key := newIdempotencyKey()
@@ -179,7 +238,7 @@ func (a *App) DeleteModel(modelID string) {
 	go func() {
 		ctx, cancel := a.actionContext(25 * time.Second)
 		defer cancel()
-		if _, err := api.DeleteModel(ctx, workspaceID, modelID, key); err != nil {
+		if _, err := api.DeleteModel(ctx, targetWS, modelID, key); err != nil {
 			a.updateAdmin(workspaceID, epoch, func(s *State) {
 				s.Admin.Err = adminCatalogError("admin.error.deleteModel", err)
 			})

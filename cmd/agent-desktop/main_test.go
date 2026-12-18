@@ -143,6 +143,12 @@ func TestResolveNodeSettingsPrecedence(t *testing.T) {
 		t.Fatalf("flag daemon=false = %+v, want single", got)
 	}
 
+	// Empty persisted mode defaults to daemon.
+	got = resolveNodeSettings(app.NodeSettings{}, nodeSettingOverrides{}, nodeSettingOverrides{})
+	if got.Mode != app.NodeModeDaemon || got.MaxSessions != app.DefaultNodeMaxSessions {
+		t.Fatalf("empty default = %+v, want daemon/%d", got, app.DefaultNodeMaxSessions)
+	}
+
 	// Persisted file settings survive a round trip through resolve.
 	dir := t.TempDir()
 	if err := app.WriteNodeSettingsFile(nodeSettingsPath(dir), app.NodeSettings{Autostart: true, Mode: app.NodeModeDaemon, MaxSessions: 5}); err != nil {
@@ -225,5 +231,23 @@ func TestDesktopNodeEndpointDefaultsPerModeAndDevice(t *testing.T) {
 	gotSock, gotToken := desktopNodeEndpoints(cfg, app.NodeModeDaemon)
 	if gotSock != "/tmp/explicit.sock" || gotToken != "/tmp/explicit.token" {
 		t.Fatalf("explicit endpoint overridden: %q %q", gotSock, gotToken)
+	}
+}
+
+func TestDesktopNodeEndpointsUsesDiscoveredConfig(t *testing.T) {
+	cfg := config{
+		NodeConfigPath:     "/etc/agent-node/node.json",
+		NodeConfigSource:   nodelocal.ConfigSourceSystem,
+		NodeConfigSocket:   "/run/agent-node/agent-node.sock",
+		NodeConfigStateDir: "/var/lib/agent-node",
+		NodeConfigDeviceID: "sys-dev-1",
+	}
+	sock, tok := desktopNodeEndpoints(cfg, app.NodeModeDaemon)
+	if sock != "/run/agent-node/agent-node.sock" {
+		t.Fatalf("discovered socket = %q", sock)
+	}
+	wantTok := nodelocal.DaemonTokenPath("/var/lib/agent-node", "sys-dev-1")
+	if tok != wantTok {
+		t.Fatalf("discovered token = %q, want %q", tok, wantTok)
 	}
 }

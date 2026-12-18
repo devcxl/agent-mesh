@@ -1,0 +1,91 @@
+syntax = "proto3";
+
+package notification.v1;
+
+import "admin/v1/admin.proto";
+import "auth/v1/auth.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/devcxl/agent-mesh/gen/proto/notification/v1;notificationv1";
+
+// NotificationService unifies notification channel management (formerly
+// auth.v1.NotificationChannelService) and delivery history queries (formerly
+// admin.v1.AdminService.ListNotificationDeliveries).
+service NotificationService {
+  rpc CreateChannel(CreateChannelRequest) returns (CreateChannelResponse);
+  rpc ListChannels(ListChannelsRequest) returns (ListChannelsResponse);
+  rpc DeleteChannel(DeleteChannelRequest) returns (DeleteChannelResponse);
+  rpc TestChannel(TestChannelRequest) returns (TestChannelResponse);
+  rpc ListDeliveries(ListDeliveriesRequest) returns (ListDeliveriesResponse);
+}
+
+message CreateChannelRequest {
+  // Optional workspace scope; empty creates a user-global channel.
+  string workspace_id = 1;
+  string device_id = 2;
+  auth.v1.NotificationChannelType channel_type = 3;
+  string name = 4;
+  // Legacy JSON representation. Callers should prefer structured `config`.
+  string config_json = 5;
+  string secret_id = 6;
+  // Write-only secret material encrypted via Vault on Hub; never returned.
+  string secret_plaintext = 7;
+  bool is_enabled = 8;
+  string idempotency_key = 9;
+  auth.v1.NotificationChannelConfig config = 10;
+}
+
+message CreateChannelResponse {
+  auth.v1.NotificationChannel channel = 1;
+}
+
+message ListChannelsRequest {
+  string workspace_id = 1;
+}
+
+message ListChannelsResponse {
+  repeated auth.v1.NotificationChannel channels = 1;
+}
+
+message DeleteChannelRequest {
+  string channel_id = 1;
+  string idempotency_key = 2;
+}
+
+message DeleteChannelResponse {
+  bool deleted = 1;
+}
+
+message TestChannelRequest {
+  string channel_id = 1;
+  string title = 2;
+  string body = 3;
+}
+
+message TestChannelResponse {
+  bool delivered = 1;
+  string error_message = 2;
+  google.protobuf.Timestamp tested_at = 3;
+}
+
+message ListDeliveriesRequest {
+  // Required. Must match the authenticated X-Workspace-Id header when present.
+  string workspace_id = 1;
+  // Optional exact channel filter.
+  string channel_id = 2;
+  // Optional exact status filter.
+  admin.v1.NotificationDeliveryStatus status = 3;
+  // Optional created_at bounds. `to` is exclusive.
+  google.protobuf.Timestamp from = 4;
+  google.protobuf.Timestamp to = 5;
+  // Page size. Defaults to 50, values above 200 are clamped to 200.
+  int32 limit = 6;
+  // Zero-based row offset. Ordered by created_at DESC, id DESC.
+  int32 offset = 7;
+}
+
+message ListDeliveriesResponse {
+  repeated admin.v1.NotificationDelivery deliveries = 1;
+  // Number of deliveries matching the filters, independent of limit/offset.
+  int64 total_count = 2;
+}

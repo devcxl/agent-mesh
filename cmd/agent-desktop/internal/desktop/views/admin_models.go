@@ -11,24 +11,25 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
-// adminModels renders the global model-provider and model catalog. Reads are
-// open to workspace admins; writes are system owner/admin only, and the Hub
-// enforces that independently of this UI.
+// adminModels renders workspace and global model providers and models. Reads
+// are open to workspace admins; global writes require a system owner/admin,
+// while workspace-scoped entries are writable by workspace owners/admins.
 func (s *Shell) adminModels(c *ui.Context, st app.State) {
 	t := c.Theme()
 	systemAdmin := st.SystemAdmin()
+	canCreate := st.AdminCanCreateCatalog()
 
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 		ui.Column(c).Gap(2).Grow(1).Children(func() {
 			ui.Text(c, i18n.T("admin.models.title")).FontSize(12).Bold()
 			ui.Text(c, i18n.T("admin.models.help")).FontSize(9).TextColor(t.TextMuted).Wrap()
 		})
-		if systemAdmin && !s.adminProviderOpen {
+		if canCreate && !s.adminProviderOpen {
 			ui.Button(c, i18n.T("admin.models.newProvider")).OnClick(func() {
-				s.openProviderForm(hubclient.ModelProvider{})
+				s.openProviderForm(hubclient.ModelProvider{}, st)
 			})
 		}
-		if systemAdmin && !s.adminModelOpen {
+		if canCreate && !s.adminModelOpen {
 			ui.Button(c, i18n.T("admin.models.newModel")).OnClick(func() {
 				s.openModelForm(hubclient.Model{}, st)
 			})
@@ -41,18 +42,18 @@ func (s *Shell) adminModels(c *ui.Context, st app.State) {
 			ui.Text(c, i18n.T("admin.catalog.readOnly")).FontSize(10).TextColor(t.TextMuted).Wrap()
 		})
 	}
-	if s.adminProviderOpen && systemAdmin {
+	if s.adminProviderOpen && canCreate {
 		s.adminProviderForm(c, st)
 	}
-	if s.adminModelOpen && systemAdmin {
+	if s.adminModelOpen && canCreate {
 		s.adminModelForm(c, st)
 	}
 
-	s.adminProvidersList(c, st, systemAdmin)
-	s.adminModelsList(c, st, systemAdmin)
+	s.adminProvidersList(c, st)
+	s.adminModelsList(c, st)
 }
 
-func (s *Shell) adminProvidersList(c *ui.Context, st app.State, systemAdmin bool) {
+func (s *Shell) adminProvidersList(c *ui.Context, st app.State) {
 	t := c.Theme()
 	ui.Text(c, i18n.T("admin.models.providers")).FontSize(11).Bold()
 	if st.Admin.ProvidersLoading && len(st.Admin.Providers) == 0 {
@@ -86,6 +87,7 @@ func (s *Shell) adminProvidersList(c *ui.Context, st app.State, systemAdmin bool
 				ui.Column(c).Gap(3).Grow(1).Children(func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, provider.Name).FontSize(11).Bold().SingleLine()
+						ui.Badge(c, adminCatalogScopeLabel(provider.WorkspaceID)).FontSize(9)
 						ui.Badge(c, adminProviderTypeLabel(provider.ProviderType)).FontSize(9)
 						ui.Badge(c, adminEnabledLabel(provider.IsEnabled)).FontSize(9)
 					})
@@ -95,10 +97,10 @@ func (s *Shell) adminProvidersList(c *ui.Context, st app.State, systemAdmin bool
 					}
 					ui.Text(c, strings.Join(meta, " · ")).FontSize(9).TextColor(t.TextMuted).SingleLine()
 				})
-				if systemAdmin {
+				if st.AdminCanWriteCatalogItem(provider.WorkspaceID) {
 					ui.Row(c).Gap(6).Wrap().Children(func() {
 						ui.Button(c, i18n.T("admin.catalog.edit")).OnClick(func() {
-							s.openProviderForm(provider)
+							s.openProviderForm(provider, st)
 							s.adminModelOpen = false
 						}).Label(i18n.T("admin.models.editProviderLabel", provider.Name))
 						ui.Button(c, i18n.T("admin.catalog.delete")).OnClick(func() {
@@ -113,7 +115,7 @@ func (s *Shell) adminProvidersList(c *ui.Context, st app.State, systemAdmin bool
 	}).FillWidth().Padding(2)
 }
 
-func (s *Shell) adminModelsList(c *ui.Context, st app.State, systemAdmin bool) {
+func (s *Shell) adminModelsList(c *ui.Context, st app.State) {
 	t := c.Theme()
 	ui.Text(c, i18n.T("admin.models.models")).FontSize(11).Bold()
 	if st.Admin.ModelsLoading && len(st.Admin.Models) == 0 {
@@ -151,6 +153,7 @@ func (s *Shell) adminModelsList(c *ui.Context, st app.State, systemAdmin bool) {
 				ui.Column(c).Gap(3).Grow(1).Children(func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, display).FontSize(11).Bold().SingleLine()
+						ui.Badge(c, adminCatalogScopeLabel(model.WorkspaceID)).FontSize(9)
 						ui.Badge(c, model.ModelCode).FontSize(9)
 						ui.Badge(c, adminProviderName(st, model.ProviderID)).FontSize(9)
 						ui.Badge(c, adminEnabledLabel(model.IsEnabled)).FontSize(9)
@@ -164,7 +167,7 @@ func (s *Shell) adminModelsList(c *ui.Context, st app.State, systemAdmin bool) {
 					}
 					ui.Text(c, strings.Join(meta, " · ")).FontSize(9).TextColor(t.TextMuted).Wrap()
 				})
-				if systemAdmin {
+				if st.AdminCanWriteCatalogItem(model.WorkspaceID) {
 					ui.Row(c).Gap(6).Wrap().Children(func() {
 						ui.Button(c, i18n.T("admin.catalog.edit")).OnClick(func() {
 							s.openModelForm(model, st)
@@ -260,12 +263,23 @@ func adminPricingLabel(pricing hubclient.ModelPricing) string {
 	return i18n.T("admin.models.pricingValue", pricing.InputUSD, pricing.OutputUSD)
 }
 
-func adminGlobalSecrets(st app.State) []hubclient.SecretMetadata {
+func adminCatalogScopeLabel(workspaceID string) string {
+	if strings.TrimSpace(workspaceID) != "" {
+		return i18n.T("admin.models.scope.workspace")
+	}
+	return i18n.T("admin.models.scope.global")
+}
+
+func adminScopedSecrets(st app.State, globalOnly bool) []hubclient.SecretMetadata {
 	var out []hubclient.SecretMetadata
 	for _, secret := range st.Admin.Secrets {
-		if secret.IsGlobal() {
-			out = append(out, secret)
+		if globalOnly && !secret.IsGlobal() {
+			continue
 		}
+		if !globalOnly && !secret.IsGlobal() && secret.WorkspaceID != st.CurrentWorkspace {
+			continue
+		}
+		out = append(out, secret)
 	}
 	return out
 }

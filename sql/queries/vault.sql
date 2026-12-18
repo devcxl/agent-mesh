@@ -117,6 +117,7 @@ WHERE id = $1;
 -- name: UpsertModelProviderByID :one
 INSERT INTO model_providers (
     id,
+    workspace_id,
     name,
     provider_type,
     base_url,
@@ -132,7 +133,8 @@ INSERT INTO model_providers (
     $5,
     $6,
     $7,
-    $8
+    $8,
+    $9
 )
 ON CONFLICT (id) DO UPDATE SET
     name               = EXCLUDED.name,
@@ -144,6 +146,7 @@ ON CONFLICT (id) DO UPDATE SET
     is_enabled         = EXCLUDED.is_enabled
 RETURNING
     id,
+    workspace_id,
     name,
     provider_type,
     base_url,
@@ -157,6 +160,7 @@ RETURNING
 -- name: UpsertModelProviderByName :one
 INSERT INTO model_providers (
     id,
+    workspace_id,
     name,
     provider_type,
     base_url,
@@ -172,9 +176,10 @@ INSERT INTO model_providers (
     $5,
     $6,
     $7,
-    $8
+    $8,
+    $9
 )
-ON CONFLICT (name) DO UPDATE SET
+ON CONFLICT (workspace_id, name) DO UPDATE SET
     provider_type      = EXCLUDED.provider_type,
     base_url           = EXCLUDED.base_url,
     secret_id          = EXCLUDED.secret_id,
@@ -183,6 +188,7 @@ ON CONFLICT (name) DO UPDATE SET
     is_enabled         = EXCLUDED.is_enabled
 RETURNING
     id,
+    workspace_id,
     name,
     provider_type,
     base_url,
@@ -196,6 +202,7 @@ RETURNING
 -- name: GetModelProvider :one
 SELECT
     id,
+    workspace_id,
     name,
     provider_type,
     base_url,
@@ -211,6 +218,7 @@ WHERE id = $1;
 -- name: ListModelProviders :many
 SELECT
     id,
+    workspace_id,
     name,
     provider_type,
     base_url,
@@ -265,6 +273,7 @@ ON CONFLICT (id) DO UPDATE SET
     is_enabled        = EXCLUDED.is_enabled
 RETURNING
     id,
+    workspace_id,
     provider_id,
     model_code,
     display_name,
@@ -307,6 +316,7 @@ ON CONFLICT (provider_id, model_code) DO UPDATE SET
     is_enabled        = EXCLUDED.is_enabled
 RETURNING
     id,
+    workspace_id,
     provider_id,
     model_code,
     display_name,
@@ -321,6 +331,7 @@ RETURNING
 -- name: GetModel :one
 SELECT
     id,
+    workspace_id,
     provider_id,
     model_code,
     display_name,
@@ -337,6 +348,7 @@ WHERE id = $1;
 -- name: ListModels :many
 SELECT
     id,
+    workspace_id,
     provider_id,
     model_code,
     display_name,

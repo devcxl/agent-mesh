@@ -94,6 +94,7 @@ type ModelPricingMicros struct {
 // ModelProviderInput describes parameters for UpsertProvider.
 type ModelProviderInput struct {
 	ID               uuid.UUID
+	WorkspaceID      *uuid.UUID
 	Name             string
 	ProviderType     string
 	BaseURL          string
@@ -106,6 +107,7 @@ type ModelProviderInput struct {
 // ModelProviderRecord is the persisted model_providers row (never contains secret plaintext).
 type ModelProviderRecord struct {
 	ID               uuid.UUID  `json:"id"`
+	WorkspaceID      *uuid.UUID `json:"workspace_id,omitempty"`
 	Name             string     `json:"name"`
 	ProviderType     string     `json:"provider_type"`
 	BaseURL          *string    `json:"base_url,omitempty"`
@@ -133,6 +135,7 @@ type ModelInput struct {
 // ModelRecord is the persisted models row.
 type ModelRecord struct {
 	ID               uuid.UUID          `json:"id"`
+	WorkspaceID      *uuid.UUID         `json:"workspace_id,omitempty"`
 	ProviderID       uuid.UUID          `json:"provider_id"`
 	ModelCode        string             `json:"model_code"`
 	DisplayName      string             `json:"display_name"`
@@ -226,7 +229,7 @@ func (s *Service) ListProviders(ctx context.Context, enabledOnly bool) ([]ModelP
 	var items []ModelProviderRecord
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		items, err = listProvidersPageTx(ctx, tx, enabledOnly, nil, 0)
+		items, err = listProvidersPageTx(ctx, tx, nil, true, enabledOnly, nil, 0)
 		return err
 	})
 	if err != nil {
@@ -327,7 +330,7 @@ func (s *Service) ListModelRecords(ctx context.Context, providerID *uuid.UUID, e
 	var items []ModelRecord
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		items, err = listModelsPageTx(ctx, tx, providerID, enabledOnly, nil, 0)
+		items, err = listModelsPageTx(ctx, tx, nil, true, providerID, enabledOnly, nil, 0)
 		return err
 	})
 	if err != nil {
@@ -381,11 +384,10 @@ func (s *Service) UpsertModelProvider(ctx context.Context, req *connect.Request[
 	if len(idemKey) > idempotency.MaxKeyLen {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", idempotency.MaxKeyLen))
 	}
-	// hub_idempotency_keys is keyed by workspace. Catalog writes are global, but
-	// every admin RPC still arrives with a workspace header; refuse to silently
-	// ignore a key we cannot honor.
-	if idemKey != "" && scope.WorkspaceID == nil {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("workspace scope is required to honor idempotency_key"))
+
+	targetWS, err := parseCatalogWorkspaceScope(scope, msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
 	}
 
 	var id uuid.UUID
@@ -420,14 +422,19 @@ func (s *Service) UpsertModelProvider(ctx context.Context, req *connect.Request[
 		endpointID = &parsed
 	}
 
+	extraHeadersJSON, err := extraHeadersJSONFromRequest(msg.GetExtraHeaders(), msg.GetExtraHeadersJson())
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
 	prepared, err := prepareProviderInput(ModelProviderInput{
 		ID:               id,
+		WorkspaceID:      targetWS,
 		Name:             msg.GetName(),
 		ProviderType:     providerType,
 		BaseURL:          msg.GetBaseUrl(),
 		SecretID:         secretID,
 		DeviceEndpointID: endpointID,
-		ExtraHeadersJSON: msg.GetExtraHeadersJson(),
+		ExtraHeadersJSON: extraHeadersJSON,
 		IsEnabled:        msg.GetIsEnabled(),
 	})
 	if err != nil {
@@ -435,13 +442,10 @@ func (s *Service) UpsertModelProvider(ctx context.Context, req *connect.Request[
 	}
 
 	var respProto *hubv1.UpsertModelProviderResponse
-	err = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
-			return err
-		}
+	err = s.withCatalogWriteTx(ctx, scope, targetWS, func(ctx context.Context, tx pgx.Tx) error {
 		if idemKey != "" {
 			var replay hubv1.UpsertModelProviderResponse
-			hit, err := idempotency.Acquire(ctx, tx, *scope.WorkspaceID, idemKey,
+			hit, err := idempotency.AcquireOptional(ctx, tx, targetWS, idemKey,
 				"catalog.UpsertModelProvider", msg, &replay, time.Now().UTC(), idempotency.DefaultTTL)
 			if err != nil {
 				return err
@@ -453,18 +457,22 @@ func (s *Service) UpsertModelProvider(ctx context.Context, req *connect.Request[
 		}
 		rec, err := upsertProviderTx(ctx, tx, prepared)
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrProviderNotFound
+			}
 			return err
 		}
 		respProto = &hubv1.UpsertModelProviderResponse{
 			Provider: providerRecordToProto(rec),
 		}
 		if err := audit.RecordTx(ctx, tx, audit.Event{
+			WorkspaceID:  rec.WorkspaceID,
 			Source:       audit.SourceCatalog,
 			EventType:    "catalog.provider_upserted",
 			ResourceType: "model_provider",
 			ResourceID:   &rec.ID,
 			Summary:      "model provider upserted: " + rec.Name,
-			Payload:      map[string]any{"name": rec.Name, "provider_type": rec.ProviderType, "is_enabled": rec.IsEnabled},
+			Payload:      map[string]any{"name": rec.Name, "provider_type": rec.ProviderType, "is_enabled": rec.IsEnabled, "workspace_id": uuidPtrString(rec.WorkspaceID)},
 			SourceID:     rec.ID.String(),
 		}); err != nil {
 			return err
@@ -474,7 +482,7 @@ func (s *Service) UpsertModelProvider(ctx context.Context, req *connect.Request[
 			if err != nil {
 				return err
 			}
-			return idempotency.CompletePayload(ctx, tx, *scope.WorkspaceID, idemKey, payload)
+			return idempotency.CompletePayloadOptional(ctx, tx, targetWS, idemKey, payload)
 		}
 		return nil
 	})
@@ -490,6 +498,19 @@ func (s *Service) ListModelProviders(ctx context.Context, req *connect.Request[h
 	scope, ok := s.scopeExtractor(ctx)
 	if !ok {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication scope required"))
+	}
+
+	reqWS, err := parseCatalogWorkspaceScope(scope, req.Msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
+	}
+	filterWS := reqWS
+	if filterWS == nil {
+		filterWS = scope.WorkspaceID
+	}
+	includeGlobal := true
+	if req.Msg.IncludeGlobal != nil {
+		includeGlobal = req.Msg.GetIncludeGlobal()
 	}
 
 	pageSize := int(req.Msg.GetPageSize())
@@ -516,9 +537,13 @@ func (s *Service) ListModelProviders(ctx context.Context, req *connect.Request[h
 	}
 
 	var items []ModelProviderRecord
-	err := s.withCatalogReadTx(ctx, scope, func(ctx context.Context, tx pgx.Tx) error {
+	readScope := scope
+	if readScope.WorkspaceID == nil && reqWS != nil {
+		readScope.WorkspaceID = reqWS
+	}
+	err = s.withCatalogReadTx(ctx, readScope, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		items, err = listProvidersPageTx(ctx, tx, req.Msg.GetEnabledOnly(), cursor, pageSize+1)
+		items, err = listProvidersPageTx(ctx, tx, filterWS, includeGlobal, req.Msg.GetEnabledOnly(), cursor, pageSize+1)
 		return err
 	})
 	if err != nil {
@@ -554,8 +579,9 @@ func (s *Service) UpsertModel(ctx context.Context, req *connect.Request[hubv1.Up
 	if len(idemKey) > idempotency.MaxKeyLen {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", idempotency.MaxKeyLen))
 	}
-	if idemKey != "" && scope.WorkspaceID == nil {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("workspace scope is required to honor idempotency_key"))
+	reqWS, err := parseCatalogWorkspaceScope(scope, msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
 	}
 
 	var id uuid.UUID
@@ -577,6 +603,10 @@ func (s *Service) UpsertModel(ctx context.Context, req *connect.Request[hubv1.Up
 		return nil, ToConnectError(err)
 	}
 
+	capsJSON, err := capabilitiesJSONFromRequest(msg.GetCapabilities(), msg.GetCapabilitiesJson())
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
 	prepared, err := prepareModelInput(ModelInput{
 		ID:               id,
 		ProviderID:       providerID,
@@ -584,7 +614,7 @@ func (s *Service) UpsertModel(ctx context.Context, req *connect.Request[hubv1.Up
 		DisplayName:      msg.GetDisplayName(),
 		ContextWindow:    msg.GetContextWindow(),
 		MaxOutputTokens:  msg.GetMaxOutputTokens(),
-		CapabilitiesJSON: msg.GetCapabilitiesJson(),
+		CapabilitiesJSON: capsJSON,
 		Pricing:          pricing,
 		IsEnabled:        msg.GetIsEnabled(),
 	})
@@ -592,14 +622,31 @@ func (s *Service) UpsertModel(ctx context.Context, req *connect.Request[hubv1.Up
 		return nil, ToConnectError(err)
 	}
 
+	probeWS := reqWS
+	if probeWS == nil {
+		probeWS = scope.WorkspaceID
+	}
+
 	var respProto *hubv1.UpsertModelResponse
-	err = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
+	err = s.withCatalogWriteTx(ctx, scope, probeWS, func(ctx context.Context, tx pgx.Tx) error {
+		var provWS *uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT workspace_id FROM model_providers WHERE id = $1`, providerID).Scan(&provWS); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrProviderNotFound
+			}
 			return err
+		}
+		if reqWS != nil && (provWS == nil || *provWS != *reqWS) {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("provider belongs to a different workspace"))
+		}
+		if provWS == nil {
+			if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
+				return err
+			}
 		}
 		if idemKey != "" {
 			var replay hubv1.UpsertModelResponse
-			hit, err := idempotency.Acquire(ctx, tx, *scope.WorkspaceID, idemKey,
+			hit, err := idempotency.AcquireOptional(ctx, tx, provWS, idemKey,
 				"catalog.UpsertModel", msg, &replay, time.Now().UTC(), idempotency.DefaultTTL)
 			if err != nil {
 				return err
@@ -619,12 +666,13 @@ func (s *Service) UpsertModel(ctx context.Context, req *connect.Request[hubv1.Up
 		}
 		respProto = &hubv1.UpsertModelResponse{Model: pbModel}
 		if err := audit.RecordTx(ctx, tx, audit.Event{
+			WorkspaceID:  rec.WorkspaceID,
 			Source:       audit.SourceCatalog,
 			EventType:    "catalog.model_upserted",
 			ResourceType: "model",
 			ResourceID:   &rec.ID,
 			Summary:      "model upserted: " + rec.ModelCode,
-			Payload:      map[string]any{"model_code": rec.ModelCode, "provider_id": rec.ProviderID.String(), "is_enabled": rec.IsEnabled},
+			Payload:      map[string]any{"model_code": rec.ModelCode, "provider_id": rec.ProviderID.String(), "is_enabled": rec.IsEnabled, "workspace_id": uuidPtrString(rec.WorkspaceID)},
 			SourceID:     rec.ID.String(),
 		}); err != nil {
 			return err
@@ -634,7 +682,7 @@ func (s *Service) UpsertModel(ctx context.Context, req *connect.Request[hubv1.Up
 			if err != nil {
 				return err
 			}
-			return idempotency.CompletePayload(ctx, tx, *scope.WorkspaceID, idemKey, payload)
+			return idempotency.CompletePayloadOptional(ctx, tx, provWS, idemKey, payload)
 		}
 		return nil
 	})
@@ -649,6 +697,19 @@ func (s *Service) ListModels(ctx context.Context, req *connect.Request[hubv1.Lis
 	scope, ok := s.scopeExtractor(ctx)
 	if !ok {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication scope required"))
+	}
+
+	reqWS, err := parseCatalogWorkspaceScope(scope, req.Msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
+	}
+	filterWS := reqWS
+	if filterWS == nil {
+		filterWS = scope.WorkspaceID
+	}
+	includeGlobal := true
+	if req.Msg.IncludeGlobal != nil {
+		includeGlobal = req.Msg.GetIncludeGlobal()
 	}
 
 	var providerID *uuid.UUID
@@ -684,9 +745,13 @@ func (s *Service) ListModels(ctx context.Context, req *connect.Request[hubv1.Lis
 	}
 
 	var items []ModelRecord
-	err := s.withCatalogReadTx(ctx, scope, func(ctx context.Context, tx pgx.Tx) error {
+	readScope := scope
+	if readScope.WorkspaceID == nil && reqWS != nil {
+		readScope.WorkspaceID = reqWS
+	}
+	err = s.withCatalogReadTx(ctx, readScope, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		items, err = listModelsPageTx(ctx, tx, providerID, req.Msg.GetEnabledOnly(), cursor, pageSize+1)
+		items, err = listModelsPageTx(ctx, tx, filterWS, includeGlobal, providerID, req.Msg.GetEnabledOnly(), cursor, pageSize+1)
 		return err
 	})
 	if err != nil {
@@ -714,8 +779,6 @@ func (s *Service) ListModels(ctx context.Context, req *connect.Request[hubv1.Lis
 }
 
 // DeleteModelProvider implements the catalog RPC of hub.v1.VaultService.
-// Catalog rows are global, so the caller must be an active system owner/admin;
-// deletion is idempotent and optionally replayable via idempotency_key.
 func (s *Service) DeleteModelProvider(ctx context.Context, req *connect.Request[hubv1.DeleteModelProviderRequest]) (*connect.Response[hubv1.DeleteModelProviderResponse], error) {
 	scope, ok := s.scopeExtractor(ctx)
 	if !ok {
@@ -727,22 +790,29 @@ func (s *Service) DeleteModelProvider(ctx context.Context, req *connect.Request[
 	if len(idemKey) > idempotency.MaxKeyLen {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", idempotency.MaxKeyLen))
 	}
-	if idemKey != "" && scope.WorkspaceID == nil {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("workspace scope is required to honor idempotency_key"))
+	targetWS, err := parseCatalogWorkspaceScope(scope, msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
 	}
 	id, err := uuid.Parse(strings.TrimSpace(msg.GetId()))
 	if err != nil || id == uuid.Nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid provider id"))
 	}
 
+	isSys, err := s.isCatalogSystemAdmin(ctx, scope)
+	if err != nil {
+		return nil, ToConnectError(err)
+	}
+	writeWS := targetWS
+	if writeWS == nil && !isSys {
+		writeWS = scope.WorkspaceID
+	}
+
 	var respProto *hubv1.DeleteModelProviderResponse
-	err = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
-			return err
-		}
+	err = s.withCatalogWriteTx(ctx, scope, writeWS, func(ctx context.Context, tx pgx.Tx) error {
 		if idemKey != "" {
 			var replay hubv1.DeleteModelProviderResponse
-			hit, err := idempotency.Acquire(ctx, tx, *scope.WorkspaceID, idemKey,
+			hit, err := idempotency.AcquireOptional(ctx, tx, writeWS, idemKey,
 				"catalog.DeleteModelProvider", msg, &replay, time.Now().UTC(), idempotency.DefaultTTL)
 			if err != nil {
 				return err
@@ -752,17 +822,26 @@ func (s *Service) DeleteModelProvider(ctx context.Context, req *connect.Request[
 				return nil
 			}
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM model_providers WHERE id = $1`, id)
-		if err != nil {
+		var deletedWS *uuid.UUID
+		var deleted bool
+		err := tx.QueryRow(ctx, `
+			DELETE FROM model_providers
+			WHERE id = $1 AND ($2::uuid IS NULL OR workspace_id = $2::uuid)
+			RETURNING workspace_id`, id, writeWS).Scan(&deletedWS)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if err == nil {
+			deleted = true
 		}
 		respProto = &hubv1.DeleteModelProviderResponse{
 			ProviderId: id.String(),
-			Deleted:    tag.RowsAffected() > 0,
+			Deleted:    deleted,
 		}
-		if tag.RowsAffected() > 0 {
+		if deleted {
 			idCopy := id
 			if err := audit.RecordTx(ctx, tx, audit.Event{
+				WorkspaceID:  deletedWS,
 				Source:       audit.SourceCatalog,
 				EventType:    "catalog.provider_deleted",
 				ResourceType: "model_provider",
@@ -778,7 +857,7 @@ func (s *Service) DeleteModelProvider(ctx context.Context, req *connect.Request[
 			if err != nil {
 				return err
 			}
-			return idempotency.CompletePayload(ctx, tx, *scope.WorkspaceID, idemKey, payload)
+			return idempotency.CompletePayloadOptional(ctx, tx, writeWS, idemKey, payload)
 		}
 		return nil
 	})
@@ -800,22 +879,29 @@ func (s *Service) DeleteModel(ctx context.Context, req *connect.Request[hubv1.De
 	if len(idemKey) > idempotency.MaxKeyLen {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", idempotency.MaxKeyLen))
 	}
-	if idemKey != "" && scope.WorkspaceID == nil {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("workspace scope is required to honor idempotency_key"))
+	targetWS, err := parseCatalogWorkspaceScope(scope, msg.GetWorkspaceId())
+	if err != nil {
+		return nil, err
 	}
 	id, err := uuid.Parse(strings.TrimSpace(msg.GetId()))
 	if err != nil || id == uuid.Nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid model id"))
 	}
 
+	isSys, err := s.isCatalogSystemAdmin(ctx, scope)
+	if err != nil {
+		return nil, ToConnectError(err)
+	}
+	writeWS := targetWS
+	if writeWS == nil && !isSys {
+		writeWS = scope.WorkspaceID
+	}
+
 	var respProto *hubv1.DeleteModelResponse
-	err = db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
-			return err
-		}
+	err = s.withCatalogWriteTx(ctx, scope, writeWS, func(ctx context.Context, tx pgx.Tx) error {
 		if idemKey != "" {
 			var replay hubv1.DeleteModelResponse
-			hit, err := idempotency.Acquire(ctx, tx, *scope.WorkspaceID, idemKey,
+			hit, err := idempotency.AcquireOptional(ctx, tx, writeWS, idemKey,
 				"catalog.DeleteModel", msg, &replay, time.Now().UTC(), idempotency.DefaultTTL)
 			if err != nil {
 				return err
@@ -825,17 +911,26 @@ func (s *Service) DeleteModel(ctx context.Context, req *connect.Request[hubv1.De
 				return nil
 			}
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM models WHERE id = $1`, id)
-		if err != nil {
+		var deletedWS *uuid.UUID
+		var deleted bool
+		err := tx.QueryRow(ctx, `
+			DELETE FROM models
+			WHERE id = $1 AND ($2::uuid IS NULL OR workspace_id = $2::uuid)
+			RETURNING workspace_id`, id, writeWS).Scan(&deletedWS)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if err == nil {
+			deleted = true
 		}
 		respProto = &hubv1.DeleteModelResponse{
 			ModelId: id.String(),
-			Deleted: tag.RowsAffected() > 0,
+			Deleted: deleted,
 		}
-		if tag.RowsAffected() > 0 {
+		if deleted {
 			idCopy := id
 			if err := audit.RecordTx(ctx, tx, audit.Event{
+				WorkspaceID:  deletedWS,
 				Source:       audit.SourceCatalog,
 				EventType:    "catalog.model_deleted",
 				ResourceType: "model",
@@ -851,7 +946,7 @@ func (s *Service) DeleteModel(ctx context.Context, req *connect.Request[hubv1.De
 			if err != nil {
 				return err
 			}
-			return idempotency.CompletePayload(ctx, tx, *scope.WorkspaceID, idemKey, payload)
+			return idempotency.CompletePayloadOptional(ctx, tx, writeWS, idemKey, payload)
 		}
 		return nil
 	})
@@ -875,6 +970,97 @@ func decodeCatalogCursor(token string, want int) ([]string, error) {
 		return nil, errors.New("malformed catalog cursor")
 	}
 	return parts, nil
+}
+
+func parseCatalogWorkspaceScope(scope db.Scope, raw string) (*uuid.UUID, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	wsID, err := uuid.Parse(trimmed)
+	if err != nil || wsID == uuid.Nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workspace_id"))
+	}
+	if scope.WorkspaceID != nil && *scope.WorkspaceID != wsID {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("workspace_id does not match authenticated scope"))
+	}
+	return &wsID, nil
+}
+
+func (s *Service) isCatalogSystemAdmin(ctx context.Context, scope db.Scope) (bool, error) {
+	if scope.UserID == nil || *scope.UserID == uuid.Nil {
+		return false, nil
+	}
+	var role, status string
+	err := s.pool.QueryRow(ctx, `SELECT system_role, status FROM users WHERE id = $1`, *scope.UserID).Scan(&role, &status)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	return status == "active" && (role == "owner" || role == "admin"), nil
+}
+
+func (s *Service) withCatalogWriteTx(ctx context.Context, scope db.Scope, targetWS *uuid.UUID, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	if scope.UserID == nil || *scope.UserID == uuid.Nil {
+		return fmt.Errorf("%w: user identity required to mutate model catalog", ErrPermissionDenied)
+	}
+	if targetWS == nil {
+		return db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
+				return err
+			}
+			return fn(ctx, tx)
+		})
+	}
+	isSys, err := s.isCatalogSystemAdmin(ctx, scope)
+	if err != nil {
+		return err
+	}
+	if isSys {
+		return db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := requireSystemAdminTx(ctx, tx, scope); err != nil {
+				return err
+			}
+			return fn(ctx, tx)
+		})
+	}
+	wsScope := db.Scope{UserID: scope.UserID, WorkspaceID: targetWS}
+	return db.WithScopeTx(ctx, s.pool, wsScope, func(ctx context.Context, tx pgx.Tx) error {
+		if err := requireWorkspaceAdminTx(ctx, tx, *targetWS, *scope.UserID); err != nil {
+			return err
+		}
+		return fn(ctx, tx)
+	})
+}
+
+func requireWorkspaceAdminTx(ctx context.Context, tx pgx.Tx, wsID, userID uuid.UUID) error {
+	var userStatus, role string
+	err := tx.QueryRow(ctx, `
+		SELECT u.status, wm.role
+		FROM users u
+		JOIN workspace_members wm ON wm.user_id = u.id
+		WHERE u.id = $1 AND wm.workspace_id = $2`,
+		userID, wsID,
+	).Scan(&userStatus, &role)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: workspace owner or admin role required", ErrPermissionDenied)
+		}
+		return err
+	}
+	if userStatus != "active" || (role != "owner" && role != "admin") {
+		return fmt.Errorf("%w: workspace owner or admin role required", ErrPermissionDenied)
+	}
+	return nil
+}
+
+func uuidPtrString(id *uuid.UUID) string {
+	if id == nil {
+		return ""
+	}
+	return id.String()
 }
 
 func (s *Service) withCatalogReadTx(ctx context.Context, scope db.Scope, fn func(ctx context.Context, tx pgx.Tx) error) error {
@@ -917,6 +1103,7 @@ func requireSystemAdminTx(ctx context.Context, tx pgx.Tx, scope db.Scope) error 
 type preparedProvider struct {
 	id               uuid.UUID
 	explicitID       bool
+	workspaceID      *uuid.UUID
 	name             string
 	providerType     string
 	baseURL          *string
@@ -967,6 +1154,7 @@ func prepareProviderInput(input ModelProviderInput) (preparedProvider, error) {
 	return preparedProvider{
 		id:               id,
 		explicitID:       explicitID,
+		workspaceID:      input.WorkspaceID,
 		name:             name,
 		providerType:     input.ProviderType,
 		baseURL:          baseURLPtr,
@@ -1048,8 +1236,8 @@ func prepareModelInput(input ModelInput) (preparedModel, error) {
 func upsertProviderTx(ctx context.Context, tx pgx.Tx, p preparedProvider) (*ModelProviderRecord, error) {
 	const sqlByID = `
 		INSERT INTO model_providers (
-			id, name, provider_type, base_url, secret_id, device_endpoint_id, extra_headers, is_enabled
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			id, workspace_id, name, provider_type, base_url, secret_id, device_endpoint_id, extra_headers, is_enabled
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (id) DO UPDATE SET
 			name               = EXCLUDED.name,
 			provider_type      = EXCLUDED.provider_type,
@@ -1058,20 +1246,21 @@ func upsertProviderTx(ctx context.Context, tx pgx.Tx, p preparedProvider) (*Mode
 			device_endpoint_id = EXCLUDED.device_endpoint_id,
 			extra_headers      = EXCLUDED.extra_headers,
 			is_enabled         = EXCLUDED.is_enabled
-		RETURNING id, name, provider_type, base_url, secret_id, device_endpoint_id, extra_headers, is_enabled, created_at, updated_at`
+		WHERE model_providers.workspace_id IS NOT DISTINCT FROM EXCLUDED.workspace_id
+		RETURNING id, workspace_id, name, provider_type, base_url, secret_id, device_endpoint_id, extra_headers, is_enabled, created_at, updated_at`
 
 	const sqlByName = `
 		INSERT INTO model_providers (
-			id, name, provider_type, base_url, secret_id, device_endpoint_id, extra_headers, is_enabled
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		ON CONFLICT (name) DO UPDATE SET
+			id, workspace_id, name, provider_type, base_url, secret_id, device_endpoint_id, extra_headers, is_enabled
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (workspace_id, name) DO UPDATE SET
 			provider_type      = EXCLUDED.provider_type,
 			base_url           = EXCLUDED.base_url,
 			secret_id          = EXCLUDED.secret_id,
 			device_endpoint_id = EXCLUDED.device_endpoint_id,
 			extra_headers      = EXCLUDED.extra_headers,
 			is_enabled         = EXCLUDED.is_enabled
-		RETURNING id, name, provider_type, base_url, secret_id, device_endpoint_id, extra_headers, is_enabled, created_at, updated_at`
+		RETURNING id, workspace_id, name, provider_type, base_url, secret_id, device_endpoint_id, extra_headers, is_enabled, created_at, updated_at`
 
 	query := sqlByName
 	if p.explicitID {
@@ -1081,6 +1270,7 @@ func upsertProviderTx(ctx context.Context, tx pgx.Tx, p preparedProvider) (*Mode
 	var rec ModelProviderRecord
 	err := tx.QueryRow(ctx, query,
 		p.id,
+		p.workspaceID,
 		p.name,
 		p.providerType,
 		p.baseURL,
@@ -1090,6 +1280,7 @@ func upsertProviderTx(ctx context.Context, tx pgx.Tx, p preparedProvider) (*Mode
 		p.isEnabled,
 	).Scan(
 		&rec.ID,
+		&rec.WorkspaceID,
 		&rec.Name,
 		&rec.ProviderType,
 		&rec.BaseURL,
@@ -1109,11 +1300,12 @@ func upsertProviderTx(ctx context.Context, tx pgx.Tx, p preparedProvider) (*Mode
 func getProviderTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*ModelProviderRecord, error) {
 	var rec ModelProviderRecord
 	err := tx.QueryRow(ctx, `
-		SELECT id, name, provider_type, base_url, secret_id, device_endpoint_id, extra_headers, is_enabled, created_at, updated_at
+		SELECT id, workspace_id, name, provider_type, base_url, secret_id, device_endpoint_id, extra_headers, is_enabled, created_at, updated_at
 		FROM model_providers
 		WHERE id = $1`, id,
 	).Scan(
 		&rec.ID,
+		&rec.WorkspaceID,
 		&rec.Name,
 		&rec.ProviderType,
 		&rec.BaseURL,
@@ -1138,6 +1330,8 @@ type providerCursor struct {
 func listProvidersPageTx(
 	ctx context.Context,
 	tx pgx.Tx,
+	filterWS *uuid.UUID,
+	includeGlobal bool,
 	enabledOnly bool,
 	cursor *providerCursor,
 	limit int,
@@ -1149,13 +1343,17 @@ func listProvidersPageTx(
 		cursorID = &cursor.ID
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT id, name, provider_type, base_url, secret_id, device_endpoint_id, extra_headers, is_enabled, created_at, updated_at
+		SELECT id, workspace_id, name, provider_type, base_url, secret_id, device_endpoint_id, extra_headers, is_enabled, created_at, updated_at
 		FROM model_providers
 		WHERE (NOT $1::boolean OR is_enabled = true)
+		  AND (
+		      ($5::uuid IS NOT NULL AND (workspace_id = $5::uuid OR ($6::boolean AND workspace_id IS NULL)))
+		      OR ($5::uuid IS NULL AND ($6::boolean OR workspace_id IS NOT NULL))
+		  )
 		  AND ($2::text IS NULL OR (name, id) > ($2::text, $3::uuid))
 		ORDER BY name ASC, id ASC
 		LIMIT CASE WHEN $4::int <= 0 THEN NULL ELSE $4::int END`,
-		enabledOnly, cursorName, cursorID, limit,
+		enabledOnly, cursorName, cursorID, limit, filterWS, includeGlobal,
 	)
 	if err != nil {
 		return nil, err
@@ -1167,6 +1365,7 @@ func listProvidersPageTx(
 		var rec ModelProviderRecord
 		if err := rows.Scan(
 			&rec.ID,
+			&rec.WorkspaceID,
 			&rec.Name,
 			&rec.ProviderType,
 			&rec.BaseURL,
@@ -1198,7 +1397,7 @@ func upsertModelTx(ctx context.Context, tx pgx.Tx, m preparedModel) (*ModelRecor
 			capabilities      = EXCLUDED.capabilities,
 			pricing_per_1m    = EXCLUDED.pricing_per_1m,
 			is_enabled        = EXCLUDED.is_enabled
-		RETURNING id, provider_id, model_code, display_name, context_window, max_output_tokens, capabilities, pricing_per_1m, is_enabled, created_at, updated_at`
+		RETURNING id, workspace_id, provider_id, model_code, display_name, context_window, max_output_tokens, capabilities, pricing_per_1m, is_enabled, created_at, updated_at`
 
 	const sqlByCode = `
 		INSERT INTO models (
@@ -1211,7 +1410,7 @@ func upsertModelTx(ctx context.Context, tx pgx.Tx, m preparedModel) (*ModelRecor
 			capabilities      = EXCLUDED.capabilities,
 			pricing_per_1m    = EXCLUDED.pricing_per_1m,
 			is_enabled        = EXCLUDED.is_enabled
-		RETURNING id, provider_id, model_code, display_name, context_window, max_output_tokens, capabilities, pricing_per_1m, is_enabled, created_at, updated_at`
+		RETURNING id, workspace_id, provider_id, model_code, display_name, context_window, max_output_tokens, capabilities, pricing_per_1m, is_enabled, created_at, updated_at`
 
 	query := sqlByCode
 	if m.explicitID {
@@ -1232,6 +1431,7 @@ func upsertModelTx(ctx context.Context, tx pgx.Tx, m preparedModel) (*ModelRecor
 		m.isEnabled,
 	).Scan(
 		&rec.ID,
+		&rec.WorkspaceID,
 		&rec.ProviderID,
 		&rec.ModelCode,
 		&rec.DisplayName,
@@ -1258,11 +1458,12 @@ func getModelTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*ModelRecord, err
 	var rec ModelRecord
 	var pricingRaw []byte
 	err := tx.QueryRow(ctx, `
-		SELECT id, provider_id, model_code, display_name, context_window, max_output_tokens, capabilities, pricing_per_1m, is_enabled, created_at, updated_at
+		SELECT id, workspace_id, provider_id, model_code, display_name, context_window, max_output_tokens, capabilities, pricing_per_1m, is_enabled, created_at, updated_at
 		FROM models
 		WHERE id = $1`, id,
 	).Scan(
 		&rec.ID,
+		&rec.WorkspaceID,
 		&rec.ProviderID,
 		&rec.ModelCode,
 		&rec.DisplayName,
@@ -1293,6 +1494,8 @@ type modelCursor struct {
 func listModelsPageTx(
 	ctx context.Context,
 	tx pgx.Tx,
+	filterWS *uuid.UUID,
+	includeGlobal bool,
 	providerID *uuid.UUID,
 	enabledOnly bool,
 	cursor *modelCursor,
@@ -1305,14 +1508,18 @@ func listModelsPageTx(
 		cursorID = &cursor.ID
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT id, provider_id, model_code, display_name, context_window, max_output_tokens, capabilities, pricing_per_1m, is_enabled, created_at, updated_at
+		SELECT id, workspace_id, provider_id, model_code, display_name, context_window, max_output_tokens, capabilities, pricing_per_1m, is_enabled, created_at, updated_at
 		FROM models
 		WHERE ($1::uuid IS NULL OR provider_id = $1::uuid)
 		  AND (NOT $2::boolean OR is_enabled = true)
+		  AND (
+		      ($6::uuid IS NOT NULL AND (workspace_id = $6::uuid OR ($7::boolean AND workspace_id IS NULL)))
+		      OR ($6::uuid IS NULL AND ($7::boolean OR workspace_id IS NOT NULL))
+		  )
 		  AND ($3::text IS NULL OR (model_code, id) > ($3::text, $4::uuid))
 		ORDER BY model_code ASC, id ASC
 		LIMIT CASE WHEN $5::int <= 0 THEN NULL ELSE $5::int END`,
-		providerID, enabledOnly, cursorCode, cursorID, limit,
+		providerID, enabledOnly, cursorCode, cursorID, limit, filterWS, includeGlobal,
 	)
 	if err != nil {
 		return nil, err
@@ -1325,6 +1532,7 @@ func listModelsPageTx(
 		var pricingRaw []byte
 		if err := rows.Scan(
 			&rec.ID,
+			&rec.WorkspaceID,
 			&rec.ProviderID,
 			&rec.ModelCode,
 			&rec.DisplayName,
@@ -1562,12 +1770,14 @@ func providerRecordToProto(r *ModelProviderRecord) *hubv1.ModelProvider {
 	}
 	return &hubv1.ModelProvider{
 		Id:               r.ID.String(),
+		WorkspaceId:      uuidPtrString(r.WorkspaceID),
 		Name:             r.Name,
 		ProviderType:     dbProviderTypeToProto(r.ProviderType),
 		BaseUrl:          baseURL,
 		SecretId:         secretID,
 		DeviceEndpointId: endpointID,
 		ExtraHeadersJson: headersJSON,
+		ExtraHeaders:     extraHeadersFromJSON([]byte(headersJSON)),
 		IsEnabled:        r.IsEnabled,
 		CreatedAt:        timestamppb.New(r.CreatedAt),
 		UpdatedAt:        timestamppb.New(r.UpdatedAt),
@@ -1587,12 +1797,14 @@ func modelRecordToProto(r *ModelRecord) (*hubv1.Model, error) {
 	}
 	return &hubv1.Model{
 		Id:               r.ID.String(),
+		WorkspaceId:      uuidPtrString(r.WorkspaceID),
 		ProviderId:       r.ProviderID.String(),
 		ModelCode:        r.ModelCode,
 		DisplayName:      r.DisplayName,
 		ContextWindow:    r.ContextWindow,
 		MaxOutputTokens:  r.MaxOutputTokens,
 		CapabilitiesJson: capsJSON,
+		Capabilities:     capabilitiesFromJSON([]byte(capsJSON)),
 		PricingPer_1M: &hubv1.ModelPricing{
 			InputUsd:      r.Pricing.InputUSD.String(),
 			OutputUsd:     r.Pricing.OutputUSD.String(),
@@ -1603,6 +1815,123 @@ func modelRecordToProto(r *ModelRecord) (*hubv1.Model, error) {
 		CreatedAt: timestamppb.New(r.CreatedAt),
 		UpdatedAt: timestamppb.New(r.UpdatedAt),
 	}, nil
+}
+
+func extraHeadersJSONFromRequest(headers map[string]string, fallbackJSON string) (string, error) {
+	if len(headers) == 0 {
+		return fallbackJSON, nil
+	}
+	b, err := json.Marshal(headers)
+	if err != nil {
+		return "", fmt.Errorf("encode extra_headers: %w", err)
+	}
+	return string(b), nil
+}
+
+func extraHeadersFromJSON(raw []byte) map[string]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || len(obj) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(obj))
+	for k, v := range obj {
+		if s, ok := v.(string); ok {
+			out[k] = s
+		} else {
+			out[k] = fmt.Sprint(v)
+		}
+	}
+	return out
+}
+
+func capabilitiesJSONFromRequest(caps *hubv1.ModelCapabilities, fallbackJSON string) (string, error) {
+	if caps == nil {
+		return fallbackJSON, nil
+	}
+	m := make(map[string]bool)
+	for k, v := range caps.GetExtraFlags() {
+		if strings.TrimSpace(k) != "" {
+			m[strings.TrimSpace(k)] = v
+		}
+	}
+	if caps.Tools != nil {
+		m["tools"] = caps.GetTools()
+	}
+	if caps.Reasoning != nil {
+		m["reasoning"] = caps.GetReasoning()
+	}
+	if caps.PromptCache != nil {
+		m["prompt_cache"] = caps.GetPromptCache()
+	}
+	if caps.Vision != nil {
+		m["vision"] = caps.GetVision()
+	}
+	if caps.Streaming != nil {
+		m["streaming"] = caps.GetStreaming()
+	}
+	if caps.StructuredOutput != nil {
+		m["structured_output"] = caps.GetStructuredOutput()
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "", fmt.Errorf("encode capabilities: %w", err)
+	}
+	return string(b), nil
+}
+
+func capabilitiesFromJSON(raw []byte) *hubv1.ModelCapabilities {
+	if len(raw) == 0 {
+		return nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || len(obj) == 0 {
+		return nil
+	}
+	caps := &hubv1.ModelCapabilities{}
+	var extra map[string]bool
+	hasAny := false
+	for k, v := range obj {
+		b, ok := v.(bool)
+		if !ok {
+			continue
+		}
+		hasAny = true
+		switch k {
+		case "tools":
+			val := b
+			caps.Tools = &val
+		case "reasoning":
+			val := b
+			caps.Reasoning = &val
+		case "prompt_cache":
+			val := b
+			caps.PromptCache = &val
+		case "vision":
+			val := b
+			caps.Vision = &val
+		case "streaming":
+			val := b
+			caps.Streaming = &val
+		case "structured_output":
+			val := b
+			caps.StructuredOutput = &val
+		default:
+			if extra == nil {
+				extra = make(map[string]bool)
+			}
+			extra[k] = b
+		}
+	}
+	if !hasAny {
+		return nil
+	}
+	if len(extra) > 0 {
+		caps.ExtraFlags = extra
+	}
+	return caps
 }
 
 func protoProviderTypeToDB(pt hubv1.ModelProviderType) (string, error) {
@@ -1678,7 +2007,7 @@ func MapPGError(err error) error {
 		return fmt.Errorf("%w: %s", ErrPermissionDenied, pgErr.Message)
 	case "23505":
 		switch pgErr.ConstraintName {
-		case "model_providers_name_key":
+		case "model_providers_name_key", "model_providers_workspace_name_key":
 			return fmt.Errorf("%w: %s", ErrProviderNameConflict, pgErr.Message)
 		case "models_provider_id_model_code_key":
 			return fmt.Errorf("%w: %s", ErrModelCodeConflict, pgErr.Message)

@@ -990,6 +990,9 @@ message ModelProvider {
   bool is_enabled = 8;
   google.protobuf.Timestamp created_at = 9;
   google.protobuf.Timestamp updated_at = 10;
+  // Empty for global platform providers; workspace UUID for workspace-owned providers.
+  string workspace_id = 11;
+  map<string, string> extra_headers = 12;
 }
 
 message UpsertModelProviderRequest {
@@ -1002,6 +1005,9 @@ message UpsertModelProviderRequest {
   string extra_headers_json = 7;
   bool is_enabled = 8;
   string idempotency_key = 9;
+  // Empty targets global catalog (system admin only); set to manage a workspace provider.
+  string workspace_id = 10;
+  map<string, string> extra_headers = 11;
 }
 
 message UpsertModelProviderResponse {
@@ -1014,6 +1020,9 @@ message ListModelProvidersRequest {
   int32 page_size = 2;
   // Opaque cursor returned as next_page_token by a previous ListModelProviders call.
   string page_token = 3;
+  string workspace_id = 4;
+  // When true (default when unset), includes global providers alongside workspace providers.
+  optional bool include_global = 5;
 }
 
 message ListModelProvidersResponse {
@@ -1025,6 +1034,7 @@ message ListModelProvidersResponse {
 message DeleteModelProviderRequest {
   string id = 1;
   string idempotency_key = 2;
+  string workspace_id = 3;
 }
 
 message DeleteModelProviderResponse {
@@ -1044,6 +1054,16 @@ message ModelPricing {
   string cache_write_usd = 4;
 }
 
+message ModelCapabilities {
+  optional bool tools = 1;
+  optional bool reasoning = 2;
+  optional bool prompt_cache = 3;
+  optional bool vision = 4;
+  optional bool streaming = 5;
+  optional bool structured_output = 6;
+  map<string, bool> extra_flags = 7;
+}
+
 message Model {
   string id = 1;
   string provider_id = 2;
@@ -1056,6 +1076,8 @@ message Model {
   bool is_enabled = 9;
   google.protobuf.Timestamp created_at = 10;
   google.protobuf.Timestamp updated_at = 11;
+  string workspace_id = 12;
+  ModelCapabilities capabilities = 13;
 }
 
 message UpsertModelRequest {
@@ -1069,6 +1091,9 @@ message UpsertModelRequest {
   ModelPricing pricing_per_1m = 8;
   bool is_enabled = 9;
   string idempotency_key = 10;
+  // Optional; when set must match the target provider's workspace_id.
+  string workspace_id = 11;
+  ModelCapabilities capabilities = 12;
 }
 
 message UpsertModelResponse {
@@ -1082,6 +1107,8 @@ message ListModelsRequest {
   int32 page_size = 3;
   // Opaque cursor returned as next_page_token by a previous ListModels call.
   string page_token = 4;
+  string workspace_id = 5;
+  optional bool include_global = 6;
 }
 
 message ListModelsResponse {
@@ -1093,6 +1120,7 @@ message ListModelsResponse {
 message DeleteModelRequest {
   string id = 1;
   string idempotency_key = 2;
+  string workspace_id = 3;
 }
 
 message DeleteModelResponse {
@@ -1492,6 +1520,14 @@ message ListCheckpointsResponse {
   string next_page_token = 2;
 }
 
+// CheckpointRestoreScope explicitly distinguishes conversation-branch rewinds
+// from worktree-mutating restores.
+enum CheckpointRestoreScope {
+  CHECKPOINT_RESTORE_SCOPE_UNSPECIFIED = 0;
+  CHECKPOINT_RESTORE_SCOPE_CONVERSATION_ONLY = 1;
+  CHECKPOINT_RESTORE_SCOPE_CONVERSATION_AND_WORKTREE = 2;
+}
+
 message PreflightRestoreCheckpointRequest {
   string workspace_id = 1;
   string session_id = 2;
@@ -1506,6 +1542,8 @@ message PreflightRestoreCheckpointResponse {
   string current_head_message_id = 2;
   string session_status = 3;
   string worktree_id = 4;
+  CheckpointRestoreScope restore_scope = 5;
+  bool worktree_restore_supported = 6;
 }
 
 message RestoreCheckpointRequest {
@@ -1515,6 +1553,7 @@ message RestoreCheckpointRequest {
   int64 fencing_token = 4;
   string idempotency_key = 5;
   bool create_safety_snapshot = 6;
+  CheckpointRestoreScope restore_scope = 7;
 }
 
 message RestoreCheckpointResponse {

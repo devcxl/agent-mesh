@@ -3,10 +3,10 @@
 // owning selection and lifecycle, while transport lives in admin-catalog-api.js
 // and rendering in admin-catalog-render.js.
 //
-// RBAC mirrors the Hub exactly: catalog writes and global secrets require a
-// system owner/admin; workspace secrets require a workspace owner/admin;
-// notification channels are per-user and available to any console user. The
-// Hub re-checks every write, so a hidden control is only cosmetic.
+// RBAC mirrors the Hub exactly: global catalog writes and global secrets require a
+// system owner/admin; workspace catalog entries and workspace secrets require a
+// workspace owner/admin; notification channels are per-user and available to any
+// console user. The Hub re-checks every write, so a hidden control is only cosmetic.
 
 import { t } from "./i18n/index.js";
 import {
@@ -27,8 +27,17 @@ import {
 
 const PRICE_RE = /^\d{1,12}(\.\d{1,6})?$/;
 
-export function canWriteCatalog(view) {
-  return view.isSystemAdmin();
+export function canCreateCatalog(view) {
+  return view.isSystemAdmin() || Boolean(view.activeWorkspaceId() && view.canEditWorkspace(view.activeWorkspaceId()));
+}
+
+export function canWriteCatalog(view, item = null) {
+  if (!item) return canCreateCatalog(view);
+  if (!item.workspaceId) return view.isSystemAdmin();
+  return (
+    view.isSystemAdmin() ||
+    (item.workspaceId === view.activeWorkspaceId() && view.canEditWorkspace(view.activeWorkspaceId()))
+  );
 }
 
 export function canWriteGlobalSecrets(view) {
@@ -47,8 +56,8 @@ export function canManageChannels(view) {
   return view.hasAccess(view.getState().workspaceId || "");
 }
 
-function requireCatalogWrite(view) {
-  if (!canWriteCatalog(view)) throw new Error(t("admin.models.readonlyDesc"));
+function requireCatalogWrite(view, item = null) {
+  if (!canWriteCatalog(view, item)) throw new Error(t("admin.models.readonlyDesc"));
 }
 
 function validateJSONObjectText(text, key) {
@@ -92,19 +101,40 @@ function toRFC3339(value) {
 // --- loading -------------------------------------------------------------
 
 export async function loadCatalogSection(view) {
-  const [providers, models] = await Promise.all([listModelProviders(), listModels()]);
+  const workspaceId = view.activeWorkspaceId();
+  const [providers, models] = await Promise.all([
+    listModelProviders({ workspaceId, includeGlobal: true }),
+    listModels({ workspaceId, includeGlobal: true }),
+  ]);
   view.providers = providers;
   view.models = models;
-  if (canWriteCatalog(view)) {
-    try {
-      view.globalSecrets = await listSecrets({ workspaceId: "" });
-    } catch {
-      // The provider secret picker is optional; a failed lookup must not block
-      // the provider/model list, so keep any previously loaded options.
-    }
+  const lookups = [];
+  if (canWriteGlobalSecrets(view)) {
+    lookups.push(
+      listSecrets({ workspaceId: "" })
+        .then((items) => {
+          view.globalSecrets = items;
+        })
+        .catch(() => {
+          // The provider secret picker is optional; a failed lookup must not block
+          // the provider/model list, so keep any previously loaded options.
+        }),
+    );
   } else {
     view.globalSecrets = [];
   }
+  if (canWriteWorkspaceSecrets(view) && workspaceId) {
+    lookups.push(
+      listSecrets({ workspaceId })
+        .then((items) => {
+          view.workspaceSecrets = items;
+        })
+        .catch(() => {}),
+    );
+  } else {
+    view.workspaceSecrets = [];
+  }
+  await Promise.all(lookups);
 }
 
 export async function loadSecretsSection(view) {
@@ -163,7 +193,14 @@ export function selectedCatalogItem(view) {
 // --- provider/model mutations -------------------------------------------
 
 export async function saveProvider(view, input) {
-  requireCatalogWrite(view);
+  const activeWs = view.activeWorkspaceId();
+  const targetWorkspaceId =
+    input.scope === "global"
+      ? ""
+      : input.workspaceId !== undefined
+        ? input.workspaceId
+        : activeWs;
+  requireCatalogWrite(view, { workspaceId: targetWorkspaceId });
   const name = String(input.name || "").trim();
   if (!name) throw new Error(t("admin.models.nameRequired"));
   const baseUrl = String(input.baseUrl || "").trim();
@@ -173,8 +210,9 @@ export async function saveProvider(view, input) {
     input.extraHeadersJson,
     "admin.models.jsonInvalid",
   );
-  const provider = await upsertModelProvider(view.activeWorkspaceId(), {
+  const provider = await upsertModelProvider(activeWs, {
     id: input.id || "",
+    workspaceId: targetWorkspaceId,
     name,
     providerType: input.providerType,
     baseUrl,
@@ -192,8 +230,8 @@ export async function saveProvider(view, input) {
 }
 
 export async function removeProvider(view, provider) {
-  requireCatalogWrite(view);
-  await deleteModelProvider(provider.id, view.activeWorkspaceId());
+  requireCatalogWrite(view, provider);
+  await deleteModelProvider(provider.id, provider.workspaceId || "", view.activeWorkspaceId());
   view.showToast(t("admin.models.deleted"));
   if (view.selection.providers === provider.id) view.selection.providers = "";
   await loadCatalogSection(view);
@@ -202,9 +240,11 @@ export async function removeProvider(view, provider) {
 }
 
 export async function saveModel(view, input) {
-  requireCatalogWrite(view);
   const providerId = String(input.providerId || "").trim();
   if (!providerId) throw new Error(t("admin.models.modelProviderRequired"));
+  const matchedProvider = (view.providers || []).find((p) => p.id === providerId);
+  const targetWorkspaceId = matchedProvider ? matchedProvider.workspaceId || "" : input.workspaceId || "";
+  requireCatalogWrite(view, { workspaceId: targetWorkspaceId });
   const modelCode = String(input.modelCode || "").trim();
   if (!modelCode) throw new Error(t("admin.models.codeRequired"));
   const displayName = String(input.displayName || "").trim();
@@ -215,6 +255,7 @@ export async function saveModel(view, input) {
   );
   const model = await upsertModel(view.activeWorkspaceId(), {
     id: input.id || "",
+    workspaceId: targetWorkspaceId,
     providerId,
     modelCode,
     displayName,
@@ -238,8 +279,8 @@ export async function saveModel(view, input) {
 }
 
 export async function removeModel(view, model) {
-  requireCatalogWrite(view);
-  await deleteModel(model.id, view.activeWorkspaceId());
+  requireCatalogWrite(view, model);
+  await deleteModel(model.id, model.workspaceId || "", view.activeWorkspaceId());
   view.showToast(t("admin.models.modelDeleted"));
   if (view.selection.models === model.id) view.selection.models = "";
   await loadCatalogSection(view);

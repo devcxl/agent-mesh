@@ -222,6 +222,8 @@ message UpdateTaskRequest {
   optional string metadata_json = 10;
   optional string review_note = 11;
   string idempotency_key = 12;
+  // Clears due_at when true. Must not be combined with a non-null due_at.
+  bool clear_due_at = 13;
 }
 
 message UpdateTaskResponse {

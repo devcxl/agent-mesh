@@ -26,25 +26,25 @@ func (s *stringListFlag) Set(v string) error {
 }
 
 type setupOptions struct {
-	HubURL      string
-	InternalURL string
-	Email       string
-	EnrollToken string
-	Workspace   string
-	Worktrees   []string
-	NoWorktree  bool
-	BaseBranch  string
-	Name        string
-	Fingerprint string
+	HubURL              string
+	InternalURL         string
+	Email               string
+	EnrollToken         string
+	Workspace           string
+	Worktrees           []string
+	NoWorktree          bool
+	BaseBranch          string
+	Name                string
+	Fingerprint         string
 	MaxSessions         int
 	MaxSessionsExplicit bool
 	ConfigPath          string
-	NoRun       bool
-	System      bool
-	SystemRoot  string
-	ForceRejoin bool
-	StateDir    string
-	Socket      string
+	NoRun               bool
+	System              bool
+	SystemRoot          string
+	ForceRejoin         bool
+	StateDir            string
+	Socket              string
 }
 
 type setupArgumentError struct{ err error }

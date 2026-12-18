@@ -147,6 +147,7 @@ export const channelTypeKey = (value) => catalogEnumKey(value, "notification_cha
 function normalizeProvider(provider) {
   return {
     id: provider.id || "",
+    workspaceId: provider.workspaceId || provider.workspace_id || "",
     name: provider.name || "",
     providerType: providerTypeKey(provider.providerType || provider.provider_type),
     baseUrl: provider.baseUrl || provider.base_url || "",
@@ -172,6 +173,7 @@ function normalizePricing(pricing) {
 function normalizeModel(model) {
   return {
     id: model.id || "",
+    workspaceId: model.workspaceId || model.workspace_id || "",
     providerId: model.providerId || model.provider_id || "",
     modelCode: model.modelCode || model.model_code || "",
     displayName: model.displayName || model.display_name || "",
@@ -230,10 +232,16 @@ async function paginate(path, body, listKey, pageTokenKey, nextTokenKey, normali
   return all;
 }
 
-export async function listModelProviders({ enabledOnly = false } = {}) {
+export async function listModelProviders({
+  workspaceId = "",
+  includeGlobal = true,
+  enabledOnly = false,
+} = {}) {
+  const body = { enabledOnly, includeGlobal };
+  if (workspaceId) body.workspaceId = workspaceId;
   return paginate(
     CATALOG_PATHS.listModelProviders,
-    { enabledOnly },
+    body,
     "providers",
     "pageToken",
     "nextPageToken",
@@ -242,6 +250,7 @@ export async function listModelProviders({ enabledOnly = false } = {}) {
 }
 
 export async function upsertModelProvider(workspaceId, input) {
+  const targetWorkspaceId = input.workspaceId ?? "";
   const body = {
     name: input.name,
     providerType: PROVIDER_TYPE_PROTO[input.providerType] || input.providerType,
@@ -252,23 +261,29 @@ export async function upsertModelProvider(workspaceId, input) {
     isEnabled: Boolean(input.isEnabled),
     idempotencyKey: newIdempotencyKey(),
   };
+  if (targetWorkspaceId) body.workspaceId = targetWorkspaceId;
   if (input.id) body.id = input.id;
   const response = await rpc(CATALOG_PATHS.upsertModelProvider, body, { workspaceId });
   return response.provider ? normalizeProvider(response.provider) : null;
 }
 
-export async function deleteModelProvider(id, workspaceId) {
-  return rpc(
-    CATALOG_PATHS.deleteModelProvider,
-    { id, idempotencyKey: newIdempotencyKey() },
-    { workspaceId },
-  );
+export async function deleteModelProvider(id, targetWorkspaceId, headerWorkspaceId = targetWorkspaceId) {
+  const body = { id, idempotencyKey: newIdempotencyKey() };
+  if (targetWorkspaceId) body.workspaceId = targetWorkspaceId;
+  return rpc(CATALOG_PATHS.deleteModelProvider, body, { workspaceId: headerWorkspaceId || "" });
 }
 
-export async function listModels({ providerId = "", enabledOnly = false } = {}) {
+export async function listModels({
+  workspaceId = "",
+  includeGlobal = true,
+  providerId = "",
+  enabledOnly = false,
+} = {}) {
+  const body = { providerId, enabledOnly, includeGlobal };
+  if (workspaceId) body.workspaceId = workspaceId;
   return paginate(
     CATALOG_PATHS.listModels,
-    { providerId, enabledOnly },
+    body,
     "models",
     "pageToken",
     "nextPageToken",
@@ -277,6 +292,7 @@ export async function listModels({ providerId = "", enabledOnly = false } = {}) 
 }
 
 export async function upsertModel(workspaceId, input) {
+  const targetWorkspaceId = input.workspaceId ?? "";
   const body = {
     providerId: input.providerId,
     modelCode: input.modelCode,
@@ -293,17 +309,16 @@ export async function upsertModel(workspaceId, input) {
     isEnabled: Boolean(input.isEnabled),
     idempotencyKey: newIdempotencyKey(),
   };
+  if (targetWorkspaceId) body.workspaceId = targetWorkspaceId;
   if (input.id) body.id = input.id;
   const response = await rpc(CATALOG_PATHS.upsertModel, body, { workspaceId });
   return response.model ? normalizeModel(response.model) : null;
 }
 
-export async function deleteModel(id, workspaceId) {
-  return rpc(
-    CATALOG_PATHS.deleteModel,
-    { id, idempotencyKey: newIdempotencyKey() },
-    { workspaceId },
-  );
+export async function deleteModel(id, targetWorkspaceId, headerWorkspaceId = targetWorkspaceId) {
+  const body = { id, idempotencyKey: newIdempotencyKey() };
+  if (targetWorkspaceId) body.workspaceId = targetWorkspaceId;
+  return rpc(CATALOG_PATHS.deleteModel, body, { workspaceId: headerWorkspaceId || "" });
 }
 
 // listSecrets asks for one scope: a workspace when workspaceId is set, or the

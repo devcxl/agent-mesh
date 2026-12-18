@@ -1567,8 +1567,10 @@ type UpdateTaskRequest struct {
 	MetadataJson      *string                `protobuf:"bytes,10,opt,name=metadata_json,json=metadataJson,proto3,oneof" json:"metadata_json,omitempty"`
 	ReviewNote        *string                `protobuf:"bytes,11,opt,name=review_note,json=reviewNote,proto3,oneof" json:"review_note,omitempty"`
 	IdempotencyKey    string                 `protobuf:"bytes,12,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Clears due_at when true. Must not be combined with a non-null due_at.
+	ClearDueAt    bool `protobuf:"varint,13,opt,name=clear_due_at,json=clearDueAt,proto3" json:"clear_due_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpdateTaskRequest) Reset() {
@@ -1683,6 +1685,13 @@ func (x *UpdateTaskRequest) GetIdempotencyKey() string {
 		return x.IdempotencyKey
 	}
 	return ""
+}
+
+func (x *UpdateTaskRequest) GetClearDueAt() bool {
+	if x != nil {
+		return x.ClearDueAt
+	}
+	return false
 }
 
 type UpdateTaskResponse struct {
@@ -2975,7 +2984,7 @@ const file_task_v1_task_proto_rawDesc = "" +
 	"\atag_ids\x18\r \x03(\tR\x06tagIds\x12'\n" +
 	"\x0fidempotency_key\x18\x0e \x01(\tR\x0eidempotencyKey\"7\n" +
 	"\x12CreateTaskResponse\x12!\n" +
-	"\x04task\x18\x01 \x01(\v2\r.task.v1.TaskR\x04task\"\x98\x05\n" +
+	"\x04task\x18\x01 \x01(\v2\r.task.v1.TaskR\x04task\"\xba\x05\n" +
 	"\x11UpdateTaskRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x19\n" +
@@ -2991,7 +3000,9 @@ const file_task_v1_task_proto_rawDesc = "" +
 	" \x01(\tH\aR\fmetadataJson\x88\x01\x01\x12$\n" +
 	"\vreview_note\x18\v \x01(\tH\bR\n" +
 	"reviewNote\x88\x01\x01\x12'\n" +
-	"\x0fidempotency_key\x18\f \x01(\tR\x0eidempotencyKeyB\b\n" +
+	"\x0fidempotency_key\x18\f \x01(\tR\x0eidempotencyKey\x12 \n" +
+	"\fclear_due_at\x18\r \x01(\bR\n" +
+	"clearDueAtB\b\n" +
 	"\x06_titleB\x0e\n" +
 	"\f_descriptionB\v\n" +
 	"\t_priorityB\x14\n" +

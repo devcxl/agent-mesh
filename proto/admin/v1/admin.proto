@@ -115,8 +115,11 @@ service AdminService {
   // hint. Channel config, endpoints, chat ids, email addresses, secret material,
   // and notification bodies are never returned. Workspace membership is
   // required; cross-workspace rows never appear.
+  // Deprecated: use notification.v1.NotificationService.ListDeliveries instead.
   rpc ListNotificationDeliveries(ListNotificationDeliveriesRequest)
-      returns (ListNotificationDeliveriesResponse);
+      returns (ListNotificationDeliveriesResponse) {
+    option deprecated = true;
+  }
 }
 
 enum DeviceStatus {
@@ -267,6 +270,19 @@ message ListAgentsResponse {
   int64 total_count = 2;
 }
 
+// ToolPolicyRules structures per-tool execution/approval constraints alongside policy_rules_json.
+message ToolPolicyRules {
+  repeated string allow_cmd_prefixes = 1;
+  repeated string deny_cmd_prefixes = 2;
+  repeated string allow_paths = 3;
+  repeated string deny_paths = 4;
+  repeated string allow_domains = 5;
+  repeated string deny_domains = 6;
+  repeated string deny_patterns = 7;
+  optional bool require_confirmation = 8;
+  optional int32 max_timeout_seconds = 9;
+}
+
 // AgentToolGrant is one editable tool grant for an agent.
 message AgentToolGrant {
   string tool_id = 1;
@@ -275,6 +291,7 @@ message AgentToolGrant {
   // One of auto, rule_based, require_approval, deny.
   string approval_policy = 4;
   string policy_rules_json = 5;
+  ToolPolicyRules policy_rules = 6;
 }
 
 // AgentDetail is the editable projection of a workspace agent. Prompts and
@@ -304,6 +321,7 @@ message AgentToolGrantInput {
   string builtin_key = 2;
   string approval_policy = 3;
   string policy_rules_json = 4;
+  ToolPolicyRules policy_rules = 5;
 }
 
 message GetAgentRequest {

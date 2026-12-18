@@ -50,22 +50,42 @@ func TestAdminCatalogRefreshLoadsScopes(t *testing.T) {
 	}
 }
 
-func TestAdminCatalogWritesRequireSystemAdmin(t *testing.T) {
-	admin := &fakeAdmin{}
+func TestAdminCatalogWritesScopeRBAC(t *testing.T) {
+	admin := &fakeAdmin{
+		providers: []hubclient.ModelProvider{{ID: "p-ws", WorkspaceID: "ws-1", Name: "ws-acme"}},
+	}
 	a := newAdminApp(t, admin, workspaceAdminProfile())
+	a.state.Admin.Providers = append([]hubclient.ModelProvider(nil), admin.providers...)
 
+	// Global catalog writes are rejected for a workspace admin before reaching the Hub.
 	a.UpsertModelProvider(hubclient.UpsertModelProviderInput{Name: "nope", ProviderType: "openai_compatible", BaseURL: "https://x"})
-	a.UpsertModel(hubclient.UpsertModelInput{ProviderID: "p", ModelCode: "m", DisplayName: "M", ContextWindow: 10, MaxOutputTokens: 10})
-	a.DeleteModelProvider("p-1")
-	a.DeleteModel("m-1")
+	a.UpsertModel(hubclient.UpsertModelInput{ProviderID: "p-global", ModelCode: "m", DisplayName: "M", ContextWindow: 10, MaxOutputTokens: 10})
+	a.DeleteModelProvider("p-global")
+	a.DeleteModel("m-global")
 	a.CreateSecret(true, hubclient.CreateSecretInput{Name: "global", SecretType: "api_key", PlaintextValue: "v"})
 
 	view := admin.inspect()
 	if view.providerUpsertCalls+view.modelUpsertCalls+view.providerDeleteCalls+view.modelDeleteCalls+view.secretCreateCalls != 0 {
-		t.Fatalf("catalog writes reached the Hub for a workspace admin")
+		t.Fatalf("global catalog writes reached the Hub for a workspace admin")
 	}
 	if got := a.State().Admin.Err; got == "" || !strings.Contains(got, "system owner") && got != i18n.T("admin.error.systemOnly") && got != i18n.T("admin.error.globalSecretForbidden") {
 		t.Fatalf("err = %q", got)
+	}
+
+	// Workspace-scoped provider/model writes and workspace secrets are allowed.
+	a.UpsertModelProvider(hubclient.UpsertModelProviderInput{
+		WorkspaceID: "ws-1", Name: "ws-acme", ProviderType: "openai_compatible", BaseURL: "https://x", IsEnabled: true,
+	})
+	waitFor(t, "workspace provider saved", func() bool { return admin.inspect().providerUpsertCalls == 1 })
+	if got := admin.inspect().providerUpsertInput.WorkspaceID; got != "ws-1" {
+		t.Fatalf("workspace provider scope = %q, want ws-1", got)
+	}
+	a.UpsertModel(hubclient.UpsertModelInput{
+		WorkspaceID: "ws-1", ProviderID: "p-ws", ModelCode: "m", DisplayName: "WS M", ContextWindow: 10, MaxOutputTokens: 10,
+	})
+	waitFor(t, "workspace model saved", func() bool { return admin.inspect().modelUpsertCalls == 1 })
+	if got := admin.inspect().modelUpsertInput.WorkspaceID; got != "ws-1" {
+		t.Fatalf("workspace model scope = %q, want ws-1", got)
 	}
 
 	// Workspace secrets and notification channels are within a workspace

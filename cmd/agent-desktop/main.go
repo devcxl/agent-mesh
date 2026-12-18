@@ -246,6 +246,9 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 		Mode:        nodeMode(cfg.NodeDaemon),
 		MaxSessions: cfg.NodeMaxSessions,
 	}
+	if cfg.NodeConfigPath != "" && cfg.NodeConfigSource != nodelocal.ConfigSourceSystem {
+		nodeLaunch.ConfigPath = cfg.NodeConfigPath
+	}
 	if cfg.NodeDeviceID != "" {
 		nodeLaunch.Env = append(nodeLaunch.Env, "AGENT_MESH_DEVICE_ID="+cfg.NodeDeviceID)
 	}
@@ -254,6 +257,8 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 		NodeRunner:          app.NewExecNodeRunner(),
 		NodeLaunch:          nodeLaunch,
 		NodeEndpointForMode: func(mode string) (string, string) { return desktopNodeEndpoints(cfg, mode) },
+		NodeConfigPath:      cfg.NodeConfigPath,
+		NodeConfigSource:    cfg.NodeConfigSource,
 		SaveNodeSettings: func(settings app.NodeSettings) error {
 			return app.WriteNodeSettingsFile(nodeSettingsPath(cfg.DataDir), settings)
 		},
@@ -385,8 +390,8 @@ func (s *shellActions) ConfigureHub(url string) string {
 	}
 	return s.configureHub(url)
 }
-func (s *shellActions) OpenHubSetup()              { s.app.OpenHubSetup() }
-func (s *shellActions) DismissBanner()             { s.app.DismissBanner() }
+func (s *shellActions) OpenHubSetup()                { s.app.OpenHubSetup() }
+func (s *shellActions) DismissBanner()               { s.app.DismissBanner() }
 func (s *shellActions) Login(email, password string) { s.app.LoginAsync(email, password) }
 func (s *shellActions) Logout()                      { s.app.LogoutAsync() }
 func (s *shellActions) SelectWorkspace(id string)    { s.app.SelectWorkspaceAsync(id) }
@@ -569,6 +574,9 @@ func (s *shellActions) SetNodeBin(path string) error {
 	return nil
 }
 func (s *shellActions) DetectNodeBin() string { return detectAgentNodeBinary() }
+func (s *shellActions) SetupLocalNode() error {
+	return s.app.SetupLocalNode(detectAgentNodeBinary())
+}
 
 // Admin console (issue #123).
 func (s *shellActions) RefreshAdmin() { s.app.RefreshAdmin() }
@@ -842,11 +850,29 @@ func defaultDesktopNodeTokenFile(mode, deviceID string) string {
 func desktopNodeEndpoints(cfg config, mode string) (string, string) {
 	socket := cfg.NodeSocket
 	tokenFile := cfg.NodeTokenFile
+	effectiveDeviceID := cfg.NodeDeviceID
+	if effectiveDeviceID == "" {
+		effectiveDeviceID = cfg.NodeConfigDeviceID
+	}
 	if !cfg.nodeSocketExplicit {
-		socket = defaultDesktopNodeSocket(mode, cfg.NodeDeviceID)
+		if cfg.NodeConfigSocket != "" {
+			socket = cfg.NodeConfigSocket
+		} else {
+			socket = defaultDesktopNodeSocket(mode, effectiveDeviceID)
+		}
 	}
 	if !cfg.nodeTokenExplicit {
-		tokenFile = defaultDesktopNodeTokenFile(mode, cfg.NodeDeviceID)
+		if cfg.NodeConfigStateDir != "" {
+			if mode == app.NodeModeDaemon {
+				tokenFile = nodelocal.DaemonTokenPath(cfg.NodeConfigStateDir, effectiveDeviceID)
+			} else {
+				tokenFile = filepath.Join(cfg.NodeConfigStateDir, nodelocal.TokenFileName(""))
+			}
+		} else if cfg.NodeConfigTokenFile != "" && cfg.NodeConfigSource == nodelocal.ConfigSourceSystem {
+			tokenFile = cfg.NodeConfigTokenFile
+		} else {
+			tokenFile = defaultDesktopNodeTokenFile(mode, effectiveDeviceID)
+		}
 	}
 	return socket, tokenFile
 }
@@ -879,6 +905,12 @@ type config struct {
 	// NodeDeviceID is the explicit device scope forwarded to the supervised
 	// node (empty for the default single-device layout).
 	NodeDeviceID        string
+	NodeConfigPath      string
+	NodeConfigSource    string
+	NodeConfigSocket    string
+	NodeConfigStateDir  string
+	NodeConfigDeviceID  string
+	NodeConfigTokenFile string
 	nodeSocketExplicit  bool
 	nodeTokenExplicit   bool
 	nodeAutostartNotice string
@@ -951,13 +983,44 @@ func loadConfig() config {
 			cfg.NodeBin = savedBin
 		}
 	}
+	if discovered, found, derr := nodelocal.DiscoverNodeConfig(""); derr != nil {
+		fmt.Fprintf(os.Stderr, "agent-desktop: warning: ignoring node config: %v\n", derr)
+	} else if found {
+		cfg.NodeConfigPath = discovered.Path
+		cfg.NodeConfigSource = discovered.Source
+		cfg.NodeConfigSocket = discovered.Socket
+		cfg.NodeConfigStateDir = discovered.StateDir
+		if cfg.NodeDeviceID == "" {
+			cfg.NodeConfigDeviceID = discovered.DeviceID
+		}
+		cfg.NodeConfigTokenFile = discovered.TokenFile
+	}
+
 	// Persisted node intent is merged over defaults, then explicit environment
 	// and CLI overrides win for this launch: CLI flag > env > persisted > defaults.
-	baseSettings := app.NodeSettings{Mode: app.NodeModeSingle, MaxSessions: app.DefaultNodeMaxSessions}
+	baseSettings := app.NodeSettings{Mode: app.NodeModeDaemon, MaxSessions: app.DefaultNodeMaxSessions}
+	if cfg.NodeConfigPath != "" && cfg.NodeConfigSource != nodelocal.ConfigSourceSystem {
+		// Mirror non-secret node.json settings when no local settings file has overridden them.
+		if cfg.NodeConfigSocket != "" || cfg.NodeConfigStateDir != "" || cfg.NodeConfigSource != "" {
+			summary, _, _ := nodelocal.DiscoverNodeConfig("")
+			if summary.MaxSessions >= 1 && summary.MaxSessions <= app.MaxNodeSessions {
+				baseSettings.MaxSessions = summary.MaxSessions
+			}
+			if !summary.Daemon && app.DaemonArgConflict(cfg.NodeArgs) != nil {
+				baseSettings.Mode = app.NodeModeSingle
+			}
+		}
+	}
+	if !envDaemonSet && !visited["node-daemon"] && app.DaemonArgConflict(cfg.NodeArgs) != nil {
+		baseSettings.Mode = app.NodeModeSingle
+	}
 	if persisted, ok, rerr := app.ReadNodeSettingsFile(nodeSettingsPath(cfg.DataDir)); rerr != nil {
 		fmt.Fprintf(os.Stderr, "agent-desktop: warning: ignoring node settings: %v\n", rerr)
 	} else if ok {
 		baseSettings = persisted
+	} else if cfg.NodeConfigSource == nodelocal.ConfigSourceSystem {
+		// System systemd daemon (/etc/agent-node/node.json) owns its lifecycle; do not spawn a conflicting child by default.
+		baseSettings.Autostart = false
 	}
 	var envOverrides, flagOverrides nodeSettingOverrides
 	if envAutostartSet {
@@ -1021,11 +1084,12 @@ func loadConfig() config {
 			fmt.Fprintln(os.Stderr, cfg.nodeAutostartNotice)
 		}
 	}
+	resolvedSocket, resolvedToken := desktopNodeEndpoints(cfg, nodeMode(cfg.NodeDaemon))
 	if cfg.NodeSocket == "" {
-		cfg.NodeSocket = defaultDesktopNodeSocket(nodeMode(cfg.NodeDaemon), cfg.NodeDeviceID)
+		cfg.NodeSocket = resolvedSocket
 	}
 	if cfg.NodeTokenFile == "" {
-		cfg.NodeTokenFile = defaultDesktopNodeTokenFile(nodeMode(cfg.NodeDaemon), cfg.NodeDeviceID)
+		cfg.NodeTokenFile = resolvedToken
 	}
 	// Locale resolution: AGENT_MESH_LANG wins (tests rely on it), then --lang,
 	// then the persisted locale file, then LANG/LC_ALL, then English. The

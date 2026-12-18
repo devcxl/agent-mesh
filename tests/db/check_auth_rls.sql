@@ -1,7 +1,7 @@
 -- ============================================================================
 -- tests/db/check_auth_rls.sql
 -- Integration assertions for migration 00008:
---   * 44 core tables + 38 FORCE RLS tables (00013 passkeys, 00018..00020 history, 00022 approval_waiters, 00023 approval_execution_claims, 00024 claim cutover/scope FKs);
+--   * 45 core tables + 41 FORCE RLS tables (00013 passkeys, 00018..00020 history, 00022 approval_waiters, 00023 approval_execution_claims, 00024 claim cutover/scope FKs, 00025 workspace-scoped catalog + global_idempotency_keys);
 --   * Fail-closed RLS under a NOBYPASSRLS role (no GUC -> 0 rows, write denied);
 --   * Member / viewer / admin / device execute / device read_only isolation;
 --   * Cross-workspace inbox SELECT aggregation (user_id only, write denied);
@@ -28,18 +28,18 @@ BEGIN
     END IF;
 END $$;
 
--- 1. Catalog contract: 43 tables, 37 FORCE RLS tables, auto_apply default false
+-- 1. Catalog contract: 45 tables, 41 FORCE RLS tables, auto_apply default false
 SELECT pg_temp.assert_true(
     (SELECT count(*) FROM pg_tables
-     WHERE schemaname = 'public' AND tablename NOT LIKE 'goose%') = 44,
-    '00008..00024: total core table count is 44');
+     WHERE schemaname = 'public' AND tablename NOT LIKE 'goose%') = 45,
+    '00008..00025: total core table count is 45');
 
 SELECT pg_temp.assert_true(
     (SELECT count(*) FROM pg_class c
      JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = 'public' AND c.relkind = 'r'
-       AND c.relrowsecurity AND c.relforcerowsecurity) = 38,
-    '00008..00024: 38 tables enforce FORCE ROW LEVEL SECURITY');
+       AND c.relrowsecurity AND c.relforcerowsecurity) = 41,
+    '00008..00025: 41 tables enforce FORCE ROW LEVEL SECURITY');
 
 SELECT pg_temp.assert_true(
     (SELECT column_default FROM information_schema.columns
@@ -181,6 +181,27 @@ BEGIN
         VALUES ('bad-prov', 'openai_compatible', 'https://x.invalid', 'c3000000-0000-4000-8000-000000000002');
     EXCEPTION WHEN foreign_key_violation THEN blocked := true; END;
     IF NOT blocked THEN RAISE EXCEPTION 'global provider referenced workspace secret'; END IF;
+
+    -- Workspace provider may reference same-workspace secret, never another workspace's secret
+    INSERT INTO model_providers (id, workspace_id, name, provider_type, base_url, secret_id)
+    VALUES ('c4000000-0000-4000-8000-000000000002', 'c1000000-0000-4000-8000-000000000001', 'ws-a-prov', 'openai_compatible', 'https://a.invalid', 'c3000000-0000-4000-8000-000000000002');
+    INSERT INTO models (id, provider_id, model_code, display_name, context_window, max_output_tokens)
+    VALUES ('c4100000-0000-4000-8000-000000000002', 'c4000000-0000-4000-8000-000000000002', 'ws-m1', 'WS M1', 8192, 2048);
+    IF (SELECT workspace_id FROM models WHERE id = 'c4100000-0000-4000-8000-000000000002') IS DISTINCT FROM 'c1000000-0000-4000-8000-000000000001'::uuid THEN
+        RAISE EXCEPTION 'models.workspace_id did not sync from provider';
+    END IF;
+    blocked := false;
+    BEGIN
+        INSERT INTO model_providers (workspace_id, name, provider_type, base_url, secret_id)
+        VALUES ('c1000000-0000-4000-8000-000000000001', 'bad-cross-prov', 'openai_compatible', 'https://x.invalid', 'c3000000-0000-4000-8000-000000000003');
+    EXCEPTION WHEN foreign_key_violation THEN blocked := true; END;
+    IF NOT blocked THEN RAISE EXCEPTION 'ws-a provider referenced ws-b secret'; END IF;
+    blocked := false;
+    BEGIN
+        INSERT INTO agents (workspace_id, name, model_id)
+        VALUES ('c1000000-0000-4000-8000-000000000002', 'bad-cross-agent', 'c4100000-0000-4000-8000-000000000002');
+    EXCEPTION WHEN foreign_key_violation THEN blocked := true; END;
+    IF NOT blocked THEN RAISE EXCEPTION 'ws-b agent referenced ws-a model'; END IF;
 
     -- Session in ws-a cannot reference agent-b from ws-b (but CAN reference global-agent)
     blocked := false;
