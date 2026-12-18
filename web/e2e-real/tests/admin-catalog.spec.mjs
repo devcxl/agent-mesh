@@ -329,8 +329,9 @@ test("a workspace admin manages workspace scopes but cannot write the global cat
 
     // Workspace admins can create workspace providers, while global providers remain read-only.
     await adminPage.getByTestId("admin-tab-models").click();
-    await expect(adminPage.getByText(en["admin.models.readonly"])).toBeVisible();
     await expect(adminPage.getByTestId("admin-primary-action")).toBeVisible();
+    await rowByText(adminPage, "provider-row", "e2e-provider-").click();
+    await expect(adminPage.getByText(en["admin.models.readonly"])).toBeVisible();
     await expect(adminPage.getByTestId("provider-edit")).toHaveCount(0);
 
     // Global writes are still rejected by the Hub with 403.

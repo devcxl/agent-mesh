@@ -103,17 +103,12 @@ func (a *App) DeleteModelProvider(providerID string) {
 		return
 	}
 	targetWS := ""
-	found := false
 	a.mu.Lock()
 	for _, p := range a.state.Admin.Providers {
 		if p.ID == providerID {
 			targetWS = strings.TrimSpace(p.WorkspaceID)
-			found = true
 			break
 		}
-	}
-	if !found && !a.state.SystemAdmin() {
-		targetWS = strings.TrimSpace(a.state.CurrentWorkspace)
 	}
 	a.mu.Unlock()
 	api, workspaceID, epoch, ok := a.adminCatalogContext(targetWS)
@@ -216,17 +211,12 @@ func (a *App) DeleteModel(modelID string) {
 		return
 	}
 	targetWS := ""
-	found := false
 	a.mu.Lock()
 	for _, m := range a.state.Admin.Models {
 		if m.ID == modelID {
 			targetWS = strings.TrimSpace(m.WorkspaceID)
-			found = true
 			break
 		}
-	}
-	if !found && !a.state.SystemAdmin() {
-		targetWS = strings.TrimSpace(a.state.CurrentWorkspace)
 	}
 	a.mu.Unlock()
 	api, workspaceID, epoch, ok := a.adminCatalogContext(targetWS)

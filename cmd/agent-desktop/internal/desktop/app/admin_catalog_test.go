@@ -52,10 +52,20 @@ func TestAdminCatalogRefreshLoadsScopes(t *testing.T) {
 
 func TestAdminCatalogWritesScopeRBAC(t *testing.T) {
 	admin := &fakeAdmin{
-		providers: []hubclient.ModelProvider{{ID: "p-ws", WorkspaceID: "ws-1", Name: "ws-acme"}},
+		providers: []hubclient.ModelProvider{
+			{ID: "p-ws", WorkspaceID: "ws-1", Name: "ws-acme"},
+			{ID: "p-global", Name: "global-acme"},
+		},
+		models: []hubclient.Model{
+			{ID: "m-global", ProviderID: "p-global", ModelCode: "global-m"},
+		},
 	}
 	a := newAdminApp(t, admin, workspaceAdminProfile())
-	a.state.Admin.Providers = append([]hubclient.ModelProvider(nil), admin.providers...)
+	a.RefreshAdmin()
+	waitFor(t, "catalog loaded for rbac test", func() bool {
+		st := a.State()
+		return !st.Admin.ProvidersLoading && !st.Admin.ModelsLoading && len(st.Admin.Providers) == 2
+	})
 
 	// Global catalog writes are rejected for a workspace admin before reaching the Hub.
 	a.UpsertModelProvider(hubclient.UpsertModelProviderInput{Name: "nope", ProviderType: "openai_compatible", BaseURL: "https://x"})
