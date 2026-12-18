@@ -154,13 +154,23 @@ export function renderCatalogList(view, rows) {
   renderChannelRows(view, rows);
 }
 
+function scopeChip(workspaceId) {
+  return chip(
+    workspaceId ? t("admin.models.scopeWorkspace") : t("admin.models.scopeGlobal"),
+  );
+}
+
 function renderProviderRows(view, rows) {
   if (view.providers.length === 0) {
     rows.appendChild(listState("empty", { title: t("admin.models.providers.empty") }));
     return;
   }
   for (const provider of view.providers) {
-    const chips = [chip(providerTypeLabel(provider.providerType)), enabledChip(provider.isEnabled)];
+    const chips = [
+      scopeChip(provider.workspaceId),
+      chip(providerTypeLabel(provider.providerType)),
+      enabledChip(provider.isEnabled),
+    ];
     if (provider.secretId) {
       chips.push(chip(t("admin.models.secretRef", { id: shortID(provider.secretId, 8) })));
     }
@@ -193,6 +203,7 @@ function renderModelRows(view, rows) {
     rows.appendChild(
       rowButton(view, "model-row", model.id, () => view.select(model.id), [
         rowHead(model.displayName || model.modelCode || shortID(model.id, 10), [
+          scopeChip(model.workspaceId),
           chip(providerName(view, model.providerId)),
           enabledChip(model.isEnabled),
         ]),
@@ -285,7 +296,7 @@ function readonlyNotice(view) {
 }
 
 function providerEditorButtons(view, provider) {
-  if (!canWriteCatalog(view)) return null;
+  if (!canWriteCatalog(view, provider)) return null;
   return el("div", { class: "admin-actions" }, [
     el("button", {
       class: "btn",
@@ -305,17 +316,19 @@ function providerEditorButtons(view, provider) {
 }
 
 function renderProviderDetail(view, detail) {
-  if (!canWriteCatalog(view)) detail.appendChild(readonlyNotice(view));
   const provider = view.providers.find((item) => item.id === view.selectedId);
   if (!provider) {
+    if (!canWriteCatalog(view)) detail.appendChild(readonlyNotice(view));
     detail.appendChild(
       detailState(t("admin.empty.detailTitle"), t("admin.models.providers.selectFirst")),
     );
     return;
   }
+  if (!canWriteCatalog(view, provider)) detail.appendChild(readonlyNotice(view));
   detail.appendChild(
     el("div", { class: "admin-detail-head" }, [
       el("h2", { class: "admin-detail-title", text: provider.name || shortID(provider.id, 10) }),
+      scopeChip(provider.workspaceId),
       chip(providerTypeLabel(provider.providerType)),
       enabledChip(provider.isEnabled),
     ]),
@@ -323,6 +336,10 @@ function renderProviderDetail(view, detail) {
   detail.appendChild(
     el("div", { class: "admin-facts" }, [
       fact(t("admin.models.detail.id"), provider.id, "provider-id"),
+      fact(
+        t("admin.models.form.scope"),
+        provider.workspaceId ? t("admin.models.scopeWorkspace") : t("admin.models.scopeGlobal"),
+      ),
       fact(t("admin.models.type"), providerTypeLabel(provider.providerType)),
       fact(
         t("admin.models.form.baseUrl"),
@@ -351,7 +368,7 @@ function renderProviderDetail(view, detail) {
 }
 
 function modelEditorButtons(view, model) {
-  if (!canWriteCatalog(view)) return null;
+  if (!canWriteCatalog(view, model)) return null;
   return el("div", { class: "admin-actions" }, [
     el("button", {
       class: "btn",
@@ -371,20 +388,22 @@ function modelEditorButtons(view, model) {
 }
 
 function renderModelDetail(view, detail) {
-  if (!canWriteCatalog(view)) detail.appendChild(readonlyNotice(view));
   const model = view.models.find((item) => item.id === view.selectedId);
   if (!model) {
+    if (!canWriteCatalog(view)) detail.appendChild(readonlyNotice(view));
     detail.appendChild(
       detailState(t("admin.empty.detailTitle"), t("admin.models.models.selectFirst")),
     );
     return;
   }
+  if (!canWriteCatalog(view, model)) detail.appendChild(readonlyNotice(view));
   detail.appendChild(
     el("div", { class: "admin-detail-head" }, [
       el("h2", {
         class: "admin-detail-title",
         text: model.displayName || model.modelCode || shortID(model.id, 10),
       }),
+      scopeChip(model.workspaceId),
       chip(providerName(view, model.providerId)),
       enabledChip(model.isEnabled),
     ]),
@@ -392,6 +411,10 @@ function renderModelDetail(view, detail) {
   detail.appendChild(
     el("div", { class: "admin-facts" }, [
       fact(t("admin.models.detail.id"), model.id, "model-id"),
+      fact(
+        t("admin.models.form.scope"),
+        model.workspaceId ? t("admin.models.scopeWorkspace") : t("admin.models.scopeGlobal"),
+      ),
       fact(t("admin.models.modelCode"), model.modelCode, "model-code-value"),
       fact(t("admin.models.modelProvider"), providerName(view, model.providerId)),
       fact(t("admin.models.contextWindow"), String(model.contextWindow)),

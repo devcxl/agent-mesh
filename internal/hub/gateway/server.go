@@ -1930,10 +1930,12 @@ func (s *Server) PreflightRestoreCheckpoint(
 			worktreeID = uuidPtrStr(cpWorktreeID)
 		}
 		resp = &hubv1.PreflightRestoreCheckpointResponse{
-			Checkpoint:           cp,
-			CurrentHeadMessageId: uuidPtrStr(sessHeadMsg),
-			SessionStatus:        currentStatus,
-			WorktreeId:           worktreeID,
+			Checkpoint:               cp,
+			CurrentHeadMessageId:     uuidPtrStr(sessHeadMsg),
+			SessionStatus:            currentStatus,
+			WorktreeId:               worktreeID,
+			RestoreScope:             hubv1.CheckpointRestoreScope_CHECKPOINT_RESTORE_SCOPE_CONVERSATION_ONLY,
+			WorktreeRestoreSupported: false,
 		}
 		return nil
 	})
@@ -1975,6 +1977,9 @@ func (s *Server) RestoreCheckpoint(
 
 	if req.Msg.GetFencingToken() < 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("fencing_token must be non-negative"))
+	}
+	if req.Msg.GetRestoreScope() == hubv1.CheckpointRestoreScope_CHECKPOINT_RESTORE_SCOPE_CONVERSATION_AND_WORKTREE {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("Hub RestoreCheckpoint supports conversation-only rewind; worktree restore is disabled"))
 	}
 
 	reqHash := hashStrings("RestoreCheckpoint", scope.WorkspaceID.String(), sessionID.String(), checkpointID.String(), fmt.Sprintf("%d:%v", req.Msg.GetFencingToken(), req.Msg.GetCreateSafetySnapshot()))

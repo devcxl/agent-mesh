@@ -13,7 +13,12 @@ import {
 } from "./admin-catalog-api.js";
 import { confirmAction, errorNode, foot, cancelButton, showError, submitButton, clearError } from "./admin-dialogs.js";
 import {
+  canCreateCatalog,
+  canManageChannels,
+  canWriteCatalog,
   canWriteGlobalSecrets,
+  canWriteSecret,
+  canWriteWorkspaceSecrets,
   removeChannel,
   removeModel,
   removeProvider,
@@ -143,6 +148,28 @@ export function openProviderDialog(view, existing = null) {
   const editing = Boolean(existing && existing.id);
   const { dialog, close } = mountDialog("provider-dialog");
 
+  const activeWs = view.activeWorkspaceId();
+  const initialScope = editing
+    ? existing.workspaceId
+      ? "workspace"
+      : "global"
+    : canWriteWorkspaceSecrets(view) && activeWs
+      ? "workspace"
+      : "global";
+  const scopeOptions = [];
+  if (view.isSystemAdmin() && (!editing || !existing.workspaceId)) {
+    scopeOptions.push(
+      option("global", t("admin.models.scopeGlobal"), initialScope === "global"),
+    );
+  }
+  if (canCreateCatalog(view) && activeWs && (!editing || Boolean(existing.workspaceId))) {
+    scopeOptions.push(
+      option("workspace", t("admin.models.scopeWorkspace"), initialScope === "workspace"),
+    );
+  }
+  const scope = selectControl("provider-scope", scopeOptions);
+  if (editing || scopeOptions.length <= 1) scope.disabled = true;
+
   const typeOptions = PROVIDER_TYPE_KEYS.map((key) =>
     option(key, t(`enum.model_provider_type_${key}`), editing && existing.providerType === key),
   );
@@ -192,29 +219,50 @@ export function openProviderDialog(view, existing = null) {
     placeholder: "00000000-0000-0000-0000-000000000000",
   });
 
-  const secretOptions = [option("", t("admin.models.secretNone"), editing ? !existing.secretId : true)];
-  for (const secret of view.globalSecrets || []) {
-    secretOptions.push(
-      option(
-        secret.id,
-        `${secret.name} · ${t(`enum.secret_type_${secret.secretType}`)}`,
-        editing && existing.secretId === secret.id,
-      ),
-    );
-  }
-  if (editing && existing.secretId && !(view.globalSecrets || []).some((s) => s.id === existing.secretId)) {
-    secretOptions.push(
-      option(
-        existing.secretId,
-        t("admin.models.secretRef", { id: shortID(existing.secretId, 10) }),
-        true,
-      ),
-    );
-  }
-  const secret = selectControl("provider-secret", secretOptions);
+  const buildSecretOptions = (selectedScope, selectedId) => {
+    const opts = [option("", t("admin.models.secretNone"), !selectedId)];
+    const seen = new Set();
+    if (selectedScope === "workspace") {
+      for (const item of view.workspaceSecrets || []) {
+        seen.add(item.id);
+        opts.push(
+          option(
+            item.id,
+            `${item.name} · ${t(`enum.secret_type_${item.secretType}`)} (${t("admin.models.scopeWorkspace")})`,
+            selectedId === item.id,
+          ),
+        );
+      }
+    }
+    for (const item of view.globalSecrets || []) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      opts.push(
+        option(
+          item.id,
+          `${item.name} · ${t(`enum.secret_type_${item.secretType}`)} (${t("admin.models.scopeGlobal")})`,
+          selectedId === item.id,
+        ),
+      );
+    }
+    if (selectedId && !seen.has(selectedId)) {
+      opts.push(
+        option(
+          selectedId,
+          t("admin.models.secretRef", { id: shortID(selectedId, 10) }),
+          true,
+        ),
+      );
+    }
+    return opts;
+  };
+  const secret = selectControl(
+    "provider-secret",
+    buildSecretOptions(scope.value || initialScope, editing ? existing.secretId : ""),
+  );
 
-  // Inline global API key creator so admins don't need to leave the Provider dialog first.
-  const canInlineSecret = canWriteGlobalSecrets(view);
+  // Inline API key creator matching the chosen provider scope so admins stay in one dialog.
+  let canInlineSecret = canWriteSecret(view, scope.value || initialScope);
   let inlineSecretOpen = false;
   const inlineSecretName = textField("provider-inline-secret-name", "", {
     maxlength: 128,
@@ -230,24 +278,34 @@ export function openProviderDialog(view, existing = null) {
     field(t("admin.secrets.create.name"), inlineSecretName),
     field(t("admin.secrets.create.plaintext"), inlineSecretValue),
   ]);
-  const inlineSecretToggle = canInlineSecret
-    ? el("button", {
-        class: "btn btn--xs",
-        type: "button",
-        text: t("admin.models.inlineSecretToggle"),
-        onClick: () => {
-          inlineSecretOpen = !inlineSecretOpen;
-          inlineSecretBox.hidden = !inlineSecretOpen;
-          if (inlineSecretOpen && !inlineSecretName.value.trim()) {
-            const slug = (name.value.trim() || type.value || "provider")
-              .toLowerCase()
-              .replace(/[^a-z0-9]+/g, "-")
-              .replace(/^-|-$/g, "");
-            inlineSecretName.value = `${slug}-api-key`;
-          }
-        },
-      })
-    : null;
+  const inlineSecretToggle = el("button", {
+    class: "btn btn--xs",
+    type: "button",
+    text: t("admin.models.inlineSecretToggle"),
+    hidden: !canInlineSecret,
+    onClick: () => {
+      inlineSecretOpen = !inlineSecretOpen;
+      inlineSecretBox.hidden = !inlineSecretOpen;
+      if (inlineSecretOpen && !inlineSecretName.value.trim()) {
+        const slug = (name.value.trim() || type.value || "provider")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "");
+        inlineSecretName.value = `${slug}-api-key`;
+      }
+    },
+  });
+  scope.addEventListener("change", () => {
+    const nextScope = scope.value || initialScope;
+    const prev = secret.value;
+    secret.replaceChildren(...buildSecretOptions(nextScope, prev));
+    canInlineSecret = canWriteSecret(view, nextScope);
+    inlineSecretToggle.hidden = !canInlineSecret;
+    if (!canInlineSecret) {
+      inlineSecretOpen = false;
+      inlineSecretBox.hidden = true;
+    }
+  });
   dialog.addEventListener("close", () => {
     inlineSecretValue.value = "";
   });
@@ -272,9 +330,10 @@ export function openProviderDialog(view, existing = null) {
         submit.disabled = true;
         try {
           let chosenSecretId = secret.value;
+          const chosenScope = scope.value || initialScope;
           if (inlineSecretOpen && inlineSecretValue.value) {
             const createdSecret = await createSecretRecord(view, {
-              scope: "global",
+              scope: chosenScope,
               name: inlineSecretName.value.trim() || `${type.value}-api-key`,
               secretType: "api_key",
               plaintext: inlineSecretValue.value,
@@ -284,6 +343,8 @@ export function openProviderDialog(view, existing = null) {
           }
           await saveProvider(view, {
             id: editing ? existing.id : "",
+            scope: chosenScope,
+            workspaceId: editing ? existing.workspaceId : chosenScope === "global" ? "" : activeWs,
             providerType: type.value,
             name: name.value.trim(),
             baseUrl: baseUrl.value.trim(),
@@ -307,6 +368,7 @@ export function openProviderDialog(view, existing = null) {
       ),
       el("div", { class: "dialog-body" }, [
         el("p", { class: "small muted", text: t("admin.models.create.sub") }),
+        field(t("admin.models.form.scope"), scope),
         field(t("admin.models.form.type"), type),
         field(t("admin.models.form.name"), name),
         field(t("admin.models.form.baseUrl"), baseUrl),
@@ -338,10 +400,14 @@ export function openModelDialog(view, existing = null) {
 
   const providerOptions = [option("", t("admin.models.noProvidersOption"), !editing)];
   for (const provider of view.providers || []) {
+    if (!editing && !canWriteCatalog(view, provider)) continue;
+    const scopeLabel = provider.workspaceId
+      ? t("admin.models.scopeWorkspace")
+      : t("admin.models.scopeGlobal");
     providerOptions.push(
       option(
         provider.id,
-        `${provider.name} · ${t(`enum.model_provider_type_${provider.providerType}`)}`,
+        `${provider.name} · ${t(`enum.model_provider_type_${provider.providerType}`)} (${scopeLabel})`,
         editing && existing.providerId === provider.id,
       ),
     );

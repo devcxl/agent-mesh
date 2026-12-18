@@ -32,7 +32,7 @@ export async function loadAgentsSection(view) {
   const workspaceId = view.activeWorkspaceId();
   const [result, models, tools] = await Promise.all([
     listAgents(workspaceId, { includeGlobal: true }),
-    listModels(),
+    listModels({ workspaceId, includeGlobal: true }),
     listBuiltinCatalog(workspaceId).catch(() => []),
   ]);
   view.agents = result.agents;

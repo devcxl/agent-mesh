@@ -170,6 +170,9 @@ type AdminServiceClient interface {
 	// hint. Channel config, endpoints, chat ids, email addresses, secret material,
 	// and notification bodies are never returned. Workspace membership is
 	// required; cross-workspace rows never appear.
+	// Deprecated: use notification.v1.NotificationService.ListDeliveries instead.
+	//
+	// Deprecated: do not use.
 	ListNotificationDeliveries(context.Context, *connect.Request[v1.ListNotificationDeliveriesRequest]) (*connect.Response[v1.ListNotificationDeliveriesResponse], error)
 }
 
@@ -403,6 +406,8 @@ func (c *adminServiceClient) ListAuditEvents(ctx context.Context, req *connect.R
 }
 
 // ListNotificationDeliveries calls admin.v1.AdminService.ListNotificationDeliveries.
+//
+// Deprecated: do not use.
 func (c *adminServiceClient) ListNotificationDeliveries(ctx context.Context, req *connect.Request[v1.ListNotificationDeliveriesRequest]) (*connect.Response[v1.ListNotificationDeliveriesResponse], error) {
 	return c.listNotificationDeliveries.CallUnary(ctx, req)
 }
@@ -491,6 +496,9 @@ type AdminServiceHandler interface {
 	// hint. Channel config, endpoints, chat ids, email addresses, secret material,
 	// and notification bodies are never returned. Workspace membership is
 	// required; cross-workspace rows never appear.
+	// Deprecated: use notification.v1.NotificationService.ListDeliveries instead.
+	//
+	// Deprecated: do not use.
 	ListNotificationDeliveries(context.Context, *connect.Request[v1.ListNotificationDeliveriesRequest]) (*connect.Response[v1.ListNotificationDeliveriesResponse], error)
 }
 

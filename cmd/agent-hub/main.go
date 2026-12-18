@@ -839,6 +839,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 			CheckpointService:          gwServer,
 			ApprovalService:            approvalSvc,
 			NotificationChannelService: approvalSvc,
+			NotificationService:        gateway.NewNotificationServiceAdapter(approvalSvc, adminSvc),
 			TaskBoardService:           boardSvc,
 			TaggingService:             tagAPI,
 			TaskGraphService:           orchestrator.NewTaskGraphHandler(depsSvc),

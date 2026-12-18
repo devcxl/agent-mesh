@@ -1,11 +1,11 @@
 # Acceptance matrix
 
-Status as of 2026-12-17, integration release `v0.0.1-beta.12` (workspace agent
-management: `AdminService.GetAgent`/`CreateAgent`/`UpdateAgent`/`DeleteAgent`
-with tool grants and approval policies, shared `internal/hub/agentcfg`
-validation, Web/Desktop admin forms, `agent-cli agent` commands, and optional
-bootstrap `--default-agent-model`; Hub proto adds RPCs and schema remains v24
-with no migration). This page maps every user-facing surface to the
+Status as of 2026-12-18, integration release `v0.0.1-beta.13` (onboarding &
+ergonomics #177 plus workspace-scoped model catalog `00025` / schema v25,
+Desktop default daemon mode & `node.json` discovery/setup onboarding,
+`UpdateTaskRequest.clear_due_at`, `CheckpointRestoreScope`, unified
+`notification.v1.NotificationService`, and typed Proto structures alongside
+legacy `*_json` fields). This page maps every user-facing surface to the
 strongest layer that actually exercises it, the command or workflow that proves
 it, and the last recorded result. It is the single place to answer "is this
 shipped behaviour covered, and by what?".
@@ -280,6 +280,17 @@ These do not block beta.12 release but stay tracked:
 | Desktop native passkey registration | Web-only in this release; Chromium virtual-authenticator E2E covers the Web path. |
 
 ## Release record
+
+### v0.0.1-beta.13 — workspace catalog, node discovery, and typed APIs
+
+| Field | Value |
+| --- | --- |
+| Tag | `v0.0.1-beta.13` (created after merge of usability/architecture PR to `main`) |
+| Highlights | PR #177 onboarding/quickstart/UX stream + Phase 1–4 design refactoring: Desktop default `NodeModeDaemon` & unified `internal/nodelocal` `node.json` (`/etc/agent-node/node.json`) discovery/setup onboarding; `UpdateTaskRequest.clear_due_at` & `CheckpointRestoreScope`; workspace-scoped `model_providers`/`models` (`00025`, FORCE RLS) across Hub/Web/Desktop/CLI + `global_idempotency_keys`; unified `notification.v1.NotificationService` (deprecating legacy channel/delivery RPCs) and dual-stack typed Proto fields (`ModelCapabilities`, `ToolPolicyRules`, `extra_headers`, `NotificationChannelConfig` oneof); `web/sw.js` bumped to `agentmesh-shell-v13` |
+| Schema | **v25** (`00025_workspace_scoped_catalog.sql`); 45 core tables / 41 FORCE RLS tables |
+| API additions | `notification.v1.NotificationService`; `UpdateTaskRequest.clear_due_at`; `CheckpointRestoreScope`; `ModelProvider`/`Model` workspace scope + `ModelCapabilities` / `extra_headers`; `AgentToolGrant` `ToolPolicyRules`; `NotificationChannelConfig` oneof |
+| Local pre-release checks | `buf lint`, `buf breaking --against ".git#branch=main"`, `sqlc generate`, `node --test web/i18n/catalog_test.mjs` (8/8), `node --check` on Web modules, root `go test -race -count=1 -skip '^TestSystemdAnalyzeVerifyRenderedUnit$' ./...` (sandbox `/run/systemd` read-only), `GOWORK=off go test -C cmd/agent-desktop -count=1 ./...`; live PostgreSQL DB checks & GitHub Release workflow run on push/tag in CI |
+| Previous | `v0.0.1-beta.12` (16 assets + `SHA256SUMS`) |
 
 ### v0.0.1-beta.12 — workspace agent management
 

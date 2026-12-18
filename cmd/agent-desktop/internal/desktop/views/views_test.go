@@ -305,9 +305,10 @@ func (f *fakeActions) SetNodeSettings(settings app.NodeSettings) error {
 	f.nodeSettings = append(f.nodeSettings, settings)
 	return nil
 }
-func (f *fakeActions) NodeBin() string            { return "" }
-func (f *fakeActions) SetNodeBin(string) error    { return nil }
-func (f *fakeActions) DetectNodeBin() string      { return "" }
+func (f *fakeActions) NodeBin() string         { return "" }
+func (f *fakeActions) SetNodeBin(string) error { return nil }
+func (f *fakeActions) DetectNodeBin() string   { return "" }
+func (f *fakeActions) SetupLocalNode() error   { return nil }
 
 func (f *fakeActions) RefreshAdmin()                         { f.adminRefreshes++ }
 func (f *fakeActions) SelectAdminSection(s app.AdminSection) { f.adminSection = s }
@@ -580,6 +581,30 @@ func TestNodePanelOfflineAndUnknownHandshake(t *testing.T) {
 	}
 	if tt.HasText("Unreported") {
 		t.Errorf("must not render a legacy placeholder")
+	}
+}
+
+func TestNodeSettingsShowsSystemServiceAndSetupCard(t *testing.T) {
+	st := readyState()
+	st.Tab = app.TabSettings
+	st.HubURL = "https://hub.example.com"
+	st.CurrentWorkspace = "ws-1"
+	st.Account.SystemRole = "owner"
+	st.Node = app.NodeState{
+		ConfigPath:   "/etc/agent-node/node.json",
+		ConfigSource: "system",
+	}
+	shell := &Shell{State: func() app.State { return st }, Actions: &fakeActions{}}
+	tt := ui.NewTester(shell.View, 1600, 900)
+	tt.Frame()
+	if !tt.HasText("System-managed agent-node detected") {
+		t.Fatalf("expected system service banner; texts=%v", tt.Texts())
+	}
+
+	st.Node = app.NodeState{}
+	tt.Frame()
+	if !tt.HasText("Set up local agent-node") || !tt.HasText("agent-node setup --hub https://hub.example.com --workspace ws-1 --no-worktree") {
+		t.Fatalf("expected onboarding card when unconfigured; texts=%v", tt.Texts())
 	}
 }
 

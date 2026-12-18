@@ -853,7 +853,12 @@ func (s *BoardService) UpdateTaskTx(
 	}
 
 	dueAt := cur.DueAt
-	if msg.DueAt != nil {
+	if msg.GetClearDueAt() && msg.DueAt != nil {
+		return nil, nil, connect.NewError(connect.CodeInvalidArgument, errors.New("cannot specify both due_at and clear_due_at"))
+	}
+	if msg.GetClearDueAt() {
+		dueAt = nil
+	} else if msg.DueAt != nil {
 		t := msg.DueAt.AsTime().UTC()
 		dueAt = &t
 	}

@@ -348,7 +348,18 @@ func TestUpdateTaskValidatesBeforeRPC(t *testing.T) {
 	if _, err := c.UpdateTask(ctx, "ws-1", "t1", UpdateTaskPatch{Priority: &bad}, ""); err == nil {
 		t.Fatal("invalid priority must fail")
 	}
+	now := time.Now().UTC()
+	if _, err := c.UpdateTask(ctx, "ws-1", "t1", UpdateTaskPatch{DueAt: &now, ClearDueAt: true}, ""); err == nil {
+		t.Fatal("conflicting due_at + clear_due_at must fail")
+	}
 	if stub.updateReq != nil {
 		t.Fatal("validation failures must not reach the Hub")
+	}
+	cleared, err := c.UpdateTask(ctx, "ws-1", "t1", UpdateTaskPatch{ClearDueAt: true}, "idem-clear")
+	if err != nil {
+		t.Fatalf("clear due_at: %v", err)
+	}
+	if !stub.updateReq.GetClearDueAt() || !cleared.DueAt.IsZero() {
+		t.Fatalf("clear_due_at req=%+v task=%+v", stub.updateReq, cleared)
 	}
 }

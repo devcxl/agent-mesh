@@ -11,9 +11,20 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
-func (s *Shell) openProviderForm(provider hubclient.ModelProvider) {
+func (s *Shell) openProviderForm(provider hubclient.ModelProvider, st app.State) {
 	s.adminProviderOpen = true
 	s.adminProviderEditID = provider.ID
+	if provider.ID != "" {
+		if provider.IsGlobal() {
+			s.adminProviderScope = 1
+		} else {
+			s.adminProviderScope = 0
+		}
+	} else if strings.TrimSpace(st.CurrentWorkspace) != "" {
+		s.adminProviderScope = 0
+	} else {
+		s.adminProviderScope = 1
+	}
 	s.adminProviderName = provider.Name
 	s.adminProviderType = adminProviderTypeIndex(provider.ProviderType)
 	s.adminProviderBaseURL = provider.BaseURL
@@ -28,7 +39,8 @@ func (s *Shell) openProviderForm(provider hubclient.ModelProvider) {
 func (s *Shell) openModelForm(model hubclient.Model, st app.State) {
 	s.adminModelOpen = true
 	s.adminModelEditID = model.ID
-	s.adminModelProvider = adminProviderIndex(st.Admin.Providers, model.ProviderID)
+	providers := writableCatalogProviders(st, model.ID != "")
+	s.adminModelProvider = adminProviderIndex(providers, model.ProviderID)
 	s.adminModelCode = model.ModelCode
 	s.adminModelDisplay = model.DisplayName
 	s.adminModelContext = ""
@@ -56,7 +68,17 @@ func (s *Shell) adminProviderForm(c *ui.Context, st app.State) {
 	if s.adminProviderEditID != "" {
 		title = i18n.T("admin.models.editProvider")
 	}
-	secrets := adminGlobalSecrets(st)
+	editing := s.adminProviderEditID != ""
+	canChooseScope := !editing && st.SystemAdmin() && strings.TrimSpace(st.CurrentWorkspace) != ""
+	globalScope := !st.SystemAdmin() == false && (s.adminProviderScope == 1 || strings.TrimSpace(st.CurrentWorkspace) == "")
+	if editing {
+		globalScope = s.adminProviderScope == 1
+	}
+	targetWorkspaceID := st.CurrentWorkspace
+	if globalScope {
+		targetWorkspaceID = ""
+	}
+	secrets := adminScopedSecrets(st, globalScope)
 	secretLabels := make([]string, 0, len(secrets)+1)
 	secretLabels = append(secretLabels, i18n.T("admin.models.secretNone"))
 	for _, secret := range secrets {
@@ -81,6 +103,20 @@ func (s *Shell) adminProviderForm(c *ui.Context, st app.State) {
 		ui.Column(c).Gap(8).Children(func() {
 			ui.Text(c, title).FontSize(11).Bold()
 			ui.Row(c).Gap(10).Wrap().Children(func() {
+				if canChooseScope {
+					scopeLabels := []string{i18n.T("admin.models.scope.workspace"), i18n.T("admin.models.scope.global")}
+					ui.Field(c, i18n.T("admin.models.scope"), func() {
+						label := scopeLabels[s.adminProviderScope]
+						ui.Select(c, &label, scopeLabels).Width(150).OnChange(func() {
+							s.adminProviderScope = adminLabelIndex(scopeLabels, label)
+							s.adminProviderSecret = 0
+						})
+					})
+				} else {
+					ui.Field(c, i18n.T("admin.models.scope"), func() {
+						ui.Badge(c, adminCatalogScopeLabel(targetWorkspaceID)).FontSize(10)
+					})
+				}
 				ui.Field(c, i18n.T("admin.models.providerName"), func() {
 					ui.TextInput(c, &s.adminProviderName).Width(220)
 				})
@@ -115,6 +151,7 @@ func (s *Shell) adminProviderForm(c *ui.Context, st app.State) {
 					}
 					s.Actions.UpsertModelProvider(hubclient.UpsertModelProviderInput{
 						ID:               s.adminProviderEditID,
+						WorkspaceID:      targetWorkspaceID,
 						Name:             strings.TrimSpace(s.adminProviderName),
 						ProviderType:     adminProviderTypeValues()[s.adminProviderType],
 						BaseURL:          strings.TrimSpace(s.adminProviderBaseURL),
@@ -151,10 +188,10 @@ func (s *Shell) adminModelForm(c *ui.Context, st app.State) {
 	if s.adminModelEditID != "" {
 		title = i18n.T("admin.models.editModel")
 	}
-	providers := st.Admin.Providers
+	providers := writableCatalogProviders(st, s.adminModelEditID != "")
 	providerLabels := make([]string, 0, len(providers))
 	for _, provider := range providers {
-		providerLabels = append(providerLabels, provider.Name)
+		providerLabels = append(providerLabels, provider.Name+" ("+adminCatalogScopeLabel(provider.WorkspaceID)+")")
 	}
 	if len(providerLabels) == 0 {
 		providerLabels = []string{i18n.T("admin.catalog.none")}
@@ -211,11 +248,14 @@ func (s *Shell) adminModelForm(c *ui.Context, st app.State) {
 						return
 					}
 					providerID := ""
+					providerWorkspaceID := ""
 					if s.adminModelProvider >= 0 && s.adminModelProvider < len(providers) {
 						providerID = providers[s.adminModelProvider].ID
+						providerWorkspaceID = providers[s.adminModelProvider].WorkspaceID
 					}
 					s.Actions.UpsertModel(hubclient.UpsertModelInput{
 						ID:               s.adminModelEditID,
+						WorkspaceID:      providerWorkspaceID,
 						ProviderID:       providerID,
 						ModelCode:        strings.TrimSpace(s.adminModelCode),
 						DisplayName:      strings.TrimSpace(s.adminModelDisplay),
@@ -240,4 +280,17 @@ func (s *Shell) adminModelForm(c *ui.Context, st app.State) {
 			})
 		})
 	})
+}
+
+func writableCatalogProviders(st app.State, includeAllOnEdit bool) []hubclient.ModelProvider {
+	if includeAllOnEdit || st.SystemAdmin() {
+		return st.Admin.Providers
+	}
+	var out []hubclient.ModelProvider
+	for _, p := range st.Admin.Providers {
+		if st.AdminCanWriteCatalogItem(p.WorkspaceID) {
+			out = append(out, p)
+		}
+	}
+	return out
 }

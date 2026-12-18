@@ -81,6 +81,8 @@ func (a *App) UpdateTask(taskID, title, description, priority, dueDate, reviewNo
 		if !dueAt.IsZero() && !sameDueDate(card.DueAt, dueAt) {
 			due := dueAt
 			patch.DueAt = &due
+		} else if dueDate == "" && !card.DueAt.IsZero() {
+			patch.ClearDueAt = true
 		}
 		if reviewNote != strings.TrimSpace(card.ReviewNote) {
 			patch.ReviewNote = stringPtr(reviewNote)
@@ -95,6 +97,8 @@ func (a *App) UpdateTask(taskID, title, description, priority, dueDate, reviewNo
 		card.ReviewNote = reviewNote
 		if !dueAt.IsZero() {
 			card.DueAt = dueAt
+		} else if patch.ClearDueAt {
+			card.DueAt = time.Time{}
 		}
 		applySnapshotTaskEdit(&s.Board.Snapshot, taskID, card)
 		s.Banner = ""

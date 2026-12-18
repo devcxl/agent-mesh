@@ -131,6 +131,11 @@ export async function updateTask(view, taskId, patch) {
       body.dueAt = next;
       task.dueAt = next;
       changed = true;
+    } else if (String(patch.dueAt || "").trim() === "" && (task.dueAt || task.due_at)) {
+      body.clearDueAt = true;
+      task.dueAt = null;
+      delete task.due_at;
+      changed = true;
     }
   }
   if (patch.reviewNote !== undefined && patch.reviewNote !== (task.reviewNote || task.review_note || "")) {

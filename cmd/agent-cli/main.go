@@ -378,10 +378,13 @@ func runModelCmd(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		client := newVaultClient(hubURL, token, wsID, g.Timeout)
 		callCtx, cancel := context.WithTimeout(ctx, g.Timeout)
 		defer cancel()
+		includeGlobal := true
 		resp, err := client.ListModels(callCtx, connect.NewRequest(&hubv1.ListModelsRequest{
-			ProviderId:  providerID,
-			EnabledOnly: enabledOnly,
-			PageSize:    int32(pageSize),
+			WorkspaceId:   wsID,
+			IncludeGlobal: &includeGlobal,
+			ProviderId:    providerID,
+			EnabledOnly:   enabledOnly,
+			PageSize:      int32(pageSize),
 		}))
 		if err != nil {
 			return err
@@ -390,8 +393,12 @@ func runModelCmd(ctx context.Context, args []string, stdout, stderr io.Writer) e
 			return printProtoJSON(stdout, resp.Msg)
 		}
 		for _, m := range resp.Msg.GetModels() {
-			fmt.Fprintf(stdout, "%s\t%s\t%s\tprovider=%s\tenabled=%t\n",
-				m.GetId(), m.GetModelCode(), m.GetDisplayName(), m.GetProviderId(), m.GetIsEnabled())
+			scope := "global"
+			if m.GetWorkspaceId() != "" {
+				scope = "ws:" + m.GetWorkspaceId()
+			}
+			fmt.Fprintf(stdout, "%s\t%s\t%s\tscope=%s\tprovider=%s\tenabled=%t\n",
+				m.GetId(), m.GetModelCode(), m.GetDisplayName(), scope, m.GetProviderId(), m.GetIsEnabled())
 		}
 		return nil
 	default:
@@ -436,13 +443,13 @@ func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) er
 		}
 		if g.JSON {
 			return printValueJSON(stdout, map[string]any{
-				"config_path":   cfgPath,
-				"hub_url":       hubURL,
-				"workspace_id":  wsID,
-				"device_id":     cfg.DeviceID,
-				"user_email":    cfg.UserEmail,
-				"has_token":     token != "",
-				"has_refresh":   cfg.RefreshToken != "",
+				"config_path":  cfgPath,
+				"hub_url":      hubURL,
+				"workspace_id": wsID,
+				"device_id":    cfg.DeviceID,
+				"user_email":   cfg.UserEmail,
+				"has_token":    token != "",
+				"has_refresh":  cfg.RefreshToken != "",
 			})
 		}
 		fmt.Fprintf(stdout, "Config:       %s\n", cfgPath)

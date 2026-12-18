@@ -511,10 +511,22 @@ if psql_db -c "UPDATE approval_execution_claims SET status='authorized' WHERE ap
     exit 1
 fi
 goose_up
-if [[ "$(psql_db -Atqc 'SELECT max(version_id) FROM goose_db_version;')" != "24" ]]; then
-    echo "00024 up after down with claimed/completed rows did not reach 24" >&2
+if [[ "$(psql_db -Atqc 'SELECT max(version_id) FROM goose_db_version;')" != "25" ]]; then
+    echo "00025 up after down with claimed/completed rows did not reach 25" >&2
     exit 1
 fi
-echo "00024 down/up with claimed/completed-only rows succeeded"
+psql_db <<'SQL'
+DO $$
+DECLARE
+    priv TEXT;
+BEGIN
+    FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
+        IF NOT has_table_privilege('agent_mesh_app', 'global_idempotency_keys', priv) THEN
+            RAISE EXCEPTION '00025: agent_mesh_app lacks % privilege on global_idempotency_keys', priv;
+        END IF;
+    END LOOP;
+END $$;
+SQL
+echo "00024 down/up with claimed/completed-only rows and 00025 re-upgrade succeeded"
 
 echo "all migration upgrade tests passed"

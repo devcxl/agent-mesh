@@ -36,6 +36,125 @@ var (
 	ErrInProgress = errors.New("idempotency: idempotent request in progress")
 )
 
+// AcquireOptional reserves key in workspace-scoped hub_idempotency_keys when
+// workspaceID is non-nil, or in global_idempotency_keys when workspaceID is nil.
+func AcquireOptional(
+	ctx context.Context,
+	tx pgx.Tx,
+	workspaceID *uuid.UUID,
+	key, operation string,
+	reqMsg proto.Message,
+	outResp proto.Message,
+	now time.Time,
+	ttl time.Duration,
+) (bool, error) {
+	if workspaceID != nil {
+		return Acquire(ctx, tx, *workspaceID, key, operation, reqMsg, outResp, now, ttl)
+	}
+	reqHash, err := HashRequest(operation, reqMsg)
+	if err != nil {
+		return false, err
+	}
+	payload, replayed, err := AcquireHashedGlobal(ctx, tx, key, operation, reqHash, now, ttl)
+	if err != nil || !replayed {
+		return replayed, err
+	}
+	if len(payload) > 0 {
+		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(payload, outResp); err != nil {
+			return false, fmt.Errorf("unmarshal cached global idempotency payload: %w", err)
+		}
+	}
+	return true, nil
+}
+
+// AcquireHashedGlobal reserves key in global_idempotency_keys for system-level
+// mutations that do not belong to any workspace.
+func AcquireHashedGlobal(
+	ctx context.Context,
+	tx pgx.Tx,
+	key, operation, requestHash string,
+	now time.Time,
+	ttl time.Duration,
+) ([]byte, bool, error) {
+	if len(key) > MaxKeyLen {
+		return nil, false, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", MaxKeyLen))
+	}
+	if ttl <= 0 {
+		ttl = DefaultTTL
+	}
+	expiresAt := now.UTC().Add(ttl)
+
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO global_idempotency_keys (
+			idempotency_key, operation, request_hash, status, expires_at
+		) VALUES ($1, $2, $3, 'in_progress', $4)
+		ON CONFLICT (idempotency_key) DO NOTHING`,
+		key, operation, requestHash, expiresAt,
+	)
+	if err != nil {
+		return nil, false, err
+	}
+	if tag.RowsAffected() > 0 {
+		return nil, false, nil
+	}
+
+	var existingOp, existingHash, status string
+	var payload []byte
+	var existingExp time.Time
+	if err := tx.QueryRow(ctx, `
+		SELECT operation, request_hash, status, response_payload, expires_at
+		FROM global_idempotency_keys
+		WHERE idempotency_key = $1
+		FOR UPDATE`,
+		key,
+	).Scan(&existingOp, &existingHash, &status, &payload, &existingExp); err != nil {
+		return nil, false, err
+	}
+
+	if !existingExp.After(now.UTC()) {
+		if _, err := tx.Exec(ctx, `
+			UPDATE global_idempotency_keys
+			SET operation = $2, request_hash = $3, status = 'in_progress', response_payload = NULL, expires_at = $4
+			WHERE idempotency_key = $1`,
+			key, operation, requestHash, expiresAt,
+		); err != nil {
+			return nil, false, err
+		}
+		return nil, false, nil
+	}
+
+	if existingOp != operation || existingHash != requestHash {
+		return nil, false, connect.NewError(connect.CodeAlreadyExists, ErrConflict)
+	}
+	switch status {
+	case "completed":
+		if len(payload) == 0 {
+			if _, err := tx.Exec(ctx, `
+				UPDATE global_idempotency_keys
+				SET status = 'in_progress', response_payload = NULL, expires_at = $2
+				WHERE idempotency_key = $1`,
+				key, expiresAt,
+			); err != nil {
+				return nil, false, err
+			}
+			return nil, false, nil
+		}
+		return payload, true, nil
+	case "in_progress":
+		return nil, false, connect.NewError(connect.CodeAborted, ErrInProgress)
+	default:
+		if _, err := tx.Exec(ctx, `
+			UPDATE global_idempotency_keys
+			SET status = 'in_progress', response_payload = NULL, expires_at = $2
+			WHERE idempotency_key = $1`,
+			key, expiresAt,
+		); err != nil {
+			return nil, false, err
+		}
+		return nil, false, nil
+	}
+}
+
 // Acquire reserves key for operation. When replayed is true outResp has been
 // populated from the stored completed payload and the caller must return it
 // unchanged without re-executing side effects.
@@ -177,6 +296,20 @@ func Complete(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, key string,
 		return fmt.Errorf("marshal idempotency payload: %w", err)
 	}
 	return CompletePayload(ctx, tx, workspaceID, key, raw)
+}
+
+// CompletePayloadOptional marks an optional-workspace idempotency key completed.
+func CompletePayloadOptional(ctx context.Context, tx pgx.Tx, workspaceID *uuid.UUID, key string, payload []byte) error {
+	if workspaceID != nil {
+		return CompletePayload(ctx, tx, *workspaceID, key, payload)
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE global_idempotency_keys
+		SET status = 'completed', response_payload = $2
+		WHERE idempotency_key = $1`,
+		key, payload,
+	)
+	return err
 }
 
 // CompletePayload is Complete for callers that already encoded the response.

@@ -152,6 +152,7 @@ func (q *Queries) DeleteSecret(ctx context.Context, arg DeleteSecretParams) (int
 const getModel = `-- name: GetModel :one
 SELECT
     id,
+    workspace_id,
     provider_id,
     model_code,
     display_name,
@@ -166,11 +167,27 @@ FROM models
 WHERE id = $1
 `
 
-func (q *Queries) GetModel(ctx context.Context, id pgtype.UUID) (Model, error) {
+type GetModelRow struct {
+	ID              pgtype.UUID        `json:"id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	ProviderID      pgtype.UUID        `json:"provider_id"`
+	ModelCode       string             `json:"model_code"`
+	DisplayName     string             `json:"display_name"`
+	ContextWindow   int32              `json:"context_window"`
+	MaxOutputTokens int32              `json:"max_output_tokens"`
+	Capabilities    []byte             `json:"capabilities"`
+	PricingPer1m    []byte             `json:"pricing_per_1m"`
+	IsEnabled       bool               `json:"is_enabled"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) GetModel(ctx context.Context, id pgtype.UUID) (GetModelRow, error) {
 	row := q.db.QueryRow(ctx, getModel, id)
-	var i Model
+	var i GetModelRow
 	err := row.Scan(
 		&i.ID,
+		&i.WorkspaceID,
 		&i.ProviderID,
 		&i.ModelCode,
 		&i.DisplayName,
@@ -188,6 +205,7 @@ func (q *Queries) GetModel(ctx context.Context, id pgtype.UUID) (Model, error) {
 const getModelProvider = `-- name: GetModelProvider :one
 SELECT
     id,
+    workspace_id,
     name,
     provider_type,
     base_url,
@@ -201,11 +219,26 @@ FROM model_providers
 WHERE id = $1
 `
 
-func (q *Queries) GetModelProvider(ctx context.Context, id pgtype.UUID) (ModelProvider, error) {
+type GetModelProviderRow struct {
+	ID               pgtype.UUID        `json:"id"`
+	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
+	Name             string             `json:"name"`
+	ProviderType     string             `json:"provider_type"`
+	BaseUrl          *string            `json:"base_url"`
+	SecretID         pgtype.UUID        `json:"secret_id"`
+	DeviceEndpointID pgtype.UUID        `json:"device_endpoint_id"`
+	ExtraHeaders     []byte             `json:"extra_headers"`
+	IsEnabled        bool               `json:"is_enabled"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) GetModelProvider(ctx context.Context, id pgtype.UUID) (GetModelProviderRow, error) {
 	row := q.db.QueryRow(ctx, getModelProvider, id)
-	var i ModelProvider
+	var i GetModelProviderRow
 	err := row.Scan(
 		&i.ID,
+		&i.WorkspaceID,
 		&i.Name,
 		&i.ProviderType,
 		&i.BaseUrl,
@@ -316,6 +349,7 @@ func (q *Queries) GetSecretMetadata(ctx context.Context, id pgtype.UUID) (GetSec
 const listModelProviders = `-- name: ListModelProviders :many
 SELECT
     id,
+    workspace_id,
     name,
     provider_type,
     base_url,
@@ -330,17 +364,32 @@ WHERE (NOT $1::boolean OR is_enabled = true)
 ORDER BY name ASC, id ASC
 `
 
-func (q *Queries) ListModelProviders(ctx context.Context, enabledOnly bool) ([]ModelProvider, error) {
+type ListModelProvidersRow struct {
+	ID               pgtype.UUID        `json:"id"`
+	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
+	Name             string             `json:"name"`
+	ProviderType     string             `json:"provider_type"`
+	BaseUrl          *string            `json:"base_url"`
+	SecretID         pgtype.UUID        `json:"secret_id"`
+	DeviceEndpointID pgtype.UUID        `json:"device_endpoint_id"`
+	ExtraHeaders     []byte             `json:"extra_headers"`
+	IsEnabled        bool               `json:"is_enabled"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) ListModelProviders(ctx context.Context, enabledOnly bool) ([]ListModelProvidersRow, error) {
 	rows, err := q.db.Query(ctx, listModelProviders, enabledOnly)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ModelProvider
+	var items []ListModelProvidersRow
 	for rows.Next() {
-		var i ModelProvider
+		var i ListModelProvidersRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.WorkspaceID,
 			&i.Name,
 			&i.ProviderType,
 			&i.BaseUrl,
@@ -364,6 +413,7 @@ func (q *Queries) ListModelProviders(ctx context.Context, enabledOnly bool) ([]M
 const listModels = `-- name: ListModels :many
 SELECT
     id,
+    workspace_id,
     provider_id,
     model_code,
     display_name,
@@ -385,17 +435,33 @@ type ListModelsParams struct {
 	EnabledOnly bool        `json:"enabled_only"`
 }
 
-func (q *Queries) ListModels(ctx context.Context, arg ListModelsParams) ([]Model, error) {
+type ListModelsRow struct {
+	ID              pgtype.UUID        `json:"id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	ProviderID      pgtype.UUID        `json:"provider_id"`
+	ModelCode       string             `json:"model_code"`
+	DisplayName     string             `json:"display_name"`
+	ContextWindow   int32              `json:"context_window"`
+	MaxOutputTokens int32              `json:"max_output_tokens"`
+	Capabilities    []byte             `json:"capabilities"`
+	PricingPer1m    []byte             `json:"pricing_per_1m"`
+	IsEnabled       bool               `json:"is_enabled"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) ListModels(ctx context.Context, arg ListModelsParams) ([]ListModelsRow, error) {
 	rows, err := q.db.Query(ctx, listModels, arg.ProviderID, arg.EnabledOnly)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Model
+	var items []ListModelsRow
 	for rows.Next() {
-		var i Model
+		var i ListModelsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.WorkspaceID,
 			&i.ProviderID,
 			&i.ModelCode,
 			&i.DisplayName,
@@ -590,6 +656,7 @@ ON CONFLICT (provider_id, model_code) DO UPDATE SET
     is_enabled        = EXCLUDED.is_enabled
 RETURNING
     id,
+    workspace_id,
     provider_id,
     model_code,
     display_name,
@@ -614,7 +681,22 @@ type UpsertModelByCodeParams struct {
 	IsEnabled       bool        `json:"is_enabled"`
 }
 
-func (q *Queries) UpsertModelByCode(ctx context.Context, arg UpsertModelByCodeParams) (Model, error) {
+type UpsertModelByCodeRow struct {
+	ID              pgtype.UUID        `json:"id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	ProviderID      pgtype.UUID        `json:"provider_id"`
+	ModelCode       string             `json:"model_code"`
+	DisplayName     string             `json:"display_name"`
+	ContextWindow   int32              `json:"context_window"`
+	MaxOutputTokens int32              `json:"max_output_tokens"`
+	Capabilities    []byte             `json:"capabilities"`
+	PricingPer1m    []byte             `json:"pricing_per_1m"`
+	IsEnabled       bool               `json:"is_enabled"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) UpsertModelByCode(ctx context.Context, arg UpsertModelByCodeParams) (UpsertModelByCodeRow, error) {
 	row := q.db.QueryRow(ctx, upsertModelByCode,
 		arg.ID,
 		arg.ProviderID,
@@ -626,9 +708,10 @@ func (q *Queries) UpsertModelByCode(ctx context.Context, arg UpsertModelByCodePa
 		arg.PricingPer1m,
 		arg.IsEnabled,
 	)
-	var i Model
+	var i UpsertModelByCodeRow
 	err := row.Scan(
 		&i.ID,
+		&i.WorkspaceID,
 		&i.ProviderID,
 		&i.ModelCode,
 		&i.DisplayName,
@@ -677,6 +760,7 @@ ON CONFLICT (id) DO UPDATE SET
     is_enabled        = EXCLUDED.is_enabled
 RETURNING
     id,
+    workspace_id,
     provider_id,
     model_code,
     display_name,
@@ -701,10 +785,25 @@ type UpsertModelByIDParams struct {
 	IsEnabled       bool        `json:"is_enabled"`
 }
 
+type UpsertModelByIDRow struct {
+	ID              pgtype.UUID        `json:"id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	ProviderID      pgtype.UUID        `json:"provider_id"`
+	ModelCode       string             `json:"model_code"`
+	DisplayName     string             `json:"display_name"`
+	ContextWindow   int32              `json:"context_window"`
+	MaxOutputTokens int32              `json:"max_output_tokens"`
+	Capabilities    []byte             `json:"capabilities"`
+	PricingPer1m    []byte             `json:"pricing_per_1m"`
+	IsEnabled       bool               `json:"is_enabled"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
 // ============================================================================
 // Models
 // ============================================================================
-func (q *Queries) UpsertModelByID(ctx context.Context, arg UpsertModelByIDParams) (Model, error) {
+func (q *Queries) UpsertModelByID(ctx context.Context, arg UpsertModelByIDParams) (UpsertModelByIDRow, error) {
 	row := q.db.QueryRow(ctx, upsertModelByID,
 		arg.ID,
 		arg.ProviderID,
@@ -716,9 +815,10 @@ func (q *Queries) UpsertModelByID(ctx context.Context, arg UpsertModelByIDParams
 		arg.PricingPer1m,
 		arg.IsEnabled,
 	)
-	var i Model
+	var i UpsertModelByIDRow
 	err := row.Scan(
 		&i.ID,
+		&i.WorkspaceID,
 		&i.ProviderID,
 		&i.ModelCode,
 		&i.DisplayName,
@@ -737,6 +837,7 @@ const upsertModelProviderByID = `-- name: UpsertModelProviderByID :one
 
 INSERT INTO model_providers (
     id,
+    workspace_id,
     name,
     provider_type,
     base_url,
@@ -752,7 +853,8 @@ INSERT INTO model_providers (
     $5,
     $6,
     $7,
-    $8
+    $8,
+    $9
 )
 ON CONFLICT (id) DO UPDATE SET
     name               = EXCLUDED.name,
@@ -764,6 +866,7 @@ ON CONFLICT (id) DO UPDATE SET
     is_enabled         = EXCLUDED.is_enabled
 RETURNING
     id,
+    workspace_id,
     name,
     provider_type,
     base_url,
@@ -777,6 +880,7 @@ RETURNING
 
 type UpsertModelProviderByIDParams struct {
 	ID               pgtype.UUID `json:"id"`
+	WorkspaceID      pgtype.UUID `json:"workspace_id"`
 	Name             string      `json:"name"`
 	ProviderType     string      `json:"provider_type"`
 	BaseUrl          *string     `json:"base_url"`
@@ -786,12 +890,27 @@ type UpsertModelProviderByIDParams struct {
 	IsEnabled        bool        `json:"is_enabled"`
 }
 
+type UpsertModelProviderByIDRow struct {
+	ID               pgtype.UUID        `json:"id"`
+	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
+	Name             string             `json:"name"`
+	ProviderType     string             `json:"provider_type"`
+	BaseUrl          *string            `json:"base_url"`
+	SecretID         pgtype.UUID        `json:"secret_id"`
+	DeviceEndpointID pgtype.UUID        `json:"device_endpoint_id"`
+	ExtraHeaders     []byte             `json:"extra_headers"`
+	IsEnabled        bool               `json:"is_enabled"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
 // ============================================================================
 // Model Providers
 // ============================================================================
-func (q *Queries) UpsertModelProviderByID(ctx context.Context, arg UpsertModelProviderByIDParams) (ModelProvider, error) {
+func (q *Queries) UpsertModelProviderByID(ctx context.Context, arg UpsertModelProviderByIDParams) (UpsertModelProviderByIDRow, error) {
 	row := q.db.QueryRow(ctx, upsertModelProviderByID,
 		arg.ID,
+		arg.WorkspaceID,
 		arg.Name,
 		arg.ProviderType,
 		arg.BaseUrl,
@@ -800,9 +919,10 @@ func (q *Queries) UpsertModelProviderByID(ctx context.Context, arg UpsertModelPr
 		arg.ExtraHeaders,
 		arg.IsEnabled,
 	)
-	var i ModelProvider
+	var i UpsertModelProviderByIDRow
 	err := row.Scan(
 		&i.ID,
+		&i.WorkspaceID,
 		&i.Name,
 		&i.ProviderType,
 		&i.BaseUrl,
@@ -819,6 +939,7 @@ func (q *Queries) UpsertModelProviderByID(ctx context.Context, arg UpsertModelPr
 const upsertModelProviderByName = `-- name: UpsertModelProviderByName :one
 INSERT INTO model_providers (
     id,
+    workspace_id,
     name,
     provider_type,
     base_url,
@@ -834,9 +955,10 @@ INSERT INTO model_providers (
     $5,
     $6,
     $7,
-    $8
+    $8,
+    $9
 )
-ON CONFLICT (name) DO UPDATE SET
+ON CONFLICT (workspace_id, name) DO UPDATE SET
     provider_type      = EXCLUDED.provider_type,
     base_url           = EXCLUDED.base_url,
     secret_id          = EXCLUDED.secret_id,
@@ -845,6 +967,7 @@ ON CONFLICT (name) DO UPDATE SET
     is_enabled         = EXCLUDED.is_enabled
 RETURNING
     id,
+    workspace_id,
     name,
     provider_type,
     base_url,
@@ -858,6 +981,7 @@ RETURNING
 
 type UpsertModelProviderByNameParams struct {
 	ID               pgtype.UUID `json:"id"`
+	WorkspaceID      pgtype.UUID `json:"workspace_id"`
 	Name             string      `json:"name"`
 	ProviderType     string      `json:"provider_type"`
 	BaseUrl          *string     `json:"base_url"`
@@ -867,9 +991,24 @@ type UpsertModelProviderByNameParams struct {
 	IsEnabled        bool        `json:"is_enabled"`
 }
 
-func (q *Queries) UpsertModelProviderByName(ctx context.Context, arg UpsertModelProviderByNameParams) (ModelProvider, error) {
+type UpsertModelProviderByNameRow struct {
+	ID               pgtype.UUID        `json:"id"`
+	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
+	Name             string             `json:"name"`
+	ProviderType     string             `json:"provider_type"`
+	BaseUrl          *string            `json:"base_url"`
+	SecretID         pgtype.UUID        `json:"secret_id"`
+	DeviceEndpointID pgtype.UUID        `json:"device_endpoint_id"`
+	ExtraHeaders     []byte             `json:"extra_headers"`
+	IsEnabled        bool               `json:"is_enabled"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) UpsertModelProviderByName(ctx context.Context, arg UpsertModelProviderByNameParams) (UpsertModelProviderByNameRow, error) {
 	row := q.db.QueryRow(ctx, upsertModelProviderByName,
 		arg.ID,
+		arg.WorkspaceID,
 		arg.Name,
 		arg.ProviderType,
 		arg.BaseUrl,
@@ -878,9 +1017,10 @@ func (q *Queries) UpsertModelProviderByName(ctx context.Context, arg UpsertModel
 		arg.ExtraHeaders,
 		arg.IsEnabled,
 	)
-	var i ModelProvider
+	var i UpsertModelProviderByNameRow
 	err := row.Scan(
 		&i.ID,
+		&i.WorkspaceID,
 		&i.Name,
 		&i.ProviderType,
 		&i.BaseUrl,

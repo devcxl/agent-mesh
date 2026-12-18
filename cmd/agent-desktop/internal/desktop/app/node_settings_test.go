@@ -304,3 +304,16 @@ func TestDaemonArgConflictRejectsLiveSwitchWithStaticArgs(t *testing.T) {
 		t.Fatalf("rejected settings mutated state: %+v", st.Node)
 	}
 }
+
+func TestSingleSessionAutostartRequiresLaunchArgs(t *testing.T) {
+	node := &fakeNode{err: errors.New("connection refused")}
+	runner := &fakeRunner{}
+	clock := newFakeClock()
+	launch := autostartConfig()
+	launch.Mode = NodeModeDaemon
+	launch.Args = nil
+	a := newSupervisorApp(node, runner, clock, launch)
+	if err := a.SetNodeSettings(NodeSettings{Autostart: true, Mode: NodeModeSingle, MaxSessions: 4}); err == nil {
+		t.Fatal("single-session autostart without launch args must be rejected")
+	}
+}

@@ -43,23 +43,108 @@ func agentToolSpecs(in []*adminv1.AgentToolGrantInput) []agentcfg.ToolSpec {
 		if grant == nil {
 			continue
 		}
+		rules := json.RawMessage(grant.GetPolicyRulesJson())
+		if typed := policyRulesJSONFromInput(grant.GetPolicyRules()); len(typed) > 0 {
+			rules = typed
+		}
 		out = append(out, agentcfg.ToolSpec{
 			ToolID:         grant.GetToolId(),
 			BuiltinKey:     grant.GetBuiltinKey(),
 			ApprovalPolicy: grant.GetApprovalPolicy(),
-			PolicyRules:    json.RawMessage(grant.GetPolicyRulesJson()),
+			PolicyRules:    rules,
 		})
 	}
 	return out
 }
 
-func ensureModelExistsTx(ctx context.Context, tx pgx.Tx, modelID uuid.UUID) error {
+func policyRulesJSONFromInput(rules *adminv1.ToolPolicyRules) json.RawMessage {
+	if rules == nil {
+		return nil
+	}
+	m := make(map[string]any)
+	if v := rules.GetAllowCmdPrefixes(); len(v) > 0 {
+		m["allow_cmd_prefixes"] = v
+	}
+	if v := rules.GetDenyCmdPrefixes(); len(v) > 0 {
+		m["deny_cmd_prefixes"] = v
+	}
+	if v := rules.GetAllowPaths(); len(v) > 0 {
+		m["allow_paths"] = v
+	}
+	if v := rules.GetDenyPaths(); len(v) > 0 {
+		m["deny_paths"] = v
+	}
+	if v := rules.GetAllowDomains(); len(v) > 0 {
+		m["allow_domains"] = v
+	}
+	if v := rules.GetDenyDomains(); len(v) > 0 {
+		m["deny_domains"] = v
+	}
+	if v := rules.GetDenyPatterns(); len(v) > 0 {
+		m["deny_patterns"] = v
+	}
+	if rules.RequireConfirmation != nil {
+		m["require_confirmation"] = rules.GetRequireConfirmation()
+	}
+	if rules.MaxTimeoutSeconds != nil {
+		m["max_timeout_seconds"] = rules.GetMaxTimeoutSeconds()
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+func policyRulesFromJSON(raw []byte) *adminv1.ToolPolicyRules {
+	if len(raw) == 0 {
+		return nil
+	}
+	type policyRulesDisk struct {
+		AllowCmdPrefixes    []string `json:"allow_cmd_prefixes"`
+		DenyCmdPrefixes     []string `json:"deny_cmd_prefixes"`
+		AllowPaths          []string `json:"allow_paths"`
+		DenyPaths           []string `json:"deny_paths"`
+		AllowDomains        []string `json:"allow_domains"`
+		DenyDomains         []string `json:"deny_domains"`
+		DenyPatterns        []string `json:"deny_patterns"`
+		RequireConfirmation *bool    `json:"require_confirmation"`
+		MaxTimeoutSeconds   *int32   `json:"max_timeout_seconds"`
+	}
+	var disk policyRulesDisk
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		return nil
+	}
+	if len(disk.AllowCmdPrefixes) == 0 && len(disk.DenyCmdPrefixes) == 0 &&
+		len(disk.AllowPaths) == 0 && len(disk.DenyPaths) == 0 &&
+		len(disk.AllowDomains) == 0 && len(disk.DenyDomains) == 0 &&
+		len(disk.DenyPatterns) == 0 && disk.RequireConfirmation == nil && disk.MaxTimeoutSeconds == nil {
+		return nil
+	}
+	return &adminv1.ToolPolicyRules{
+		AllowCmdPrefixes:    disk.AllowCmdPrefixes,
+		DenyCmdPrefixes:     disk.DenyCmdPrefixes,
+		AllowPaths:          disk.AllowPaths,
+		DenyPaths:           disk.DenyPaths,
+		AllowDomains:        disk.AllowDomains,
+		DenyDomains:         disk.DenyDomains,
+		DenyPatterns:        disk.DenyPatterns,
+		RequireConfirmation: disk.RequireConfirmation,
+		MaxTimeoutSeconds:   disk.MaxTimeoutSeconds,
+	}
+}
+
+func ensureModelExistsTx(ctx context.Context, tx pgx.Tx, workspaceID, modelID uuid.UUID) error {
 	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM models WHERE id = $1)`, modelID).Scan(&exists); err != nil {
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM models
+			WHERE id = $1 AND (workspace_id IS NULL OR workspace_id = $2)
+		)`, modelID, workspaceID).Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {
-		return connect.NewError(connect.CodeInvalidArgument, errors.New("model_id not found"))
+		return connect.NewError(connect.CodeInvalidArgument, errors.New("model_id not found in workspace or global catalog"))
 	}
 	return nil
 }
@@ -171,6 +256,7 @@ func loadAgentDetailTx(ctx context.Context, tx pgx.Tx, workspaceID, agentID uuid
 			Name:            toolName,
 			ApprovalPolicy:  approvalPolicy,
 			PolicyRulesJson: string(policyRules),
+			PolicyRules:     policyRulesFromJSON(policyRules),
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -298,7 +384,7 @@ func (s *Service) CreateAgent(
 
 	var detail *adminv1.AgentDetail
 	txErr := s.withWorkspaceWrite(ctx, *p.UserID, wsID, func(ctx context.Context, tx pgx.Tx) error {
-		if err := ensureModelExistsTx(ctx, tx, modelID); err != nil {
+		if err := ensureModelExistsTx(ctx, tx, wsID, modelID); err != nil {
 			return err
 		}
 		resolvedTools, err := agentcfg.ResolveToolSpecsTx(ctx, tx, wsID, specs)
@@ -415,7 +501,7 @@ func (s *Service) UpdateAgent(
 			if err != nil {
 				return err
 			}
-			if err := ensureModelExistsTx(ctx, tx, modelID); err != nil {
+			if err := ensureModelExistsTx(ctx, tx, wsID, modelID); err != nil {
 				return err
 			}
 			if modelID != curModelID {

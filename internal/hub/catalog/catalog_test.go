@@ -505,15 +505,24 @@ func TestCatalogBedrockRejectedAndUpsertsIdempotentIntegration(t *testing.T) {
 		t.Fatalf("bedrock upsert error = %v, want InvalidArgument mentioning bedrock", err)
 	}
 
-	// A key cannot be honored without a workspace to namespace it.
-	_, err = svc.UpsertModelProvider(noWSCtx, connect.NewRequest(&hubv1.UpsertModelProviderRequest{
+	// A global catalog write honors idempotency_key even when no workspace is supplied.
+	noWSReq := &hubv1.UpsertModelProviderRequest{
 		Name:           "cat-idem-no-ws",
 		ProviderType:   hubv1.ModelProviderType_MODEL_PROVIDER_TYPE_ANTHROPIC,
 		BaseUrl:        "https://api.anthropic.com",
+		IsEnabled:      true,
 		IdempotencyKey: "cat-idem-no-ws",
-	}))
-	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("key without workspace error = %v, want FailedPrecondition", err)
+	}
+	noWSFirst, err := svc.UpsertModelProvider(noWSCtx, connect.NewRequest(noWSReq))
+	if err != nil {
+		t.Fatalf("first global UpsertModelProvider without workspace: %v", err)
+	}
+	noWSSecond, err := svc.UpsertModelProvider(noWSCtx, connect.NewRequest(noWSReq))
+	if err != nil {
+		t.Fatalf("replayed global UpsertModelProvider without workspace: %v", err)
+	}
+	if noWSFirst.Msg.GetProvider().GetId() == "" || noWSFirst.Msg.GetProvider().GetId() != noWSSecond.Msg.GetProvider().GetId() {
+		t.Fatalf("global idempotent provider ids = %q / %q", noWSFirst.Msg.GetProvider().GetId(), noWSSecond.Msg.GetProvider().GetId())
 	}
 
 	provReq := &hubv1.UpsertModelProviderRequest{

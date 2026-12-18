@@ -46,8 +46,8 @@ func NodeSettingsFromLaunch(c NodeLaunchConfig) NodeSettings {
 // NormalizeNodeSettings maps empty/legacy values to the defaults used by the
 // desktop UI. Validation still rejects unknown modes on explicit writes.
 func NormalizeNodeSettings(s NodeSettings) NodeSettings {
-	if s.Mode != NodeModeDaemon {
-		s.Mode = NodeModeSingle
+	if s.Mode != NodeModeSingle {
+		s.Mode = NodeModeDaemon
 	}
 	if s.MaxSessions < 1 || s.MaxSessions > MaxNodeSessions {
 		s.MaxSessions = DefaultNodeMaxSessions
@@ -99,7 +99,7 @@ func ReadNodeSettingsFile(path string) (NodeSettings, bool, error) {
 	if raw.Version > NodeSettingsVersion {
 		return NodeSettings{}, false, fmt.Errorf("app: node settings version %d is newer than supported %d", raw.Version, NodeSettingsVersion)
 	}
-	s := NodeSettings{Mode: NodeModeSingle, MaxSessions: DefaultNodeMaxSessions}
+	s := NodeSettings{Mode: NodeModeDaemon, MaxSessions: DefaultNodeMaxSessions}
 	if raw.Autostart != nil {
 		s.Autostart = *raw.Autostart
 	}
@@ -229,6 +229,9 @@ func validateNodeSettingsAgainst(settings NodeSettings, launch NodeLaunchConfig)
 		if !filepath.IsAbs(launch.Path) {
 			return fmt.Errorf("app: agent-node binary path must be absolute, got %q", launch.Path)
 		}
+	}
+	if settings.Autostart && settings.Mode == NodeModeSingle && len(launch.Args) == 0 {
+		return errors.New("app: single-session autostart requires --node-arg (--session-id/--worktree-id) or daemon mode")
 	}
 	if settings.Mode == NodeModeDaemon {
 		if err := DaemonArgConflict(launch.Args); err != nil {

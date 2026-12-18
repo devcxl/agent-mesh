@@ -311,50 +311,58 @@ test("a notification channel is created, tested, and deleted", async ({ page }) 
   }
 });
 
-test("a workspace admin manages workspace scopes but cannot write the catalog", async ({
+test("a workspace admin manages workspace scopes but cannot write the global catalog", async ({
   browser,
   page,
 }) => {
   await login(page);
   const admin = await sessionFor(browser, WORKSPACE_ADMIN_EMAIL, WORKSPACE_ADMIN_PASSWORD);
   const secretName = `wsadmin-secret-${crypto.randomUUID().slice(0, 8)}`;
+  const wsProviderName = `wsadmin-provider-${crypto.randomUUID().slice(0, 8)}`;
   let secretId = "";
+  let wsProviderId = "";
   try {
     const adminPage = admin.page;
     await expect(adminPage.getByTestId("tab-admin")).toBeVisible();
     await adminPage.getByTestId("tab-admin").click();
     await expect(adminPage.getByTestId("admin-body")).toBeVisible();
 
-    // The model catalog is visible but read-only.
+    // Workspace admins can create workspace providers, while global providers remain read-only.
     await adminPage.getByTestId("admin-tab-models").click();
+    await expect(adminPage.getByTestId("admin-primary-action")).toBeVisible();
+    await rowByText(adminPage, "provider-row", "e2e-provider-").click();
     await expect(adminPage.getByText(en["admin.models.readonly"])).toBeVisible();
-    await expect(adminPage.getByTestId("admin-primary-action")).toBeHidden();
     await expect(adminPage.getByTestId("provider-edit")).toHaveCount(0);
 
-    // Backend writes are enforced, not just hidden.
-    const providerWrite = await rpcStatus(
+    // Global writes are still rejected by the Hub with 403.
+    const globalProviderWrite = await rpcStatus(
       adminPage,
       "/hub.v1.VaultService/UpsertModelProvider",
       {
-        name: `wsadmin-provider-${crypto.randomUUID().slice(0, 8)}`,
+        name: `wsadmin-global-provider-${crypto.randomUUID().slice(0, 8)}`,
         providerType: "MODEL_PROVIDER_TYPE_OPENAI_COMPATIBLE",
         baseUrl: "https://example.invalid",
         isEnabled: true,
         idempotencyKey: crypto.randomUUID(),
       },
     );
-    expect(providerWrite.status).toBe(403);
+    expect(globalProviderWrite.status).toBe(403);
 
-    const modelWrite = await rpcStatus(adminPage, "/hub.v1.VaultService/UpsertModel", {
-      providerId: crypto.randomUUID(),
-      modelCode: `wsadmin-model-${crypto.randomUUID().slice(0, 8)}`,
-      displayName: "Workspace admin model",
-      contextWindow: 8192,
-      maxOutputTokens: 1024,
-      isEnabled: true,
-      idempotencyKey: crypto.randomUUID(),
-    });
-    expect(modelWrite.status).toBe(403);
+    // Workspace-scoped provider writes are allowed for a workspace admin.
+    const wsProviderWrite = await rpcStatus(
+      adminPage,
+      "/hub.v1.VaultService/UpsertModelProvider",
+      {
+        workspaceId: WORKSPACE_ID,
+        name: wsProviderName,
+        providerType: "MODEL_PROVIDER_TYPE_OPENAI_COMPATIBLE",
+        baseUrl: "https://example.invalid",
+        isEnabled: true,
+        idempotencyKey: crypto.randomUUID(),
+      },
+    );
+    expect(wsProviderWrite.status).toBe(200);
+    wsProviderId = wsProviderWrite.payload.provider?.id || "";
 
     const globalSecret = await rpcStatus(adminPage, "/hub.v1.VaultService/CreateSecret", {
       name: `wsadmin-global-${crypto.randomUUID().slice(0, 8)}`,
@@ -389,6 +397,13 @@ test("a workspace admin manages workspace scopes but cannot write the catalog", 
     await adminPage.getByTestId("admin-tab-notifications").click();
     await expect(adminPage.getByTestId("admin-primary-action")).toBeVisible();
   } finally {
+    if (wsProviderId) {
+      await deleteQuietly(admin.page, "/hub.v1.VaultService/DeleteModelProvider", {
+        id: wsProviderId,
+        workspaceId: WORKSPACE_ID,
+        idempotencyKey: crypto.randomUUID(),
+      });
+    }
     if (secretId) {
       await deleteQuietly(admin.page, "/hub.v1.VaultService/DeleteSecret", {
         secretId,

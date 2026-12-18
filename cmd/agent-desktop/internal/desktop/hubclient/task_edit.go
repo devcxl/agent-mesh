@@ -32,12 +32,13 @@ type UpdateTaskPatch struct {
 	Description *string
 	Priority    *string
 	DueAt       *time.Time
+	ClearDueAt  bool
 	ReviewNote  *string
 }
 
 // Empty reports that the patch would not change anything.
 func (p UpdateTaskPatch) Empty() bool {
-	return p.Title == nil && p.Description == nil && p.Priority == nil && p.DueAt == nil && p.ReviewNote == nil
+	return p.Title == nil && p.Description == nil && p.Priority == nil && p.DueAt == nil && !p.ClearDueAt && p.ReviewNote == nil
 }
 
 // Validate checks the fields the desktop sends before the RPC. It mirrors the
@@ -60,6 +61,9 @@ func (p UpdateTaskPatch) Validate() error {
 		if len([]rune(note)) > MaxReviewNoteLen {
 			return fmt.Errorf("review note exceeds %d characters", MaxReviewNoteLen)
 		}
+	}
+	if p.DueAt != nil && p.ClearDueAt {
+		return errors.New("cannot specify both due_at and clear_due_at")
 	}
 	if p.Priority != nil {
 		if priorityFromString(*p.Priority) == taskv1.TaskPriority_TASK_PRIORITY_UNSPECIFIED {
@@ -103,6 +107,8 @@ func (c *Client) UpdateTask(ctx context.Context, workspaceID, taskID string, pat
 	}
 	if patch.DueAt != nil {
 		req.DueAt = timestamppb.New(patch.DueAt.UTC())
+	} else if patch.ClearDueAt {
+		req.ClearDueAt = true
 	}
 	if patch.ReviewNote != nil {
 		note := strings.TrimSpace(*patch.ReviewNote)

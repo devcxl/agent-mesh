@@ -31,10 +31,10 @@
 | 7 | [architecture/tag-classification.md](architecture/tag-classification.md) | 标签自动分类：TypeSafe / OpenCode Console / Gemini 接入与队列契约 |
 | 8 | [architecture/memory.md](architecture/memory.md) | 长期记忆提炼：确定性/LLM 提取器、Vault+模型目录接线、费用边界 |
 | 9 | [architecture/runtime-flows.md](architecture/runtime-flows.md) | 入网、审批 TOCTOU、双向委派、对账、看板、分类、上下文压缩与流式续传 |
-| 10 | [database/schema.md](database/schema.md) | 44 张表总览（schema v24）、复合外键、RLS 行级安全与演进记录 |
+| 10 | [database/schema.md](database/schema.md) | 45 张表总览（schema v25）、复合外键、RLS 行级安全与演进记录 |
 | 11 | [database/scope-integrity.md](database/scope-integrity.md) · [execution-lifecycle.md](database/execution-lifecycle.md) · [classification-queue.md](database/classification-queue.md) | 00005 / 00006 / 00007 数据库写入契约 |
 | 12 | [database/migrations.md](database/migrations.md) | 数据库升级演练、带数据升级与故障恢复 |
-| 13 | [ops/self-hosting.md](ops/self-hosting.md) | **自托管部署指南**：Hub/PostgreSQL/WireGuard/TLS、Node 入网（`agent-node setup`）、Desktop 安装、beta.9→beta.10 升级、beta.10→beta.11 恢复收敛与 beta.11→beta.12 无迁移升级（智能体管理） |
+| 13 | [ops/self-hosting.md](ops/self-hosting.md) | **自托管部署指南**：Hub/PostgreSQL/WireGuard/TLS、Node 入网（`agent-node setup`）、Desktop 安装，以及至 beta.13（schema v25）的升级与回滚 |
 | 14 | [architecture/tech-stack.md](architecture/tech-stack.md) | Go 技术栈选型与 Monorepo 目录 |
 | 15 | [adr/](adr/) | 关键架构决策记录（ADR-0001 ~ 0015） |
 

@@ -5,7 +5,7 @@
 
 多端协同 AI Coding Agent 工作台：**公网 Hub 星型 WireGuard 中继 + 端侧零出站沙箱执行节点 + Web/PWA 与 MyGo 原生桌面端**，同时支持**个人零配置**与**小团队 RBAC 隔离**的多设备并行编码、跨机多 AI 委派、远程审批、任务看板与工作空间标签管理。
 
-> **当前版本**：`v0.0.1-beta.12`（PostgreSQL 16 + pgvector schema **v24**；`agent-hub` 已内置数据库迁移与 Web/PWA 控制台）。完整分期进度与测试基线见[实施路线图](docs/architecture/roadmap.md)与[验收矩阵](docs/dev/architecture/acceptance-matrix.md)。
+> **当前版本**：`v0.0.1-beta.13`（PostgreSQL 16 + pgvector schema **v25**；`agent-hub` 已内置数据库迁移与 Web/PWA 控制台）。完整分期进度与测试基线见[实施路线图](docs/architecture/roadmap.md)与[验收矩阵](docs/dev/architecture/acceptance-matrix.md)。
 
 ## 5 分钟本地快速体验
 
@@ -41,7 +41,7 @@ docker compose exec hub agent-hub bootstrap \
 - 已交付：**检查点恢复收敛（beta.10 起默认仅对话恢复）**：默认/发布构建**不暴露破坏性工作树恢复**（仅 `-tags agentmesh_restore_dev` 开发/CI 能力），Desktop 先调用只读 Hub `PreflightRestoreCheckpoint`（鉴权/fencing/active-epoch 预检）再调用 Hub `RestoreCheckpoint` 切换对话分支（不调用 Node restore/complete/status/reconcile），并在 UI/状态/横幅明确说明本地文件与 Git 工作树未改变；未解决/损坏的 `restore-state` 触发 fail-closed 隔离（single/follow 拒绝执行，daemon 跳过受影响工作树，保留 artifact 并在 `/v1/status` 暴露），Hub preflight/restore 强制写权限（[#165](https://github.com/devcxl/agent-mesh/pull/165)、[#167](https://github.com/devcxl/agent-mesh/pull/167)；[#84](https://github.com/devcxl/agent-mesh/issues/84) 仍开放，后续独立 PR 启用）；
 - 已交付：443/TCP WSS 弱网降级（[#24](https://github.com/devcxl/agent-mesh/issues/24)）；
 - 仍开放：破坏性工作树恢复启用（[#84](https://github.com/devcxl/agent-mesh/issues/84)，后续独立 PR）、daemon 运维边界剩余项（[#154](https://github.com/devcxl/agent-mesh/issues/154)：Windows live daemon E2E、A2A daemon 模式）、投递重试/审计与用量扩展/真实嵌入（[#155](https://github.com/devcxl/agent-mesh/issues/155)）、MyGo 前置 Spike 收尾（[#4](https://github.com/devcxl/agent-mesh/issues/4)）、Windows AppContainer（[#42](https://github.com/devcxl/agent-mesh/issues/42)）及 [#43–#52](https://github.com/devcxl/agent-mesh/issues/43) 中的后续增强；
-- **beta.12 验证基线**：根 `go test -race -count=1 ./...` **39 packages ok**（新增 `internal/hub/agentcfg`）；默认真实二进制 E2E **39/39**（159.4s，含智能体/管理台既有场景）、桌面真实 UI 套件与新增智能体 headless 视图测试通过、dev-capability restore UI **3/3** + 真实二进制 **3/3**、Web 真实浏览器 E2E 通过（含智能体只读列表回归）、schema **v24**（无迁移，44 张表 / 38 张 FORCE RLS；up/down/up、`tests/db/migrations/run.sh` 与全部 `tests/db/check_*.sql` 通过）、docs build 与 i18n 8/8、`buf lint`/`buf breaking` vs `v0.0.1-beta.11`、`sqlc generate` 干净；PR #174 CI `49931825345`、desktop-ui-e2e `49931825279`、web-real-e2e `49931825414`、web-push-e2e `49931825270`、docs `49931825281`；合并后 main CI `49933903349`、desktop-ui-e2e `49933903497`、docs `49933903318`（本特性新增实跑结果见 `docs/dev/architecture/acceptance-matrix.md` 的 beta.12 交付记录）。
+- **beta.13 本地发版前校验基线**：Web/Desktop/CLI/Node 易用性与配置发现优化、工作区级模型目录与 RLS 隔离（`00025_workspace_scoped_catalog.sql`，schema **v25**，45 张表 / 41 张 FORCE RLS）、`UpdateTaskRequest.clear_due_at`、`CheckpointRestoreScope`、统一 `notification.v1.NotificationService` 与强类型 Proto 字段（`ModelCapabilities`、`ToolPolicyRules`、`extra_headers`、`NotificationChannelConfig`）；`buf lint`/`buf breaking` vs `main`、`sqlc generate`、Web i18n 8/8 与 JS 语法校验、根 `go test -race -count=1 ./...`（跳过滤仅系统只读 `/run/systemd` 的 `TestSystemdAnalyzeVerifyRenderedUnit`）及桌面端 `GOWORK=off go test -C cmd/agent-desktop -count=1 ./...` 全部通过（DB 实库与发布 workflow 由 GitHub Actions 执行，详见 `docs/dev/architecture/acceptance-matrix.md`）。
 
 ## Web / Desktop 飞行控制台
 
@@ -88,10 +88,10 @@ v0.0.1-beta 支持在单台 Linux VPS 上自托管 Hub（PostgreSQL 16 + pgvecto
 | [docs/dev/architecture/admin-console.md](docs/dev/architecture/admin-console.md) | 管理控制台：Phase A/B、权限矩阵、用量/记忆/A2A/审计语义 |
 | [docs/ops/self-hosting.md](docs/ops/self-hosting.md) | **自托管部署指南**：Hub/PostgreSQL/WireGuard/TLS、Node 入网（含 `agent-node setup` 与 beta.11→beta.12 无迁移升级）、Desktop 安装与运维 |
 | [docs/architecture/tech-stack.md](docs/architecture/tech-stack.md) | Go 技术栈选型、`go.work` 多模块解耦与 Monorepo 结构 |
-| [docs/database/schema.md](docs/database/schema.md) | 44 张表（schema v24）数据库设计、复合外键、RLS 行级安全与写入契约 |
+| [docs/database/schema.md](docs/database/schema.md) | 45 张表（schema v25）数据库设计、复合外键、RLS 行级安全与写入契约 |
 | [CONTEXT.md](CONTEXT.md) | 产品术语表（Hub、Device、Enrollment Token、Node Runtime、Setup、CLI 边界等） |
 | [docs/adr/](docs/adr/) | 关键架构决策记录（ADR-0001 ~ 0016） |
-| [sql/migrations/](sql/migrations/) · [数据库升级说明](docs/database/migrations.md) | goose 迁移（`00001`~`00024`，schema v24；`00017` 为空号）、带数据升级注意事项与故障恢复 |
+| [sql/migrations/](sql/migrations/) · [数据库升级说明](docs/database/migrations.md) | goose 迁移（`00001`~`00025`，schema v25；`00017` 为空号）、带数据升级注意事项与故障恢复 |
 
 ## 技术基线
 

@@ -37,6 +37,7 @@ import { loadDelegationsSection, selectDelegation } from "./admin-a2a.js";
 import { loadAuditSection } from "./admin-audit.js";
 import { loadDeliverySection } from "./admin-delivery.js";
 import {
+  canCreateCatalog,
   canWriteSecret,
   ensureCatalogSelection,
   loadCatalogSection,
@@ -85,6 +86,7 @@ export class AdminView {
     this.providers = [];
     this.models = [];
     this.globalSecrets = [];
+    this.workspaceSecrets = [];
     this.secrets = [];
     this.channels = [];
     this.channelTest = null;
@@ -343,6 +345,7 @@ export class AdminView {
     this.providers = [];
     this.models = [];
     this.globalSecrets = [];
+    this.workspaceSecrets = [];
     this.secrets = [];
     this.channels = [];
     this.channelTest = null;
@@ -559,7 +562,7 @@ export class AdminView {
     else if (this.section === "agents") {
       if (canWriteAgents(this)) openAgentDialog(this);
     } else if (this.section === "models") {
-      if (!this.isSystemAdmin()) return;
+      if (!canCreateCatalog(this)) return;
       if (this.modelView === "models") openModelDialog(this);
       else openProviderDialog(this);
     } else if (this.section === "secrets") {

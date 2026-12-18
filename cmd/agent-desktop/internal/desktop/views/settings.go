@@ -9,6 +9,7 @@ import (
 
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/app"
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
+	"github.com/devcxl/agent-mesh/internal/nodelocal"
 )
 
 // settingsView is the real settings screen: language, appearance, account,
@@ -190,6 +191,57 @@ func (s *Shell) settingsHub(c *ui.Context, st app.State) {
 		if st.Node.Daemon {
 			row(i18n.T("settings.node.sessions"), fmt.Sprintf("%d/%d", st.Node.ActiveSessions, st.Node.MaxSessions))
 		}
+		configValue := st.Node.ConfigPath
+		if configValue == "" {
+			configValue = i18n.T("settings.node.configMissing")
+		} else if st.Node.ConfigSource != "" {
+			configValue = fmt.Sprintf("%s (%s)", configValue, nodeConfigSourceLabel(st.Node.ConfigSource))
+		}
+		row(i18n.T("settings.node.configPath"), configValue)
+
+		if st.Node.ConfigSource == nodelocal.ConfigSourceSystem {
+			ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(t.Background).Border(1, t.Border).Children(func() {
+				ui.Column(c).Gap(3).Children(func() {
+					ui.Text(c, i18n.T("settings.node.systemServiceTitle")).FontSize(11).Bold()
+					ui.Text(c, i18n.T("settings.node.systemServiceDesc")).FontSize(10).TextColor(t.TextMuted).Wrap()
+				})
+			})
+		} else if st.Node.ConfigPath == "" && !st.Node.Reachable {
+			setupCmd := buildNodeSetupCommand(st.HubURL, st.CurrentWorkspace)
+			ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(t.Background).Border(1, t.Border).Children(func() {
+				ui.Column(c).Gap(6).Children(func() {
+					ui.Text(c, i18n.T("settings.node.setupTitle")).FontSize(11).Bold()
+					ui.Text(c, i18n.T("settings.node.setupDesc")).FontSize(10).TextColor(t.TextMuted).Wrap()
+					ui.Text(c, setupCmd).FontSize(10).Wrap()
+					ui.Row(c).Gap(8).Wrap().Children(func() {
+						ui.Button(c, i18n.T("settings.node.copySetup")).OnClick(func() {
+							c.WriteClipboard(setupCmd)
+							s.settingsNotice = i18n.T("settings.node.setupCopied")
+							s.settingsNoticeInfo = true
+						})
+						if !st.Node.SetupBusy && (st.SystemAdmin() || st.AdminWorkspaceAdmin()) && st.CurrentWorkspace != "" {
+							ui.Button(c, i18n.T("settings.node.setupAction")).OnClick(func() {
+								if s.Actions == nil {
+									return
+								}
+								if err := s.Actions.SetupLocalNode(); err != nil {
+									s.settingsNotice = err.Error()
+									s.settingsNoticeInfo = false
+									return
+								}
+								s.settingsNotice = i18n.T("settings.node.setupStarted")
+								s.settingsNoticeInfo = true
+							})
+						}
+					})
+					if st.Node.SetupErr != "" {
+						ui.Text(c, st.Node.SetupErr).FontSize(10).TextColor(t.Danger).Wrap()
+					} else if st.Node.SetupNotice != "" {
+						ui.Text(c, st.Node.SetupNotice).FontSize(10).TextColor(t.Success).Wrap()
+					}
+				})
+			})
+		}
 
 		if st.Node.RestartRequired {
 			ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(t.Background).Border(1, t.Warning).Children(func() {
@@ -350,6 +402,31 @@ func nodeModeSummary(settings app.NodeSettings) string {
 		return i18n.T("settings.node.modeDaemonMax", settings.MaxSessions)
 	}
 	return i18n.T("settings.node.modeSingle")
+}
+
+func nodeConfigSourceLabel(source string) string {
+	switch source {
+	case nodelocal.ConfigSourceSystem:
+		return i18n.T("settings.node.configSource.system")
+	case nodelocal.ConfigSourceEnv:
+		return i18n.T("settings.node.configSource.env")
+	case nodelocal.ConfigSourceUser:
+		return i18n.T("settings.node.configSource.user")
+	default:
+		return source
+	}
+}
+
+func buildNodeSetupCommand(hubURL, workspaceID string) string {
+	parts := []string{"agent-node", "setup"}
+	if strings.TrimSpace(hubURL) != "" {
+		parts = append(parts, "--hub", strings.TrimSpace(hubURL))
+	}
+	if strings.TrimSpace(workspaceID) != "" {
+		parts = append(parts, "--workspace", strings.TrimSpace(workspaceID))
+	}
+	parts = append(parts, "--no-worktree")
+	return strings.Join(parts, " ")
 }
 
 func (s *Shell) settingsNotifications(c *ui.Context, st app.State) {

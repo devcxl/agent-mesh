@@ -596,10 +596,16 @@ func (UnimplementedAuthServiceHandler) DeletePasskey(context.Context, *connect.R
 }
 
 // NotificationChannelServiceClient is a client for the auth.v1.NotificationChannelService service.
+//
+// Deprecated: do not use.
 type NotificationChannelServiceClient interface {
+	// Deprecated: do not use.
 	CreateNotificationChannel(context.Context, *connect.Request[v1.CreateNotificationChannelRequest]) (*connect.Response[v1.CreateNotificationChannelResponse], error)
+	// Deprecated: do not use.
 	ListNotificationChannels(context.Context, *connect.Request[v1.ListNotificationChannelsRequest]) (*connect.Response[v1.ListNotificationChannelsResponse], error)
+	// Deprecated: do not use.
 	DeleteNotificationChannel(context.Context, *connect.Request[v1.DeleteNotificationChannelRequest]) (*connect.Response[v1.DeleteNotificationChannelResponse], error)
+	// Deprecated: do not use.
 	TestNotificationChannel(context.Context, *connect.Request[v1.TestNotificationChannelRequest]) (*connect.Response[v1.TestNotificationChannelResponse], error)
 }
 
@@ -610,6 +616,8 @@ type NotificationChannelServiceClient interface {
 //
 // The URL supplied here should be the base URL for the Connect or gRPC server (for example,
 // http://api.acme.com or https://acme.com/grpc).
+//
+// Deprecated: do not use.
 func NewNotificationChannelServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) NotificationChannelServiceClient {
 	baseURL = strings.TrimRight(baseURL, "/")
 	notificationChannelServiceMethods := v1.File_auth_v1_auth_proto.Services().ByName("NotificationChannelService").Methods()
@@ -650,31 +658,45 @@ type notificationChannelServiceClient struct {
 }
 
 // CreateNotificationChannel calls auth.v1.NotificationChannelService.CreateNotificationChannel.
+//
+// Deprecated: do not use.
 func (c *notificationChannelServiceClient) CreateNotificationChannel(ctx context.Context, req *connect.Request[v1.CreateNotificationChannelRequest]) (*connect.Response[v1.CreateNotificationChannelResponse], error) {
 	return c.createNotificationChannel.CallUnary(ctx, req)
 }
 
 // ListNotificationChannels calls auth.v1.NotificationChannelService.ListNotificationChannels.
+//
+// Deprecated: do not use.
 func (c *notificationChannelServiceClient) ListNotificationChannels(ctx context.Context, req *connect.Request[v1.ListNotificationChannelsRequest]) (*connect.Response[v1.ListNotificationChannelsResponse], error) {
 	return c.listNotificationChannels.CallUnary(ctx, req)
 }
 
 // DeleteNotificationChannel calls auth.v1.NotificationChannelService.DeleteNotificationChannel.
+//
+// Deprecated: do not use.
 func (c *notificationChannelServiceClient) DeleteNotificationChannel(ctx context.Context, req *connect.Request[v1.DeleteNotificationChannelRequest]) (*connect.Response[v1.DeleteNotificationChannelResponse], error) {
 	return c.deleteNotificationChannel.CallUnary(ctx, req)
 }
 
 // TestNotificationChannel calls auth.v1.NotificationChannelService.TestNotificationChannel.
+//
+// Deprecated: do not use.
 func (c *notificationChannelServiceClient) TestNotificationChannel(ctx context.Context, req *connect.Request[v1.TestNotificationChannelRequest]) (*connect.Response[v1.TestNotificationChannelResponse], error) {
 	return c.testNotificationChannel.CallUnary(ctx, req)
 }
 
 // NotificationChannelServiceHandler is an implementation of the auth.v1.NotificationChannelService
 // service.
+//
+// Deprecated: do not use.
 type NotificationChannelServiceHandler interface {
+	// Deprecated: do not use.
 	CreateNotificationChannel(context.Context, *connect.Request[v1.CreateNotificationChannelRequest]) (*connect.Response[v1.CreateNotificationChannelResponse], error)
+	// Deprecated: do not use.
 	ListNotificationChannels(context.Context, *connect.Request[v1.ListNotificationChannelsRequest]) (*connect.Response[v1.ListNotificationChannelsResponse], error)
+	// Deprecated: do not use.
 	DeleteNotificationChannel(context.Context, *connect.Request[v1.DeleteNotificationChannelRequest]) (*connect.Response[v1.DeleteNotificationChannelResponse], error)
+	// Deprecated: do not use.
 	TestNotificationChannel(context.Context, *connect.Request[v1.TestNotificationChannelRequest]) (*connect.Response[v1.TestNotificationChannelResponse], error)
 }
 
@@ -683,6 +705,8 @@ type NotificationChannelServiceHandler interface {
 //
 // By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
 // and JSON codecs. They also support gzip compression.
+//
+// Deprecated: do not use.
 func NewNotificationChannelServiceHandler(svc NotificationChannelServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
 	notificationChannelServiceMethods := v1.File_auth_v1_auth_proto.Services().ByName("NotificationChannelService").Methods()
 	notificationChannelServiceCreateNotificationChannelHandler := connect.NewUnaryHandler(

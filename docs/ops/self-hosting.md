@@ -1,6 +1,6 @@
 # 自托管部署指南（v0.0.1-beta）
 
-> 适用版本：**v0.0.1-beta**（当前 beta.12）。数据库 schema 版本 **v24**（迁移 `00001`~`00024`，`00017` 为空号；44 张表 / 38 张 FORCE RLS；beta.11/beta.12 无 schema 变更）。
+> 适用版本：**v0.0.1-beta**（当前 beta.13）。数据库 schema 版本 **v25**（迁移 `00001`~`00025`，`00017` 为空号；45 张表 / 41 张 FORCE RLS）。
 > 适用范围：单机公网 Hub（Linux VPS）+ PostgreSQL 16/pgvector + WireGuard 星型中继；Node 支持 Linux/macOS/Windows；Desktop 支持 Linux/macOS/Windows。
 >
 > 本文只覆盖**部署与运维**。架构与协议见 [overview.md](../architecture/overview.md)、[hub.md](../architecture/hub.md)、[node.md](../architecture/node.md)。数据库升级见 [migrations.md](../database/migrations.md)，密钥托管见 [backup-secrets.md](backup-secrets.md)，灾难恢复见 [dr-runbook.md](dr-runbook.md)，观测见 [observability.md](observability.md)。
@@ -79,7 +79,7 @@ SQL
 
 > pgvector 扩展通常需要超级用户创建；先由 `postgres` 建好扩展，再让 `agent_mesh` 执行 goose。迁移 00009 必须由拥有 `BYPASSRLS` 或超级用户的角色执行，否则 RLS 递归会以 SQLSTATE `54001` 复现。
 
-### 3.2 安装 goose 并迁移到 v24
+### 3.2 安装 goose 并迁移到 v25
 
 ```bash
 go install github.com/pressly/goose/v3/cmd/goose@v3.30.2
@@ -89,10 +89,10 @@ goose -version   # 确认 v3.30.2
 export MIGRATION_URL='postgres://agent_mesh:REPLACE_MIGRATION_PASSWORD@127.0.0.1:5432/agent_mesh?sslmode=disable'
 goose -dir sql/migrations postgres "$MIGRATION_URL" up
 goose -dir sql/migrations postgres "$MIGRATION_URL" status
-goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 24（schema v24，44 张表 / 38 张 FORCE RLS）
+goose -dir sql/migrations postgres "$MIGRATION_URL" version   # 期望 25（schema v25，45 张表 / 41 张 FORCE RLS）
 ```
 
-> 升级到 v24 会新增 `approval_waiters`（`00022`）、`approval_execution_claims`（`00023`）并应用 `00024` 的 cutover/复合外键约束。若 `agent_mesh_app` 角色在迁移前已存在，`00022`/`00023` 会条件性授予该表 DML；否则请按 §3.2 的 `GRANT ... ON ALL TABLES` 补授权。详见 §6.1 的 beta.9→beta.10 升级步骤与回滚说明；beta.10→beta.11 与 beta.11→beta.12 无 schema 迁移，见同节说明。
+> 升级到 v25 在 `00025_workspace_scoped_catalog.sql` 为 `model_providers`/`models` 增加可空 `workspace_id` 与 FORCE RLS，并新增 `global_idempotency_keys`。若 `agent_mesh_app` 角色在迁移前已存在，`00022`/`00023`/`00025` 会条件性授予对应新表 DML；否则请按 §3.2 的 `GRANT ... ON ALL TABLES` 补授权。
 
 > 迁移文件与部署模板以仓库 `main` 分支为准；v0.0.1-beta tag 内的 systemd 单元含已废弃的 `--wg-*` 标志，本指南的 `deploy/hub-systemd/agent-hub.service` 已修正。迁移只允许前进；不要把 `goose down` 当恢复手段，详见 [migrations.md](../database/migrations.md)。
 
@@ -774,6 +774,13 @@ journalctl -u agent-hub -n 50 --no-pager
 3. **Hub 升级（推荐，含 Web 管理台）**：替换 `/usr/local/bin/agent-hub` 为 beta.12 Linux 产物（校验 `SHA256SUMS`、`agent-hub version` = `0.0.1-beta.12`，原子替换后 `systemctl restart agent-hub`），验证 `/healthz`、`/readyz` 200、`goose version`=24、日志无 error/panic/fatal。`agent-hub` 内嵌 Web 资源，升级后确认 `admin-agents.js`/`admin-agents-dialogs.js` 可访问且 Service Worker 缓存版本为 `agentmesh-shell-v11`；在管理台「智能体」页验证新建/编辑/删除与工具授权。旧版 Hub 没有新 RPC，但数据库行保持兼容，可回滚二进制。
 4. **CLI / Desktop 可选升级**：`agent-cli` 升级后可用 `agent-cli agent list|get|create|update|delete`（删除需 `--yes`）与 `bootstrap --default-agent-model <model-uuid|model_code>`；Desktop 升级后管理台提供智能体创建/编辑/删除表单。`agent-node` 无变化，可保持 beta.11。
 5. **回滚**：数据库未变（仍为 v24，且未应用新迁移），回滚到 beta.11 只需恢复旧二进制并重启：`cp /usr/local/bin/agent-hub.bak-beta.11 /usr/local/bin/agent-hub && systemctl restart agent-hub`；beta.12 新建/修改的智能体行仍是合法 `agents`/`agent_tools` 数据，beta.11 可读但管理台只读；升级前 dump 仅作意外恢复保险。
+
+**beta.12 → beta.13（包含 schema v25 迁移：`00025_workspace_scoped_catalog.sql`）**：
+
+1. **备份与数据库迁移（必需）**：先执行 `pg_dump -Fc` 全量备份，再运行 `goose -dir sql/migrations postgres "$MIGRATION_URL" up` 迁移至 **v25**（45 张表 / 41 张 FORCE RLS）。`00025` 会为 `model_providers`/`models` 添加可空 `workspace_id`、启用/强制 RLS 并创建 `global_idempotency_keys`（若 `agent_mesh_app` 已存在会自动授予该表 DML）。
+2. **Hub 与内嵌 Web 升级**：替换 `agent-hub` 为 beta.13 二进制并重启 `agent-hub`，验证 `/healthz`、`/readyz` 200 与 Service Worker 缓存版本 `agentmesh-shell-v13`；工作区所有者/管理员现在可管理工作区级模型与供应商，同时支持 `UpdateTaskRequest.clear_due_at`、`CheckpointRestoreScope`、统一 `notification.v1.NotificationService` 与强类型 Proto 字段（保留旧 RPC/`*_json` 双栈兼容）。
+3. **Desktop / CLI / Node 升级**：Desktop beta.13 默认启用本地 `daemon` 模式（除非显式传递静态会话/worktree 参数）、支持发现 `$XDG_CONFIG_HOME/agent-mesh/node.json` 与 `/etc/agent-node/node.json` 并在未配置时提供初始化引导；`agent-cli model list` 支持按工作区与全局过滤并输出作用域。
+4. **回滚**：因 beta.13 包含 `00025` 结构变更，若已运行 `00025` 且写入了工作区私有模型目录行，请优先恢复升级前 `pg_dump` 备份 + beta.12 二进制，避免仅靠 `goose down` 丢失工作区目录数据。
 
 ### 6.2 密钥轮换
 

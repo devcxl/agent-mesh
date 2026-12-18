@@ -58,7 +58,10 @@ type NodeLaunchConfig struct {
 	Enabled bool
 	// Path is the agent-node binary. main validates it is an absolute path.
 	Path string
-	Args []string
+	// ConfigPath points to an optional discovered user/env node.json passed via
+	// --config when Args does not already specify one.
+	ConfigPath string
+	Args       []string
 	// Env is appended to the desktop process environment for the child.
 	Env []string
 	// Mode is NodeModeSingle (default) or NodeModeDaemon. Daemon mode prepends
@@ -117,10 +120,23 @@ func (c NodeLaunchConfig) normalized() NodeLaunchConfig {
 // the resident flags; single mode forwards the configured args unchanged.
 func (c NodeLaunchConfig) startArgs() []string {
 	args := append([]string(nil), c.Args...)
+	if cfgPath := strings.TrimSpace(c.ConfigPath); cfgPath != "" && !hasConfigArg(args) {
+		args = append([]string{"--config=" + cfgPath}, args...)
+	}
 	if !c.IsDaemon() {
 		return args
 	}
 	return append([]string{"--daemon", fmt.Sprintf("--max-sessions=%d", c.MaxSessions)}, args...)
+}
+
+func hasConfigArg(args []string) bool {
+	for _, arg := range args {
+		name := strings.TrimLeft(strings.TrimSpace(arg), "-")
+		if name == "config" || strings.HasPrefix(name, "config=") {
+			return true
+		}
+	}
+	return false
 }
 
 // startEnv returns the child environment additions. Daemon mode also clears a

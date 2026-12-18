@@ -1149,12 +1149,12 @@ func (p *pgStore) PreflightAndCreateMessage(
 			targetModelID = *params.RequestedModelID
 		}
 
-		primary, err := loadModelCandidateTx(ctx, tx, targetModelID)
+		primary, err := loadModelCandidateTx(ctx, tx, wsID, targetModelID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 
-		allEnabled, err := listEnabledModelCandidatesTx(ctx, tx)
+		allEnabled, err := listEnabledModelCandidatesTx(ctx, tx, wsID)
 		if err != nil {
 			return err
 		}
@@ -1200,7 +1200,7 @@ func (p *pgStore) PreflightAndCreateMessage(
 	return &out, nil
 }
 
-func loadModelCandidateTx(ctx context.Context, tx pgx.Tx, modelID uuid.UUID) (*ModelCandidate, error) {
+func loadModelCandidateTx(ctx context.Context, tx pgx.Tx, workspaceID, modelID uuid.UUID) (*ModelCandidate, error) {
 	var (
 		c          ModelCandidate
 		pricingRaw []byte
@@ -1215,7 +1215,8 @@ func loadModelCandidateTx(ctx context.Context, tx pgx.Tx, modelID uuid.UUID) (*M
 		    p.extra_headers, p.is_enabled
 		FROM models m
 		JOIN model_providers p ON p.id = m.provider_id
-		WHERE m.id = $1`, modelID,
+		WHERE m.id = $1
+		  AND (m.workspace_id IS NULL OR m.workspace_id = $2)`, modelID, workspaceID,
 	).Scan(
 		&c.ModelID, &c.ProviderID, &c.ModelCode, &c.DisplayName, &c.ContextWindow,
 		&c.MaxOutputTokens, &c.CapabilitiesJSON, &pricingRaw, &mEnabled,
@@ -1236,7 +1237,7 @@ func loadModelCandidateTx(ctx context.Context, tx pgx.Tx, modelID uuid.UUID) (*M
 	return &c, nil
 }
 
-func listEnabledModelCandidatesTx(ctx context.Context, tx pgx.Tx) ([]ModelCandidate, error) {
+func listEnabledModelCandidatesTx(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID) ([]ModelCandidate, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT
 		    m.id, m.provider_id, m.model_code, m.display_name, m.context_window,
@@ -1247,7 +1248,8 @@ func listEnabledModelCandidatesTx(ctx context.Context, tx pgx.Tx) ([]ModelCandid
 		JOIN model_providers p ON p.id = m.provider_id
 		WHERE m.is_enabled = true
 		  AND p.is_enabled = true
-		ORDER BY m.created_at ASC, m.id ASC`,
+		  AND (m.workspace_id IS NULL OR m.workspace_id = $1)
+		ORDER BY m.created_at ASC, m.id ASC`, workspaceID,
 	)
 	if err != nil {
 		return nil, err
