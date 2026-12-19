@@ -147,6 +147,76 @@ func TestBoardStartQueuesOfflineDeviceAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func addDepsWorktree(t *testing.T, sysPool *pgxpool.Pool, f depsFixture, deviceID uuid.UUID, name string, isMain bool) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO worktrees (
+				id, workspace_id, device_id, name, local_path, branch_name,
+				base_branch, base_commit_sha, is_main
+			) VALUES ($1, $2, $3, $4, $5, 'main', 'main', $6, $7)`,
+			id, f.wsID, deviceID, name, "/tmp/deps-wt-"+id.String(),
+			"0123456789abcdef0123456789abcdef01234567", isMain,
+		)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("insert worktree %q: %v", name, err)
+	}
+	return id
+}
+
+func TestBoardStartSelectsDefaultWorktreeWhenTaskHasNone(t *testing.T) {
+	h := newQueueDispatchHarness(t)
+	offlineWT := addDepsWorktree(t, h.sysPool, h.f, h.f.offlineDev, "offline-main", true)
+	onlineWT := addDepsWorktree(t, h.sysPool, h.f, h.f.onlineDev, "online-checkout", false)
+
+	task := depsAddTask(t, h.sysPool, h.f, "auto worktree", "ready", nil, nil)
+	resp, err := h.start(t, &taskv1.StartTaskSessionRequest{
+		WorkspaceId:    h.f.wsID.String(),
+		TaskId:         task.String(),
+		IdempotencyKey: "auto-worktree-online",
+	})
+	if err != nil {
+		t.Fatalf("StartTaskSession: %v", err)
+	}
+	if resp.GetQueued() || resp.GetSessionStatus() != "active" {
+		t.Fatalf("expected active start, got %+v", resp)
+	}
+	sessionID := uuid.MustParse(resp.GetSessionId())
+	gotWT := depsNullableUUID(t, h.sysPool, `SELECT worktree_id FROM sessions WHERE id = $1`, sessionID)
+	if gotWT == nil || *gotWT != onlineWT {
+		t.Fatalf("session worktree = %v, want online worktree %s", gotWT, onlineWT)
+	}
+	gotDev := depsNullableUUID(t, h.sysPool, `SELECT device_id FROM sessions WHERE id = $1`, sessionID)
+	if gotDev == nil || *gotDev != h.f.onlineDev {
+		t.Fatalf("session device = %v, want online device %s", gotDev, h.f.onlineDev)
+	}
+
+	// An explicit preferred device keeps its own worktree and queues offline.
+	preferredTask := depsAddTask(t, h.sysPool, h.f, "preferred worktree", "ready", nil, nil)
+	preferredResp, err := h.start(t, &taskv1.StartTaskSessionRequest{
+		WorkspaceId:       h.f.wsID.String(),
+		TaskId:            preferredTask.String(),
+		PreferredDeviceId: h.f.offlineDev.String(),
+		IdempotencyKey:    "auto-worktree-preferred",
+	})
+	if err != nil {
+		t.Fatalf("StartTaskSession preferred: %v", err)
+	}
+	if !preferredResp.GetQueued() {
+		t.Fatalf("expected queued start for offline preferred device: %+v", preferredResp)
+	}
+	queuedID := uuid.MustParse(preferredResp.GetQueuedSessionId())
+	queuedWT := depsNullableUUID(t, h.sysPool, `SELECT worktree_id FROM sessions WHERE id = $1`, queuedID)
+	if queuedWT == nil || *queuedWT != offlineWT {
+		t.Fatalf("queued session worktree = %v, want offline worktree %s", queuedWT, offlineWT)
+	}
+}
+
 func TestBoardStartDeniesReadOnlyDevice(t *testing.T) {
 	h := newQueueDispatchHarness(t)
 	task := depsAddTask(t, h.sysPool, h.f, "read-only", "ready", nil, &h.f.roDev)

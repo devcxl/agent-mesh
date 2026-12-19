@@ -1507,6 +1507,7 @@ func (s *BoardService) StartTaskSessionTx(
 	// persist a queued session instead of claiming execution. An online device
 	// falls through to the existing active-session path unchanged.
 	var routedDeviceID *uuid.UUID
+	var routedWorktreeID *uuid.UUID
 	if s.deps != nil {
 		startReq := StartRequest{
 			TaskID:            taskID,
@@ -1524,6 +1525,7 @@ func (s *BoardService) StartTaskSessionTx(
 		}
 		pending = append(pending, routeEvents...)
 		routedDeviceID = route.DeviceID
+		routedWorktreeID = route.WorktreeID
 		if route.Queued {
 			if route.SessionID == nil {
 				return nil, nil, connect.NewError(connect.CodeInternal, errors.New("queued route missing session id"))
@@ -1581,6 +1583,9 @@ func (s *BoardService) StartTaskSessionTx(
 	worktreeID := reqWorktreeID
 	if worktreeID == nil {
 		worktreeID = cur.WorktreeID
+	}
+	if routedWorktreeID != nil {
+		worktreeID = routedWorktreeID
 	}
 
 	preferredDevID := reqPreferredDevID

@@ -156,7 +156,7 @@ sequenceDiagram
 规则：
 
 - **原子认领**：权威 SQL 为 `session_execution_claim(task, session, device, timeout)`（00006）：锁 session 后条件认领 `tasks.active_session_id`，同一 session 重复认领幂等，不使用基于会话状态的部分唯一索引（避免崩溃死锁，见 ADR-0003 / ADR-0009）；
-- **WIP 校验与防死循环**：WIP 指 Work In Progress（在制品）上限。跨列移动按 `column_id` 升序 `SELECT ... FOR UPDATE` 锁列防并发幻读；人工拖拽硬校验 `wip_limit`，系统自动流转采用 Soft WIP（软上限，写 `wip_override` 事件而不硬拦）；`auto_start_on_ready` 仅对人工移入触发，系统失败回退递增 `auto_retry_count`；启动前校验 `task_dependencies`；无 `worktree_id` 时按 `preferred_device_id` 或健康节点调度（离线入 `queued`）；
+- **WIP 校验与防死循环**：WIP 指 Work In Progress（在制品）上限。跨列移动按 `column_id` 升序 `SELECT ... FOR UPDATE` 锁列防并发幻读；人工拖拽硬校验 `wip_limit`，系统自动流转采用 Soft WIP（软上限，写 `wip_override` 事件而不硬拦）；`auto_start_on_ready` 仅对人工移入触发，系统失败回退递增 `auto_retry_count`；启动前校验 `task_dependencies`；无 `worktree_id` 时自动选择该工作空间可用工作树（优先 `preferred_device_id` 所属、在线节点、主工作树）再按宿主设备调度（离线入 `queued`）；
 - **历史保留**：`sessions.task_id` 保留每次执行历史，`tasks.active_session_id` 只指向当前执行者；
 - **持久化执行期限**：认领时写入 `sessions.execution_deadline_at`；节点心跳 / 租约续期向后推。期限已过的心跳被拒绝，不会复活旧 run；
 - **终态原子释放**：`session_execution_finish(session, completed|failed|aborted, reason, device, epoch)` 在一次调用内完成状态 CAS、匹配租约释放、**仅当 `active_session_id` 仍等于回报会话时**清空任务认领并写 `task_events`。旧 run 的迟到/重复回报返回 `already_terminal` 或 `stale_fencing_token`，不会释放或终止新 run；

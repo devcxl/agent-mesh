@@ -10,6 +10,13 @@
 
 import { t } from "./i18n/index.js";
 import {
+  createAgent,
+  getAgent,
+  listAgents,
+  updateAgent,
+} from "./admin-api.js";
+import { canWriteAgents } from "./admin-agents.js";
+import {
   createNotificationChannel,
   createSecret,
   deleteModel,
@@ -102,12 +109,14 @@ function toRFC3339(value) {
 
 export async function loadCatalogSection(view) {
   const workspaceId = view.activeWorkspaceId();
-  const [providers, models] = await Promise.all([
+  const [providers, models, agentsResult] = await Promise.all([
     listModelProviders({ workspaceId, includeGlobal: true }),
     listModels({ workspaceId, includeGlobal: true }),
+    listAgents(workspaceId, { includeGlobal: true }).catch(() => ({ agents: view.agents || [] })),
   ]);
   view.providers = providers;
   view.models = models;
+  view.agents = agentsResult.agents;
   const lookups = [];
   if (canWriteGlobalSecrets(view)) {
     lookups.push(
@@ -237,6 +246,191 @@ export async function removeProvider(view, provider) {
   await loadCatalogSection(view);
   ensureCatalogSelection(view);
   view.refresh();
+}
+
+function uniqueName(base, existingNames) {
+  const trimmed = String(base || "").trim() || "model";
+  if (!existingNames.has(trimmed)) return trimmed;
+  for (let i = 2; i < 1000; i += 1) {
+    const candidate = `${trimmed} ${i}`;
+    if (!existingNames.has(candidate)) return candidate;
+  }
+  return `${trimmed} ${Date.now()}`;
+}
+
+function normalizedBaseURL(raw) {
+  return String(raw || "").trim().replace(/\/+$/, "").toLowerCase();
+}
+
+// saveQuickModel is the one-step model setup: pick a provider, paste an API
+// key, choose a model, and optionally point (or create) the workspace default
+// agent at it. It composes the existing catalog/secret/agent RPCs so the Hub
+// keeps enforcing the same RBAC and validation as the advanced dialogs.
+export async function saveQuickModel(view, input) {
+  const activeWs = view.activeWorkspaceId();
+  const canUseWorkspace =
+    Boolean(activeWs) &&
+    canWriteSecret(view, "workspace") &&
+    (view.isSystemAdmin() || view.canEditWorkspace(activeWs));
+  const targetWorkspaceId = canUseWorkspace ? activeWs : "";
+  if (!targetWorkspaceId && !canWriteSecret(view, "global")) {
+    throw new Error(t("admin.models.readonlyDesc"));
+  }
+  requireCatalogWrite(view, { workspaceId: targetWorkspaceId });
+
+  const providerType = String(input.providerType || "").trim();
+  const baseUrl = String(input.baseUrl || "").trim();
+  if (!providerType || !baseUrl) throw new Error(t("admin.models.quick.baseUrlRequired"));
+  const modelCode = String(input.modelCode || "").trim();
+  if (!modelCode) throw new Error(t("admin.models.quick.modelIdRequired"));
+  const providerName = uniqueName(
+    input.providerName || providerType,
+    new Set(
+      (view.providers || [])
+        .filter((item) => (item.workspaceId || "") === targetWorkspaceId)
+        .map((item) => item.name),
+    ),
+  );
+  const apiKey = String(input.apiKey || "").trim();
+  const matchingProvider = (view.providers || []).find(
+    (item) =>
+      (item.workspaceId || "") === targetWorkspaceId &&
+      item.providerType === providerType &&
+      normalizedBaseURL(item.baseUrl) === normalizedBaseURL(baseUrl) &&
+      canWriteCatalog(view, item),
+  );
+  const keyOptional = Boolean(input.keyOptional);
+  if (!apiKey && !keyOptional && !matchingProvider?.secretId) {
+    throw new Error(t("admin.models.quick.apiKeyRequired"));
+  }
+
+  let secretId = matchingProvider?.secretId || "";
+  if (apiKey) {
+    let secretName = uniqueName(
+      `${input.providerName || providerType} API Key`,
+      new Set(
+        [...(view.workspaceSecrets || []), ...(view.globalSecrets || [])]
+          .filter((item) =>
+            targetWorkspaceId
+              ? item.workspaceId === targetWorkspaceId
+              : !item.workspaceId,
+          )
+          .map((item) => item.name),
+      ),
+    );
+    const secret = await createSecret(targetWorkspaceId, {
+      name: secretName,
+      secretType: "api_key",
+      plaintext: apiKey,
+    });
+    if (!secret?.id) throw new Error(t("admin.secrets.nameRequired"));
+    secretId = secret.id;
+  }
+
+  let provider = matchingProvider || null;
+  if (provider) {
+    if (apiKey && secretId && provider.secretId !== secretId) {
+      provider = await upsertModelProvider(activeWs, {
+        id: provider.id,
+        workspaceId: targetWorkspaceId,
+        name: provider.name,
+        providerType,
+        baseUrl,
+        secretId,
+        deviceEndpointId: provider.deviceEndpointId || "",
+        extraHeadersJson: provider.extraHeadersJson || "{}",
+        isEnabled: true,
+      });
+    }
+  } else {
+    provider = await upsertModelProvider(activeWs, {
+      workspaceId: targetWorkspaceId,
+      name: providerName,
+      providerType,
+      baseUrl,
+      secretId,
+      extraHeadersJson: "{}",
+      isEnabled: true,
+    });
+  }
+  if (!provider?.id) throw new Error(t("admin.models.nameRequired"));
+
+  const contextWindow = validatePositiveInt(input.contextWindow || 128000);
+  const maxOutputTokens = validatePositiveInt(input.maxOutputTokens || 8192);
+  const existingModel = (view.models || []).find(
+    (item) => item.providerId === provider.id && item.modelCode === modelCode,
+  );
+  const model = await upsertModel(activeWs, {
+    id: existingModel?.id || "",
+    workspaceId: targetWorkspaceId,
+    providerId: provider.id,
+    modelCode,
+    displayName: String(input.displayName || modelCode).trim() || modelCode,
+    contextWindow,
+    maxOutputTokens,
+    capabilitiesJson: validateJSONObjectText(input.capabilitiesJson || "{}", "admin.models.jsonInvalid"),
+    pricing: {
+      inputUsd: validatePrice(input.inputUsd),
+      outputUsd: validatePrice(input.outputUsd),
+      cacheReadUsd: validatePrice(input.cacheReadUsd),
+      cacheWriteUsd: validatePrice(input.cacheWriteUsd),
+    },
+    isEnabled: true,
+  });
+  if (!model?.id) throw new Error(t("admin.models.codeRequired"));
+
+  let configuredAgent = null;
+  const agentWorkspaceId = view.activeWorkspaceId();
+  if (input.ensureDefaultAgent && agentWorkspaceId && canWriteAgents(view)) {
+    const listed = await listAgents(agentWorkspaceId, { includeGlobal: false }).catch(() => null);
+    if (listed) {
+      const workspaceAgents = listed.agents.filter(
+        (agent) => agent.workspaceId === agentWorkspaceId,
+      );
+      const defaultAgent = workspaceAgents.find((agent) => agent.isDefault) || null;
+      if (defaultAgent) {
+        const detail = await getAgent(agentWorkspaceId, defaultAgent.id);
+        if (detail) {
+          configuredAgent = await updateAgent(agentWorkspaceId, defaultAgent.id, {
+            name: detail.name,
+            roleType: detail.roleType || "primary",
+            modelId: model.id,
+            systemPrompt: detail.systemPrompt || "",
+            modelParamsJson: detail.modelParamsJson || "{}",
+            memoryPolicyJson: detail.memoryPolicyJson || "{}",
+            maxSteps: detail.maxSteps || 30,
+            defaultBudgetUsd: detail.defaultBudgetUsd || "3.000000",
+            isDefault: true,
+            tools: detail.tools || [],
+          });
+        }
+      } else {
+        const agentName = uniqueName(
+          "default",
+          new Set(workspaceAgents.map((agent) => agent.name)),
+        );
+        configuredAgent = await createAgent(agentWorkspaceId, {
+          name: agentName,
+          roleType: "primary",
+          modelId: model.id,
+          systemPrompt: "",
+          modelParamsJson: "{}",
+          memoryPolicyJson: "{}",
+          maxSteps: 30,
+          defaultBudgetUsd: "3.000000",
+          isDefault: true,
+          tools: [],
+        });
+      }
+    }
+  }
+
+  view.showToast(t("admin.models.quick.saved"));
+  await loadCatalogSection(view);
+  view.selection.models = model.id;
+  ensureCatalogSelection(view);
+  view.refresh();
+  return { provider, model, agent: configuredAgent };
 }
 
 export async function saveModel(view, input) {

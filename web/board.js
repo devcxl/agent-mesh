@@ -371,7 +371,7 @@ export class BoardView {
     box.appendChild(
       el("div", { class: "board-onboarding-steps" }, [
         stepRow(hasModel, t("board.onboarding.model"), t("board.onboarding.configure"), () =>
-          this.onNavigateAdmin("models"),
+          this.onNavigateAdmin("quick-model"),
         ),
         stepRow(hasAgent, t("board.onboarding.agent"), t("board.onboarding.configure"), () =>
           this.onNavigateAdmin("agents"),

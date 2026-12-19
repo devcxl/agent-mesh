@@ -87,14 +87,72 @@ func (s *DepsService) PrepareTaskStartTx(ctx context.Context, tx pgx.Tx, workspa
 			return StartRoute{}, nil, ErrStartOverrideMissing
 		}
 	}
+	effectiveWorktreeID, err := resolveDefaultWorktreeForStartTx(ctx, tx, workspaceID, task, req)
+	if err != nil {
+		return StartRoute{}, nil, err
+	}
+	req.WorktreeID = effectiveWorktreeID
 	route, err := depsResolveRoute(ctx, q, workspaceID, task, req)
 	if err != nil {
 		return StartRoute{}, nil, err
 	}
 	if route.Online {
-		return StartRoute{TaskID: req.TaskID, DeviceID: route.DeviceID, Source: route.Source, Reason: route.Reason}, nil, nil
+		return StartRoute{
+			TaskID:     req.TaskID,
+			DeviceID:   route.DeviceID,
+			WorktreeID: effectiveWorktreeID,
+			Source:     route.Source,
+			Reason:     route.Reason,
+		}, nil, nil
 	}
 	return s.queueTaskTx(ctx, tx, q, workspaceID, task, route, req, actor)
+}
+
+// resolveDefaultWorktreeForStartTx picks a workspace worktree when neither the
+// request nor the task names one. Without this, a board "Run" leaves the
+// session unbound and a worker refuses it because it has no worktree_path. The
+// preference order keeps a preferred device's worktree first, then online
+// devices, then the main/oldest checkout.
+func resolveDefaultWorktreeForStartTx(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, task taskRow, req StartRequest) (*uuid.UUID, error) {
+	if req.WorktreeID != nil {
+		return req.WorktreeID, nil
+	}
+	if task.WorktreeID != nil {
+		return task.WorktreeID, nil
+	}
+	preferred := task.PreferredDeviceID
+	if req.PreferredDeviceID != nil {
+		preferred = req.PreferredDeviceID
+	}
+	var id pgtype.UUID
+	err := tx.QueryRow(ctx, `
+		SELECT w.id
+		FROM worktrees w
+		JOIN devices d ON d.id = w.device_id
+		JOIN device_workspaces dw
+		  ON dw.device_id = d.id
+		 AND dw.workspace_id = w.workspace_id
+		 AND dw.access_mode = 'execute'
+		WHERE w.workspace_id = $1
+		  AND w.status = 'active'
+		  AND d.status <> 'revoked'
+		ORDER BY
+		  CASE WHEN $2::uuid IS NOT NULL AND w.device_id = $2::uuid THEN 0 ELSE 1 END,
+		  CASE WHEN d.status IN ('online', 'busy') THEN 0 ELSE 1 END,
+		  w.is_main DESC,
+		  w.created_at ASC,
+		  w.id ASC
+		LIMIT 1`,
+		pgUUID(workspaceID), nullableUUIDPtr(preferred),
+	).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := uuidFromPG(id)
+	return &out, nil
 }
 
 // ClaimQueuedTask claims one queued task session for a scheduler/node.
