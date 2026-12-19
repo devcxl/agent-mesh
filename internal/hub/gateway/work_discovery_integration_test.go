@@ -115,6 +115,64 @@ func TestWaitForWorkQueuedAssignedIntegration(t *testing.T) {
 	}
 }
 
+func TestWaitForWorkUnleasedActiveOnlineStartIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedWorkDiscoveryFixture(t, sysPool)
+
+	taskID := wdTask(t, sysPool, f, "Online-started active task", "backlog")
+	sessionID, headID := wdSession(t, sysPool, f, wdSessionOpts{
+		status:     "active",
+		deviceID:   &f.devExec,
+		worktreeID: &f.wtExec,
+		taskID:     &taskID,
+		head:       true,
+	})
+	wdExec(t, sysPool, `UPDATE tasks SET active_session_id = $2 WHERE id = $1`, taskID, sessionID)
+	wdExec(t, sysPool, `UPDATE sessions SET execution_started_at = now(), execution_deadline_at = now() + interval '5 minutes' WHERE id = $1`, sessionID)
+	client := startHubControlClient(t, appPool, wdScope(f, f.devExec))
+
+	work := wdWait(t, client, 1, 1)
+	if len(work) != 1 {
+		t.Fatalf("work count = %d, want 1", len(work))
+	}
+	item := work[0]
+	if item.GetKind() != hubv1.WorkKind_WORK_KIND_QUEUED ||
+		item.GetSessionId() != sessionID.String() ||
+		item.GetTaskId() != taskID.String() ||
+		item.GetHeadMessageId() != headID.String() ||
+		item.GetWorktreeId() != f.wtExec.String() ||
+		item.GetWorktreePath() != "/srv/work-discovery/exec" {
+		t.Fatalf("unleased active work = %+v", item)
+	}
+
+	// The daemon follows discovery with SessionClaim + AcquireWorktreeLease;
+	// an online-started row is already claimed on the task, so the claim is
+	// idempotent and the lease acquisition takes the executor epoch.
+	claim, err := client.SessionClaim(context.Background(), connect.NewRequest(&hubv1.SessionClaimRequest{
+		TaskId:                  taskID.String(),
+		SessionId:               sessionID.String(),
+		ExecutionTimeoutSeconds: 300,
+		IdempotencyKey:          "claim-active-" + uuid.NewString(),
+	}))
+	if err != nil || !claim.Msg.GetClaimed() {
+		t.Fatalf("SessionClaim on unleased active session = %+v err=%v", claim, err)
+	}
+	lease, err := client.AcquireWorktreeLease(context.Background(), connect.NewRequest(&hubv1.AcquireWorktreeLeaseRequest{
+		WorktreeId:     f.wtExec.String(),
+		SessionId:      sessionID.String(),
+		LeaseSeconds:   60,
+		LeaseOwnerId:   "active-start-worker",
+		IdempotencyKey: "lease-active-" + uuid.NewString(),
+	}))
+	if err != nil || !lease.Msg.GetAcquired() || lease.Msg.GetFencingToken() != 1 {
+		t.Fatalf("AcquireWorktreeLease on unleased active session = %+v err=%v", lease, err)
+	}
+
+	// Once leased, the session carries a fencing token and is no longer offered
+	// by discovery (the active worker owns it).
+	wdExpectNone(t, client)
+}
+
 func TestWaitForWorkUnassignedQueuedIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
 	f := seedWorkDiscoveryFixture(t, sysPool)

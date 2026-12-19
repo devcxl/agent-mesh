@@ -51,10 +51,30 @@ LEFT JOIN worktrees w
     ON w.id = s.worktree_id
    AND w.device_id = d.id
    AND w.workspace_id = s.workspace_id
-WHERE s.status = 'queued'
-  AND s.task_id IS NOT NULL
+WHERE s.task_id IS NOT NULL
+  AND (
+      -- Offline/dispatch queued task session (no task claim yet).
+      (s.status = 'queued' AND t.active_session_id IS NULL)
+      -- Online StartTaskSession claims the task immediately and creates an
+      -- active row before any node has leased it. Offer that unleased row to
+      -- the assigned daemon; once a node acquires the worktree lease the
+      -- session carries a fencing token and is no longer offered here.
+      OR (
+          s.status = 'active'
+          AND t.active_session_id = s.id
+          AND s.device_id = d.id
+          AND s.execution_fencing_token IS NULL
+          AND NOT EXISTS (
+              SELECT 1
+              FROM worktrees lw
+              WHERE lw.id = s.worktree_id
+                AND lw.lease_session_id IS NOT NULL
+                AND lw.lease_expires_at IS NOT NULL
+                AND lw.lease_expires_at > clock_timestamp()
+          )
+      )
+  )
   AND t.archived_at IS NULL
-  AND t.active_session_id IS NULL
   AND tc.category <> 'done'
   AND d.status IN ('online', 'busy')
   -- An assigned queued row belongs to one device; an unassigned row may be
@@ -85,7 +105,10 @@ WHERE s.status = 'queued'
         AND y.id <> s.id
         AND y.status IN ('active', 'waiting_approval', 'paused')
   ) < d.max_concurrent_sessions
-ORDER BY s.created_at ASC, s.id ASC
+ORDER BY
+    CASE WHEN s.status = 'active' THEN 0 ELSE 1 END,
+    s.created_at ASC,
+    s.id ASC
 LIMIT sqlc.arg(row_limit)::integer;
 
 -- name: DaemonListApprovalResumeWork :many
