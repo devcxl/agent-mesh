@@ -15,6 +15,7 @@ import {
 } from "./api.js";
 import { BoardView } from "./board.js";
 import { AdminView } from "./admin.js";
+import { openQuickModelDialog } from "./admin-catalog-dialogs.js";
 import * as chrome from "./chrome.js";
 import { buildCommands as buildCommandList } from "./commands.js";
 import {
@@ -83,7 +84,13 @@ function boot() {
       onOpenSessions: (options) => openSessions(options),
       onNavigateAdmin: async (section) => {
         await switchView("admin", { autoWorkspace: true });
-        if (section) views.admin?.setSection(section);
+        if (section === "quick-model") {
+          if (views.admin?.section === "models") await views.admin.load();
+          else await views.admin?.setSection("models");
+          if (views.admin) openQuickModelDialog(views.admin);
+        } else if (section) {
+          views.admin?.setSection(section);
+        }
       },
       onUnauthorized: async () => {
         try {

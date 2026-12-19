@@ -34,6 +34,7 @@ import {
   openChannelDialog,
   openModelDialog,
   openProviderDialog,
+  openQuickModelDialog,
   openSecretDialog,
 } from "./admin-catalog-dialogs.js";
 
@@ -70,6 +71,17 @@ function filterChip(view, { testId, active, label, onClick }) {
 
 export function renderCatalogFilters(view, container) {
   if (view.section === "models") {
+    if (canWriteCatalog(view)) {
+      container.appendChild(
+        el("button", {
+          class: "btn btn--xs btn--primary",
+          type: "button",
+          text: t("admin.models.quickOpen"),
+          attrs: { "data-testid": "model-quick-open" },
+          onClick: () => openQuickModelDialog(view),
+        }),
+      );
+    }
     container.appendChild(
       filterChip(view, {
         testId: "model-filter-providers",

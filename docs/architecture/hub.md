@@ -106,7 +106,7 @@ Hub 像一家公司的前台兼档案室：访客登记（新设备入网）、�
   - 调用 `session_budget_reserve` 原子预扣 `sessions.reserved_budget_usd`（`NUMERIC(18,6)`），终态通过 `session_budget_release` 结算退还；
   - 目标设备已授权到该工作空间（`device_workspaces` `execute`）、存在 `healthy` 端点且未达 `max_concurrent_sessions`；
   - 签发短时效 **Delegation Ticket（JWT，JSON Web Token，一种带签名的短效凭证；`ticket_jti` + `ticket_expires_at`）**；
-- 通过[执行生命周期契约](../database/execution-lifecycle.md)认领任务并持久化执行期限；无 `worktree_id` 时按 `preferred_device_id` 或健康节点路由（节点离线入 `queued`）；
+- 通过[执行生命周期契约](../database/execution-lifecycle.md)认领任务并持久化执行期限；任务与请求都未指定 `worktree_id` 时，自动选择该工作空间下可用工作树（优先 `preferred_device_id` 所属、在线节点、主工作树），再按工作树宿主设备路由（节点离线入 `queued`）；
 - 看板移动在事务内按 `column_id` 升序 `SELECT ... FOR UPDATE` 锁列，防 WIP（Work In Progress，在制品数量）并发幻读；系统自动流转采用 **Soft WIP**（软上限：超限只写 `wip_override` 事件，不硬性阻止）；`auto_start_on_ready` 仅响应人工移入，系统失败回退时递增 `auto_retry_count`，防死循环；
 - 负责**取消传播**：沿 `call_chain`（调用链）级联下发取消信号。
 

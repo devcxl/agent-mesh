@@ -472,7 +472,7 @@ export class AdminView {
     this.section = section;
     this.error = "";
     render(this);
-    this.load();
+    return this.load();
   }
 
   select(id) {

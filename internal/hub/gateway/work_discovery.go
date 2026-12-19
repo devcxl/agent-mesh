@@ -41,9 +41,11 @@ const (
 //     landed).
 //   - WORK_KIND_PENDING_TURN: a follow-up turn on a `waiting_input` session that
 //     is already bound to the caller's device.
-//   - WORK_KIND_QUEUED: a queued task session the caller may start. Assigned
-//     rows match the device exactly; unassigned rows are offered to any device
-//     with an `execute` grant, and the later claim resolves the race.
+//   - WORK_KIND_QUEUED: a queued task session, or an active task session
+//     started online that has not been leased yet (no execution fencing token
+//     and no live worktree lease), the caller may start. Assigned rows match
+//     the device exactly; unassigned rows are offered to any device with an
+//     `execute` grant, and the later claim resolves the race.
 //
 // All lanes require the device to be online/busy and to have workspace and
 // device `max_concurrent_sessions` headroom, so a daemon never claims work it

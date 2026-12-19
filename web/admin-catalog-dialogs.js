@@ -12,6 +12,7 @@ import {
   SECRET_TYPE_KEYS,
 } from "./admin-catalog-api.js";
 import { confirmAction, errorNode, foot, cancelButton, showError, submitButton, clearError } from "./admin-dialogs.js";
+import { canWriteAgents } from "./admin-agents.js";
 import {
   canCreateCatalog,
   canManageChannels,
@@ -25,6 +26,7 @@ import {
   removeSecret,
   saveModel,
   saveProvider,
+  saveQuickModel,
   createChannel,
   createSecretRecord,
 } from "./admin-catalog.js";
@@ -86,8 +88,288 @@ const PROVIDER_PRESETS = {
   anthropic: { name: "Anthropic", baseUrl: "https://api.anthropic.com/v1" },
   openai_compatible: { name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
   google: { name: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
-  ollama: { name: "Ollama Local", baseUrl: "http://127.0.0.1:11434/v1" },
+  ollama: { name: "Ollama Local", baseUrl: "http://127.0.0.1:11434" },
 };
+
+// Quick setup presets: only the essentials are shown on the surface; base URL,
+// model ids and prices stay overridable under Advanced.
+const QUICK_MODEL_PRESETS = [
+  {
+    key: "deepseek",
+    name: "DeepSeek",
+    providerType: "openai_compatible",
+    baseUrl: "https://api.deepseek.com/v1",
+    models: [
+      { code: "deepseek-chat", name: "DeepSeek Chat", contextWindow: 128000, maxOutputTokens: 8192, capabilitiesJson: "{}" },
+      { code: "deepseek-reasoner", name: "DeepSeek Reasoner", contextWindow: 128000, maxOutputTokens: 16384, capabilitiesJson: "{}" },
+    ],
+  },
+  {
+    key: "openai",
+    name: "OpenAI",
+    providerType: "openai_compatible",
+    baseUrl: "https://api.openai.com/v1",
+    models: [
+      {
+        code: "gpt-4.1",
+        name: "GPT-4.1",
+        contextWindow: 1000000,
+        maxOutputTokens: 32768,
+        capabilitiesJson: '{"stream_options":true}',
+        inputUsd: "2.000000",
+        outputUsd: "8.000000",
+      },
+    ],
+  },
+  {
+    key: "anthropic",
+    name: "Anthropic",
+    providerType: "anthropic",
+    baseUrl: "https://api.anthropic.com/v1",
+    models: [
+      {
+        code: "claude-sonnet-4-20250514",
+        name: "Claude Sonnet 4",
+        contextWindow: 200000,
+        maxOutputTokens: 16384,
+        capabilitiesJson: "{}",
+        inputUsd: "3.000000",
+        outputUsd: "15.000000",
+      },
+    ],
+  },
+  {
+    key: "google",
+    name: "Google Gemini",
+    providerType: "google",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    models: [
+      {
+        code: "gemini-2.5-pro",
+        name: "Gemini 2.5 Pro",
+        contextWindow: 1000000,
+        maxOutputTokens: 65536,
+        capabilitiesJson: "{}",
+        inputUsd: "1.250000",
+        outputUsd: "10.000000",
+      },
+    ],
+  },
+  {
+    key: "ollama",
+    name: "Ollama (local)",
+    providerType: "ollama",
+    baseUrl: "http://127.0.0.1:11434",
+    keyOptional: true,
+    models: [
+      { code: "qwen2.5-coder:32b", name: "Qwen 2.5 Coder 32B", contextWindow: 32768, maxOutputTokens: 8192, capabilitiesJson: "{}" },
+    ],
+  },
+  {
+    key: "custom",
+    name: "",
+    providerType: "openai_compatible",
+    baseUrl: "",
+    models: [],
+  },
+];
+
+export function openQuickModelDialog(view) {
+  const { dialog, close } = mountDialog("quick-model-dialog");
+
+  const presetLabel = (preset) =>
+    preset.key === "custom" ? t("admin.models.quick.presetCustom") : preset.name;
+  const presetSelect = selectControl(
+    "quick-model-provider",
+    QUICK_MODEL_PRESETS.map((preset, index) =>
+      option(preset.key, presetLabel(preset), index === 0),
+    ),
+  );
+  const apiKey = el("input", {
+    class: "input",
+    type: "password",
+    autocomplete: "new-password",
+    attrs: { "data-testid": "quick-model-api-key" },
+  });
+  const apiKeyHint = el("p", {
+    class: "set-note",
+    attrs: { "data-testid": "quick-model-api-key-hint" },
+    text: t("admin.models.quick.apiKeyHint"),
+  });
+  const modelSelect = selectControl("quick-model-select", []);
+  const modelCode = textField("quick-model-code", "", {
+    maxlength: 128,
+    placeholder: "model-id",
+  });
+  const modelCodeField = field(t("admin.models.quick.modelId"), modelCode);
+  const providerName = textField("quick-model-provider-name", "", { maxlength: 64 });
+  const baseUrl = textField("quick-model-base-url", "", {
+    maxlength: 512,
+    placeholder: "https://api.example.com/v1",
+  });
+  const displayName = textField("quick-model-display", "", { maxlength: 128 });
+  const context = numberField("quick-model-context", 128000);
+  const maxOutput = numberField("quick-model-max-output", 8192);
+  const priceInput = textField("quick-model-price-input", "", {
+    inputmode: "decimal",
+    placeholder: "0.000000",
+  });
+  const priceOutput = textField("quick-model-price-output", "", {
+    inputmode: "decimal",
+    placeholder: "0.000000",
+  });
+  const canConfigureAgent = canWriteAgents(view);
+  const ensureAgent = checkField(
+    "quick-model-agent",
+    true,
+    t("admin.models.quick.ensureAgent"),
+  );
+  const ensureAgentBox = el("div", { class: "stack-sm", hidden: !canConfigureAgent || !view.activeWorkspaceId() }, [
+    ensureAgent.node,
+    el("p", { class: "set-note", text: t("admin.models.quick.ensureAgentHint") }),
+  ]);
+
+  let currentPreset = QUICK_MODEL_PRESETS[0];
+  let lastPresetCode = "";
+  let lastPresetName = "";
+  const showCustomModel = (show) => {
+    modelCodeField.hidden = !show;
+  };
+  const applyModel = (model) => {
+    if (!model) return;
+    lastPresetCode = model.code || "";
+    lastPresetName = model.name || model.code || "";
+    modelCode.value = model.code || "";
+    displayName.value = model.name || model.code || "";
+    context.value = String(model.contextWindow || 128000);
+    maxOutput.value = String(model.maxOutputTokens || 8192);
+    priceInput.value = model.inputUsd || "";
+    priceOutput.value = model.outputUsd || "";
+  };
+  const applyPreset = (key) => {
+    currentPreset = QUICK_MODEL_PRESETS.find((item) => item.key === key) || QUICK_MODEL_PRESETS[0];
+    providerName.value = currentPreset.key === "custom" ? "" : presetLabel(currentPreset);
+    baseUrl.value = currentPreset.baseUrl || "";
+    const modelOptions = currentPreset.models.map((model) =>
+      option(model.code, model.name || model.code, false),
+    );
+    modelOptions.push(option("__custom__", t("admin.models.quick.customModel"), false));
+    modelSelect.replaceChildren(...modelOptions);
+    apiKeyHint.textContent = currentPreset.keyOptional
+      ? t("admin.models.quick.keyOptional")
+      : t("admin.models.quick.apiKeyHint");
+    if (currentPreset.models.length > 0) {
+      modelSelect.value = currentPreset.models[0].code;
+      applyModel(currentPreset.models[0]);
+      showCustomModel(false);
+    } else {
+      modelSelect.value = "__custom__";
+      modelCode.value = "";
+      displayName.value = "";
+      context.value = "128000";
+      maxOutput.value = "8192";
+      priceInput.value = "";
+      priceOutput.value = "";
+      showCustomModel(true);
+    }
+  };
+
+  presetSelect.addEventListener("change", () => applyPreset(presetSelect.value));
+  modelSelect.addEventListener("change", () => {
+    if (modelSelect.value === "__custom__") {
+      showCustomModel(true);
+      if (modelCode.value === lastPresetCode) modelCode.value = "";
+      if (displayName.value === lastPresetName) displayName.value = "";
+      return;
+    }
+    const model = currentPreset.models.find((item) => item.code === modelSelect.value);
+    showCustomModel(false);
+    applyModel(model);
+  });
+  modelCode.addEventListener("input", () => {
+    if (!displayName.value.trim() || displayName.value === modelSelect.value) {
+      displayName.value = modelCode.value.trim();
+    }
+  });
+
+  const error = errorNode("quick-model-error");
+  const submit = submitButton(t("admin.models.quick.save"), "quick-model-save");
+
+  dialog.addEventListener("close", () => {
+    apiKey.value = "";
+  });
+
+  const form = el(
+    "form",
+    {
+      class: "dialog-form",
+      novalidate: true,
+      onSubmit: async (event) => {
+        event.preventDefault();
+        clearError(error);
+        submit.disabled = true;
+        try {
+          const custom = modelSelect.value === "__custom__";
+          const code = custom ? modelCode.value.trim() : modelSelect.value;
+          if (!code) throw new Error(t("admin.models.quick.modelIdRequired"));
+          const selectedModel = currentPreset.models.find((item) => item.code === code);
+          await saveQuickModel(view, {
+            providerType: currentPreset.providerType,
+            providerName: providerName.value.trim() || presetLabel(currentPreset),
+            baseUrl: baseUrl.value.trim(),
+            apiKey: apiKey.value,
+            keyOptional: Boolean(currentPreset.keyOptional),
+            modelCode: code,
+            displayName: displayName.value.trim() || selectedModel?.name || code,
+            contextWindow: context.value.trim() || "128000",
+            maxOutputTokens: maxOutput.value.trim() || "8192",
+            capabilitiesJson: selectedModel?.capabilitiesJson || "{}",
+            inputUsd: priceInput.value.trim(),
+            outputUsd: priceOutput.value.trim(),
+            cacheReadUsd: "0",
+            cacheWriteUsd: "0",
+            ensureDefaultAgent: ensureAgent.input.checked,
+          });
+          apiKey.value = "";
+          close();
+        } catch (err) {
+          showError(error, err);
+          submit.disabled = false;
+        }
+      },
+    },
+    [
+      dialogHead(t("admin.models.quick.title"), "quick-model-close", close),
+      el("div", { class: "dialog-body" }, [
+        el("p", { class: "small muted", text: t("admin.models.quick.sub") }),
+        field(t("admin.models.quick.provider"), presetSelect),
+        field(t("admin.models.quick.apiKey"), apiKey),
+        apiKeyHint,
+        field(t("admin.models.quick.baseUrl"), baseUrl),
+        field(t("admin.models.quick.model"), modelSelect),
+        modelCodeField,
+        ensureAgentBox,
+        el("details", { class: "quick-model-advanced" }, [
+          el("summary", { text: t("admin.models.quick.advanced") }),
+          el("div", { class: "stack-sm" }, [
+            field(t("admin.models.quick.providerName"), providerName),
+            field(t("admin.models.quick.displayName"), displayName),
+            field(t("admin.models.quick.contextWindow"), context),
+            field(t("admin.models.quick.maxOutput"), maxOutput),
+            field(t("admin.models.quick.priceInput"), priceInput),
+            field(t("admin.models.quick.priceOutput"), priceOutput),
+          ]),
+        ]),
+        error,
+      ]),
+      foot(cancelButton(close, "quick-model-cancel"), submit),
+    ],
+  );
+
+  dialog.appendChild(form);
+  applyPreset(QUICK_MODEL_PRESETS[0].key);
+  openDialog(dialog, apiKey);
+}
 
 const MODEL_PRESETS = [
   {
