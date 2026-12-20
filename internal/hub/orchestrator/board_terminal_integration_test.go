@@ -145,6 +145,54 @@ func TestConvergeTerminalSessionsAppliesRetryExactlyOnce(t *testing.T) {
 	}
 }
 
+func TestConvergeTerminalSessionsScansOlderThanOneHour(t *testing.T) {
+	h := newQueueDispatchHarness(t)
+	taskID := depsAddTask(t, h.sysPool, h.f, "old reaped", "active", nil, &h.f.onlineDev)
+	sessionID := insertActiveSessionTx(t, h, &taskID, nil, "3", "0", "0")
+	parentID := insertActiveSessionTx(t, h, nil, nil, "10", "0", "2")
+	childID := insertActiveSessionTx(t, h, nil, &parentID, "2", "0.5", "0")
+
+	ctx := context.Background()
+	if err := db.WithSystemTx(ctx, h.sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			SELECT transitioned FROM session_execution_finish($1::uuid, 'failed', 'execution_deadline_exceeded', NULL::uuid, NULL::bigint)`,
+			sessionID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			SELECT transitioned FROM session_execution_finish($1::uuid, 'completed', 'done', NULL::uuid, NULL::bigint)`,
+			childID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE sessions SET terminal_at = clock_timestamp() - interval '2 hours'
+			WHERE id = ANY($1::uuid[])`, []uuid.UUID{sessionID, childID})
+		return err
+	}); err != nil {
+		t.Fatalf("sql converged finish + backdate: %v", err)
+	}
+
+	if n, err := h.board.ConvergeTerminalSessions(ctx, 50); err != nil || n != 2 {
+		t.Fatalf("ConvergeTerminalSessions = %d, %v; want 2, nil", n, err)
+	}
+	if got := taskColumnCategory(t, h, taskID); got != "ready" {
+		t.Fatalf("old terminal task column category = %q, want ready", got)
+	}
+	if got := depsScalar[int16](t, h.sysPool, `SELECT auto_retry_count FROM tasks WHERE id = $1`, taskID); got != 1 {
+		t.Fatalf("old terminal auto_retry_count = %d, want 1", got)
+	}
+	if got := depsScalar[string](t, h.sysPool, `SELECT reserved_budget_usd::text FROM sessions WHERE id = $1`, parentID); got != "0.000000" {
+		t.Fatalf("old terminal parent reserved = %s, want 0.000000", got)
+	}
+	if got := depsScalar[string](t, h.sysPool, `SELECT spent_usd::text FROM sessions WHERE id = $1`, parentID); got != "0.500000" {
+		t.Fatalf("old terminal parent spent = %s, want 0.500000", got)
+	}
+
+	if n, err := h.board.ConvergeTerminalSessions(ctx, 50); err != nil || n != 0 {
+		t.Fatalf("second ConvergeTerminalSessions = %d, %v; want 0, nil", n, err)
+	}
+}
+
 func TestFinishTaskSessionReleasesChildBudgetExactlyOnce(t *testing.T) {
 	h := newQueueDispatchHarness(t)
 	parentID := insertActiveSessionTx(t, h, nil, nil, "10", "0", "2")

@@ -761,14 +761,25 @@ func (s *Server) SessionHeartbeat(
 		)
 		const q = `
 			SELECT accepted, execution_deadline_at, reason
-			FROM session_execution_heartbeat($1, $2, $3)`
-		if err := tx.QueryRow(ctx, q, sessionID, scope.DeviceID, timeoutPtr).Scan(
+			FROM session_execution_heartbeat($1, $2, $3, $4)`
+		var expectedFence *int64
+		if req.Msg.ExpectedFencingToken != nil {
+			expectedFence = req.Msg.ExpectedFencingToken
+		}
+		if err := tx.QueryRow(ctx, q, sessionID, scope.DeviceID, timeoutPtr, expectedFence).Scan(
 			&accepted, &deadlineAt, &reason,
 		); err != nil {
 			return err
 		}
 		if reason == "session_not_found" {
 			return connect.NewError(connect.CodeNotFound, errors.New(reason))
+		}
+		if reason == "stale_fencing_token" {
+			resp = &hubv1.SessionHeartbeatResponse{
+				Accepted: false,
+				Reason:   reason,
+			}
+			return nil
 		}
 
 		if accepted {

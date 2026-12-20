@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
 )
@@ -32,6 +33,11 @@ const (
 // backend reader.
 const streamFrameQueue = 64
 
+var (
+	errStreamDuplicate = errors.New("tunnel stream id already exists")
+	errStreamLimit     = errors.New("tunnel stream limit reached")
+)
+
 type tunnelSession struct {
 	h        *tunnelHandler
 	identity TunnelIdentity
@@ -50,6 +56,15 @@ type tunnelBackendStream struct {
 	bodyW  *io.PipeWriter
 	in     chan TunnelFrame
 	done   chan struct{}
+	// received counts cumulative request-body bytes delivered on stream_data
+	// frames so a client cannot stream past MaxPayloadBytes in many chunks.
+	received atomic.Int64
+	stopOnce sync.Once
+}
+
+// stop unblocks feedStream/pumpBody and marks the stream as no longer active.
+func (st *tunnelBackendStream) stop() {
+	st.stopOnce.Do(func() { close(st.done) })
 }
 
 func newTunnelSession(h *tunnelHandler, identity TunnelIdentity, remote *http.Request, ws *wsServerConn, ctx context.Context, cancel context.CancelFunc) *tunnelSession {
@@ -85,7 +100,10 @@ func (s *tunnelSession) close() {
 	s.streams = make(map[string]*tunnelBackendStream)
 	s.mu.Unlock()
 	for _, st := range streams {
-		st.cancel()
+		if st.cancel != nil {
+			st.cancel()
+		}
+		st.stop()
 		_ = st.bodyW.CloseWithError(io.ErrClosedPipe)
 	}
 	s.cancel()
@@ -105,24 +123,35 @@ func (s *tunnelSession) handleStreamFrame(payload []byte) {
 	}
 }
 
-func (s *tunnelSession) addStream(st *tunnelBackendStream) bool {
+func (s *tunnelSession) addStream(st *tunnelBackendStream) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, exists := s.streams[st.id]; exists {
+		return errStreamDuplicate
+	}
 	if len(s.streams) >= s.h.cfg.MaxConcurrent {
-		return false
+		return errStreamLimit
 	}
 	s.streams[st.id] = st
-	return true
+	return nil
 }
 
-func (s *tunnelSession) removeStream(id string) {
+// removeStream removes st only if it is still the active stream registered for
+// its id. Comparing the pointer prevents a late cleanup from deleting a newer
+// stream that reused the same id.
+func (s *tunnelSession) removeStream(st *tunnelBackendStream) {
+	if st == nil {
+		return
+	}
 	s.mu.Lock()
-	st := s.streams[id]
-	delete(s.streams, id)
+	if s.streams[st.id] == st {
+		delete(s.streams, st.id)
+	}
 	s.mu.Unlock()
-	if st != nil {
+	if st.cancel != nil {
 		st.cancel()
 	}
+	st.stop()
 }
 
 func (s *tunnelSession) getStream(id string) *tunnelBackendStream {
@@ -180,14 +209,19 @@ func (s *tunnelSession) openStream(frame TunnelFrame) {
 		in:     make(chan TunnelFrame, streamFrameQueue),
 		done:   make(chan struct{}),
 	}
-	if !s.addStream(st) {
+	if err := s.addStream(st); err != nil {
 		cancel()
-		_ = pipeW.CloseWithError(errors.New("tunnel stream limit reached"))
+		st.stop()
+		_ = pipeW.CloseWithError(err)
 		_ = pipeR.Close()
-		_ = s.writeFrame(errorFrame(frame.ID, http.StatusTooManyRequests, "too many concurrent streams"))
+		if errors.Is(err, errStreamDuplicate) {
+			_ = s.writeFrame(errorFrame(frame.ID, http.StatusConflict, "stream id is already open"))
+		} else {
+			_ = s.writeFrame(errorFrame(frame.ID, http.StatusTooManyRequests, "too many concurrent streams"))
+		}
 		return
 	}
-	go st.pumpBody(pipeR, pipeW)
+	go st.pumpBody(pipeW)
 
 	principal := auth.Principal{
 		DeviceID:         &s.identity.DeviceID,
@@ -214,9 +248,10 @@ func (s *tunnelSession) openStream(frame TunnelFrame) {
 
 	writer := &tunnelStreamWriter{session: s, id: frame.ID, header: http.Header{}}
 	go func() {
-		defer s.removeStream(frame.ID)
+		defer s.removeStream(st)
 		defer cancel()
 		defer func() { _ = pipeW.Close() }()
+		defer func() { _ = pipeR.Close() }()
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				s.h.cfg.Logger.Error("wss tunnel stream panic", "panic", fmt.Sprint(recovered), "path", path)
@@ -234,9 +269,14 @@ func (s *tunnelSession) feedStream(frame TunnelFrame) {
 		return
 	}
 	if int64(len(frame.Body)) > s.h.cfg.MaxPayloadBytes {
-		st.cancel()
-		_ = st.bodyW.CloseWithError(errors.New("tunnel stream chunk exceeds limit"))
+		s.abortStream(st, http.StatusRequestEntityTooLarge, "tunnel stream chunk exceeds limit")
 		return
+	}
+	if frame.Kind == tunnelKindStreamData {
+		if total := st.received.Add(int64(len(frame.Body))); total > s.h.cfg.MaxPayloadBytes {
+			s.abortStream(st, http.StatusRequestEntityTooLarge, "tunnel stream request body exceeds limit")
+			return
+		}
 	}
 	select {
 	case st.in <- frame:
@@ -245,28 +285,44 @@ func (s *tunnelSession) feedStream(frame TunnelFrame) {
 	}
 }
 
-func (st *tunnelBackendStream) pumpBody(pipeR *io.PipeReader, pipeW *io.PipeWriter) {
-	defer close(st.done)
-	defer func() { _ = pipeR.Close() }()
-	for frame := range st.in {
-		switch frame.Kind {
-		case tunnelKindStreamData:
-			if len(frame.Body) == 0 {
-				continue
-			}
-			if _, err := pipeW.Write(frame.Body); err != nil {
-				_ = pipeR.CloseWithError(err)
+// abortStream cancels the stream, fails the backend request body, removes the
+// stream slot and reports a reset frame to the peer.
+func (s *tunnelSession) abortStream(st *tunnelBackendStream, status int, message string) {
+	if st.cancel != nil {
+		st.cancel()
+	}
+	// Close the pipe with the specific abort error before stopping the pump so
+	// the backend observes the reason rather than a generic closed pipe.
+	_ = st.bodyW.CloseWithError(errors.New(message))
+	s.removeStream(st)
+	_ = s.writeFrame(&TunnelFrame{Kind: tunnelKindStreamReset, ID: st.id, Status: status, Error: message})
+}
+
+func (st *tunnelBackendStream) pumpBody(pipeW *io.PipeWriter) {
+	defer st.stop()
+	for {
+		select {
+		case <-st.done:
+			_ = pipeW.CloseWithError(io.ErrClosedPipe)
+			return
+		case frame := <-st.in:
+			switch frame.Kind {
+			case tunnelKindStreamData:
+				if len(frame.Body) == 0 {
+					continue
+				}
+				if _, err := pipeW.Write(frame.Body); err != nil {
+					return
+				}
+			case tunnelKindStreamEnd:
+				_ = pipeW.Close()
+				return
+			case tunnelKindStreamReset:
+				_ = pipeW.CloseWithError(errors.New("tunnel stream reset by peer"))
 				return
 			}
-		case tunnelKindStreamEnd:
-			_ = pipeW.Close()
-			return
-		case tunnelKindStreamReset:
-			_ = pipeW.CloseWithError(errors.New("tunnel stream reset by peer"))
-			return
 		}
 	}
-	_ = pipeW.Close()
 }
 
 // tunnelStreamWriter adapts the backend http.ResponseWriter onto multiplexed
