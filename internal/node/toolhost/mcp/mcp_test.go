@@ -22,6 +22,11 @@ func TestMCPHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_MCP_HELPER") != "1" {
 		return
 	}
+	if os.Getenv("MCP_BLOCK_STDIN") == "1" {
+		// Never read stdin so a large write fills the pipe buffer and blocks.
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
 	listCalls := 0
@@ -50,6 +55,9 @@ func TestMCPHelperProcess(t *testing.T) {
 				"serverInfo":      map[string]any{"name": "test-helper", "version": "0.0.1"},
 			}
 		case "tools/list":
+			if os.Getenv("MCP_EXIT_ON_LIST") == "1" {
+				os.Exit(1)
+			}
 			listCalls++
 			desc := "echo arguments"
 			if os.Getenv("MCP_MUTATE") == "1" && listCalls > 1 {
@@ -473,6 +481,152 @@ func TestServer_ResetsStateAfterTransportFailure(t *testing.T) {
 	s.mu.Unlock()
 	if !started || conn != rpcErrConn {
 		t.Fatalf("rpc-level errors must not tear down the session, got started=%v conn=%v", started, conn)
+	}
+}
+
+func newTestStdioConn(t *testing.T, env map[string]string) *stdioConn {
+	t.Helper()
+	cfg := stdioServerConfig(t, env, true)
+	conn, err := newStdioConn(context.Background(), cfg, true)
+	if err != nil {
+		t.Fatalf("newStdioConn: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	c, ok := conn.(*stdioConn)
+	if !ok {
+		t.Fatalf("expected *stdioConn, got %T", conn)
+	}
+	return c
+}
+
+func TestStdio_BlockedWriteRespectsContext(t *testing.T) {
+	cases := []struct {
+		name    string
+		makeCtx func() (context.Context, context.CancelFunc, func())
+		wantErr error
+	}{
+		{
+			name: "deadline",
+			makeCtx: func() (context.Context, context.CancelFunc, func()) {
+				ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+				return ctx, cancel, func() {}
+			},
+			wantErr: context.DeadlineExceeded,
+		},
+		{
+			name: "cancel",
+			makeCtx: func() (context.Context, context.CancelFunc, func()) {
+				ctx, cancel := context.WithCancel(context.Background())
+				stop := time.AfterFunc(150*time.Millisecond, cancel)
+				return ctx, cancel, func() { stop.Stop() }
+			},
+			wantErr: context.Canceled,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestStdioConn(t, map[string]string{
+				"GO_WANT_MCP_HELPER": "1",
+				"MCP_BLOCK_STDIN":    "1",
+			})
+			ctx, cancel, stop := tc.makeCtx()
+			defer cancel()
+			defer stop()
+
+			payload := map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "blocked",
+				"params":  strings.Repeat("x", 2*1024*1024),
+			}
+			start := time.Now()
+			err := c.writeJSON(ctx, payload)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("writeJSON error = %v, want %v", err, tc.wantErr)
+			}
+			if elapsed := time.Since(start); elapsed > 2*time.Second {
+				t.Fatalf("blocked write took too long to abort: %v", elapsed)
+			}
+			if !c.isBroken() {
+				t.Fatal("connection should be broken after aborted write")
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.Request(context.Background(), "ping", map[string]any{})
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if !isTransportFailure(err) {
+					t.Fatalf("subsequent request error = %v, want transport failure", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("subsequent request hung after aborted write")
+			}
+		})
+	}
+}
+
+func TestStdio_ReadFailureIsTransportAndMarksServerBroken(t *testing.T) {
+	host := NewHost(HostConfig{DefaultTimeout: 3 * time.Second, AllowUnsandboxed: true})
+	t.Cleanup(func() { _ = host.Close() })
+	cfg := stdioServerConfig(t, map[string]string{
+		"GO_WANT_MCP_HELPER": "1",
+		"MCP_EXIT_ON_LIST":   "1",
+	}, true)
+	if err := host.AddServer(cfg); err != nil {
+		t.Fatalf("AddServer: %v", err)
+	}
+	if _, err := host.ListTools(context.Background(), cfg.Name); err == nil {
+		t.Fatal("expected ListTools to fail when helper exits mid-request")
+	} else {
+		var rpcErr *rpcError
+		if errors.As(err, &rpcErr) {
+			t.Fatalf("read failure was wrapped as JSON-RPC error: %v", err)
+		}
+		if !isTransportFailure(err) {
+			t.Fatalf("read failure not classified as transport failure: %v", err)
+		}
+	}
+	s, err := host.lookup(cfg.Name)
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	s.mu.Lock()
+	started, conn := s.started, s.conn
+	s.mu.Unlock()
+	if started || conn != nil {
+		t.Fatalf("expected broken session reset after readLoop failure, got started=%v conn=%v", started, conn)
+	}
+}
+
+func TestStdio_JSONRPCErrorIsNotTransportFailure(t *testing.T) {
+	c := newTestStdioConn(t, map[string]string{"GO_WANT_MCP_HELPER": "1"})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	if _, err := c.Request(ctx, "initialize", map[string]any{
+		"protocolVersion": "2025-06-18",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "test", "version": "0"},
+	}); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	_, err := c.Request(ctx, "unsupported/method", map[string]any{})
+	if err == nil {
+		t.Fatal("expected json-rpc error")
+	}
+	var rpcErr *rpcError
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("error = %T %v, want *rpcError", err, err)
+	}
+	if isTransportFailure(err) {
+		t.Fatal("json-rpc business error must not be classified as transport failure")
+	}
+	if c.isBroken() {
+		t.Fatal("connection must stay usable after json-rpc business error")
+	}
+	if _, err := c.Request(ctx, "tools/list", map[string]any{}); err != nil {
+		t.Fatalf("connection unusable after json-rpc error: %v", err)
 	}
 }
 

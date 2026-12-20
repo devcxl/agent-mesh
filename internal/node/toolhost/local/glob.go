@@ -21,7 +21,7 @@ func (t *globTool) InputSchema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"}},"required":["pattern"]}`)
 }
 
-func (t *globTool) Execute(_ context.Context, env ExecEnv, rawArgs json.RawMessage) (*ToolResult, error) {
+func (t *globTool) Execute(ctx context.Context, env ExecEnv, rawArgs json.RawMessage) (*ToolResult, error) {
 	if env.Root == nil {
 		return nil, errors.New("root confiner is required")
 	}
@@ -50,6 +50,9 @@ func (t *globTool) Execute(_ context.Context, env ExecEnv, rawArgs json.RawMessa
 	var matches []string
 
 	err := fs.WalkDir(rootFS, startRel, func(p string, d fs.DirEntry, walkErr error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if walkErr != nil {
 			return nil
 		}

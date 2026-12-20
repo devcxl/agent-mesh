@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -469,5 +470,211 @@ func TestTunnelTransportCallTimeoutDoesNotDropSharedConn(t *testing.T) {
 	resp.Body.Close()
 	if got := srv.upgrades.Load(); got != 1 {
 		t.Fatalf("per-call timeout forced %d tunnel upgrades, want 1", got)
+	}
+}
+
+func newTestPipeTunnelConn(t *testing.T) (*tunnelClientConn, <-chan TunnelFrame) {
+	t.Helper()
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = serverConn.Close()
+	})
+	cfg := (TunnelTransportConfig{}).withDefaults()
+	conn := newTunnelClientConn(clientConn, bufio.NewReader(clientConn), cfg)
+	t.Cleanup(func() { conn.close() })
+
+	frames := make(chan TunnelFrame, 16)
+	go func() {
+		defer close(frames)
+		br := bufio.NewReader(serverConn)
+		for {
+			op, payload, err := readTestClientFrame(br)
+			if err != nil {
+				return
+			}
+			if op != wsOpBinary {
+				continue
+			}
+			var frame TunnelFrame
+			if err := json.Unmarshal(payload, &frame); err != nil {
+				return
+			}
+			frames <- frame
+		}
+	}()
+	return conn, frames
+}
+
+func waitClientTunnelFrame(t *testing.T, frames <-chan TunnelFrame, match func(TunnelFrame) bool) TunnelFrame {
+	t.Helper()
+	timeout := time.After(2 * time.Second)
+	for {
+		select {
+		case frame, ok := <-frames:
+			if !ok {
+				t.Fatal("client tunnel frame channel closed before expected frame")
+			}
+			if match(frame) {
+				return frame
+			}
+		case <-timeout:
+			t.Fatal("timed out waiting for client tunnel frame")
+		}
+	}
+}
+
+func TestTunnelStreamBodyReadCancellationResetsAndUnregistersStream(t *testing.T) {
+	conn, frames := newTestPipeTunnelConn(t)
+	st := newClientTunnelStream(conn, "cancel-read")
+	if err := conn.registerStream(st); err != nil {
+		t.Fatalf("registerStream: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	body := &tunnelStreamBody{ctx: ctx, conn: conn, stream: st}
+	if _, err := body.Read(make([]byte, 8)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Read error = %v, want context.Canceled", err)
+	}
+	frame := waitClientTunnelFrame(t, frames, func(f TunnelFrame) bool {
+		return f.Kind == tunnelKindStreamReset && f.ID == "cancel-read"
+	})
+	if frame.Error == "" {
+		t.Fatal("reset frame must include cancellation error")
+	}
+	conn.mu.Lock()
+	_, stillRegistered := conn.streams["cancel-read"]
+	conn.mu.Unlock()
+	if stillRegistered {
+		t.Fatal("canceled stream body remained registered")
+	}
+}
+
+func TestTunnelStreamPumpRequestCancellationResetsAndUnregistersStream(t *testing.T) {
+	conn, frames := newTestPipeTunnelConn(t)
+	st := newClientTunnelStream(conn, "cancel-pump")
+	if err := conn.registerStream(st); err != nil {
+		t.Fatalf("registerStream: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	st.pumpRequest(ctx, io.NopCloser(strings.NewReader("payload")))
+	waitClientTunnelFrame(t, frames, func(f TunnelFrame) bool {
+		return f.Kind == tunnelKindStreamReset && f.ID == "cancel-pump"
+	})
+	conn.mu.Lock()
+	_, stillRegistered := conn.streams["cancel-pump"]
+	conn.mu.Unlock()
+	if stillRegistered {
+		t.Fatal("canceled pumpRequest stream remained registered")
+	}
+}
+
+func TestTunnelTransportCloseDoesNotBlockOnDial(t *testing.T) {
+	dialStarted := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+	transport, err := NewTunnelTransport(TunnelTransportConfig{
+		BaseURL:           "https://hub.example.invalid",
+		HandshakeTimeout:  5 * time.Second,
+		AllowInsecureHTTP: true,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			startOnce.Do(func() { close(dialStarted) })
+			<-release
+			return nil, errors.New("dial released")
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewTunnelTransport: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://hub.example.invalid/test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTripDone := make(chan error, 1)
+	go func() {
+		_, err := transport.RoundTrip(req)
+		roundTripDone <- err
+	}()
+	select {
+	case <-dialStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("dial did not start")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- transport.Close() }()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("Close blocked while a dial was in progress")
+	}
+	close(release)
+	select {
+	case err := <-roundTripDone:
+		if err == nil {
+			t.Fatal("RoundTrip must fail after Close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RoundTrip did not return after dial released")
+	}
+}
+
+func TestTunnelTransportConcurrentRequestsShareSingleDial(t *testing.T) {
+	dialStarted := make(chan struct{})
+	release := make(chan struct{})
+	var (
+		dials    atomic.Int32
+		startOne sync.Once
+	)
+	transport, err := NewTunnelTransport(TunnelTransportConfig{
+		BaseURL:           "https://hub.example.invalid",
+		HandshakeTimeout:  5 * time.Second,
+		AllowInsecureHTTP: true,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			dials.Add(1)
+			startOne.Do(func() { close(dialStarted) })
+			<-release
+			return nil, errors.New("dial failed")
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewTunnelTransport: %v", err)
+	}
+	t.Cleanup(func() { _ = transport.Close() })
+
+	run := func() error {
+		req, err := http.NewRequest(http.MethodGet, "https://hub.example.invalid/test", nil)
+		if err != nil {
+			return err
+		}
+		_, err = transport.RoundTrip(req)
+		return err
+	}
+	results := make(chan error, 2)
+	go func() { results <- run() }()
+	select {
+	case <-dialStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first dial did not start")
+	}
+	go func() { results <- run() }()
+	// Give the second caller time to observe the in-flight dial and wait on it.
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-results:
+			if err == nil || !strings.Contains(err.Error(), "dial failed") {
+				t.Fatalf("request error = %v, want shared dial failure", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("concurrent request did not complete")
+		}
+	}
+	if got := dials.Load(); got != 1 {
+		t.Fatalf("concurrent requests performed %d dials, want 1", got)
 	}
 }

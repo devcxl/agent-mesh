@@ -370,6 +370,7 @@ func runNodeRuntime(ctx context.Context, args []string, stderr io.Writer) int {
 	defer func() { _ = guard.Release(context.Background()) }()
 	defer guard.StopHeartbeat()
 	heartbeat := newSessionHeartbeat(hubClient, cfg.SessionID, ownerID, logger)
+	heartbeat.configure(cfg.ExecutionTimeoutSeconds, guard.FencingToken)
 	heartbeat.Start(ctx)
 	defer heartbeat.Stop()
 

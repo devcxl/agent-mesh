@@ -74,6 +74,7 @@ func (t *toolExecutorAdapter) Execute(ctx context.Context, call runtime.ToolCall
 		Content:    res.Content,
 		FullOutput: res.FullOutput,
 		Truncated:  res.Truncated,
+		Metadata:   res.Metadata,
 	}
 	pauseAfterToolEffect(call)
 	return result, nil

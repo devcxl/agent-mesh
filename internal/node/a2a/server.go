@@ -52,6 +52,7 @@ type runningTask struct {
 	mu              sync.Mutex
 	finishedAt      time.Time
 	exitErr         error
+	heartbeatErr    error
 	returnCommitSHA string
 	returnArtifact  *gitops.SyncArtifact
 	mergeStatus     string
@@ -239,9 +240,31 @@ func (s *Server) SubmitTask(
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("a2a: invalid workspace id"))
 	}
 
+	spec, err := decodeTaskSpec(msg.GetInputPayloadJson())
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+
+	taskCtx, cancel := context.WithDeadline(context.Background(), effectiveDeadline)
+	task := &runningTask{
+		delegationID: delegationID,
+		workspaceID:  workspaceID,
+		ticket:       msg.GetTicket(),
+		claims:       claims,
+		cancel:       cancel,
+		done:         make(chan struct{}),
+		startedAt:    s.now().UTC(),
+		claimToken:   uuid.NewString(),
+		mergeStatus:  "none",
+	}
+
+	// Reserve the delegation slot before doing any slow worktree setup so
+	// concurrent/retried submissions cannot both create a task or overwrite
+	// each other in s.tasks.
 	s.mu.Lock()
 	if existing, ok := s.tasks[claims.DelegationID]; ok {
 		s.mu.Unlock()
+		cancel()
 		return connect.NewResponse(&a2av1.SubmitTaskResponse{
 			Accepted:     true,
 			DelegationId: claims.DelegationID,
@@ -250,11 +273,21 @@ func (s *Server) SubmitTask(
 			AcceptedAt:   timestamppb.New(existing.startedAt),
 		}), nil
 	}
+	s.tasks[claims.DelegationID] = task
 	s.mu.Unlock()
 
-	spec, err := decodeTaskSpec(msg.GetInputPayloadJson())
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	abandon := func() {
+		s.mu.Lock()
+		if s.tasks[claims.DelegationID] == task {
+			delete(s.tasks, claims.DelegationID)
+		}
+		s.mu.Unlock()
+		task.mu.Lock()
+		task.exitErr = errors.New("a2a: task setup failed")
+		task.finishedAt = s.now().UTC()
+		task.mu.Unlock()
+		cancel()
+		close(task.done)
 	}
 
 	var wt *Worktree
@@ -268,33 +301,21 @@ func (s *Server) SubmitTask(
 			GitToken:      spec.GitToken,
 		})
 		if err != nil {
+			abandon()
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
 	} else {
 		dir := filepath.Join(s.root, "worktrees", safeSegment(claims.DelegationID))
 		if err := os.MkdirAll(dir, 0o700); err != nil {
+			abandon()
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
 		wt = &Worktree{Dir: dir, CreatedAt: s.now().UTC()}
 	}
 
-	taskCtx, cancel := context.WithDeadline(context.Background(), effectiveDeadline)
-	task := &runningTask{
-		delegationID: delegationID,
-		workspaceID:  workspaceID,
-		ticket:       msg.GetTicket(),
-		claims:       claims,
-		worktree:     wt,
-		cancel:       cancel,
-		done:         make(chan struct{}),
-		startedAt:    s.now().UTC(),
-		claimToken:   uuid.NewString(),
-		mergeStatus:  "none",
-	}
-
-	s.mu.Lock()
-	s.tasks[claims.DelegationID] = task
-	s.mu.Unlock()
+	task.mu.Lock()
+	task.worktree = wt
+	task.mu.Unlock()
 
 	go s.runTask(taskCtx, task, spec)
 	return connect.NewResponse(&a2av1.SubmitTaskResponse{
@@ -309,28 +330,45 @@ func (s *Server) runTask(ctx context.Context, task *runningTask, spec taskSpec) 
 	defer close(task.done)
 	defer task.cancel()
 
+	stopHB := make(chan struct{})
 	hbDone := make(chan struct{})
-	go s.heartbeatLoop(ctx, task, hbDone)
-	defer close(hbDone)
+	go func() {
+		defer close(hbDone)
+		s.heartbeatLoop(ctx, task, stopHB)
+	}()
 
 	if len(spec.Command) > 0 {
 		err := s.runSandboxed(ctx, task, spec)
 		task.mu.Lock()
-		task.exitErr = err
+		if task.heartbeatErr == nil {
+			task.exitErr = err
+		}
 		task.mu.Unlock()
 	} else {
 		<-ctx.Done()
 	}
 
+	// Wait for the heartbeat goroutine to exit before finalizing the task so
+	// no heartbeat can race with completion or outlive runTask.
+	close(stopHB)
+	<-hbDone
+
 	task.mu.Lock()
-	task.finishedAt = s.now().UTC()
+	if task.heartbeatErr != nil {
+		task.exitErr = task.heartbeatErr
+	}
 	cancelled := task.cancelled
 	task.mu.Unlock()
 
-	if cancelled {
-		return
+	if !cancelled {
+		s.collectReturnArtifact(task, spec)
 	}
-	s.collectReturnArtifact(task, spec)
+
+	// Mark finished only after the return artifact has been collected, so
+	// Ready=true guarantees the artifact metadata is already published.
+	task.mu.Lock()
+	task.finishedAt = s.now().UTC()
+	task.mu.Unlock()
 }
 
 // runSandboxed executes the delegated command through the platform sandbox with
@@ -393,23 +431,45 @@ func (s *Server) heartbeatLoop(ctx context.Context, task *runningTask, stop <-ch
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			select {
+			case <-stop:
+				return
+			default:
+			}
 			hbCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			_ = s.heartbeatFn(hbCtx, task.delegationID, task.ticket, task.claimToken, s.leaseOwner, int32(s.leaseTTL.Seconds()))
+			err := s.heartbeatFn(hbCtx, task.delegationID, task.ticket, task.claimToken, s.leaseOwner, int32(s.leaseTTL.Seconds()))
 			cancel()
+			if err != nil {
+				task.mu.Lock()
+				if task.heartbeatErr == nil {
+					task.heartbeatErr = fmt.Errorf("a2a: heartbeat failed: %w", err)
+				}
+				task.mu.Unlock()
+				// Losing the lease means this node can no longer safely hold
+				// the delegation; cancel the running command.
+				task.cancel()
+				return
+			}
 		}
 	}
 }
+
+// collectReturnArtifactTimeout bounds git rev-parse and PackOutbound so a stuck
+// git process cannot keep a task unfinished forever.
+var collectReturnArtifactTimeout = 30 * time.Second
 
 func (s *Server) collectReturnArtifact(task *runningTask, spec taskSpec) {
 	if task.worktree == nil {
 		return
 	}
-	if head, err := runGit(context.Background(), task.worktree.Dir, nil, "rev-parse", "--verify", "HEAD"); err == nil {
+	ctx, cancel := context.WithTimeout(context.Background(), collectReturnArtifactTimeout)
+	defer cancel()
+	if head, err := runGit(ctx, task.worktree.Dir, nil, "rev-parse", "--verify", "HEAD"); err == nil {
 		task.mu.Lock()
 		task.returnCommitSHA = strings.TrimSpace(head)
 		task.mu.Unlock()
 	}
-	artifact, err := gitops.PackOutbound(context.Background(), task.worktree.Dir, gitops.OutboundOptions{
+	artifact, err := gitops.PackOutbound(ctx, task.worktree.Dir, gitops.OutboundOptions{
 		BaseCommitSHA: firstNonEmpty(spec.BaseCommitSHA, task.worktree.BaseSHA),
 		DelegationID:  task.delegationID.String(),
 	})
@@ -554,6 +614,7 @@ func (s *Server) GarbageCollect(_ context.Context) int {
 	cutoff := s.now().Add(-s.gcTTL)
 	removed := 0
 
+	protected := make(map[string]struct{})
 	s.mu.Lock()
 	for id, t := range s.tasks {
 		t.mu.Lock()
@@ -569,7 +630,17 @@ func (s *Server) GarbageCollect(_ context.Context) int {
 			}
 			delete(s.tasks, id)
 			removed++
+			continue
 		}
+		// Protect worktrees that still belong to a task (running or not yet
+		// GC-eligible), including tasks still reserving their worktree.
+		if dir == "" {
+			dir = filepath.Join(s.root, "worktrees", safeSegment(t.delegationID.String()))
+		}
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+		protected[filepath.Clean(dir)] = struct{}{}
 	}
 	s.mu.Unlock()
 
@@ -583,7 +654,14 @@ func (s *Server) GarbageCollect(_ context.Context) int {
 		if err != nil || info.ModTime().After(cutoff) {
 			continue
 		}
-		_ = os.RemoveAll(filepath.Join(orphanRoot, e.Name()))
+		full := filepath.Join(orphanRoot, e.Name())
+		if abs, absErr := filepath.Abs(full); absErr == nil {
+			full = abs
+		}
+		if _, ok := protected[filepath.Clean(full)]; ok {
+			continue
+		}
+		_ = os.RemoveAll(full)
 		removed++
 	}
 	return removed

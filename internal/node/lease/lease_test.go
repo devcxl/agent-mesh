@@ -35,6 +35,7 @@ type fakeHub struct {
 	forceStale    bool
 	acquireResult *AcquireResult
 	renewReason   string
+	renewErr      error
 	lastAcquire   AcquireRequest
 }
 
@@ -63,6 +64,9 @@ func (f *fakeHub) RenewWorktreeLease(_ context.Context, req RenewRequest) (Renew
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.renewCalls++
+	if f.renewErr != nil {
+		return RenewResult{}, f.renewErr
+	}
 	if f.renewReason != "" {
 		return RenewResult{Renewed: false, Reason: f.renewReason}, nil
 	}
@@ -466,6 +470,228 @@ func TestGuard_TerminalRenewClearsHeldAndNotifies(t *testing.T) {
 		t.Fatalf("OnLeaseLost invoked twice: %v", err)
 	default:
 	}
+}
+
+type testClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *testClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+func TestGuard_RenewTransportErrorExpiresLocallyAtLeaseExpiry(t *testing.T) {
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	clock := &testClock{now: start}
+	hub := &fakeHub{
+		acquireResult: &AcquireResult{
+			Acquired:            true,
+			FencingToken:        1,
+			LeaseExpiresAt:      start.Add(60 * time.Second),
+			ExecutionDeadlineAt: start.Add(5 * time.Minute),
+			Reason:              "acquired",
+		},
+	}
+	lost := make(chan error, 2)
+	g, err := NewGuard(Config{
+		Client:                  hub,
+		WorktreeID:              "11111111-1111-4111-8111-111111111111",
+		SessionID:               "22222222-2222-4222-8222-222222222222",
+		OwnerID:                 "test-node-1",
+		RenewInterval:           time.Hour,
+		ExecutionTimeoutSeconds: 300,
+		Now:                     clock.Now,
+		OnLeaseLost:             func(err error) { lost <- err },
+	})
+	if err != nil {
+		t.Fatalf("NewGuard: %v", err)
+	}
+	t.Cleanup(g.StopHeartbeat)
+	if _, err := g.Acquire(context.Background()); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	hub.mu.Lock()
+	hub.renewErr = errors.New("network unreachable")
+	hub.mu.Unlock()
+
+	// Before expiry a transport error keeps local ownership so the heartbeat
+	// can recover once the network returns.
+	clock.Advance(30 * time.Second)
+	if _, err := g.Renew(context.Background()); err == nil {
+		t.Fatal("Renew succeeded despite transport error")
+	}
+	if !g.Held() {
+		t.Fatal("guard dropped held state before local lease expiry")
+	}
+	select {
+	case err := <-lost:
+		t.Fatalf("OnLeaseLost fired early: %v", err)
+	default:
+	}
+
+	// Once the Hub-reported lease expiry passes, local ownership must drop even
+	// though the transport still cannot reach the Hub.
+	clock.Advance(31 * time.Second)
+	if _, err := g.Renew(context.Background()); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("Renew after local expiry error = %v, want ErrLeaseLost", err)
+	}
+	if g.Held() {
+		t.Fatal("guard still reports held after local lease expiry")
+	}
+	select {
+	case err := <-lost:
+		if !errors.Is(err, ErrLeaseLost) {
+			t.Fatalf("OnLeaseLost error = %v, want ErrLeaseLost", err)
+		}
+	default:
+		t.Fatal("OnLeaseLost was not invoked on local lease expiry")
+	}
+	// Do not invoke OnLeaseLost twice for the same epoch.
+	if _, err := g.Renew(context.Background()); !errors.Is(err, ErrLeaseNotHeld) {
+		t.Fatalf("Renew after loss = %v, want ErrLeaseNotHeld", err)
+	}
+	select {
+	case err := <-lost:
+		t.Fatalf("OnLeaseLost invoked twice: %v", err)
+	default:
+	}
+}
+
+func TestGuard_HeartbeatWatchdogExpiresLeaseOnExecutionDeadline(t *testing.T) {
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	clock := &testClock{now: start}
+	hub := &fakeHub{
+		acquireResult: &AcquireResult{
+			Acquired:            true,
+			FencingToken:        1,
+			LeaseExpiresAt:      start.Add(10 * time.Minute),
+			ExecutionDeadlineAt: start.Add(60 * time.Second),
+			Reason:              "acquired",
+		},
+	}
+	lost := make(chan error, 1)
+	g, err := NewGuard(Config{
+		Client:                  hub,
+		WorktreeID:              "11111111-1111-4111-8111-111111111111",
+		SessionID:               "22222222-2222-4222-8222-222222222222",
+		OwnerID:                 "test-node-1",
+		RenewInterval:           5 * time.Millisecond,
+		ExecutionTimeoutSeconds: 300,
+		Now:                     clock.Now,
+		OnLeaseLost:             func(err error) { lost <- err },
+	})
+	if err != nil {
+		t.Fatalf("NewGuard: %v", err)
+	}
+	t.Cleanup(g.StopHeartbeat)
+	if _, err := g.Acquire(context.Background()); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	hub.mu.Lock()
+	hub.renewErr = errors.New("network unreachable")
+	hub.mu.Unlock()
+	clock.Advance(61 * time.Second)
+
+	select {
+	case err := <-lost:
+		if !errors.Is(err, ErrLeaseLost) {
+			t.Fatalf("OnLeaseLost error = %v, want ErrLeaseLost", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("heartbeat watchdog did not expire the lease at execution deadline")
+	}
+	if g.Held() {
+		t.Fatal("guard still reports held after execution deadline expiry")
+	}
+}
+
+func TestGuard_HeartbeatRestartsAfterRenewLossExit(t *testing.T) {
+	hub := &fakeHub{}
+	g, err := NewGuard(Config{
+		Client:                  hub,
+		WorktreeID:              "11111111-1111-4111-8111-111111111111",
+		SessionID:               "22222222-2222-4222-8222-222222222222",
+		OwnerID:                 "test-node-1",
+		RenewInterval:           5 * time.Millisecond,
+		ExecutionTimeoutSeconds: 300,
+	})
+	if err != nil {
+		t.Fatalf("NewGuard: %v", err)
+	}
+	t.Cleanup(g.StopHeartbeat)
+	if _, err := g.Acquire(context.Background()); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	hub.mu.Lock()
+	hub.renewReason = "expired"
+	hub.mu.Unlock()
+	deadline := time.Now().Add(time.Second)
+	for g.Held() && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if g.Held() {
+		t.Fatal("guard still held after terminal renew failure")
+	}
+	hub.mu.Lock()
+	hub.renewReason = ""
+	before := hub.renewCalls
+	hub.mu.Unlock()
+
+	if _, err := g.Acquire(context.Background()); err != nil {
+		t.Fatalf("re-Acquire: %v", err)
+	}
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		hub.mu.Lock()
+		n := hub.renewCalls
+		hub.mu.Unlock()
+		if n > before {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatal("heartbeat did not restart after a previous loop exited on lease loss")
+}
+
+func TestGuard_HeartbeatClearsStateWhenContextCancelled(t *testing.T) {
+	hub := &fakeHub{}
+	g, err := NewGuard(Config{
+		Client:                  hub,
+		WorktreeID:              "11111111-1111-4111-8111-111111111111",
+		SessionID:               "22222222-2222-4222-8222-222222222222",
+		OwnerID:                 "test-node-1",
+		RenewInterval:           5 * time.Millisecond,
+		ExecutionTimeoutSeconds: 300,
+	})
+	if err != nil {
+		t.Fatalf("NewGuard: %v", err)
+	}
+	t.Cleanup(g.StopHeartbeat)
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, err := g.Acquire(ctx); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	cancel()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		g.mu.Lock()
+		active := g.heartbeatCancel != nil || g.heartbeatDone != nil
+		g.mu.Unlock()
+		if !active {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatal("heartbeat state was not cleared after context cancellation")
 }
 
 func TestGuard_StaleRenewFencingTokenClearsHeld(t *testing.T) {

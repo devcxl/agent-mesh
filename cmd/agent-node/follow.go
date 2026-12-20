@@ -289,13 +289,41 @@ func (r *sessionRunner) runFollow(ctx context.Context) error {
 			}
 			release = next
 		}
-		token, err = r.lease.Acquire(ctx)
+		token, err = r.acquireLeaseWithRetry(ctx)
 		if err != nil {
 			return r.finishWithError(ctx, fmt.Errorf("re-acquire worktree lease: %w", err))
 		}
 		r.heartbeat.Start(ctx)
 		r.store.SetFencing(token)
 		r.logger.Info("follow mode saw a queued turn", "fencing_token", token, "head_message_id", wait.HeadMessageID)
+	}
+}
+
+// acquireLeaseWithRetry re-acquires the worktree lease between follow turns.
+// Transient transport/Hub errors retry with bounded backoff rather than
+// terminalizing the session; non-retryable errors or context cancellation exit
+// immediately.
+func (r *sessionRunner) acquireLeaseWithRetry(ctx context.Context) (int64, error) {
+	backoff := r.retryInitial
+	for {
+		token, err := r.lease.Acquire(ctx)
+		if err == nil {
+			return token, nil
+		}
+		if ctx.Err() != nil {
+			return 0, fmt.Errorf("acquire worktree lease cancelled: %w", ctx.Err())
+		}
+		if !isRetryableLeaseError(err) {
+			return 0, err
+		}
+		r.logger.Warn("re-acquire worktree lease failed; retrying", "err", err, "backoff", backoff)
+		if err := r.sleep(ctx, backoff); err != nil {
+			return 0, fmt.Errorf("acquire worktree lease cancelled: %w", err)
+		}
+		backoff *= 2
+		if backoff > r.retryMax {
+			backoff = r.retryMax
+		}
 	}
 }
 

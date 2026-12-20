@@ -338,6 +338,11 @@ func (g *Guard) Acquire(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("lease: acquire returned non-positive fencing token %d", res.FencingToken)
 	}
 
+	// A heartbeat from a previous epoch may still be unwinding (for example
+	// after a terminal renew failure). Join it before installing the new epoch
+	// so StartHeartbeat below can never observe stale heartbeat state.
+	g.StopHeartbeat()
+
 	g.mu.Lock()
 	if res.FencingToken <= g.fencingToken {
 		g.mu.Unlock()
@@ -371,15 +376,26 @@ func (g *Guard) Renew(ctx context.Context) (int64, error) {
 	token := g.fencingToken
 	g.mu.Unlock()
 
+	var timeoutPtr *int32
+	if g.cfg.ExecutionTimeoutSeconds > 0 {
+		timeout := g.cfg.ExecutionTimeoutSeconds
+		timeoutPtr = &timeout
+	}
 	res, err := g.cfg.Client.RenewWorktreeLease(ctx, RenewRequest{
-		WorktreeID:   g.cfg.WorktreeID,
-		SessionID:    g.cfg.SessionID,
-		FencingToken: token,
-		LeaseSeconds: g.cfg.LeaseSeconds,
-		LeaseOwnerID: g.cfg.OwnerID,
+		WorktreeID:             g.cfg.WorktreeID,
+		SessionID:              g.cfg.SessionID,
+		FencingToken:           token,
+		LeaseSeconds:           g.cfg.LeaseSeconds,
+		ExecutionTimeoutSecond: timeoutPtr,
+		LeaseOwnerID:           g.cfg.OwnerID,
 	})
 	if err != nil {
 		g.recordError(err)
+		// A transport failure must not keep us believing we own the worktree
+		// past the Hub-reported lease expiry or execution deadline.
+		if expiryErr := g.expireIfNeeded(ctx); expiryErr != nil {
+			return token, expiryErr
+		}
 		return token, fmt.Errorf("lease: renew: %w", err)
 	}
 	if !res.Renewed {
@@ -411,6 +427,11 @@ func (g *Guard) Renew(ctx context.Context) (int64, error) {
 		g.notifyChange(snapshot)
 	}
 	g.recordActive(ctx, 1)
+	// Defensive: never report a renewed lease that is already past its local
+	// expiry/deadline (for example a skewed or stale Hub response).
+	if expiryErr := g.expireIfNeeded(ctx); expiryErr != nil {
+		return token, expiryErr
+	}
 	return token, nil
 }
 
@@ -484,43 +505,135 @@ func (g *Guard) ResetForNextTurn() {
 // StartHeartbeat renews the lease every RenewInterval until ctx is cancelled or
 // the lease is released. Renew errors are surfaced through Config.OnError.
 func (g *Guard) StartHeartbeat(ctx context.Context) {
-	g.mu.Lock()
-	if g.heartbeatCancel != nil {
-		g.mu.Unlock()
-		return
-	}
-	hbCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	g.heartbeatCancel = cancel
-	g.heartbeatDone = done
-	g.mu.Unlock()
-
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(g.cfg.RenewInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-hbCtx.Done():
-				return
-			case <-ticker.C:
-				if !g.Held() {
-					return
-				}
-				renewCtx, renewCancel := context.WithTimeout(hbCtx, g.cfg.RenewInterval)
-				_, err := g.Renew(renewCtx)
-				renewCancel()
-				if err != nil && g.cfg.OnError != nil {
-					g.cfg.OnError(err)
-				}
-				if !g.Held() {
-					// Renew reported a terminal loss; stop renewing a lease we no
-					// longer own.
-					return
-				}
-			}
+	for {
+		g.mu.Lock()
+		if g.heartbeatCancel == nil {
+			hbCtx, cancel := context.WithCancel(ctx)
+			done := make(chan struct{})
+			g.heartbeatCancel = cancel
+			g.heartbeatDone = done
+			g.mu.Unlock()
+			go g.runHeartbeat(hbCtx, cancel, done)
+			return
 		}
+		done := g.heartbeatDone
+		g.mu.Unlock()
+		// If a prior loop has already exited but has not cleared its state
+		// yet, wait for it and take ownership of a fresh heartbeat loop.
+		if done == nil {
+			return
+		}
+		select {
+		case <-done:
+			continue
+		default:
+			return
+		}
+	}
+}
+
+func (g *Guard) runHeartbeat(hbCtx context.Context, cancel context.CancelFunc, done chan struct{}) {
+	defer func() {
+		cancel()
+		g.mu.Lock()
+		if g.heartbeatDone == done {
+			g.heartbeatCancel = nil
+			g.heartbeatDone = nil
+		}
+		g.mu.Unlock()
+		close(done)
 	}()
+
+	ticker := time.NewTicker(g.cfg.RenewInterval)
+	defer ticker.Stop()
+	expiryTimer := time.NewTimer(g.timeUntilLeaseExpiry())
+	defer expiryTimer.Stop()
+	for {
+		select {
+		case <-hbCtx.Done():
+			return
+		case <-expiryTimer.C:
+			if !g.Held() {
+				return
+			}
+			if expiryErr := g.expireIfNeeded(hbCtx); expiryErr != nil {
+				if g.cfg.OnError != nil {
+					g.cfg.OnError(expiryErr)
+				}
+				return
+			}
+			resetTimer(expiryTimer, g.timeUntilLeaseExpiry())
+		case <-ticker.C:
+			if !g.Held() {
+				return
+			}
+			renewCtx, renewCancel := context.WithTimeout(hbCtx, g.cfg.RenewInterval)
+			_, err := g.Renew(renewCtx)
+			renewCancel()
+			if err != nil && g.cfg.OnError != nil {
+				g.cfg.OnError(err)
+			}
+			if !g.Held() {
+				// Renew reported a terminal loss; stop renewing a lease we no
+				// longer own.
+				return
+			}
+			if expiryErr := g.expireIfNeeded(hbCtx); expiryErr != nil {
+				if g.cfg.OnError != nil {
+					g.cfg.OnError(expiryErr)
+				}
+				return
+			}
+			resetTimer(expiryTimer, g.timeUntilLeaseExpiry())
+		}
+	}
+}
+
+func resetTimer(timer *time.Timer, d time.Duration) {
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(d)
+}
+
+// timeUntilLeaseExpiry returns the duration until the earlier of the local
+// lease expiry and execution deadline. Zero or negative durations fire the
+// watchdog immediately.
+func (g *Guard) timeUntilLeaseExpiry() time.Duration {
+	g.mu.Lock()
+	leaseExpiresAt := g.leaseExpiresAt
+	executionDeadline := g.executionDeadline
+	g.mu.Unlock()
+	var earliest time.Time
+	if !leaseExpiresAt.IsZero() {
+		earliest = leaseExpiresAt
+	}
+	if !executionDeadline.IsZero() && (earliest.IsZero() || executionDeadline.Before(earliest)) {
+		earliest = executionDeadline
+	}
+	if earliest.IsZero() {
+		return time.Hour
+	}
+	d := earliest.Sub(g.now())
+	if d <= 0 {
+		return 0
+	}
+	return d
+}
+
+// localExpiryCause returns ErrLeaseLost when now has reached either the
+// Hub-reported lease expiry or the execution deadline.
+func localExpiryCause(now time.Time, leaseExpiresAt, executionDeadline time.Time) error {
+	if !leaseExpiresAt.IsZero() && !now.Before(leaseExpiresAt) {
+		return fmt.Errorf("%w: local lease expired at %s", ErrLeaseLost, leaseExpiresAt.UTC().Format(time.RFC3339))
+	}
+	if !executionDeadline.IsZero() && !now.Before(executionDeadline) {
+		return fmt.Errorf("%w: execution deadline reached at %s", ErrLeaseLost, executionDeadline.UTC().Format(time.RFC3339))
+	}
+	return nil
 }
 
 // StopHeartbeat stops the background renew loop and waits for it to exit.
@@ -548,6 +661,34 @@ func (g *Guard) loseLease(ctx context.Context, cause error) {
 		g.mu.Unlock()
 		return
 	}
+	cb, notify, snapshot := g.markLostLocked(cause)
+	g.mu.Unlock()
+
+	g.emitLoss(ctx, cb, notify, snapshot, cause)
+}
+
+// expireIfNeeded clears local lease ownership once the Hub-reported lease
+// expiry or execution deadline has passed. It is safe to call even when the
+// Hub cannot be reached; returns the loss cause when it expired the lease.
+func (g *Guard) expireIfNeeded(ctx context.Context) error {
+	g.mu.Lock()
+	if !g.held {
+		g.mu.Unlock()
+		return nil
+	}
+	cause := localExpiryCause(g.now(), g.leaseExpiresAt, g.executionDeadline)
+	if cause == nil {
+		g.mu.Unlock()
+		return nil
+	}
+	cb, notify, snapshot := g.markLostLocked(cause)
+	g.mu.Unlock()
+
+	g.emitLoss(ctx, cb, notify, snapshot, cause)
+	return cause
+}
+
+func (g *Guard) markLostLocked(cause error) (func(error), bool, Snapshot) {
 	g.held = false
 	g.leaseExpiresAt = time.Time{}
 	g.executionDeadline = time.Time{}
@@ -556,8 +697,10 @@ func (g *Guard) loseLease(ctx context.Context, cause error) {
 	g.lostNotified = true
 	cb := g.cfg.OnLeaseLost
 	snapshot := g.snapshotLocked()
-	g.mu.Unlock()
+	return cb, notify, snapshot
+}
 
+func (g *Guard) emitLoss(ctx context.Context, cb func(error), notify bool, snapshot Snapshot, cause error) {
 	g.recordActive(ctx, 0)
 	g.notifyChange(snapshot)
 	if notify && cb != nil {

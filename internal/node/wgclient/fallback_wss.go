@@ -119,10 +119,21 @@ type TunnelTransport struct {
 	cfg      TunnelTransportConfig
 	endpoint *url.URL
 
-	mu     sync.Mutex
+	mu      sync.Mutex
+	conn    *tunnelClientConn
+	dialing *tunnelDialAttempt
+	closed  bool
+	nextID  atomic.Uint64
+}
+
+// tunnelDialAttempt represents a single in-progress connection dial shared by
+// concurrent callers. Dialing happens without holding TunnelTransport.mu so
+// Close and other callers are never blocked on TCP/TLS/WebSocket setup.
+type tunnelDialAttempt struct {
+	done   chan struct{}
+	cancel context.CancelFunc
 	conn   *tunnelClientConn
-	closed bool
-	nextID atomic.Uint64
+	err    error
 }
 
 var _ http.RoundTripper = (*TunnelTransport)(nil)
@@ -169,7 +180,11 @@ func (t *TunnelTransport) Close() error {
 	t.closed = true
 	conn := t.conn
 	t.conn = nil
+	attempt := t.dialing
 	t.mu.Unlock()
+	if attempt != nil {
+		attempt.cancel()
+	}
 	if conn != nil {
 		conn.close()
 	}
@@ -265,20 +280,67 @@ func (t *TunnelTransport) frameID() string {
 }
 
 func (t *TunnelTransport) connection(ctx context.Context) (*tunnelClientConn, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.closed {
-		return nil, errors.New("wgclient: tunnel transport closed")
+	for {
+		t.mu.Lock()
+		if t.closed {
+			t.mu.Unlock()
+			return nil, errors.New("wgclient: tunnel transport closed")
+		}
+		if t.conn != nil && !t.conn.isClosed() {
+			conn := t.conn
+			t.mu.Unlock()
+			return conn, nil
+		}
+		if attempt := t.dialing; attempt != nil {
+			t.mu.Unlock()
+			select {
+			case <-attempt.done:
+				if attempt.err != nil {
+					return nil, attempt.err
+				}
+				if attempt.conn != nil && !attempt.conn.isClosed() {
+					return attempt.conn, nil
+				}
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			t.mu.Unlock()
+			return nil, err
+		}
+		dialCtx, cancel := context.WithCancel(context.Background())
+		attempt := &tunnelDialAttempt{done: make(chan struct{}), cancel: cancel}
+		t.dialing = attempt
+		t.mu.Unlock()
+
+		conn, err := t.dial(dialCtx)
+		cancel()
+
+		t.mu.Lock()
+		if t.dialing == attempt {
+			t.dialing = nil
+		}
+		if err == nil && t.closed {
+			err = errors.New("wgclient: tunnel transport closed")
+		}
+		if err == nil {
+			t.conn = conn
+		}
+		t.mu.Unlock()
+		if err != nil && conn != nil {
+			conn.close()
+			conn = nil
+		}
+		attempt.conn = conn
+		attempt.err = err
+		close(attempt.done)
+		if err != nil {
+			return nil, err
+		}
+		return conn, nil
 	}
-	if t.conn != nil && !t.conn.isClosed() {
-		return t.conn, nil
-	}
-	conn, err := t.dial(ctx)
-	if err != nil {
-		return nil, err
-	}
-	t.conn = conn
-	return conn, nil
 }
 
 func (t *TunnelTransport) drop(target *tunnelClientConn) {
@@ -559,6 +621,11 @@ func (t *TunnelTransport) streamRoundTrip(ctx context.Context, req *http.Request
 
 func (st *clientTunnelStream) pumpRequest(ctx context.Context, body io.ReadCloser) {
 	if body == nil {
+		if err := ctx.Err(); err != nil {
+			_ = st.conn.writeTunnelFrame(&TunnelFrame{Kind: tunnelKindStreamReset, ID: st.id, Error: err.Error()})
+			st.conn.unregisterStream(st.id)
+			return
+		}
 		_ = st.conn.writeTunnelFrame(&TunnelFrame{Kind: tunnelKindStreamEnd, ID: st.id})
 		return
 	}
@@ -567,6 +634,7 @@ func (st *clientTunnelStream) pumpRequest(ctx context.Context, body io.ReadClose
 	for {
 		if err := ctx.Err(); err != nil {
 			_ = st.conn.writeTunnelFrame(&TunnelFrame{Kind: tunnelKindStreamReset, ID: st.id, Error: err.Error()})
+			st.conn.unregisterStream(st.id)
 			return
 		}
 		n, readErr := body.Read(buf)
@@ -628,6 +696,8 @@ func (b *tunnelStreamBody) Read(p []byte) (int, error) {
 		case <-b.stream.done:
 			return 0, io.EOF
 		case <-b.ctx.Done():
+			_ = b.conn.writeTunnelFrame(&TunnelFrame{Kind: tunnelKindStreamReset, ID: b.stream.id, Error: b.ctx.Err().Error()})
+			b.conn.unregisterStream(b.stream.id)
 			return 0, b.ctx.Err()
 		case <-b.conn.done:
 			return 0, b.conn.closeErr()
