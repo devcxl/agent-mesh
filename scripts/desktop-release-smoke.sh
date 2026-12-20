@@ -322,8 +322,12 @@ xdotool windowraise "${WINDOW_ID}" 2>/dev/null || true
 sleep 0.5
 import -window root "${ARTIFACTS}/login-before.png" >/dev/null 2>&1 || true
 
-# Send keystrokes through XTEST (the same input path a human uses). Tab from
-# the freshly focused window lands on the email field, then the password field.
+# Send keystrokes through XTEST (the same input path a human uses). The login
+# view renders a "Change Hub" button before the fields, so the first Tab lands
+# on that button; the second Tab focuses the email field, and the next Tab
+# moves to the password field.
+xdotool key --clearmodifiers Tab
+sleep 0.25
 type_into_window() {
   xdotool key --clearmodifiers Tab
   sleep 0.25
