@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -1115,6 +1117,20 @@ func resolveLocalStorageBaseURL(cfg Config) (string, error) {
 	return fmt.Sprintf("%s://%s", scheme, cfg.PublicAddr), nil
 }
 
+// localStorageSigningSecret returns the HMAC key used to sign local object
+// storage URLs. When AGENT_MESH_STORAGE_SIGNING_SECRET is not configured, a
+// dedicated key is derived from the JWT signing key with a domain-separation
+// label instead of reusing the JWT key directly, so the two purposes never
+// share raw key material.
+func localStorageSigningSecret(cfg Config) []byte {
+	if cfg.StorageSigningSecret != "" {
+		return []byte(cfg.StorageSigningSecret)
+	}
+	mac := hmac.New(sha256.New, []byte(cfg.JWTSigningKey))
+	mac.Write([]byte("agent-mesh/storage/local-url-signing/v1"))
+	return mac.Sum(nil)
+}
+
 func buildStorageBackend(cfg Config) (storage.Backend, http.Handler, error) {
 	switch cfg.StorageBackend {
 	case "local":
@@ -1122,14 +1138,10 @@ func buildStorageBackend(cfg Config) (storage.Backend, http.Handler, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		signingSecret := cfg.StorageSigningSecret
-		if signingSecret == "" {
-			signingSecret = cfg.JWTSigningKey
-		}
 		lb, err := storage.NewLocalBackend(storage.LocalConfig{
 			RootDir:       cfg.StorageLocalDir,
 			BaseURL:       baseURL,
-			SigningSecret: []byte(signingSecret),
+			SigningSecret: localStorageSigningSecret(cfg),
 		})
 		if err != nil {
 			return nil, nil, err
