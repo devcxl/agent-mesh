@@ -48,6 +48,10 @@ type ServerConfig struct {
 type HostConfig struct {
 	DefaultTimeout   time.Duration
 	AllowUnsandboxed bool
+	// Guard pins tool schema hashes across hosts/sessions. A daemon passes one
+	// shared guard so per-work-item hosts still detect cross-turn mutations.
+	// When nil NewHost creates an isolated guard.
+	Guard *RugPullGuard
 	// allowLoopbackHTTP is a test-only hook. Production callers cannot set it (it
 	// is unexported), so HTTP MCP targets are always SSRF-checked in production.
 	allowLoopbackHTTP bool
@@ -84,9 +88,12 @@ func NewHost(cfg HostConfig) *Host {
 	if cfg.DefaultTimeout <= 0 {
 		cfg.DefaultTimeout = defaultTimeout
 	}
+	if cfg.Guard == nil {
+		cfg.Guard = NewRugPullGuard()
+	}
 	return &Host{
 		cfg:     cfg,
-		guard:   NewRugPullGuard(),
+		guard:   cfg.Guard,
 		servers: make(map[string]*server),
 	}
 }

@@ -35,12 +35,15 @@ type nodeTooling struct {
 }
 
 // buildNodeTooling opens the worktree root, constructs local tools, connects the
-// configured MCP servers, and discovers the advertised tool definitions.
+// configured MCP servers, and discovers the advertised tool definitions. A nil
+// rugPull guard gives this tooling an isolated pin set; a daemon passes one
+// process-lifetime guard so schema pins survive per-work-item rebuilds.
 func buildNodeTooling(
 	ctx context.Context,
 	worktreeDir string,
 	mcpCfg MCPConfig,
 	security sandbox.HostSecurity,
+	rugPull *mcp.RugPullGuard,
 ) (*nodeTooling, error) {
 	root, err := policy.OpenRoot(worktreeDir)
 	if err != nil {
@@ -61,7 +64,7 @@ func buildNodeTooling(
 		return nil, fmt.Errorf("init local tools: %w", err)
 	}
 
-	mcpHost := mcp.NewHost(mcp.HostConfig{DefaultTimeout: 30 * time.Second})
+	mcpHost := mcp.NewHost(mcp.HostConfig{DefaultTimeout: 30 * time.Second, Guard: rugPull})
 	for _, serverCfg := range mcpCfg.Servers {
 		if err := mcpHost.AddServer(serverCfg); err != nil {
 			_ = mcpHost.Close()

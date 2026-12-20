@@ -269,7 +269,7 @@ func runNodeRuntime(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	tooling, err := buildNodeTooling(ctx, cfg.WorktreeDir, mcpCfg, security)
+	tooling, err := buildNodeTooling(ctx, cfg.WorktreeDir, mcpCfg, security, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -302,9 +302,9 @@ func runNodeRuntime(ctx context.Context, args []string, stderr io.Writer) int {
 		StartedAt:       startedAt,
 	}, time.Now)
 	gate := newWorktreeGate()
-	initialRelease, err := gate.BeginExecution(ctx)
+	restoreService, initialRelease, err := prepareSingleExecution(ctx, cfg, logger, leaseStates, gate)
 	if err != nil {
-		fmt.Fprintf(stderr, "error: acquire worktree execution gate: %v\n", err)
+		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 	defer func() {
@@ -374,11 +374,6 @@ func runNodeRuntime(ctx context.Context, args []string, stderr io.Writer) int {
 	heartbeat.Start(ctx)
 	defer heartbeat.Stop()
 
-	restoreService, err := prepareSingleRestore(ctx, cfg, logger, leaseStates, gate)
-	if err != nil {
-		fmt.Fprintf(stderr, "error: worktree restore state: %v\n", err)
-		return 1
-	}
 	listener, err := ListenLocal(cfg.SocketPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: local service listener: %v\n", err)
@@ -431,6 +426,22 @@ func runNodeRuntime(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// prepareSingleExecution runs single/follow startup reconciliation while the
+// execution gate and worktree lease are not yet held, then reserves the
+// execution slot owned by the session runner. A reconciliation failure returns
+// an error without acquiring an execution slot, so startup fails closed.
+func prepareSingleExecution(ctx context.Context, cfg *Config, logger *slog.Logger, leaseStates *leaseStateTracker, gate *worktreeGate) (*worktreeRestoreService, func(), error) {
+	restoreService, err := prepareSingleRestore(ctx, cfg, logger, leaseStates, gate)
+	if err != nil {
+		return nil, nil, fmt.Errorf("worktree restore state: %w", err)
+	}
+	release, err := gate.BeginExecution(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("acquire worktree execution gate: %w", err)
+	}
+	return restoreService, release, nil
 }
 
 func reportDeviceEndpoints(ctx context.Context, client hubv1connect.HubControlServiceClient, protocolVersion string, builtinKeys []string) error {

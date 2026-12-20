@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 
@@ -33,7 +34,7 @@ func prepareSingleRestore(
 		AcquireExclusion: gate.RestoreExclusion(),
 	})
 	if err := svc.ReconcileInterrupted(ctx); err != nil {
-		logger.Warn("reconcile interrupted restores failed", "err", err)
+		return nil, fmt.Errorf("reconcile interrupted restores: %w", err)
 	}
 	return svc, nil
 }
