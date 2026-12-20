@@ -482,6 +482,7 @@ func TestCatalogBedrockRejectedAndUpsertsIdempotentIntegration(t *testing.T) {
 		_ = db.WithSystemTx(cleanCtx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
 			_, _ = tx.Exec(ctx, `DELETE FROM models WHERE provider_id IN (SELECT id FROM model_providers WHERE name LIKE 'cat-idem-%')`)
 			_, _ = tx.Exec(ctx, `DELETE FROM model_providers WHERE name LIKE 'cat-idem-%'`)
+			_, _ = tx.Exec(ctx, `DELETE FROM global_idempotency_keys WHERE idempotency_key LIKE 'cat-idem-%'`)
 			_, _ = tx.Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, wsID)
 			_, _ = tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, ownerID)
 			return nil
