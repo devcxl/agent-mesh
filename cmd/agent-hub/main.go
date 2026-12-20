@@ -800,7 +800,10 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		Logger:       logger,
 		Tracer:       tracer,
 		HTTPAuthenticator: func(r *http.Request) (db.Scope, error) {
-			return authenticateHTTPViaJWT(r, jwtMgr, pool)
+			return authenticateHTTPViaJWT(r, jwtMgr, pool, httpDeviceAuthConfig{
+				AllowLoopbackDeviceAuth: cfg.AllowLoopbackDeviceAuth,
+				TrustedProxyHeaders:     cfg.TrustedProxyHeaders,
+			})
 		},
 		OnSessionCompleted: memoryEnqueue,
 	})
@@ -1165,7 +1168,7 @@ func buildStorageBackend(cfg Config) (storage.Backend, http.Handler, error) {
 	}
 }
 
-func authenticateHTTPViaJWT(r *http.Request, jwtMgr *auth.JWTManager, pool *pgxpool.Pool) (db.Scope, error) {
+func authenticateHTTPViaJWT(r *http.Request, jwtMgr *auth.JWTManager, pool *pgxpool.Pool, authCfg httpDeviceAuthConfig) (db.Scope, error) {
 	var wsID *uuid.UUID
 	if rawWS := strings.TrimSpace(r.Header.Get(auth.HeaderWorkspaceID)); rawWS != "" {
 		parsed, err := uuid.Parse(rawWS)
@@ -1179,7 +1182,8 @@ func authenticateHTTPViaJWT(r *http.Request, jwtMgr *auth.JWTManager, pool *pgxp
 	// X-Device-Token header is checked before Authorization so a device client
 	// does not need to fabricate a bearer token.
 	if devTok := strings.TrimSpace(r.Header.Get(auth.HeaderDeviceToken)); devTok != "" {
-		return authenticateHTTPDeviceToken(r.Context(), pool, jwtMgr, devTok, wsID)
+		remoteIP, remoteOK := extractHTTPDeviceClientIP(r, authCfg.TrustedProxyHeaders)
+		return authenticateHTTPDeviceToken(r.Context(), pool, jwtMgr, devTok, wsID, remoteIP, remoteOK, authCfg.AllowLoopbackDeviceAuth)
 	}
 
 	hdr := strings.TrimSpace(r.Header.Get(auth.HeaderAuthorization))
@@ -1194,7 +1198,8 @@ func authenticateHTTPViaJWT(r *http.Request, jwtMgr *auth.JWTManager, pool *pgxp
 	claims, err := jwtMgr.VerifyAccessToken(tok)
 	if err != nil {
 		if errors.Is(err, auth.ErrWrongTokenType) {
-			return authenticateHTTPDeviceToken(r.Context(), pool, jwtMgr, tok, wsID)
+			remoteIP, remoteOK := extractHTTPDeviceClientIP(r, authCfg.TrustedProxyHeaders)
+			return authenticateHTTPDeviceToken(r.Context(), pool, jwtMgr, tok, wsID, remoteIP, remoteOK, authCfg.AllowLoopbackDeviceAuth)
 		}
 		return db.Scope{}, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid or expired access token"))
 	}
