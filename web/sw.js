@@ -8,7 +8,7 @@
 
 import { t } from "./i18n/index.js";
 
-const CACHE = "agentmesh-shell-v13";
+const CACHE = "agentmesh-shell-v15";
 const SHELL = [
   "./",
   "./index.html",

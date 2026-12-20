@@ -1,11 +1,12 @@
 # Acceptance matrix
 
-Status as of 2026-12-18, integration release `v0.0.1-beta.13` (onboarding &
-ergonomics #177 plus workspace-scoped model catalog `00025` / schema v25,
-Desktop default daemon mode & `node.json` discovery/setup onboarding,
-`UpdateTaskRequest.clear_due_at`, `CheckpointRestoreScope`, unified
-`notification.v1.NotificationService`, and typed Proto structures alongside
-legacy `*_json` fields). This page maps every user-facing surface to the
+Status as of 2026-12-21, integration release `v0.0.1-beta.15` (beta.14
+one-step model setup/default worktree plus security and reliability hardening:
+approval/catalog authorization, LLM gateway replay/fencing/deadline/model
+routing, session heartbeat fencing `00026`, WSS tunnel streams, node leases /
+A2A / MCP / restore / local tools, HTTP SSE device source-IP binding,
+task-less child dispatch, approval lock order/wakeup recovery, and usage token
+stats `00027` / schema v27). This page maps every user-facing surface to the
 strongest layer that actually exercises it, the command or workflow that proves
 it, and the last recorded result. It is the single place to answer "is this
 shipped behaviour covered, and by what?".
@@ -22,17 +23,16 @@ Layer vocabulary (do not substitute a cheaper layer for a stronger claim):
 | manual | Requires a human, hardware, or an external account; not automated here. |
 
 "Last result" cites either a local gate run or the GitHub Actions run that
-covered the surface. Local commands were run against a disposable
-`pgvector/pgvector:0.8.7-pg16` database at schema v24 (`00016` unified start,
-`00018` notification deliveries, `00019` audit events, `00020` usage-period
-snapshots, `00021` embedding status, `00022` approval waiters, `00023` approval
-execution claims, `00024` approval claim cutover; `00017` is an intentional gap;
-44 tables / 38 FORCE RLS).
+covered the surface. Current schema is v27 (`00025` workspace-scoped catalog,
+`00026` heartbeat fencing function, `00027` usage snapshot token function;
+`00017` is an intentional gap; 45 tables / 41 FORCE RLS). Earlier local gates
+were run against a disposable `pgvector/pgvector:0.8.7-pg16` database at the
+schema current for each release.
 
 Destructive worktree restore is a **development/CI capability only** in
-beta.10–beta.12 (`-tags agentmesh_restore_dev`); default/release builds expose
+beta.10–beta.15 (`-tags agentmesh_restore_dev`); default/release builds expose
 conversation-only checkpoint restore and quarantine unresolved restore state.
-Issue #84 stays open for a post-beta.12 enablement PR.
+Issue #84 stays open for a post-beta.15 enablement PR.
 
 ## Surfaces
 
@@ -280,6 +280,21 @@ These do not block beta.12 release but stay tracked:
 | Desktop native passkey registration | Web-only in this release; Chromium virtual-authenticator E2E covers the Web path. |
 
 ## Release record
+
+### v0.0.1-beta.15 — security and reliability hardening
+
+| Field | Value |
+| --- | --- |
+| Tag | pending |
+| Release | pending |
+| Release workflow | pending |
+| Production | pending |
+| Backups / rollback | pending |
+| Highlights | beta.14 one-step model setup/default worktree selection (#179) plus P0/P1/P2 hardening: approval decisions user-only, catalog device scope by workspace grant, runtime tool policy fail-closed, LLM gateway replay/fencing/deadline/model routing/circuit breaker, session heartbeat fencing (`00026`, proto optional `expected_fencing_token`, node heartbeat timeout), WSS tunnel stream limits/dedup/dial sharing, node lease/A2A/MCP/restore/local-tool hardening, HTTP SSE device JWT WireGuard peer-IP binding, task-less queued/active child discovery and capacity-safe lease promotion, approval lock order + lost wakeup recovery, local storage signing key separation, Web stale-response/idempotency/auth fixes, `web/sw.js` bumped to `agentmesh-shell-v15` |
+| Schema | **v27** (`00026_session_heartbeat_fencing.sql`, `00027_fix_usage_snapshot_token_keys.sql`; function-only, no new tables); 45 core tables / 41 FORCE RLS tables |
+| API / protocol | `SessionHeartbeatRequest.expected_fencing_token` (optional field 5); existing RPC behavior hardened (approval decision authorization, SSE device source-IP binding) |
+| Local pre-release checks | pending |
+| Previous | `v0.0.1-beta.14` (16 assets + `SHA256SUMS`) |
 
 ### v0.0.1-beta.13 — workspace catalog, node discovery, and typed APIs
 

@@ -13,7 +13,7 @@
 
 **适用范围：** PostgreSQL 16+，已安装可用的 `vector`（pgvector，向量检索）和 `pg_trgm`（三元组模糊匹配）扩展。迁移账号要能创建扩展及修改 Schema（表结构）；不要把迁移账号交给 Hub、Node 或桌面端。以下命令使用本地配置的连接信息，不要把带口令的 URL 写进脚本或日志。
 
-**当前迁移版本：24（schema v24）**，覆盖 `00001`~`00024`；`00017` 是刻意保留的空号。共 44 张核心表 / 38 张 FORCE RLS 表。
+**当前迁移版本：27（schema v27）**，覆盖 `00001`~`00027`；`00017` 是刻意保留的空号。共 45 张核心表 / 41 张 FORCE RLS 表（`00026`/`00027` 仅替换数据库函数，不新增表）。
 
 ## 选择升级路径
 
@@ -55,17 +55,19 @@
   - **Down 守卫：** `00024 down` 在存在任何 `status='authorized'` 行时显式 `RAISE EXCEPTION` 并保持 schema/行不变；只有 `claimed`/`completed` 行时可降级到 23 再 `up` 到 24。`00022`/`00023` 的 down 会 `DROP TABLE` 丢失 waiter/claim 行；生产回滚优先完整备份 + 配套旧二进制，不要把 `goose down` 当恢复手段。
 
 - **00025 工作区级模型目录与全局幂等表（schema v25）：** 为 `model_providers` 与 `models` 添加可空 `workspace_id`（`NULL` 为全局目录，非空为工作区私有）、唯一约束改用 `UNIQUE NULLS NOT DISTINCT (workspace_id, name)`、同步/不变式触发器与跨工作区外键守卫，对 `model_providers` 与 `models` 启用并强制 RLS，并新增 `global_idempotency_keys`（含 FORCE RLS 及对既有 `agent_mesh_app` 角色的条件 `GRANT`）。`00025 down` 会删除仅属于工作区的目录数据，生产回滚应优先使用升级前完整 `pg_dump`。
+- **00026 会话心跳 fencing（schema v26）：** 仅替换 `session_execution_heartbeat` 函数，新增可选 `p_expected_fencing_token` 参数（保持旧 3 参数调用兼容）并拒绝无 pending turn 的 `waiting_input` 心跳；不新增表/策略。Down 恢复旧函数签名。
+- **00027 用量快照 token 字段修正（schema v27）：** 仅替换 `usage_period_snapshot_capture` 函数，优先读取 `input_tokens`/`output_tokens` 并兼容旧 `input`/`output`；不新增表/策略。Down 恢复 00020 实现。
 
 若演练失败，保留失败版本、约束名和受影响的记录数，不记录消息内容、凭证或分类输入。发布失败且新版尚未对外写入时，可切回升级前的完整备份和配套旧版服务；已有新业务写入时须先对账迁移，不能直接回退快照或用 `goose down` 当作数据恢复。
 
 ## 怎么确认成功
 
 ```bash
-goose -dir sql/migrations postgres "$DATABASE_URL" status   # 最终版本应为 25（schema v25）
+goose -dir sql/migrations postgres "$DATABASE_URL" status   # 最终版本应为 27（schema v27）
 goose -dir sql/migrations postgres "$DATABASE_URL" version
 ```
 
-- 迁移版本与本次发布一致（beta.13 = v25，45 张表 / 41 张 FORCE RLS）；
+- 迁移版本与本次发布一致（beta.15 = v27，45 张表 / 41 张 FORCE RLS）；
 - Hub、分类 worker、节点续租都运行同一协议版本，没有旧客户端混跑（审批 claim-protocol 尤其要先升级并排空旧节点，不能混跑同一审批暂停会话）；
 - 抽查的任务数、标签关联数、分类记录数、会话数与金额在迁移前后能对上；
 - 应用账号仍是 `NOBYPASSRLS`，每个事务都注入 RLS 上下文；`agent_mesh_app` 对 `approval_waiters`/`approval_execution_claims`/`global_idempotency_keys` 有 SELECT/INSERT/UPDATE/DELETE 权限。
