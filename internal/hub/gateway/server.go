@@ -271,15 +271,19 @@ func (s *Server) AcquireWorktreeLease(
 		// node starts directly) becomes active here. It must pass the same
 		// workspace/device capacity gate as a fresh start; otherwise two idle
 		// sessions could promote themselves past max_concurrent_sessions.
-		var sessionStatus string
+		var (
+			sessionStatus string
+			sessionToken  *int64
+		)
 		statusErr := tx.QueryRow(ctx, `
-			SELECT status FROM sessions WHERE id = $1 AND workspace_id = $2`,
+			SELECT status, execution_fencing_token FROM sessions WHERE id = $1 AND workspace_id = $2`,
 			sessionID, *scope.WorkspaceID,
-		).Scan(&sessionStatus)
+		).Scan(&sessionStatus, &sessionToken)
 		if statusErr != nil && !errors.Is(statusErr, pgx.ErrNoRows) {
 			return statusErr
 		}
-		if statusErr == nil && (sessionStatus == "waiting_input" || sessionStatus == "queued") {
+		if statusErr == nil && (sessionStatus == "waiting_input" || sessionStatus == "queued" ||
+			(sessionStatus == "active" && sessionToken == nil)) {
 			var (
 				admitted bool
 				reason   string
@@ -339,7 +343,8 @@ func (s *Server) AcquireWorktreeLease(
 			if _, err := tx.Exec(ctx, `
 				UPDATE sessions
 				SET lease_owner_id = COALESCE(NULLIF($2, ''), lease_owner_id),
-				    last_heartbeat_at = now()
+				    last_heartbeat_at = now(),
+				    status = CASE WHEN status = 'queued' THEN 'active' ELSE status END
 				WHERE id = $1`,
 				sessionID, leaseOwnerID,
 			); err != nil {

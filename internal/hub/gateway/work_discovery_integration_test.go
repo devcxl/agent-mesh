@@ -173,6 +173,90 @@ func TestWaitForWorkUnleasedActiveOnlineStartIntegration(t *testing.T) {
 	wdExpectNone(t, client)
 }
 
+func TestWaitForWorkTasklessChildIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedWorkDiscoveryFixture(t, sysPool)
+
+	queuedID, queuedHead := wdSession(t, sysPool, f, wdSessionOpts{
+		status:     "queued",
+		deviceID:   &f.devExec,
+		worktreeID: &f.wtExec,
+		head:       true,
+	})
+	activeID, activeHead := wdSession(t, sysPool, f, wdSessionOpts{
+		status:     "active",
+		deviceID:   &f.devExec,
+		worktreeID: &f.wtExec,
+		head:       true,
+	})
+	wdExec(t, sysPool,
+		`UPDATE sessions SET execution_started_at = now(), execution_deadline_at = now() + interval '5 minutes' WHERE id = $1`,
+		activeID)
+
+	client := startHubControlClient(t, appPool, wdScope(f, f.devExec))
+	work := wdWait(t, client, 1, 16)
+	if len(work) != 2 {
+		t.Fatalf("work count = %d, want 2: %+v", len(work), work)
+	}
+	want := map[string]uuid.UUID{queuedID.String(): queuedHead, activeID.String(): activeHead}
+	for _, item := range work {
+		if item.GetKind() != hubv1.WorkKind_WORK_KIND_QUEUED {
+			t.Fatalf("kind = %v, want QUEUED", item.GetKind())
+		}
+		head, ok := want[item.GetSessionId()]
+		if !ok {
+			t.Fatalf("unexpected session %s", item.GetSessionId())
+		}
+		if item.GetTaskId() != "" {
+			t.Fatalf("task_id = %q, want empty for task-less child", item.GetTaskId())
+		}
+		if item.GetHeadMessageId() != head.String() ||
+			item.GetWorktreeId() != f.wtExec.String() ||
+			item.GetWorktreePath() != "/srv/work-discovery/exec" {
+			t.Fatalf("task-less child work = %+v", item)
+		}
+	}
+
+	// Child sessions assigned to devExec must not be offered to another device.
+	other := startHubControlClient(t, appPool, wdScope(f, f.devSecond))
+	wdExpectNone(t, other)
+
+	// Leasing a task-less queued child promotes it to active and records the
+	// execution epoch; the active child is leased in place. Neither is offered
+	// again once it carries a fencing token.
+	for _, sessionID := range []uuid.UUID{queuedID, activeID} {
+		lease, err := client.AcquireWorktreeLease(context.Background(), connect.NewRequest(&hubv1.AcquireWorktreeLeaseRequest{
+			WorktreeId:     f.wtExec.String(),
+			SessionId:      sessionID.String(),
+			LeaseSeconds:   60,
+			LeaseOwnerId:   "taskless-worker",
+			IdempotencyKey: "lease-taskless-" + sessionID.String(),
+		}))
+		if err != nil || !lease.Msg.GetAcquired() || lease.Msg.GetFencingToken() == 0 {
+			t.Fatalf("AcquireWorktreeLease(%s) = %+v err=%v", sessionID, lease, err)
+		}
+		var status string
+		if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT status FROM sessions WHERE id = $1`, sessionID).Scan(&status)
+		}); err != nil {
+			t.Fatalf("read promoted status: %v", err)
+		}
+		if status != "active" {
+			t.Fatalf("session %s status = %q, want active", sessionID, status)
+		}
+		// Release lease so the next session in this loop can lease the shared
+		// worktree; a leased session stays excluded from discovery.
+		if _, err := client.ReleaseWorktreeLease(context.Background(), connect.NewRequest(&hubv1.ReleaseWorktreeLeaseRequest{
+			WorktreeId:     f.wtExec.String(),
+			SessionId:      sessionID.String(),
+			FencingToken:   lease.Msg.GetFencingToken(),
+			IdempotencyKey: "release-taskless-" + sessionID.String(),
+		})); err != nil {
+			t.Fatalf("ReleaseWorktreeLease(%s): %v", sessionID, err)
+		}
+	}
+}
+
 func TestWaitForWorkUnassignedQueuedIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
 	f := seedWorkDiscoveryFixture(t, sysPool)

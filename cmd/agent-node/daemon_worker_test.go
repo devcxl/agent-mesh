@@ -14,6 +14,7 @@ import (
 
 	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/runtime"
+	"github.com/devcxl/agent-mesh/internal/node/toolhost/mcp"
 )
 
 // ---- fakes ------------------------------------------------------------------
@@ -339,6 +340,30 @@ func TestDaemonWorkerQueuedClaimsThenParks(t *testing.T) {
 	}
 }
 
+func TestDaemonWorkerTasklessQueuedSkipsClaim(t *testing.T) {
+	h := newWorkerHarness(t)
+	work := queuedWork()
+	work.TaskID = ""
+	msg := uuid.New()
+	h.engine.runFn = func(context.Context) (*runtime.TurnResult, error) {
+		return &runtime.TurnResult{MessageID: msg, State: runtime.StateDone}, nil
+	}
+	h.runWork(work)
+
+	if len(h.control.claimCalls) != 0 {
+		t.Fatalf("task-less queued session called SessionClaim: %+v", h.control.claimCalls)
+	}
+	if len(h.control.endCalls) != 1 || h.control.endCalls[0].messageID != msg.String() {
+		t.Fatalf("end turn calls = %+v", h.control.endCalls)
+	}
+	if h.lease.acquireHits != 1 || h.lease.releaseHits != 1 || h.lease.stopHits != 1 {
+		t.Fatalf("lease acquire/release/stop = %d/%d/%d", h.lease.acquireHits, h.lease.releaseHits, h.lease.stopHits)
+	}
+	if entry := h.lastSessionState(t, work); entry.State != "parked" || entry.LastError != "" {
+		t.Fatalf("session status = %+v, want parked", entry)
+	}
+}
+
 func TestDaemonWorkerPendingTurnSkipsClaim(t *testing.T) {
 	h := newWorkerHarness(t)
 	work := testWorker("cccccccc-cccc-cccc-cccc-cccccccccccc")
@@ -589,5 +614,27 @@ func TestDaemonWorkerFreshOwnerAndEpochPerRun(t *testing.T) {
 	}
 	if firstToken == 0 {
 		t.Fatal("first run did not hold a fencing token")
+	}
+}
+
+func TestDaemonWorkerHoldsSharedRugPullGuard(t *testing.T) {
+	cfg := &Config{
+		LeaseSeconds:            60,
+		ExecutionTimeoutSeconds: 300,
+		StateDir:                t.TempDir(),
+	}
+	injected := mcp.NewRugPullGuard()
+	worker := newDaemonWorker(daemonWorkerConfig{Config: cfg, RugPull: injected})
+	if worker.rugPull != injected {
+		t.Fatalf("worker did not retain the injected RugPullGuard")
+	}
+
+	defaultWorker := newDaemonWorker(daemonWorkerConfig{Config: cfg})
+	if defaultWorker.rugPull == nil {
+		t.Fatalf("worker without an injected guard must create one")
+	}
+	otherWorker := newDaemonWorker(daemonWorkerConfig{Config: cfg})
+	if otherWorker.rugPull == defaultWorker.rugPull {
+		t.Fatalf("separate workers must not share a default RugPullGuard")
 	}
 }

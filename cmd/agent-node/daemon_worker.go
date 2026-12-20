@@ -74,6 +74,9 @@ type daemonWorkerConfig struct {
 	Security sandbox.HostSecurity
 	MCP      MCPConfig
 	Metrics  lease.Metrics
+	// RugPull pins MCP tool schema hashes for this worker's lifetime. Injectable
+	// for tests; nil creates a fresh guard shared across this worker's builds.
+	RugPull *mcp.RugPullGuard
 
 	// Injectable seams for tests.
 	AcquireLocal  func(path string) (lockHandle, error)
@@ -107,6 +110,7 @@ type daemonWorker struct {
 	security sandbox.HostSecurity
 	mcp      MCPConfig
 	metrics  lease.Metrics
+	rugPull  *mcp.RugPullGuard
 
 	acquireLocal      func(path string) (lockHandle, error)
 	newGuard          func(lease.Config) (workLease, error)
@@ -135,6 +139,7 @@ func newDaemonWorker(cfg daemonWorkerConfig) *daemonWorker {
 		security:          cfg.Security,
 		mcp:               cfg.MCP,
 		metrics:           cfg.Metrics,
+		rugPull:           cfg.RugPull,
 		acquireLocal:      cfg.AcquireLocal,
 		newGuard:          cfg.NewGuard,
 		buildEngine:       cfg.BuildEngine,
@@ -153,6 +158,9 @@ func newDaemonWorker(cfg daemonWorkerConfig) *daemonWorker {
 	}
 	if w.logger == nil {
 		w.logger = slog.Default()
+	}
+	if w.rugPull == nil {
+		w.rugPull = mcp.NewRugPullGuard()
 	}
 	if w.acquireLocal == nil {
 		w.acquireLocal = func(path string) (lockHandle, error) { return lease.AcquireLocal(path) }
@@ -240,13 +248,20 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 	control := w.control(work.WorkspaceID, work.SessionID)
 
 	if work.Kind == workKindQueued {
-		w.status.Update(work.SessionID, "claiming", nil)
-		if err := w.claim(ctx, control, work); err != nil {
-			w.deferOrSkip(ctx, work, err)
-			return
+		if strings.TrimSpace(work.TaskID) != "" {
+			w.status.Update(work.SessionID, "claiming", nil)
+			if err := w.claim(ctx, control, work); err != nil {
+				w.deferOrSkip(ctx, work, err)
+				return
+			}
+			w.logger.Info("daemon claimed queued session",
+				"session_id", work.SessionID, "task_id", work.TaskID, "worktree_id", work.WorktreeID)
+		} else {
+			// Task-less child sessions have no task to claim; lease acquisition
+			// performs the capacity gate and promotes a queued row to active.
+			w.logger.Info("daemon picked up task-less queued session",
+				"session_id", work.SessionID, "worktree_id", work.WorktreeID)
 		}
-		w.logger.Info("daemon claimed queued session",
-			"session_id", work.SessionID, "task_id", work.TaskID, "worktree_id", work.WorktreeID)
 	} else if work.Kind == workKindApprovalResume {
 		w.logger.Info("daemon picked up approval resume",
 			"session_id", work.SessionID,
@@ -621,7 +636,7 @@ func (w *daemonWorker) buildHubEngine(ctx context.Context, work sessionWork, gua
 	if !ok {
 		return nil, nil, errors.New("agent-node: daemon engine requires a lease.Guard")
 	}
-	tooling, err := buildNodeTooling(ctx, work.WorktreePath, w.mcpForWorktree(work.WorktreePath), w.security)
+	tooling, err := buildNodeTooling(ctx, work.WorktreePath, w.mcpForWorktree(work.WorktreePath), w.security, w.rugPull)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -682,9 +697,8 @@ func (w *daemonWorker) mcpForWorktree(worktreePath string) MCPConfig {
 func validateSessionWork(work sessionWork) error {
 	switch work.Kind {
 	case workKindQueued:
-		if strings.TrimSpace(work.TaskID) == "" {
-			return errors.New("queued work is missing task_id")
-		}
+		// A task-less child session has no task_id; its lease acquisition owns
+		// starting the queued row, so an empty task_id is valid here.
 	case workKindPendingTurn, workKindApprovalResume:
 	default:
 		return fmt.Errorf("unknown work kind %q", work.Kind)

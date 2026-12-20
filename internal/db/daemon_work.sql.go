@@ -346,8 +346,8 @@ SELECT
     a.system_prompt,
     w.local_path    AS worktree_path
 FROM sessions s
-JOIN tasks t ON t.id = s.task_id AND t.workspace_id = s.workspace_id
-JOIN task_columns tc ON tc.id = t.column_id
+LEFT JOIN tasks t ON t.id = s.task_id AND t.workspace_id = s.workspace_id
+LEFT JOIN task_columns tc ON tc.id = t.column_id
 JOIN agents a ON a.id = s.agent_id
 JOIN workspaces ws ON ws.id = s.workspace_id
 JOIN devices d ON d.id = $1::uuid
@@ -359,31 +359,58 @@ LEFT JOIN worktrees w
     ON w.id = s.worktree_id
    AND w.device_id = d.id
    AND w.workspace_id = s.workspace_id
-WHERE s.task_id IS NOT NULL
-  AND (
-      -- Offline/dispatch queued task session (no task claim yet).
-      (s.status = 'queued' AND t.active_session_id IS NULL)
-      -- Online StartTaskSession claims the task immediately and creates an
-      -- active row before any node has leased it. Offer that unleased row to
-      -- the assigned daemon; once a node acquires the worktree lease the
-      -- session carries a fencing token and is no longer offered here.
-      OR (
-          s.status = 'active'
-          AND t.active_session_id = s.id
-          AND s.device_id = d.id
-          AND s.execution_fencing_token IS NULL
-          AND NOT EXISTS (
-              SELECT 1
-              FROM worktrees lw
-              WHERE lw.id = s.worktree_id
-                AND lw.lease_session_id IS NOT NULL
-                AND lw.lease_expires_at IS NOT NULL
-                AND lw.lease_expires_at > clock_timestamp()
+WHERE (
+    (
+      s.task_id IS NOT NULL
+      AND t.id IS NOT NULL
+      AND t.archived_at IS NULL
+      AND tc.category <> 'done'
+      AND (
+          -- Offline/dispatch queued task session (no task claim yet).
+          (s.status = 'queued' AND t.active_session_id IS NULL)
+          -- Online StartTaskSession claims the task immediately and creates an
+          -- active row before any node has leased it. Offer that unleased row to
+          -- the assigned daemon; once a node acquires the worktree lease the
+          -- session carries a fencing token and is no longer offered here.
+          OR (
+              s.status = 'active'
+              AND t.active_session_id = s.id
+              AND s.device_id = d.id
+              AND s.execution_fencing_token IS NULL
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM worktrees lw
+                  WHERE lw.id = s.worktree_id
+                    AND lw.lease_session_id IS NOT NULL
+                    AND lw.lease_expires_at IS NOT NULL
+                    AND lw.lease_expires_at > clock_timestamp()
+              )
           )
       )
+    )
+    OR (
+      -- Task-less child sessions created by session_create share the queue but
+      -- have no task row. Offer queued rows and active rows created for an
+      -- online device that no node has leased yet.
+      s.task_id IS NULL
+      AND (
+          s.status = 'queued'
+          OR (
+              s.status = 'active'
+              AND s.device_id = d.id
+              AND s.execution_fencing_token IS NULL
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM worktrees lw
+                  WHERE lw.id = s.worktree_id
+                    AND lw.lease_session_id IS NOT NULL
+                    AND lw.lease_expires_at IS NOT NULL
+                    AND lw.lease_expires_at > clock_timestamp()
+              )
+          )
+      )
+    )
   )
-  AND t.archived_at IS NULL
-  AND tc.category <> 'done'
   AND d.status IN ('online', 'busy')
   -- An assigned queued row belongs to one device; an unassigned row may be
   -- claimed by any device holding an execute grant (the claim resolves races).
