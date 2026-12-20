@@ -411,7 +411,10 @@ func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
 	approvalScopeCtx := hubapproval.WithScope(context.Background(), db.Scope{
 		DeviceID: &devID, UserID: &user, WorkspaceID: &ws,
 	})
-	if _, err := approvalSvc.ResolveApproval(approvalScopeCtx, connect.NewRequest(&hubv1.ResolveApprovalRequest{
+	resolveScopeCtx := hubapproval.WithScope(context.Background(), db.Scope{
+		UserID: &user, WorkspaceID: &ws,
+	})
+	if _, err := approvalSvc.ResolveApproval(resolveScopeCtx, connect.NewRequest(&hubv1.ResolveApprovalRequest{
 		WorkspaceId: f.wsID.String(), ApprovalId: modifiedApprovalID.String(),
 		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
 		ModifiedArgumentsJson: `{"a":5}`,

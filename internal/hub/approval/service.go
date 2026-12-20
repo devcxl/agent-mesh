@@ -822,6 +822,9 @@ func (s *Service) ResolveApproval(
 	if err != nil {
 		return nil, err
 	}
+	if err := ensureApprovalDecisionUser(ctx, scope); err != nil {
+		return nil, err
+	}
 	decidedByUserID, decidedByDeviceID := actorIDsFromContext(ctx, scope)
 
 	approvalID, err := parseNonNilUUID(msg.GetApprovalId(), "approval_id")
@@ -1761,6 +1764,9 @@ func (s *pgxStore) ResolveApproval(ctx context.Context, p ResolveParams) (*Resol
 		replayed    bool
 	)
 
+	if err := ensureApprovalDecisionUser(ctx, p.Scope); err != nil {
+		return nil, err
+	}
 	err := db.WithScopeTx(ctx, s.pool, p.Scope, func(ctx context.Context, tx pgx.Tx) error {
 		if err := ensureWorkspaceWriteAccess(ctx, tx, p.Scope, p.WorkspaceID); err != nil {
 			return err
@@ -2603,7 +2609,12 @@ func ValidateModifiedArguments(toolName string, inputSchemaRaw, execConfigRaw, m
 		decSchema := json.NewDecoder(bytes.NewReader(inputSchemaRaw))
 		decSchema.UseNumber()
 		var schemaObj map[string]any
-		if err := decSchema.Decode(&schemaObj); err == nil && len(schemaObj) > 0 {
+		if err := decSchema.Decode(&schemaObj); err != nil {
+			// Fail closed: a corrupted tool schema must not silently bypass
+			// argument validation for a human-modified approval.
+			return fmt.Errorf("tool input_schema is invalid JSON: %w", err)
+		}
+		if len(schemaObj) > 0 {
 			if err := validateJSONAgainstSchema("$", argsObj, schemaObj); err != nil {
 				return fmt.Errorf("modified_arguments_json schema validation failed: %w", err)
 			}
@@ -3067,6 +3078,29 @@ func actorIDsFromContext(ctx context.Context, scope db.Scope) (*uuid.UUID, *uuid
 		return p.UserID, p.DeviceID
 	}
 	return scope.UserID, scope.DeviceID
+}
+
+// ensureApprovalDecisionUser fail-closes approval decisions to human workspace
+// users (owner/admin/member). Devices may create approval batches and read
+// approvals, but must never approve or reject on their own.
+func ensureApprovalDecisionUser(ctx context.Context, scope db.Scope) error {
+	if scope.DeviceID != nil {
+		return connect.NewError(connect.CodePermissionDenied, errors.New("approval decisions require a workspace user"))
+	}
+	if scope.UserID == nil || *scope.UserID == uuid.Nil {
+		return connect.NewError(connect.CodePermissionDenied, errors.New("approval decisions require a workspace user"))
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok {
+		if p.IsDevice || !p.IsUser {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("approval decisions require a workspace user"))
+		}
+		switch p.UserRole {
+		case "", "owner", "admin", "member":
+		default:
+			return connect.NewError(connect.CodePermissionDenied, fmt.Errorf("workspace role %q cannot decide approvals", p.UserRole))
+		}
+	}
+	return nil
 }
 
 func ensureWorkspaceWriteAccess(ctx context.Context, tx pgx.Tx, scope db.Scope, wsID uuid.UUID) error {

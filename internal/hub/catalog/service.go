@@ -229,7 +229,7 @@ func (s *Service) ListProviders(ctx context.Context, enabledOnly bool) ([]ModelP
 	var items []ModelProviderRecord
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		items, err = listProvidersPageTx(ctx, tx, nil, true, enabledOnly, nil, 0)
+		items, err = listProvidersPageTx(ctx, tx, nil, true, enabledOnly, nil, 0, nil)
 		return err
 	})
 	if err != nil {
@@ -330,7 +330,7 @@ func (s *Service) ListModelRecords(ctx context.Context, providerID *uuid.UUID, e
 	var items []ModelRecord
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		items, err = listModelsPageTx(ctx, tx, nil, true, providerID, enabledOnly, nil, 0)
+		items, err = listModelsPageTx(ctx, tx, nil, true, providerID, enabledOnly, nil, 0, nil)
 		return err
 	})
 	if err != nil {
@@ -541,9 +541,10 @@ func (s *Service) ListModelProviders(ctx context.Context, req *connect.Request[h
 	if readScope.WorkspaceID == nil && reqWS != nil {
 		readScope.WorkspaceID = reqWS
 	}
+	deviceFilter := catalogDeviceFilter(scope)
 	err = s.withCatalogReadTx(ctx, readScope, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		items, err = listProvidersPageTx(ctx, tx, filterWS, includeGlobal, req.Msg.GetEnabledOnly(), cursor, pageSize+1)
+		items, err = listProvidersPageTx(ctx, tx, filterWS, includeGlobal, req.Msg.GetEnabledOnly(), cursor, pageSize+1, deviceFilter)
 		return err
 	})
 	if err != nil {
@@ -749,9 +750,10 @@ func (s *Service) ListModels(ctx context.Context, req *connect.Request[hubv1.Lis
 	if readScope.WorkspaceID == nil && reqWS != nil {
 		readScope.WorkspaceID = reqWS
 	}
+	deviceFilter := catalogDeviceFilter(scope)
 	err = s.withCatalogReadTx(ctx, readScope, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		items, err = listModelsPageTx(ctx, tx, filterWS, includeGlobal, providerID, req.Msg.GetEnabledOnly(), cursor, pageSize+1)
+		items, err = listModelsPageTx(ctx, tx, filterWS, includeGlobal, providerID, req.Msg.GetEnabledOnly(), cursor, pageSize+1, deviceFilter)
 		return err
 	})
 	if err != nil {
@@ -1327,6 +1329,15 @@ type providerCursor struct {
 	ID   uuid.UUID
 }
 
+// catalogDeviceFilter returns the device principal to constrain catalog reads to
+// its device_workspaces grants. User principals keep the existing RLS path.
+func catalogDeviceFilter(scope db.Scope) *uuid.UUID {
+	if scope.UserID == nil && scope.DeviceID != nil {
+		return scope.DeviceID
+	}
+	return nil
+}
+
 func listProvidersPageTx(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -1335,6 +1346,7 @@ func listProvidersPageTx(
 	enabledOnly bool,
 	cursor *providerCursor,
 	limit int,
+	deviceID *uuid.UUID,
 ) ([]ModelProviderRecord, error) {
 	var cursorName *string
 	var cursorID *uuid.UUID
@@ -1350,10 +1362,14 @@ func listProvidersPageTx(
 		      ($5::uuid IS NOT NULL AND (workspace_id = $5::uuid OR ($6::boolean AND workspace_id IS NULL)))
 		      OR ($5::uuid IS NULL AND ($6::boolean OR workspace_id IS NOT NULL))
 		  )
+		  AND ($7::uuid IS NULL OR workspace_id IS NULL OR EXISTS (
+		      SELECT 1 FROM device_workspaces dw
+		      WHERE dw.device_id = $7::uuid AND dw.workspace_id = model_providers.workspace_id
+		  ))
 		  AND ($2::text IS NULL OR (name, id) > ($2::text, $3::uuid))
 		ORDER BY name ASC, id ASC
 		LIMIT CASE WHEN $4::int <= 0 THEN NULL ELSE $4::int END`,
-		enabledOnly, cursorName, cursorID, limit, filterWS, includeGlobal,
+		enabledOnly, cursorName, cursorID, limit, filterWS, includeGlobal, deviceID,
 	)
 	if err != nil {
 		return nil, err
@@ -1500,6 +1516,7 @@ func listModelsPageTx(
 	enabledOnly bool,
 	cursor *modelCursor,
 	limit int,
+	deviceID *uuid.UUID,
 ) ([]ModelRecord, error) {
 	var cursorCode *string
 	var cursorID *uuid.UUID
@@ -1516,10 +1533,14 @@ func listModelsPageTx(
 		      ($6::uuid IS NOT NULL AND (workspace_id = $6::uuid OR ($7::boolean AND workspace_id IS NULL)))
 		      OR ($6::uuid IS NULL AND ($7::boolean OR workspace_id IS NOT NULL))
 		  )
+		  AND ($8::uuid IS NULL OR workspace_id IS NULL OR EXISTS (
+		      SELECT 1 FROM device_workspaces dw
+		      WHERE dw.device_id = $8::uuid AND dw.workspace_id = models.workspace_id
+		  ))
 		  AND ($3::text IS NULL OR (model_code, id) > ($3::text, $4::uuid))
 		ORDER BY model_code ASC, id ASC
 		LIMIT CASE WHEN $5::int <= 0 THEN NULL ELSE $5::int END`,
-		providerID, enabledOnly, cursorCode, cursorID, limit, filterWS, includeGlobal,
+		providerID, enabledOnly, cursorCode, cursorID, limit, filterWS, includeGlobal, deviceID,
 	)
 	if err != nil {
 		return nil, err
