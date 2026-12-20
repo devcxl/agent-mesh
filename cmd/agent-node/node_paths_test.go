@@ -11,6 +11,7 @@ import (
 )
 
 func TestLoadConfigScopesLocalPathsByWorktree(t *testing.T) {
+	isolateNodeConfigEnvForTests(t)
 	for _, key := range []string{
 		"AGENT_MESH_NODE_SOCKET",
 		"AGENT_MESH_STATE_DIR",

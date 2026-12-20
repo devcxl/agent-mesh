@@ -13,12 +13,24 @@ import (
 
 func clearDaemonConfigEnv(t *testing.T) {
 	t.Helper()
+	isolateNodeConfigEnvForTests(t)
 	for _, key := range []string{
 		"AGENT_MESH_DAEMON", "AGENT_MESH_DEVICE_ID", "AGENT_MESH_NODE_SOCKET",
 		"AGENT_MESH_STATE_DIR", "AGENT_MESH_WORKTREE_ID", "AGENT_MESH_SESSION_ID",
 	} {
 		t.Setenv(key, "")
 	}
+}
+
+// isolateNodeConfigEnvForTests keeps LoadConfig tests from reading a real user
+// config file under ~/.config/agent-mesh/node.json.
+func isolateNodeConfigEnvForTests(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv(nodeConfigEnv, "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("HOME", home)
+	t.Setenv("APPDATA", filepath.Join(home, "config"))
 }
 
 func TestLoadConfigScopesDaemonPathsPerDevice(t *testing.T) {
