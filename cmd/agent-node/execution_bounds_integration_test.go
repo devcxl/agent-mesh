@@ -215,6 +215,20 @@ func TestApprovalExecutionBoundsIntegration(t *testing.T) {
 		t.Fatalf("new approval service: %v", err)
 	}
 	client := startApprovalClient(t, svc)
+	userScope := db.Scope{
+		UserID:      &f.userID,
+		WorkspaceID: &f.workspaceID,
+	}
+	userSvc, err := approval.NewService(approval.ServiceConfig{
+		Pool: appPool,
+		ScopeExtractor: func(context.Context) (db.Scope, bool) {
+			return userScope, true
+		},
+	})
+	if err != nil {
+		t.Fatalf("new user approval service: %v", err)
+	}
+	userClient := startApprovalClient(t, userSvc)
 
 	const bigArgs = `{"path":"big.txt","content":"x"}`
 	const mcpArgs = `{}`
@@ -244,7 +258,7 @@ func TestApprovalExecutionBoundsIntegration(t *testing.T) {
 	bigApprovalID := created.Msg.GetApprovals()[0].GetId()
 	mcpApprovalID := created.Msg.GetApprovals()[1].GetId()
 	for _, approvalID := range []string{bigApprovalID, mcpApprovalID} {
-		resolved, err := client.ResolveApproval(ctx, connect.NewRequest(&hubv1.ResolveApprovalRequest{
+		resolved, err := userClient.ResolveApproval(ctx, connect.NewRequest(&hubv1.ResolveApprovalRequest{
 			WorkspaceId: f.workspaceID.String(), ApprovalId: approvalID,
 			Decision:       hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED,
 			DecisionNote:   "approved for bounds integration",

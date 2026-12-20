@@ -90,6 +90,8 @@ WHERE (
           OR (
               s.status = 'active'
               AND s.device_id = d.id
+              AND s.execution_started_at IS NOT NULL
+              AND s.execution_deadline_at > clock_timestamp()
               AND s.execution_fencing_token IS NULL
               AND NOT EXISTS (
                   SELECT 1
