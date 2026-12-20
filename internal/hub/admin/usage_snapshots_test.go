@@ -367,3 +367,139 @@ func TestUsageSnapshotSweeperCapturesIdleWorkspaceOnce(t *testing.T) {
 		t.Fatalf("idle snapshots after retry = %d, want 1 (idempotent)", count)
 	}
 }
+
+func TestUsageTokenCountersCanonicalAndLegacy(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	wsID := uuid.New()
+	agentID := uuid.New()
+	sessionID := uuid.New()
+	msgCanonical := uuid.New()
+	msgLegacy := uuid.New()
+	msgPreferCanonical := uuid.New()
+	msgFallbackNonNumber := uuid.New()
+	periodStart := time.Now().UTC().Add(-time.Hour)
+	periodEnd := time.Now().UTC().Add(time.Hour)
+
+	if err := db.WithSystemTx(ctx, f.sys, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO workspaces (id, name, owner_user_id, workspace_mode, monthly_budget_usd)
+			VALUES ($1, $2, $3, 'team', 10.000000)`,
+			wsID, "token-keys-"+wsID.String()[:8], f.owner); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'owner')`,
+			wsID, f.owner); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO agents (id, workspace_id, name, model_id, is_default)
+			VALUES ($1, $2, $3, $4, true)`,
+			agentID, wsID, "token-agent-"+agentID.String()[:8], f.modelID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO sessions (
+				id, workspace_id, agent_id, device_id, title, max_budget_usd, spent_usd,
+				reserved_budget_usd, status, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, 'token keys', 5.000000, 0.000000, 0.000000,
+				'completed', now(), now())`,
+			sessionID, wsID, agentID, f.deviceGranted); err != nil {
+			return err
+		}
+		for _, m := range []struct {
+			id    uuid.UUID
+			usage string
+		}{
+			{msgCanonical, `{"input_tokens":11,"output_tokens":7}`},
+			{msgLegacy, `{"input":2,"output":3}`},
+			{msgPreferCanonical, `{"input_tokens":10,"output_tokens":20,"input":99,"output":88}`},
+			{msgFallbackNonNumber, `{"input_tokens":"bad","output_tokens":null,"input":4,"output":5}`},
+		} {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO messages (
+					id, session_id, device_id, model_id, role, status, token_usage,
+					cost_usd, created_at, settled_at
+				) VALUES ($1, $2, $3, $4, 'assistant', 'completed', $5::jsonb,
+					1.000000, now(), now())`,
+				m.id, sessionID, f.deviceGranted, f.modelID, m.usage); err != nil {
+				return err
+			}
+		}
+		return tx.QueryRow(ctx, `
+			SELECT usage_period_snapshot_capture($1, 'calendar_month', $2, $3, 0.000000)`,
+			wsID, periodStart, periodEnd).Scan(new(uuid.UUID))
+	}); err != nil {
+		t.Fatalf("seed canonical token_usage fixture: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = db.WithSystemTx(context.Background(), f.sys, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, wsID)
+			return err
+		})
+	})
+
+	// Live series prefers canonical input_tokens/output_tokens and falls back
+	// to legacy input/output keys (including non-numeric canonical values).
+	summary, err := f.adminSvc.GetUsageSummary(f.ctxFor(f.owner, nil), connect.NewRequest(&adminv1.GetUsageSummaryRequest{
+		WorkspaceId: wsID.String(),
+		GroupBy:     adminv1.UsageGroupBy_USAGE_GROUP_BY_MODEL,
+	}))
+	if err != nil {
+		t.Fatalf("GetUsageSummary canonical tokens: %v", err)
+	}
+	if len(summary.Msg.GetSeries()) != 1 {
+		t.Fatalf("series = %+v, want one model", summary.Msg.GetSeries())
+	}
+	point := summary.Msg.GetSeries()[0]
+	if point.GetInputTokens() != 27 || point.GetOutputTokens() != 35 {
+		t.Fatalf("series tokens = %d/%d, want 27/35", point.GetInputTokens(), point.GetOutputTokens())
+	}
+
+	records, err := f.adminSvc.ListUsageRecords(f.ctxFor(f.owner, nil), connect.NewRequest(&adminv1.ListUsageRecordsRequest{
+		WorkspaceId: wsID.String(),
+		Kind:        adminv1.UsageRecordKind_USAGE_RECORD_KIND_MESSAGE,
+	}))
+	if err != nil {
+		t.Fatalf("ListUsageRecords canonical tokens: %v", err)
+	}
+	gotRecords := map[string][2]int64{}
+	for _, rec := range records.Msg.GetRecords() {
+		if m := rec.GetMessage(); m != nil {
+			gotRecords[m.GetId()] = [2]int64{m.GetInputTokens(), m.GetOutputTokens()}
+		}
+	}
+	for _, want := range []struct {
+		id     uuid.UUID
+		input  int64
+		output int64
+	}{
+		{msgCanonical, 11, 7},
+		{msgLegacy, 2, 3},
+		{msgPreferCanonical, 10, 20},
+		{msgFallbackNonNumber, 4, 5},
+	} {
+		got, ok := gotRecords[want.id.String()]
+		if !ok || got[0] != want.input || got[1] != want.output {
+			t.Fatalf("record %s tokens = %v, want %d/%d", want.id, got, want.input, want.output)
+		}
+	}
+
+	// Snapshot capture must also read canonical keys with legacy fallback.
+	var inputTokens, outputTokens string
+	if err := db.WithSystemTx(ctx, f.sys, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT dimensions->'models'->0->>'input_tokens',
+			       dimensions->'models'->0->>'output_tokens'
+			FROM usage_period_snapshots
+			WHERE workspace_id = $1 AND period_start = $2 AND period_end = $3`,
+			wsID, periodStart, periodEnd).Scan(&inputTokens, &outputTokens)
+	}); err != nil {
+		t.Fatalf("read snapshot token dimensions: %v", err)
+	}
+	if inputTokens != "27" || outputTokens != "35" {
+		t.Fatalf("snapshot tokens = %s/%s, want 27/35", inputTokens, outputTokens)
+	}
+}

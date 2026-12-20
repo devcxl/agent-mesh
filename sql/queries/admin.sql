@@ -390,11 +390,15 @@ SELECT
     m.model_id AS key_id,
     COALESCE(SUM(m.cost_usd), 0)::numeric AS spent_usd,
     COALESCE(SUM(
-        CASE WHEN jsonb_typeof(m.token_usage->'input') = 'number'
+        CASE WHEN jsonb_typeof(m.token_usage->'input_tokens') = 'number'
+             THEN (m.token_usage->>'input_tokens')::bigint
+             WHEN jsonb_typeof(m.token_usage->'input') = 'number'
              THEN (m.token_usage->>'input')::bigint ELSE 0 END
     ), 0)::bigint AS input_tokens,
     COALESCE(SUM(
-        CASE WHEN jsonb_typeof(m.token_usage->'output') = 'number'
+        CASE WHEN jsonb_typeof(m.token_usage->'output_tokens') = 'number'
+             THEN (m.token_usage->>'output_tokens')::bigint
+             WHEN jsonb_typeof(m.token_usage->'output') = 'number'
              THEN (m.token_usage->>'output')::bigint ELSE 0 END
     ), 0)::bigint AS output_tokens,
     count(DISTINCT m.session_id)::bigint AS session_count
@@ -413,11 +417,15 @@ SELECT
     m.device_id AS key_id,
     COALESCE(SUM(m.cost_usd), 0)::numeric AS spent_usd,
     COALESCE(SUM(
-        CASE WHEN jsonb_typeof(m.token_usage->'input') = 'number'
+        CASE WHEN jsonb_typeof(m.token_usage->'input_tokens') = 'number'
+             THEN (m.token_usage->>'input_tokens')::bigint
+             WHEN jsonb_typeof(m.token_usage->'input') = 'number'
              THEN (m.token_usage->>'input')::bigint ELSE 0 END
     ), 0)::bigint AS input_tokens,
     COALESCE(SUM(
-        CASE WHEN jsonb_typeof(m.token_usage->'output') = 'number'
+        CASE WHEN jsonb_typeof(m.token_usage->'output_tokens') = 'number'
+             THEN (m.token_usage->>'output_tokens')::bigint
+             WHEN jsonb_typeof(m.token_usage->'output') = 'number'
              THEN (m.token_usage->>'output')::bigint ELSE 0 END
     ), 0)::bigint AS output_tokens,
     count(DISTINCT m.session_id)::bigint AS session_count
@@ -436,11 +444,15 @@ SELECT
     s.agent_id AS key_id,
     COALESCE(SUM(m.cost_usd), 0)::numeric AS spent_usd,
     COALESCE(SUM(
-        CASE WHEN jsonb_typeof(m.token_usage->'input') = 'number'
+        CASE WHEN jsonb_typeof(m.token_usage->'input_tokens') = 'number'
+             THEN (m.token_usage->>'input_tokens')::bigint
+             WHEN jsonb_typeof(m.token_usage->'input') = 'number'
              THEN (m.token_usage->>'input')::bigint ELSE 0 END
     ), 0)::bigint AS input_tokens,
     COALESCE(SUM(
-        CASE WHEN jsonb_typeof(m.token_usage->'output') = 'number'
+        CASE WHEN jsonb_typeof(m.token_usage->'output_tokens') = 'number'
+             THEN (m.token_usage->>'output_tokens')::bigint
+             WHEN jsonb_typeof(m.token_usage->'output') = 'number'
              THEN (m.token_usage->>'output')::bigint ELSE 0 END
     ), 0)::bigint AS output_tokens,
     count(DISTINCT m.session_id)::bigint AS session_count
@@ -459,11 +471,15 @@ SELECT
     to_char(date_trunc('day', m.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS key_text,
     COALESCE(SUM(m.cost_usd), 0)::numeric AS spent_usd,
     COALESCE(SUM(
-        CASE WHEN jsonb_typeof(m.token_usage->'input') = 'number'
+        CASE WHEN jsonb_typeof(m.token_usage->'input_tokens') = 'number'
+             THEN (m.token_usage->>'input_tokens')::bigint
+             WHEN jsonb_typeof(m.token_usage->'input') = 'number'
              THEN (m.token_usage->>'input')::bigint ELSE 0 END
     ), 0)::bigint AS input_tokens,
     COALESCE(SUM(
-        CASE WHEN jsonb_typeof(m.token_usage->'output') = 'number'
+        CASE WHEN jsonb_typeof(m.token_usage->'output_tokens') = 'number'
+             THEN (m.token_usage->>'output_tokens')::bigint
+             WHEN jsonb_typeof(m.token_usage->'output') = 'number'
              THEN (m.token_usage->>'output')::bigint ELSE 0 END
     ), 0)::bigint AS output_tokens,
     count(DISTINCT m.session_id)::bigint AS session_count
@@ -532,9 +548,13 @@ WITH usage_records AS (
         NULL::numeric,
         m.settled_at,
         NULL::timestamptz,
-        CASE WHEN jsonb_typeof(m.token_usage->'input') = 'number'
+        CASE WHEN jsonb_typeof(m.token_usage->'input_tokens') = 'number'
+             THEN (m.token_usage->>'input_tokens')::bigint
+             WHEN jsonb_typeof(m.token_usage->'input') = 'number'
              THEN (m.token_usage->>'input')::bigint ELSE 0 END,
-        CASE WHEN jsonb_typeof(m.token_usage->'output') = 'number'
+        CASE WHEN jsonb_typeof(m.token_usage->'output_tokens') = 'number'
+             THEN (m.token_usage->>'output_tokens')::bigint
+             WHEN jsonb_typeof(m.token_usage->'output') = 'number'
              THEN (m.token_usage->>'output')::bigint ELSE 0 END,
         NULL::uuid,
         NULL::uuid,

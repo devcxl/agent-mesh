@@ -511,8 +511,8 @@ if psql_db -c "UPDATE approval_execution_claims SET status='authorized' WHERE ap
     exit 1
 fi
 goose_up
-if [[ "$(psql_db -Atqc 'SELECT max(version_id) FROM goose_db_version;')" != "26" ]]; then
-    echo "up after down with claimed/completed rows did not reach latest 26" >&2
+if [[ "$(psql_db -Atqc 'SELECT max(version_id) FROM goose_db_version;')" != "27" ]]; then
+    echo "up after down with claimed/completed rows did not reach latest 27" >&2
     exit 1
 fi
 psql_db <<'SQL'
