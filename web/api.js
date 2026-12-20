@@ -147,11 +147,20 @@ async function doRefresh() {
       saveAuth(response);
       return response;
     } catch (err) {
-      clearAuth();
-      authLostHandler();
+      // Network failures, timeouts and 5xx responses are transient: keep the
+      // local refresh token so a later retry can still succeed. Only an
+      // explicit unauthenticated/token-invalid answer ends the session.
+      if (isAuthRejection(err)) {
+        clearAuth();
+        authLostHandler();
+      }
       throw err;
     }
   });
+}
+
+function isAuthRejection(err) {
+  return err instanceof ConnectError && (err.code === "unauthenticated" || err.httpStatus === 401);
 }
 
 async function withRefreshLock(fn) {

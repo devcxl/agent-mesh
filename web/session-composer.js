@@ -3,7 +3,7 @@
 // module owns the footer form, its state, and the public AppendUserMessage /
 // CloseSession calls.
 
-import { describeError } from "./api.js";
+import { ConnectError, describeError, newIdempotencyKey } from "./api.js";
 import { clear, el } from "./dom.js";
 import { AttachmentUploader } from "./file-upload.js";
 import { formatBytes } from "./file-transfer.js";
@@ -40,6 +40,7 @@ export class SessionComposer {
     };
 
     this.pendingAppend = null;
+    this.retryAppend = null;
     this.pendingTurn = false;
     this.sending = false;
     this.closing = false;
@@ -121,6 +122,7 @@ export class SessionComposer {
   // open resets per-session state whenever the transcript switches sessions.
   open() {
     this.pendingAppend = null;
+    this.retryAppend = null;
     this.pendingTurn = false;
     this.sending = false;
     this.closing = false;
@@ -347,7 +349,7 @@ export class SessionComposer {
   // startPending inserts the optimistic user message so the send feels instant.
   // The Hub-generated id is adopted later, so an SSE delta and the RPC response
   // converge on one article.
-  startPending(text, attachments) {
+  startPending(text, attachments, idempotencyKey = "") {
     const transcript = this.transcript;
     const localId = `local-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const createdAt = new Date().toISOString();
@@ -377,7 +379,15 @@ export class SessionComposer {
     const article = transcript.ensureMessage(message);
     article.dataset.pending = "true";
     for (const block of blocks) transcript.ensureBlock(article, message, block);
-    this.pendingAppend = { localId, messageId: "", text, attachments: [...attachments], blocks, createdAt };
+    this.pendingAppend = {
+      localId,
+      messageId: "",
+      text,
+      attachments: [...attachments],
+      blocks,
+      createdAt,
+      idempotencyKey: idempotencyKey || newIdempotencyKey(),
+    };
     if (transcript.refs.scroll) transcript.refs.scroll.scrollTop = transcript.refs.scroll.scrollHeight;
     this.render();
   }
@@ -448,6 +458,40 @@ export class SessionComposer {
     this.pendingTurn = status === "WAITING_INPUT";
   }
 
+  sendSignature(workspaceId, sessionId, blocks) {
+    return JSON.stringify([
+      workspaceId || "",
+      sessionId || "",
+      (Array.isArray(blocks) ? blocks : []).map((block) => [
+        block.blockType || "",
+        block.attachmentId || "",
+        block.content || "",
+      ]),
+    ]);
+  }
+
+  // resolveSendKey binds one idempotency key to the pending turn's content.
+  // Retrying the same failed turn reuses it; editing the message gets a new key.
+  resolveSendKey(signature) {
+    if (this.retryAppend && this.retryAppend.signature === signature) {
+      return this.retryAppend.idempotencyKey;
+    }
+    return newIdempotencyKey();
+  }
+
+  isAmbiguousSendError(err) {
+    if (!(err instanceof ConnectError)) return true;
+    if (err.httpStatus === 0 || err.httpStatus === 408 || err.httpStatus >= 500) return true;
+    return [
+      "unavailable",
+      "deadline_exceeded",
+      "aborted",
+      "internal",
+      "unknown",
+      "canceled",
+    ].includes(err.code);
+  }
+
   async send() {
     if (this.sending || this.pendingAppend) return;
     const state = this.state();
@@ -465,21 +509,26 @@ export class SessionComposer {
       blocks.push({ blockType: "BLOCK_TYPE_ATTACHMENT", attachmentId: attachment.attachmentId });
     }
 
+    const workspaceId = this.transcript.workspaceId;
     const sessionId = this.transcript.sessionId;
+    const signature = this.sendSignature(workspaceId, sessionId, blocks);
+    const idempotencyKey = this.resolveSendKey(signature);
     this.sending = true;
     this.errorLine = "";
     this.statusLine = t("session.composer.sending");
-    this.startPending(text, attachments);
+    this.startPending(text, attachments, idempotencyKey);
     this.render();
 
     try {
       const response = await appendUserMessage({
-        workspaceId: this.transcript.workspaceId,
+        workspaceId,
         sessionId,
         blocks,
+        idempotencyKey,
       });
       if (this.transcript.sessionId !== sessionId) return;
       this.sending = false;
+      this.retryAppend = null;
       this.reconcile(response);
       if (this.refs.textarea) this.refs.textarea.value = "";
       this.attachments = [];
@@ -489,15 +538,19 @@ export class SessionComposer {
     } catch (err) {
       if (this.transcript.sessionId !== sessionId) return;
       const adopted = Boolean(this.pendingAppend?.messageId);
+      const ambiguous = this.isAmbiguousSendError(err);
+      // Keep the key bound to this exact turn so a retry replays the same
+      // AppendUserMessage request instead of appending a duplicate.
+      this.retryAppend = { signature, idempotencyKey };
       this.sending = false;
       this.rollbackPending();
       this.statusLine = "";
       this.errorLine = t("session.composer.sendFailed", { message: describeError(err) });
       this.render();
       this.showToast(this.errorLine, "error");
-      // The RPC failed after the Hub streamed the message; a reload is the only
-      // way to know what persisted, and it avoids a duplicate on retry.
-      if (adopted) this.transcript.reloadTranscript();
+      // If the stream already produced the message, or the transport/server
+      // failed ambiguously, reload the transcript for authoritative state.
+      if (adopted || ambiguous) this.transcript.reloadTranscript();
     }
   }
 
