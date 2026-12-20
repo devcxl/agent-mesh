@@ -29,12 +29,13 @@ const (
 
 // PolicyRules mirrors agent_tools.policy_rules JSONB configuration.
 //
-// Rules are supplied by the caller. agent-node currently builds its Engine with a
-// nil tool map (see cmd/agent-node/main.go), so these rule sets are inert until the
-// Hub's per-agent agent_tools.policy_rules are threaded into NewEngine. The
-// enforcement below is written so that wiring that source later is enough: allow
-// prefixes match argv tokens, deny patterns are applied to raw and canonical paths,
-// and unknown (including MCP) tools are never auto-approved.
+// Rules are supplied by the caller. agent-node builds its Engine with a nil tool
+// map, so local tools fall back to the default rule_based policy: reads/writes
+// confined to the workspace root and simple non-dangerous commands are allowed
+// without approval, while dangerous commands and shell AST violations require
+// approval. The enforcement below also supports explicit allow prefixes matching
+// argv tokens, deny patterns applied to raw and canonical paths, and never
+// auto-approves unknown (including MCP) tools.
 type PolicyRules struct {
 	AllowCmdPrefixes []string `json:"allow_cmd_prefixes,omitempty"`
 	DenyPatterns     []string `json:"deny_patterns,omitempty"`
@@ -184,7 +185,9 @@ func (e *Engine) evaluatePathTool(toolName string, rawArgs json.RawMessage, cfg 
 		if len(cfg.Rules.AllowedPaths) > 0 {
 			return Decision{Kind: DecisionAllow, Reason: "write path matches allowed_paths within root", Rule: "allowed_paths"}
 		}
-		return Decision{Kind: DecisionRequireApproval, Reason: "write operation requires approval", Rule: "rule_based_write"}
+		// Default rule_based policy: writes confined to the configured workspace
+		// root are non-dangerous and execute without approval.
+		return Decision{Kind: DecisionAllow, Reason: "write confined within worktree root", Rule: "rule_based_write"}
 	default:
 		return Decision{Kind: DecisionRequireApproval, Reason: "unknown approval policy", Rule: "fail_closed"}
 	}
@@ -232,10 +235,9 @@ func (e *Engine) evaluateFetchAttachment(rawArgs json.RawMessage, cfg ToolPolicy
 	case PolicyRequireApproval:
 		return Decision{Kind: DecisionRequireApproval, Reason: "tool policy requires approval", Rule: "approval_policy=require_approval"}
 	case PolicyRuleBased:
-		if dest == "" || len(cfg.Rules.AllowedPaths) > 0 {
-			return Decision{Kind: DecisionAllow, Reason: "fetch_attachment permitted within worktree", Rule: "rule_based_fetch"}
-		}
-		return Decision{Kind: DecisionRequireApproval, Reason: "writing attachment to worktree requires approval", Rule: "rule_based_write"}
+		// dest_path confinement (and deny_patterns/allowed_paths) was already
+		// checked above; a destination inside the workspace root is allowed.
+		return Decision{Kind: DecisionAllow, Reason: "fetch_attachment permitted within worktree", Rule: "rule_based_fetch"}
 	default:
 		return Decision{Kind: DecisionRequireApproval, Reason: "unknown approval policy", Rule: "fail_closed"}
 	}
@@ -301,6 +303,12 @@ func (e *Engine) evaluateBash(rawArgs json.RawMessage, cfg ToolPolicyConfig) Dec
 		}
 	}
 
+	// Dangerous executables/subcommands always require human approval, even when
+	// their arguments stay inside the workspace root.
+	if d := classifyBashCommand(ast); d != nil {
+		return *d
+	}
+
 	if cfg.ApprovalPolicy == PolicyAuto {
 		return Decision{
 			Kind:        DecisionAllow,
@@ -311,18 +319,29 @@ func (e *Engine) evaluateBash(rawArgs json.RawMessage, cfg ToolPolicyConfig) Dec
 	}
 
 	if cfg.ApprovalPolicy == PolicyRuleBased {
-		if matchesCommandPrefix(ast.Args, cfg.Rules.AllowCmdPrefixes) {
+		if len(cfg.Rules.AllowCmdPrefixes) > 0 {
+			if matchesCommandPrefix(ast.Args, cfg.Rules.AllowCmdPrefixes) {
+				return Decision{
+					Kind:        DecisionAllow,
+					Reason:      "simple command matched allow_cmd_prefixes",
+					Rule:        "allow_cmd_prefixes",
+					ASTAnalysis: ast,
+				}
+			}
 			return Decision{
-				Kind:        DecisionAllow,
-				Reason:      "simple command matched allow_cmd_prefixes",
-				Rule:        "allow_cmd_prefixes",
+				Kind:        DecisionRequireApproval,
+				Reason:      "command did not match allow_cmd_prefixes",
+				Rule:        "unlisted_command",
 				ASTAnalysis: ast,
 			}
 		}
+		// Default rule_based policy without an explicit prefix allowlist:
+		// simple, non-dangerous commands confined to the workspace root
+		// execute without approval.
 		return Decision{
-			Kind:        DecisionRequireApproval,
-			Reason:      "command did not match allow_cmd_prefixes",
-			Rule:        "unlisted_command",
+			Kind:        DecisionAllow,
+			Reason:      "simple non-dangerous command within worktree root",
+			Rule:        "rule_based_safe_command",
 			ASTAnalysis: ast,
 		}
 	}

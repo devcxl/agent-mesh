@@ -120,7 +120,8 @@ internal/node/
 
 1. `deny_patterns` 命中或含未授权链式/替换/越界路径 → 拒绝或强制审批；
 2. 单条简单命令命中 `allow_cmd_prefixes` 且路径在 `os.Root` 边界内 → 自动放行；
-3. 其余按 `approval_policy`（`auto` / `rule_based` / `require_approval` / `deny`）处理。
+3. 默认 `rule_based` 且未配置 `allow_cmd_prefixes` 时：位于工作树根内、非危险的简单命令（以及根内读写/附件落盘）直接放行；危险可执行文件（`sudo`、`rm`、`curl`、解释器包装等）、破坏性 git 子命令（`push`、`reset --hard`、`clean -f`）与 `find -delete/-exec` 强制审批；
+4. 其余按 `approval_policy`（`auto` / `rule_based` / `require_approval` / `deny`）处理。
 
 **OS 沙箱（真正安全边界，默认完全断网）**：
 
