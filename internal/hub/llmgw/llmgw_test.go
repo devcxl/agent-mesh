@@ -154,9 +154,11 @@ func TestBillingFixedPointAndAbortedEstimation(t *testing.T) {
 func TestRedactionBeforeCloudEgressAndOllamaOption(t *testing.T) {
 	var capturedBody string
 	var capturedAPIKey string
+	var capturedSessionHeader string
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capturedAPIKey = r.Header.Get("x-api-key")
+		capturedSessionHeader = r.Header.Get("X-Session-Id")
 		b, _ := io.ReadAll(r.Body)
 		capturedBody = string(b)
 
@@ -278,6 +280,9 @@ func TestRedactionBeforeCloudEgressAndOllamaOption(t *testing.T) {
 
 	if capturedAPIKey != hubOnlyAPIKey {
 		t.Fatalf("upstream x-api-key = %q, want %q", capturedAPIKey, hubOnlyAPIKey)
+	}
+	if capturedSessionHeader != sessID.String() {
+		t.Fatalf("upstream X-Session-Id = %q, want %q", capturedSessionHeader, sessID.String())
 	}
 	if strings.Contains(capturedBody, rawSecretInPrompt) || strings.Contains(capturedBody, rawAWSKey) {
 		t.Fatalf("raw secret leaked to cloud LLM egress: %s", capturedBody)

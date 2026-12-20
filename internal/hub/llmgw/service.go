@@ -36,6 +36,7 @@ var (
 	ErrStaleFencingToken       = errors.New("llmgw: stale or mismatched fencing_token")
 	ErrModelUnavailable        = errors.New("llmgw: no enabled model/provider available")
 	ErrEndpointUnavailable     = errors.New("llmgw: device endpoint unavailable")
+	ErrMessageInFlight         = errors.New("llmgw: message is already streaming")
 )
 
 // SecretDecryptor decrypts provider credentials strictly inside Hub.
@@ -69,16 +70,17 @@ type PreflightParams struct {
 
 // PreflightResult contains validated session/workspace state and ordered candidate models.
 type PreflightResult struct {
-	SessionID         uuid.UUID
-	WorkspaceID       uuid.UUID
-	MessageID         uuid.UUID
-	SessionSpentUSD   protocol.USDAmount
-	Candidates        []ModelCandidate
-	AlreadySettled    bool
-	SettledCostUSD    protocol.USDAmount
-	SettledUsage      UsageRecord
-	EffectiveScope    db.Scope
-	SelectedModelCode string
+	SessionID           uuid.UUID
+	WorkspaceID         uuid.UUID
+	MessageID           uuid.UUID
+	SessionSpentUSD     protocol.USDAmount
+	Candidates          []ModelCandidate
+	AlreadySettled      bool
+	SettledCostUSD      protocol.USDAmount
+	SettledUsage        UsageRecord
+	EffectiveScope      db.Scope
+	SelectedModelCode   string
+	ExecutionDeadlineAt *time.Time
 }
 
 // Store abstracts PostgreSQL persistence for Hub LLM Gateway orchestration and billing.
@@ -301,6 +303,10 @@ func (s *Service) executeTurn(
 			return connect.NewError(connect.CodeInvalidArgument, errors.New("invalid message_id"))
 		}
 		messageID = parsed
+	} else if idemKey := strings.TrimSpace(req.GetIdempotencyKey()); idemKey != "" {
+		// Derive a stable message id so retries sharing an idempotency key
+		// replay the original turn instead of issuing a second provider call.
+		messageID = uuid.NewSHA1(sessionID, []byte("llmgw:message:"+idemKey))
 	} else {
 		messageID, err = uuid.NewV7()
 		if err != nil {
@@ -390,6 +396,11 @@ func (s *Service) executeTurn(
 	if len(preflight.Candidates) == 0 {
 		return toConnectError(ErrModelUnavailable)
 	}
+	if preflight.ExecutionDeadlineAt != nil {
+		var cancelDeadline context.CancelFunc
+		turnCtx, cancelDeadline = context.WithDeadline(turnCtx, *preflight.ExecutionDeadlineAt)
+		defer cancelDeadline()
+	}
 
 	baseChatReq := protoToChatRequest(req)
 	// Inline attachment bytes inside the authenticated session workspace before
@@ -414,11 +425,14 @@ func (s *Service) executeTurn(
 
 		provCfg, cfgErr := s.buildProviderConfig(turnCtx, cand)
 		if cfgErr != nil {
+			s.circuitBreaker.ReleaseProbe(cand.ProviderID)
 			lastCallErr = cfgErr
 			continue
 		}
+		provCfg.ExtraHeaders = withSessionHeader(provCfg.ExtraHeaders, preflight.SessionID)
 		prov, provErr := s.providerFactory(provCfg)
 		if provErr != nil {
+			s.circuitBreaker.ReleaseProbe(cand.ProviderID)
 			lastCallErr = provErr
 			continue
 		}
@@ -435,10 +449,13 @@ func (s *Service) executeTurn(
 
 		lastCallErr = callErr
 		if turnCtx.Err() != nil {
+			s.circuitBreaker.ReleaseProbe(cand.ProviderID)
 			break
 		}
 		if shouldTripBreaker(callErr) {
 			s.circuitBreaker.RecordFailure(cand.ProviderID)
+		} else {
+			s.circuitBreaker.ReleaseProbe(cand.ProviderID)
 		}
 	}
 
@@ -550,6 +567,10 @@ func (s *Service) executeTurn(
 		}
 	}
 
+	if !completed && streamErr == nil && !clientCancelled.Load() && turnCtx.Err() == nil {
+		streamErr = errors.New("provider stream ended without completion")
+	}
+
 	hasPartialOutput := emittedText.Len() > 0 || emittedThinking.Len() > 0 || emittedToolArgs.Len() > 0
 	isAborted := clientCancelled.Load() || turnCtx.Err() != nil || (streamErr != nil && hasPartialOutput)
 
@@ -578,6 +599,8 @@ func (s *Service) executeTurn(
 	case isAborted:
 		if streamErr != nil && shouldTripBreaker(streamErr) {
 			s.circuitBreaker.RecordFailure(selectedCand.ProviderID)
+		} else {
+			s.circuitBreaker.ReleaseProbe(selectedCand.ProviderID)
 		}
 		finalStatus = "aborted"
 		usageRec = EstimateAbortedUsage(
@@ -590,6 +613,8 @@ func (s *Service) executeTurn(
 	default:
 		if streamErr != nil && shouldTripBreaker(streamErr) {
 			s.circuitBreaker.RecordFailure(selectedCand.ProviderID)
+		} else {
+			s.circuitBreaker.ReleaseProbe(selectedCand.ProviderID)
 		}
 		finalStatus = "failed"
 		if finalUsage != nil {
@@ -844,6 +869,20 @@ func (s *Service) buildProviderConfig(ctx context.Context, cand ModelCandidate) 
 	}, nil
 }
 
+// withSessionHeader returns a copy of headers with the per-session routing
+// header set, replacing any case-insensitive duplicate from provider config.
+func withSessionHeader(headers map[string]string, sessionID uuid.UUID) map[string]string {
+	out := make(map[string]string, len(headers)+1)
+	for k, v := range headers {
+		if strings.EqualFold(strings.TrimSpace(k), "X-Session-Id") {
+			continue
+		}
+		out[k] = v
+	}
+	out["X-Session-Id"] = sessionID.String()
+	return out
+}
+
 // openAIOptionsFromCapabilities maps optional OpenAI-compatible protocol
 // features declared on the catalog model onto adapter options. Unknown or
 // malformed capability JSON keeps the conservative defaults so a bad catalog
@@ -941,6 +980,11 @@ func (p *pgStore) PreflightAndCreateMessage(
 	out.MessageID = params.MessageID
 
 	err := db.WithScopeTx(ctx, p.pool, effectiveScope, func(ctx context.Context, tx pgx.Tx) error {
+		// Serialize concurrent retries that target the same message id so only
+		// one of them can create the streaming row and call the provider.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))`, params.MessageID.String()); err != nil {
+			return err
+		}
 		var (
 			wsID               uuid.UUID
 			worktreeID         *uuid.UUID
@@ -1014,10 +1058,46 @@ func (p *pgStore) PreflightAndCreateMessage(
 			return err
 		}
 		out.WorkspaceID = wsID
+		out.ExecutionDeadlineAt = execDeadlineAt
 
 		if wsStatus != "active" {
 			return ErrWorkspaceInactive
 		}
+
+		// Idempotent replay takes precedence over terminal/deadline/fence/budget
+		// checks: a message that already settled must replay its stored result
+		// even if the session has since completed or its safe-to-retry window
+		// has changed. The lookup is bound to this session/workspace so a caller
+		// cannot target another session's message id.
+		var (
+			existingSessionID   uuid.UUID
+			existingWorkspaceID uuid.UUID
+			existingStatus      string
+			existingSettledAt   *time.Time
+			existingCostNum     pgtype.Numeric
+			existingUsageRaw    []byte
+		)
+		err = tx.QueryRow(ctx, `
+			SELECT session_id, workspace_id, status, settled_at, cost_usd, token_usage
+			FROM messages
+			WHERE id = $1`, params.MessageID,
+		).Scan(&existingSessionID, &existingWorkspaceID, &existingStatus, &existingSettledAt, &existingCostNum, &existingUsageRaw)
+		if err == nil {
+			if existingSessionID != params.SessionID || existingWorkspaceID != wsID {
+				return fmt.Errorf("%w: message belongs to another session", ErrStaleFencingToken)
+			}
+			if existingSettledAt != nil {
+				out.AlreadySettled = true
+				out.SettledCostUSD, _ = protocol.FromPGNumeric(existingCostNum)
+				_ = json.Unmarshal(existingUsageRaw, &out.SettledUsage)
+				return nil
+			}
+			return fmt.Errorf("%w: status=%s", ErrMessageInFlight, existingStatus)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+
 		switch sessionStatus {
 		case "completed", "failed", "aborted", "archived":
 			return fmt.Errorf("%w: status=%s", ErrSessionTerminal, sessionStatus)
@@ -1026,7 +1106,10 @@ func (p *pgStore) PreflightAndCreateMessage(
 			return fmt.Errorf("%w: execution deadline exceeded", ErrSessionTerminal)
 		}
 
-		// Enforce fencing_token against sessions & worktrees.
+		// Enforce fencing_token against the session and the worktree's current
+		// holder. Once another session takes the worktree over, the old holder
+		// must not continue issuing LLM turns even though its session token is
+		// still stored on the session row.
 		reqFence := params.FencingToken
 		if sessFencingToken != nil {
 			if reqFence != *sessFencingToken {
@@ -1035,9 +1118,12 @@ func (p *pgStore) PreflightAndCreateMessage(
 		} else if reqFence != 0 {
 			return fmt.Errorf("%w: unexpected fencing_token=%d when session has no active epoch", ErrStaleFencingToken, reqFence)
 		}
-		if worktreeID != nil && wtFencingToken != nil && wtLeaseSessionID != nil && *wtLeaseSessionID == params.SessionID {
-			if reqFence != *wtFencingToken {
+		if worktreeID != nil && wtFencingToken != nil {
+			if sessFencingToken == nil || *sessFencingToken != *wtFencingToken {
 				return fmt.Errorf("%w: expected worktree fencing_token=%d got=%d", ErrStaleFencingToken, *wtFencingToken, reqFence)
+			}
+			if wtLeaseSessionID != nil && *wtLeaseSessionID != params.SessionID {
+				return fmt.Errorf("%w: worktree is leased by another session", ErrStaleFencingToken)
 			}
 		}
 
@@ -1122,25 +1208,6 @@ func (p *pgStore) PreflightAndCreateMessage(
 			}
 		}
 
-		// Check if message_id already exists & is settled (idempotent replay).
-		var existingSettledAt *time.Time
-		var existingCostNum pgtype.Numeric
-		var existingUsageRaw []byte
-		err = tx.QueryRow(ctx, `
-			SELECT settled_at, cost_usd, token_usage
-			FROM messages
-			WHERE id = $1`, params.MessageID,
-		).Scan(&existingSettledAt, &existingCostNum, &existingUsageRaw)
-		if err == nil && existingSettledAt != nil {
-			out.AlreadySettled = true
-			out.SettledCostUSD, _ = protocol.FromPGNumeric(existingCostNum)
-			_ = json.Unmarshal(existingUsageRaw, &out.SettledUsage)
-			return nil
-		}
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-
 		targetModelID := agentModelID
 		if modelOverrideID != nil {
 			targetModelID = *modelOverrideID
@@ -1150,7 +1217,13 @@ func (p *pgStore) PreflightAndCreateMessage(
 		}
 
 		primary, err := loadModelCandidateTx(ctx, tx, wsID, targetModelID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				// An explicitly requested/agent-configured model that is
+				// missing or disabled must not silently fall back to an
+				// unrelated model.
+				return ErrModelUnavailable
+			}
 			return err
 		}
 
@@ -1400,6 +1473,7 @@ func toConnectError(err error) error {
 		return connect.NewError(connect.CodeResourceExhausted, err)
 	case errors.Is(err, ErrSessionTerminal), errors.Is(err, ErrWorkspaceInactive),
 		errors.Is(err, ErrStaleFencingToken), errors.Is(err, ErrModelUnavailable),
+		errors.Is(err, ErrMessageInFlight),
 		errors.Is(err, ErrEndpointUnavailable), errors.Is(err, ErrSettlementFailed),
 		errors.Is(err, chat.ErrAttachmentUnavailable), errors.Is(err, chat.ErrUnsupportedAttachment):
 		return connect.NewError(connect.CodeFailedPrecondition, err)

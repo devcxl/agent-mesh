@@ -101,6 +101,23 @@ func (r *CircuitBreakerRegistry) Allow(providerID uuid.UUID) bool {
 	}
 }
 
+// ReleaseProbe releases a half-open probe lease without changing the breaker
+// outcome. Callers use it when a request failed before it could be classified
+// as a provider success or failure (for example a local configuration error),
+// so the provider does not stay permanently stuck in half-open.
+func (r *CircuitBreakerRegistry) ReleaseProbe(providerID uuid.UUID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	b, ok := r.breakers[providerID]
+	if !ok {
+		return
+	}
+	if b.state == CircuitHalfOpen && b.probeInFlight {
+		b.probeInFlight = false
+	}
+}
+
 // RecordSuccess resets the provider circuit breaker to Closed.
 func (r *CircuitBreakerRegistry) RecordSuccess(providerID uuid.UUID) {
 	r.mu.Lock()
@@ -306,7 +323,9 @@ func SelectCandidateChain(primary *ModelCandidate, allEnabled []ModelCandidate, 
 	seenModels := make(map[uuid.UUID]struct{})
 
 	if primary != nil {
-		chain = append(chain, *primary)
+		if ok, _ := SupportsCapabilities(primary.CapabilitiesJSON, reqCaps); ok {
+			chain = append(chain, *primary)
+		}
 		seenModels[primary.ModelID] = struct{}{}
 	}
 
