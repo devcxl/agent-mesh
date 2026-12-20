@@ -571,7 +571,7 @@ func TestStdio_BlockedWriteRespectsContext(t *testing.T) {
 			name: "cancel",
 			makeCtx: func() (context.Context, context.CancelFunc, func()) {
 				ctx, cancel := context.WithCancel(context.Background())
-				stop := time.AfterFunc(150*time.Millisecond, cancel)
+				stop := time.AfterFunc(500*time.Millisecond, cancel)
 				return ctx, cancel, func() { stop.Stop() }
 			},
 			wantErr: context.Canceled,
@@ -583,15 +583,17 @@ func TestStdio_BlockedWriteRespectsContext(t *testing.T) {
 				"GO_WANT_MCP_HELPER": "1",
 				"MCP_BLOCK_STDIN":    "1",
 			})
-			ctx, cancel, stop := tc.makeCtx()
-			defer cancel()
-			defer stop()
-
+			// Build the large payload before arming the context timer so a
+			// heavily loaded race run cannot cancel before writeJSON starts.
 			payload := map[string]any{
 				"jsonrpc": "2.0",
 				"method":  "blocked",
 				"params":  strings.Repeat("x", 2*1024*1024),
 			}
+			ctx, cancel, stop := tc.makeCtx()
+			defer cancel()
+			defer stop()
+
 			start := time.Now()
 			err := c.writeJSON(ctx, payload)
 			if !errors.Is(err, tc.wantErr) {
