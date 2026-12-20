@@ -30,9 +30,20 @@ type sessionHeartbeat struct {
 	logger    *slog.Logger
 	interval  time.Duration
 
+	fencingToken            func() int64
+	executionTimeoutSeconds int32
+
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	done   chan struct{}
+}
+
+// configure attaches the current execution epoch and timeout settings. It must
+// be called before Start; the getter is evaluated on every beat so an approval
+// pause/re-acquire advances the epoch without recreating the heartbeat.
+func (h *sessionHeartbeat) configure(timeoutSeconds int32, fencingToken func() int64) {
+	h.fencingToken = fencingToken
+	h.executionTimeoutSeconds = timeoutSeconds
 }
 
 func newSessionHeartbeat(client sessionHeartbeatClient, sessionID, ownerID string, logger *slog.Logger) *sessionHeartbeat {
@@ -69,10 +80,20 @@ func (h *sessionHeartbeat) Start(ctx context.Context) {
 				return
 			case <-ticker.C:
 				callCtx, callCancel := context.WithTimeout(hbCtx, 10*time.Second)
-				_, err := h.client.SessionHeartbeat(callCtx, connect.NewRequest(&hubv1.SessionHeartbeatRequest{
+				req := &hubv1.SessionHeartbeatRequest{
 					SessionId:    h.sessionID,
 					LeaseOwnerId: h.ownerID,
-				}))
+				}
+				if h.executionTimeoutSeconds > 0 {
+					timeout := h.executionTimeoutSeconds
+					req.ExecutionTimeoutSeconds = &timeout
+				}
+				if h.fencingToken != nil {
+					if token := h.fencingToken(); token > 0 {
+						req.ExpectedFencingToken = &token
+					}
+				}
+				_, err := h.client.SessionHeartbeat(callCtx, connect.NewRequest(req))
 				callCancel()
 				if err != nil && h.logger != nil {
 					h.logger.Warn("session heartbeat failed", "err", err)

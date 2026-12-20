@@ -87,6 +87,7 @@ type fakeLease struct {
 	releaseCalls int
 	resetCalls   int
 	acquireErr   error
+	acquireErrs  []error
 	releaseErr   error
 	held         bool
 }
@@ -97,6 +98,13 @@ func newFakeLease(token int64) *fakeLease {
 
 func (l *fakeLease) Acquire(_ context.Context) (int64, error) {
 	l.acquireCalls++
+	if len(l.acquireErrs) > 0 {
+		err := l.acquireErrs[0]
+		l.acquireErrs = l.acquireErrs[1:]
+		if err != nil {
+			return 0, err
+		}
+	}
 	if l.acquireErr != nil {
 		return 0, l.acquireErr
 	}
@@ -411,6 +419,120 @@ func TestFollowRequiresAcquiredLease(t *testing.T) {
 	}
 	if len(engine.finishCalls) != 1 || engine.finishCalls[0].status != "failed" {
 		t.Fatalf("Finish calls = %+v, want one failed", engine.finishCalls)
+	}
+}
+
+func TestFollowRetriesTransientReacquireErrorsWithBackoff(t *testing.T) {
+	msg1, msg2 := uuid.New(), uuid.New()
+	engine := &fakeTurnEngine{results: []*runtime.TurnResult{
+		{MessageID: msg1, State: runtime.StateDone},
+		{MessageID: msg2, State: runtime.StateDone},
+	}}
+	control := &fakeTurnControl{waitFn: func(call int, _ string) (turnWait, error) {
+		if call == 1 {
+			return readyWait(msg1.String()), nil
+		}
+		return closedWait("SESSION_STATUS_COMPLETED"), nil
+	}}
+	lease := newFakeLease(4)
+	lease.acquireErrs = []error{
+		connect.NewError(connect.CodeUnavailable, errors.New("hub restarting")),
+		errors.New("network unreachable"),
+	}
+	runner, _ := testRunner(engine, control, lease, &fakeHeartbeat{}, true)
+	var slept []time.Duration
+	runner.sleep = func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		return nil
+	}
+
+	if err := runner.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if lease.acquireCalls != 3 {
+		t.Fatalf("Acquire calls = %d, want 3 (two transient failures + success)", lease.acquireCalls)
+	}
+	if len(slept) != 2 {
+		t.Fatalf("retry sleeps = %v, want 2", slept)
+	}
+	if slept[1] <= slept[0] {
+		t.Fatalf("backoff did not grow: %v", slept)
+	}
+	if engine.runCalls != 2 {
+		t.Fatalf("RunTurn calls = %d, want 2", engine.runCalls)
+	}
+	if len(engine.finishCalls) != 0 {
+		t.Fatalf("transient reacquire errors terminalized the session: %+v", engine.finishCalls)
+	}
+	if len(control.endCalls) != 2 || control.endCalls[1].token != 5 {
+		t.Fatalf("EndTurn calls = %+v, want second token 5", control.endCalls)
+	}
+}
+
+func TestFollowFailsSessionOnNonRetryableReacquireError(t *testing.T) {
+	msg1 := uuid.New()
+	engine := &fakeTurnEngine{results: []*runtime.TurnResult{{MessageID: msg1, State: runtime.StateDone}}}
+	control := &fakeTurnControl{waitFn: func(int, string) (turnWait, error) {
+		return readyWait(msg1.String()), nil
+	}}
+	lease := newFakeLease(2)
+	lease.acquireErrs = []error{
+		connect.NewError(connect.CodePermissionDenied, errors.New("device mismatch")),
+	}
+	runner, _ := testRunner(engine, control, lease, &fakeHeartbeat{}, true)
+	slept := 0
+	runner.sleep = func(context.Context, time.Duration) error {
+		slept++
+		return nil
+	}
+
+	err := runner.Run(context.Background())
+	if err == nil {
+		t.Fatal("Run succeeded on a non-retryable reacquire error")
+	}
+	if lease.acquireCalls != 1 {
+		t.Fatalf("Acquire calls = %d, want 1", lease.acquireCalls)
+	}
+	if slept != 0 {
+		t.Fatalf("retry sleeps = %d, want 0 for non-retryable error", slept)
+	}
+	if len(engine.finishCalls) != 1 || engine.finishCalls[0].status != "failed" {
+		t.Fatalf("Finish calls = %+v, want one failed", engine.finishCalls)
+	}
+}
+
+func TestFollowReacquireRetryStopsOnContextCancel(t *testing.T) {
+	msg1 := uuid.New()
+	engine := &fakeTurnEngine{results: []*runtime.TurnResult{{MessageID: msg1, State: runtime.StateDone}}}
+	control := &fakeTurnControl{waitFn: func(int, string) (turnWait, error) {
+		return readyWait(msg1.String()), nil
+	}}
+	lease := newFakeLease(2)
+	lease.acquireErrs = []error{
+		connect.NewError(connect.CodeUnavailable, errors.New("hub restarting")),
+		connect.NewError(connect.CodeUnavailable, errors.New("hub restarting")),
+	}
+	runner, _ := testRunner(engine, control, lease, &fakeHeartbeat{}, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	slept := 0
+	runner.sleep = func(sleepCtx context.Context, _ time.Duration) error {
+		slept++
+		cancel()
+		return sleepCtx.Err()
+	}
+
+	if err := runner.Run(ctx); err == nil {
+		t.Fatal("Run succeeded despite cancelled context during reacquire retry")
+	}
+	if lease.acquireCalls != 1 {
+		t.Fatalf("Acquire calls = %d, want 1 before cancellation", lease.acquireCalls)
+	}
+	if slept != 1 {
+		t.Fatalf("retry sleeps = %d, want 1", slept)
+	}
+	if len(engine.finishCalls) != 1 || engine.finishCalls[0].status != "aborted" {
+		t.Fatalf("Finish calls = %+v, want one aborted", engine.finishCalls)
 	}
 }
 

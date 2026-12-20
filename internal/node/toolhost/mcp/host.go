@@ -229,6 +229,20 @@ type server struct {
 
 func (s *server) start(ctx context.Context) error {
 	s.mu.Lock()
+	if s.started && connIsBroken(s.conn) {
+		// The read loop exited (or another goroutine tore down the wire) without
+		// a caller observing the error yet. Drop the dead connection so this
+		// call starts a fresh session instead of using a closed pipe forever.
+		old := s.conn
+		s.conn = nil
+		s.started = false
+		s.startErr = nil
+		s.mu.Unlock()
+		if old != nil {
+			_ = old.Close()
+		}
+		s.mu.Lock()
+	}
 	defer s.mu.Unlock()
 	if s.started {
 		return s.startErr
@@ -298,6 +312,16 @@ func (s *server) markBroken(conn rpcConn) {
 	if current {
 		_ = conn.Close()
 	}
+}
+
+func connIsBroken(conn rpcConn) bool {
+	if conn == nil {
+		return false
+	}
+	if b, ok := conn.(interface{ isBroken() bool }); ok {
+		return b.isBroken()
+	}
+	return false
 }
 
 // isTransportFailure reports whether err came from the wire/process layer rather

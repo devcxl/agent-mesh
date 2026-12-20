@@ -345,11 +345,14 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 			WorktreeID:   work.WorktreeID,
 			SessionID:    work.SessionID,
 			OwnerID:      ownerID,
-			Held:         true,
+			Held:         guard.FencingToken() > 0,
 			FencingToken: guard.FencingToken(),
 		}
 		if provider, ok := guard.(interface{ Snapshot() lease.Snapshot }); ok {
 			live := provider.Snapshot()
+			// Snapshot is authoritative: a lease lost between Acquire and here
+			// must stay Held=false and never be overwritten back to true.
+			snapshot.Held = live.Held
 			if live.FencingToken > 0 {
 				snapshot.FencingToken = live.FencingToken
 			}
@@ -378,6 +381,7 @@ func (w *daemonWorker) Run(ctx context.Context, work sessionWork) {
 	)
 
 	heartbeat := newSessionHeartbeat(w.clients.For(work.WorkspaceID).hub, work.SessionID, ownerID, w.logger)
+	heartbeat.configure(w.effectiveTimeout(work), guard.FencingToken)
 	heartbeat.Start(turnCtx)
 	defer heartbeat.Stop()
 

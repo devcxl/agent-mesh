@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path"
 	"regexp"
@@ -84,31 +85,53 @@ func (t *grepTool) Execute(ctx context.Context, env ExecEnv, rawArgs json.RawMes
 			return nil
 		}
 
-		data, readErr := fs.ReadFile(rootFS, p)
-		if readErr != nil {
+		f, openErr := rootFS.Open(p)
+		if openErr != nil {
 			return nil
 		}
-		// Skip binary files
-		sample := data
-		if len(sample) > 512 {
-			sample = sample[:512]
-		}
-		if bytes.IndexByte(sample, 0) >= 0 {
+		info, statErr := f.Stat()
+		if statErr != nil || !info.Mode().IsRegular() {
+			_ = f.Close()
 			return nil
 		}
 
-		scanner := bufio.NewScanner(bytes.NewReader(data))
+		// Read a bounded header first so binary files are skipped without
+		// loading the whole file into memory. Matches are then scanned as a
+		// stream, keeping memory bounded regardless of file size.
+		header := make([]byte, 512)
+		n, readErr := io.ReadFull(f, header)
+		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+			_ = f.Close()
+			return nil
+		}
+		header = header[:n]
+		if bytes.IndexByte(header, 0) >= 0 {
+			_ = f.Close()
+			return nil
+		}
+
+		scanner := bufio.NewScanner(io.MultiReader(bytes.NewReader(header), f))
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		lineNo := 0
+		stopped := false
 		for scanner.Scan() {
+			if lineNo&1023 == 0 && ctx.Err() != nil {
+				_ = f.Close()
+				return ctx.Err()
+			}
 			lineNo++
 			line := scanner.Text()
 			if re.MatchString(line) {
 				linesOut = append(linesOut, fmt.Sprintf("%s:%d:%s", p, lineNo, line))
 				if len(linesOut) >= maxMatches {
-					return fs.SkipAll
+					stopped = true
+					break
 				}
 			}
+		}
+		_ = f.Close()
+		if stopped {
+			return fs.SkipAll
 		}
 		return nil
 	})

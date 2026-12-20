@@ -16,16 +16,26 @@ import (
 
 const maxLineBytes = 8 * 1024 * 1024
 
+var errSessionClosed = errors.New("mcp: stdio session closed")
+
+type pendingResult struct {
+	resp rpcResponse
+	err  error
+}
+
 type stdioConn struct {
 	cmd   *exec.Cmd
 	pc    *sandbox.ProcController
 	stdin io.WriteCloser
 
-	writeMu sync.Mutex
-	nextID  atomic.Int64
+	// writeSem serializes writes while remaining selectable on context deadline
+	// and connection shutdown. A plain mutex could not be abandoned when a pipe
+	// write blocks.
+	writeSem chan struct{}
+	nextID   atomic.Int64
 
 	pendingMu sync.Mutex
-	pending   map[string]chan rpcResponse
+	pending   map[string]chan pendingResult
 
 	closeOnce sync.Once
 	waitOnce  sync.Once
@@ -80,11 +90,12 @@ func newStdioConn(_ context.Context, cfg ServerConfig, allowUnsandboxed bool) (r
 	pc.Attach(cmd)
 
 	c := &stdioConn{
-		cmd:     cmd,
-		pc:      pc,
-		stdin:   stdin,
-		pending: make(map[string]chan rpcResponse),
-		done:    make(chan struct{}),
+		cmd:      cmd,
+		pc:       pc,
+		stdin:    stdin,
+		writeSem: make(chan struct{}, 1),
+		pending:  make(map[string]chan pendingResult),
+		done:     make(chan struct{}),
 	}
 	go c.readLoop(stdout)
 	go func() {
@@ -101,7 +112,12 @@ func (c *stdioConn) readLoop(r io.Reader) {
 			c.handleLine(line)
 		}
 		if err != nil {
-			c.failAll(err)
+			// Transport failures must not be surfaced as JSON-RPC business
+			// errors: callers use the concrete error type to decide whether the
+			// session needs to be torn down and marked broken.
+			transportErr := fmt.Errorf("mcp: read stdio json-rpc: %w", err)
+			c.failAll(transportErr)
+			_ = c.Close()
 			return
 		}
 	}
@@ -141,7 +157,7 @@ func (c *stdioConn) handleLine(line []byte) {
 					"message": "method not supported by agent-node MCP client",
 				},
 			}
-			_ = c.writeJSON(reply)
+			_ = c.writeJSON(context.Background(), reply)
 		}
 		return
 	}
@@ -153,36 +169,40 @@ func (c *stdioConn) handleLine(line []byte) {
 	}
 	c.pendingMu.Unlock()
 	if ok {
-		ch <- resp
+		ch <- pendingResult{resp: resp}
 	}
 }
 
 func (c *stdioConn) failAll(err error) {
 	c.pendingMu.Lock()
 	pending := c.pending
-	c.pending = make(map[string]chan rpcResponse)
+	c.pending = make(map[string]chan pendingResult)
 	c.pendingMu.Unlock()
 	for _, ch := range pending {
-		ch <- rpcResponse{Error: &rpcError{Code: -32000, Message: err.Error()}}
+		ch <- pendingResult{err: err}
 	}
 }
 
 func (c *stdioConn) Request(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
 	key := formatID(id)
-	ch := make(chan rpcResponse, 1)
+	ch := make(chan pendingResult, 1)
 	c.pendingMu.Lock()
 	c.pending[key] = ch
 	c.pendingMu.Unlock()
 
 	req := rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}
-	if err := c.writeJSON(req); err != nil {
+	if err := c.writeJSON(ctx, req); err != nil {
 		c.dropPending(key)
 		return nil, err
 	}
 
 	select {
-	case resp := <-ch:
+	case res := <-ch:
+		if res.err != nil {
+			return nil, res.err
+		}
+		resp := res.resp
 		if resp.Error != nil {
 			return nil, resp.Error
 		}
@@ -196,26 +216,75 @@ func (c *stdioConn) Request(ctx context.Context, method string, params any) (jso
 		_ = c.Close()
 		return nil, ctx.Err()
 	case <-c.done:
-		return nil, errors.New("mcp: stdio session closed")
+		c.dropPending(key)
+		return nil, errSessionClosed
 	}
 }
 
-func (c *stdioConn) Notify(_ context.Context, method string, params any) error {
-	return c.writeJSON(rpcNotification{JSONRPC: "2.0", Method: method, Params: params})
+func (c *stdioConn) Notify(ctx context.Context, method string, params any) error {
+	return c.writeJSON(ctx, rpcNotification{JSONRPC: "2.0", Method: method, Params: params})
 }
 
-func (c *stdioConn) writeJSON(v any) error {
+func (c *stdioConn) writeJSON(ctx context.Context, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if _, err := c.stdin.Write(data); err != nil {
-		return fmt.Errorf("mcp: write json-rpc: %w", err)
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return nil
+
+	select {
+	case <-c.done:
+		return errSessionClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	select {
+	case c.writeSem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		return errSessionClosed
+	}
+
+	result := make(chan error, 1)
+	go func() {
+		defer func() { <-c.writeSem }()
+		if _, err := c.stdin.Write(data); err != nil {
+			result <- fmt.Errorf("mcp: write json-rpc: %w", err)
+			return
+		}
+		result <- nil
+	}()
+
+	select {
+	case err := <-result:
+		if err != nil {
+			// A broken pipe means the child is gone or no longer reading; close
+			// the session so subsequent calls fail fast and can be restarted.
+			_ = c.Close()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		// Unblock the blocked pipe write by closing stdin and killing the child.
+		_ = c.Close()
+		return ctx.Err()
+	case <-c.done:
+		return errSessionClosed
+	}
+}
+
+func (c *stdioConn) isBroken() bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *stdioConn) dropPending(key string) {
@@ -250,7 +319,7 @@ func (c *stdioConn) Close() error {
 				err = c.waitErr
 			}
 		}
-		c.failAll(errors.New("mcp: stdio session closed"))
+		c.failAll(errSessionClosed)
 	})
 	return err
 }

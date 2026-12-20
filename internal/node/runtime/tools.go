@@ -11,15 +11,35 @@ import (
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
-func (e *Engine) guardPolicy(tools []Block) (map[string]PolicyDecision, error) {
-	out := make(map[string]PolicyDecision, len(tools))
+func validateToolCallIDs(tools []Block) error {
+	seen := make(map[string]struct{}, len(tools))
+	for i, t := range tools {
+		if strings.TrimSpace(t.ToolCallID) == "" {
+			return fmt.Errorf("runtime: tool call at index %d has an empty tool_call_id", i)
+		}
+		if _, dup := seen[t.ToolCallID]; dup {
+			return fmt.Errorf("runtime: duplicate tool_call_id %q at index %d", t.ToolCallID, i)
+		}
+		seen[t.ToolCallID] = struct{}{}
+	}
+	return nil
+}
+
+// guardPolicy evaluates policy for each tool call and returns decisions
+// positionally aligned with tools. ToolCallIDs must be non-empty and unique;
+// collisions are rejected rather than allowed to overwrite policy decisions.
+func (e *Engine) guardPolicy(tools []Block) ([]PolicyDecision, error) {
+	if err := validateToolCallIDs(tools); err != nil {
+		return nil, err
+	}
+	out := make([]PolicyDecision, len(tools))
 	if e.cfg.Policy == nil {
-		for _, t := range tools {
-			out[t.ToolCallID] = PolicyDecision{Kind: PolicyAllow}
+		for i := range out {
+			out[i] = PolicyDecision{Kind: PolicyAllow}
 		}
 		return out, nil
 	}
-	for _, t := range tools {
+	for i, t := range tools {
 		dec, err := e.cfg.Policy.Evaluate(ToolNameForBlock(t), json.RawMessage(ArgumentsForBlock(t)))
 		if err != nil {
 			return nil, fmt.Errorf("runtime: policy evaluate %s: %w", ToolNameForBlock(t), err)
@@ -27,7 +47,7 @@ func (e *Engine) guardPolicy(tools []Block) (map[string]PolicyDecision, error) {
 		if dec.Kind == "" {
 			dec.Kind = PolicyAllow
 		}
-		out[t.ToolCallID] = dec
+		out[i] = dec
 	}
 	return out, nil
 }
@@ -40,29 +60,46 @@ type pendingApproval struct {
 func (e *Engine) executeAllowed(
 	ctx context.Context,
 	tools []Block,
-	decisions map[string]PolicyDecision,
+	decisions []PolicyDecision,
 ) ([]Block, []pendingApproval, error) {
 	var results []Block
 	var pending []pendingApproval
-	for _, tool := range tools {
-		dec := decisions[tool.ToolCallID]
+	seen := make(map[string]struct{}, len(tools))
+	for i, tool := range tools {
+		if strings.TrimSpace(tool.ToolCallID) == "" {
+			results = append(results, errorResult(tool, "rejected: tool call has an empty tool_call_id"))
+			continue
+		}
+		if _, dup := seen[tool.ToolCallID]; dup {
+			results = append(results, errorResult(tool, fmt.Sprintf("rejected: duplicate tool_call_id %q", tool.ToolCallID)))
+			continue
+		}
+		seen[tool.ToolCallID] = struct{}{}
+		if i >= len(decisions) {
+			// Fail closed: a missing policy decision must never execute a tool.
+			results = append(results, errorResult(tool, "denied by policy: missing policy decision"))
+			continue
+		}
+		dec := decisions[i]
 		switch dec.Kind {
-		case PolicyDeny:
-			results = append(results, errorResult(tool, fmt.Sprintf("denied by policy (%s): %s", dec.Rule, dec.Reason)))
-		case PolicyRequireApproval:
-			pending = append(pending, pendingApproval{tool: tool, decision: dec})
-		default:
-			res, err := e.cfg.ToolExec.Execute(ctx, ToolCall{
+		case PolicyAllow:
+			res, execErr := e.cfg.ToolExec.Execute(ctx, ToolCall{
 				ToolCallID:     tool.ToolCallID,
 				ToolName:       ToolNameForBlock(tool),
 				ArgumentsJSON:  ArgumentsForBlock(tool),
 				MessageBlockID: e.messageBlockIDForTool(tool),
 			})
-			if err != nil {
-				results = append(results, errorResult(tool, err.Error()))
+			if execErr != nil {
+				results = append(results, errorResult(tool, execErr.Error()))
 				continue
 			}
 			results = append(results, toolResultBlock(tool, res))
+		case PolicyRequireApproval:
+			pending = append(pending, pendingApproval{tool: tool, decision: dec})
+		case PolicyDeny:
+			results = append(results, errorResult(tool, fmt.Sprintf("denied by policy (%s): %s", dec.Rule, dec.Reason)))
+		default:
+			results = append(results, errorResult(tool, fmt.Sprintf("denied by policy: unknown or missing policy decision kind %q", dec.Kind)))
 		}
 	}
 	return results, pending, nil

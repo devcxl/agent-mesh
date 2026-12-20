@@ -8,12 +8,23 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+)
+
+const (
+	// protectedHashChunkSize bounds the buffer used to stream protected files
+	// through SHA-256 so large files are never loaded wholly into memory.
+	protectedHashChunkSize = 64 * 1024
+	// protectedBackupCap is the absolute upper bound for an in-memory
+	// ProtectedFileBackup payload. It mirrors the default snapshot file limit.
+	protectedBackupCap int64 = DefaultMaxFileSizeBytes
 )
 
 var (
@@ -347,6 +358,7 @@ func captureProtectedManifest(ctx context.Context, repoDir, targetTree string, m
 
 	var protected []ProtectedPath
 	var backups []ProtectedFileBackup
+	backupLimit := protectedBackupLimit(maxSize)
 	for _, rel := range ordered {
 		full := filepath.Join(repoDir, filepath.FromSlash(rel))
 		info, statErr := os.Lstat(full)
@@ -376,19 +388,32 @@ func captureProtectedManifest(ctx context.Context, repoDir, targetTree string, m
 			Size:      info.Size(),
 		}
 		if info.Mode().IsRegular() {
-			data, err := os.ReadFile(full)
+			sumHex, err := sha256FileStreaming(ctx, full)
 			if err != nil {
-				return nil, nil, fmt.Errorf("read protected %q: %w", rel, err)
+				return nil, nil, fmt.Errorf("hash protected %q: %w", rel, err)
 			}
-			sum := sha256.Sum256(data)
-			p.SHA256 = hex.EncodeToString(sum[:])
+			p.SHA256 = sumHex
 			if isTracked {
 				blob, err := runGit(ctx, repoDir, nil, nil, "hash-object", "--", rel)
 				if err != nil {
 					return nil, nil, fmt.Errorf("hash protected tracked %q: %w", rel, err)
 				}
 				p.BlobSHA = strings.TrimSpace(blob)
-				backups = append(backups, ProtectedFileBackup{Path: rel, Mode: info.Mode().Perm(), Data: data})
+				// In-memory backups are bounded by the snapshot size limit
+				// (capped at protectedBackupCap). When a tracked protected file
+				// exceeds that limit we deliberately skip the byte backup but
+				// still record Size/SHA256/BlobSHA; rollback recreates it from
+				// BlobSHA, which collision validation guarantees exists in the
+				// target tree's object store.
+				if info.Size() <= backupLimit {
+					data, backedUp, readErr := readProtectedBackupBounded(full, backupLimit)
+					if readErr != nil {
+						return nil, nil, fmt.Errorf("read protected %q: %w", rel, readErr)
+					}
+					if backedUp {
+						backups = append(backups, ProtectedFileBackup{Path: rel, Mode: info.Mode().Perm(), Data: data})
+					}
+				}
 			}
 		}
 		if collision := protectedCollision(rel, isTracked, p.BlobSHA, targetEntries, targetPaths); collision != "" {
@@ -425,6 +450,112 @@ func protectedCollision(rel string, tracked bool, blobSHA string, targetEntries 
 		}
 	}
 	return ""
+}
+
+// protectedBackupLimit returns the maximum protected-file size that may be
+// copied into an in-memory ProtectedFileBackup.
+func protectedBackupLimit(maxSize int64) int64 {
+	if maxSize <= 0 || maxSize > protectedBackupCap {
+		return protectedBackupCap
+	}
+	return maxSize
+}
+
+// sha256FileStreaming computes a file's SHA-256 without loading the whole file
+// into memory, checking ctx between chunks so huge files remain cancellable.
+func sha256FileStreaming(ctx context.Context, path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	buf := make([]byte, protectedHashChunkSize)
+	for {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		n, readErr := f.Read(buf)
+		if n > 0 {
+			_, _ = h.Write(buf[:n])
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return "", readErr
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// readProtectedBackupBounded reads at most limit bytes. The bool is false when
+// the file grew past the limit (or the limit is non-positive), in which case the
+// caller skips the in-memory backup rather than allocating unbounded memory.
+func readProtectedBackupBounded(path string, limit int64) ([]byte, bool, error) {
+	if limit <= 0 {
+		return nil, false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(data)) > limit {
+		return nil, false, nil
+	}
+	return data, true, nil
+}
+
+// writeProtectedFromGitBlob recreates a tracked protected file from its blob
+// object without buffering the content in memory.
+func writeProtectedFromGitBlob(ctx context.Context, repoDir, rel, blobSHA string, mode os.FileMode) error {
+	full := filepath.Join(repoDir, filepath.FromSlash(rel))
+	dir := filepath.Dir(full)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("rollback create protected dir %q: %w", rel, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".restore-protected-*.tmp")
+	if err != nil {
+		return fmt.Errorf("rollback create temp for protected %q: %w", rel, err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	cmd := exec.CommandContext(ctx, "git", "cat-file", "blob", blobSHA)
+	cmd.Dir = repoDir
+	cmd.Stdout = tmp
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		cleanup()
+		return fmt.Errorf("rollback read protected %q blob %s: %w (stderr: %s)", rel, blobSHA, err, strings.TrimSpace(stderr.String()))
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		cleanup()
+		return fmt.Errorf("rollback chmod protected %q: %w", rel, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("rollback sync protected %q: %w", rel, err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("rollback close protected %q: %w", rel, err)
+	}
+	if err := os.Rename(tmpName, full); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("rollback replace protected %q: %w", rel, err)
+	}
+	return nil
 }
 
 // Apply performs the destructive restore using a prepared plan. Hooks let the
@@ -616,6 +747,7 @@ func RollbackRestore(ctx context.Context, in RollbackInput) error {
 	if _, err := runGit(ctx, in.RepoDir, nil, nil, "read-tree", "--reset", "-u", in.SafetyTreeSHA); err != nil {
 		return fmt.Errorf("rollback read-tree safety tree: %w", err)
 	}
+	backedUp := make(map[string]struct{}, len(in.ProtectedBackups))
 	for _, backup := range in.ProtectedBackups {
 		full := filepath.Join(in.RepoDir, filepath.FromSlash(backup.Path))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -627,6 +759,25 @@ func RollbackRestore(ctx context.Context, in RollbackInput) error {
 		if err := os.Chmod(full, backup.Mode); err != nil {
 			return fmt.Errorf("rollback chmod protected file %q: %w", backup.Path, err)
 		}
+		backedUp[backup.Path] = struct{}{}
+	}
+	// Tracked protected files that exceeded the in-memory backup cap are
+	// recreated from the blob validated during preflight collision checks.
+	for _, item := range in.Protected {
+		if _, ok := backedUp[item.Path]; ok {
+			continue
+		}
+		if !item.Tracked {
+			continue
+		}
+		blobSHA := strings.TrimSpace(item.BlobSHA)
+		if blobSHA == "" {
+			continue
+		}
+		if err := writeProtectedFromGitBlob(ctx, in.RepoDir, item.Path, blobSHA, os.FileMode(item.Mode)); err != nil {
+			return err
+		}
+		backedUp[item.Path] = struct{}{}
 	}
 	indexPath, err := gitPath(ctx, in.RepoDir, "index")
 	if err != nil {
@@ -742,17 +893,18 @@ func verifyRollback(ctx context.Context, in RollbackInput) error {
 		if err != nil {
 			return fmt.Errorf("protected path %q missing after rollback: %w", item.Path, err)
 		}
+		if info.Mode().IsRegular() && info.Size() != item.Size {
+			return fmt.Errorf("protected path %q size changed during rollback: got %d want %d", item.Path, info.Size(), item.Size)
+		}
 		if item.SHA256 != "" {
-			data, err := os.ReadFile(full)
+			got, err := sha256FileStreaming(ctx, full)
 			if err != nil {
 				return fmt.Errorf("read protected path %q: %w", item.Path, err)
 			}
-			sum := sha256.Sum256(data)
-			if hex.EncodeToString(sum[:]) != item.SHA256 {
+			if got != item.SHA256 {
 				return fmt.Errorf("protected path %q content changed during rollback", item.Path)
 			}
 		}
-		_ = info
 	}
 	return nil
 }
