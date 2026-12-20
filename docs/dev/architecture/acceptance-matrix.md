@@ -285,15 +285,16 @@ These do not block beta.12 release but stay tracked:
 
 | Field | Value |
 | --- | --- |
-| Tag | pending |
-| Release | pending |
-| Release workflow | pending |
-| Production | pending |
-| Backups / rollback | pending |
+| Tag | `v0.0.1-beta.15` (annotated tag object `ded1aaf39441759bd5f3713784e7227476d01ccc`, commit `8087bb4560d3ed4aad6a40dc38c2256c0c06dd49`) |
+| Release | <https://github.com/devcxl/agent-mesh/releases/tag/v0.0.1-beta.15> — 16 assets + `SHA256SUMS`, published as Latest 2026-12-21 (UTC 2026-12-20T20:10:57Z) |
+| Release workflow | [50672689037](https://github.com/devcxl/agent-mesh/actions/runs/50672689037) |
+| Packaged desktop smoke | [50673904943](https://github.com/devcxl/agent-mesh/actions/runs/50673904943) (packaged desktop `0.0.1-beta.15`, typed login accepted, refresh-token evidence PASS); initial run [50673472987](https://github.com/devcxl/agent-mesh/actions/runs/50673472987) exposed the smoke script's stale Tab assumption after beta.13's "Change Hub" button; fixed in `3a280f6` and rerun green |
+| Production | Aliyun ECS `i-bp1fmdemew955xmtbg3h` (`121.40.42.31`), Hub `0.0.1-beta.15` (installed SHA-256 `06c1ac0c5883641fce0eb8d4c257baed998bc823ea90a60f34f9fed199360da3`), systemd active, `/healthz` + `/readyz` `{"status":"ok"}`, schema **v27** (migrations `00026`/`00027` applied; 45 core tables / 41 FORCE RLS), served `sw.js` cache `agentmesh-shell-v15`, `sw.js`/`session-composer.js`/`index.html` SHA-256 match repo, 0 error/fatal/panic log lines since restart |
+| Backups / rollback | DB backup `/root/backups/agent_mesh_pre_beta15_20261220T201138Z.dump` (1,057,658 bytes, 985 TOC lines verified with `pg_restore -l`); binary backup `/usr/local/bin/agent-hub.bak-beta.14` (SHA-256 `eaf9e968dd96691472247383f230ff42df3960efedec52e608aaaa89babf96d8`); env backup `/etc/agent-mesh/hub.env.bak-beta15-20261220T201138Z`. Rollback: restore the pre-beta15 dump or run `goose ... down-to 25`, then `cp /usr/local/bin/agent-hub.bak-beta.14 /usr/local/bin/agent-hub && systemctl restart agent-hub` |
 | Highlights | beta.14 one-step model setup/default worktree selection (#179) plus P0/P1/P2 hardening: approval decisions user-only, catalog device scope by workspace grant, runtime tool policy fail-closed, LLM gateway replay/fencing/deadline/model routing/circuit breaker, session heartbeat fencing (`00026`, proto optional `expected_fencing_token`, node heartbeat timeout), WSS tunnel stream limits/dedup/dial sharing, node lease/A2A/MCP/restore/local-tool hardening, HTTP SSE device JWT WireGuard peer-IP binding, task-less queued/active child discovery and capacity-safe lease promotion, approval lock order + lost wakeup recovery, local storage signing key separation, Web stale-response/idempotency/auth fixes, `web/sw.js` bumped to `agentmesh-shell-v15` |
 | Schema | **v27** (`00026_session_heartbeat_fencing.sql`, `00027_fix_usage_snapshot_token_keys.sql`; function-only, no new tables); 45 core tables / 41 FORCE RLS tables |
 | API / protocol | `SessionHeartbeatRequest.expected_fencing_token` (optional field 5); existing RPC behavior hardened (approval decision authorization, SSE device source-IP binding) |
-| Local pre-release checks | pending |
+| Local pre-release checks | 2026-12-21 on `8087bb4` with fresh `pgvector/pgvector:0.8.7-pg16`: root `go test -race -count=1 ./...` all packages ok; migrations up → v27, down-to 0 → up → v27; all five `tests/db/check_*.sql` pass; `buf lint`/`buf breaking` vs `origin/main`, `sqlc generate` clean, `go vet ./...`, `gofmt`; Web syntax + 22 Node tests; docs build 27.68s; desktop `GOWORK=off go test -race ./...`; `-tags agentmesh_restore_dev -race` node suites; host/Windows builds. Main CI [50672679336](https://github.com/devcxl/agent-mesh/actions/runs/50672679336) (incl. `dev-capability-restore`), Docs [50672679325](https://github.com/devcxl/agent-mesh/actions/runs/50672679325), Node Windows [50672679365](https://github.com/devcxl/agent-mesh/actions/runs/50672679365) all green |
 | Previous | `v0.0.1-beta.14` (16 assets + `SHA256SUMS`) |
 
 ### v0.0.1-beta.13 — workspace catalog, node discovery, and typed APIs
