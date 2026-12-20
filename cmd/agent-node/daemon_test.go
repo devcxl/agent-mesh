@@ -62,6 +62,7 @@ func testDaemon(cfg daemonConfig) (*daemon, *daemonStatusStore) {
 // ---- config -----------------------------------------------------------------
 
 func TestLoadConfigDaemonFlags(t *testing.T) {
+	isolateNodeConfigEnvForTests(t)
 	for _, key := range []string{
 		"AGENT_MESH_DAEMON", "AGENT_MESH_MAX_SESSIONS", "AGENT_MESH_FOLLOW",
 		"AGENT_MESH_SESSION_ID", "AGENT_MESH_WORKTREE_ID", "AGENT_MESH_WORKSPACE_ID",
@@ -92,6 +93,7 @@ func TestLoadConfigDaemonFlags(t *testing.T) {
 }
 
 func TestLoadConfigDaemonIgnoresWorktreeIDWithWarning(t *testing.T) {
+	isolateNodeConfigEnvForTests(t)
 	for _, key := range []string{"AGENT_MESH_DAEMON", "AGENT_MESH_WORKTREE_ID"} {
 		t.Setenv(key, "")
 	}
