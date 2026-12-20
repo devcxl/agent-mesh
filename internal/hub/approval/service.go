@@ -921,13 +921,21 @@ func (s *Service) ReconcileExpiredApprovals(ctx context.Context, limit int32) (i
 	if err != nil {
 		return 0, err
 	}
-	for _, sess := range advanced {
-		if s.lifecycle == nil {
-			continue
-		}
-		_ = s.lifecycle.PublishSessionStatus(ctx, sess.WorkspaceID, sess.SessionID, "waiting_approval", "active", "approval_expired")
+	if s.lifecycle == nil {
+		return len(advanced), nil
 	}
-	return len(advanced), nil
+	var publishErrs []error
+	for _, sess := range advanced {
+		if err := s.lifecycle.PublishSessionStatus(ctx, sess.WorkspaceID, sess.SessionID, "waiting_approval", "active", "approval_expired"); err != nil {
+			publishErrs = append(publishErrs,
+				fmt.Errorf("publish session %s status after approval expiry: %w", sess.SessionID, err))
+		}
+	}
+	// The approval/session transition is already committed, so a publisher
+	// failure cannot be rolled back here. Surface every lost status event
+	// instead of silently swallowing it so the reaper/operator can observe and
+	// repair it.
+	return len(advanced), errors.Join(publishErrs...)
 }
 
 // ============================================================================
@@ -2029,6 +2037,17 @@ func (s *pgxStore) ResolveApproval(ctx context.Context, p ResolveParams) (*Resol
 				Approvals:       batchApprovals,
 				ResolvedAt:      resolvedAt,
 			}
+		} else if !wonCAS && remaining == 0 && isRetryableResolvedStatus(p.TargetStatus, finalRow.status) {
+			// The first request may have committed the decision and then failed
+			// to publish the wakeup. A retry without an idempotency key still
+			// loses the CAS; rebuild the wakeup from durable rows so SSE clients
+			// can heal. This path performs no writes: claim/session mutations
+			// only happen on the CAS winner.
+			ev, rerr := s.reconstructWakeupEventTx(ctx, tx, p.WorkspaceID, p.ApprovalID)
+			if rerr != nil {
+				return rerr
+			}
+			wakeupEvent = ev
 		}
 
 		resp = &hubv1.ResolveApprovalResponse{
@@ -2159,17 +2178,73 @@ func (s *pgxStore) reconstructWakeupEventTx(ctx context.Context, tx pgx.Tx, work
 func (s *pgxStore) ReconcileExpiredApprovals(ctx context.Context, limit int32) ([]ExpiredApprovalSession, error) {
 	var out []ExpiredApprovalSession
 	err := db.WithSystemTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-			UPDATE tool_approvals a
-			SET status = 'expired', decided_at = clock_timestamp()
-			WHERE a.id IN (
-				SELECT x.id FROM tool_approvals x
-				WHERE x.status = 'pending' AND x.expires_at <= clock_timestamp()
-				ORDER BY x.expires_at, x.id
-				FOR UPDATE SKIP LOCKED
-				LIMIT $1
-			)`, limit); err != nil {
+		// Keep the global lock order identical to ResolveApproval and
+		// ClaimApprovalExecution: sessions -> tool_approvals. Select candidate
+		// expired approval ids without locking them, lock their sessions in id
+		// order (skipping rows another transaction is resolving), and only then
+		// expire approvals owned by the locked sessions.
+		candidateRows, err := tx.Query(ctx, `
+			SELECT a.id
+			FROM tool_approvals a
+			WHERE a.status = 'pending' AND a.expires_at <= clock_timestamp()
+			ORDER BY a.expires_at, a.id
+			LIMIT $1`, limit)
+		if err != nil {
 			return err
+		}
+		var candidateIDs []uuid.UUID
+		for candidateRows.Next() {
+			var id uuid.UUID
+			if err := candidateRows.Scan(&id); err != nil {
+				candidateRows.Close()
+				return err
+			}
+			candidateIDs = append(candidateIDs, id)
+		}
+		candidateRows.Close()
+		if err := candidateRows.Err(); err != nil {
+			return err
+		}
+
+		if len(candidateIDs) > 0 {
+			sessionRows, err := tx.Query(ctx, `
+				SELECT s.id
+				FROM sessions s
+				WHERE EXISTS (
+					SELECT 1 FROM tool_approvals a
+					WHERE a.id = ANY($1::uuid[]) AND a.session_id = s.id
+				)
+				ORDER BY s.id
+				FOR UPDATE OF s SKIP LOCKED`, candidateIDs)
+			if err != nil {
+				return err
+			}
+			var lockedSessionIDs []uuid.UUID
+			for sessionRows.Next() {
+				var id uuid.UUID
+				if err := sessionRows.Scan(&id); err != nil {
+					sessionRows.Close()
+					return err
+				}
+				lockedSessionIDs = append(lockedSessionIDs, id)
+			}
+			sessionRows.Close()
+			if err := sessionRows.Err(); err != nil {
+				return err
+			}
+
+			if len(lockedSessionIDs) > 0 {
+				if _, err := tx.Exec(ctx, `
+					UPDATE tool_approvals a
+					SET status = 'expired', decided_at = clock_timestamp()
+					WHERE a.id = ANY($1::uuid[])
+					  AND a.session_id = ANY($2::uuid[])
+					  AND a.status = 'pending'
+					  AND a.expires_at <= clock_timestamp()`,
+					candidateIDs, lockedSessionIDs); err != nil {
+					return err
+				}
+			}
 		}
 
 		rows, err := tx.Query(ctx, `
@@ -2204,6 +2279,21 @@ func (s *pgxStore) ReconcileExpiredApprovals(ctx context.Context, limit int32) (
 		return nil, err
 	}
 	return out, nil
+}
+
+// isRetryableResolvedStatus reports whether a CAS-losing ResolveApproval
+// request matches the durable resolved decision and can safely re-publish the
+// batch wakeup. Pending/expired/cancelled rows are never treated as retries.
+func isRetryableResolvedStatus(targetStatus, persistedStatus string) bool {
+	if targetStatus != persistedStatus {
+		return false
+	}
+	switch persistedStatus {
+	case "approved", "modified_approved", "rejected":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *pgxStore) CreateNotificationChannel(ctx context.Context, p CreateChannelParams, v ChannelVault) (*ChannelRecord, bool, error) {

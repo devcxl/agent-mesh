@@ -415,15 +415,19 @@ func (m *memStore) ResolveApproval(_ context.Context, p approval.ResolveParams) 
 
 	batchWoken := false
 	var wakeup *approval.BatchWakeupEvent
-	if wonCAS && remaining == 0 {
-		batchWoken = true
+	resolvedRetry := !wonCAS && remaining == 0 && p.TargetStatus == a.status &&
+		(a.status == "approved" || a.status == "modified_approved" || a.status == "rejected")
+	if (wonCAS && remaining == 0) || resolvedRetry {
+		if wonCAS {
+			batchWoken = true
+		}
 		sess := m.sessions[a.sessionID]
 		var taskID *uuid.UUID
 		var fencing *int64
 		if sess != nil {
 			taskID = sess.taskID
 			fencing = sess.fencingToken
-			if sess.status == "waiting_approval" {
+			if wonCAS && sess.status == "waiting_approval" {
 				sess.status = "active"
 			}
 		}
@@ -709,6 +713,23 @@ func (r *recordingLifecyclePublisher) PublishSessionStatus(_ context.Context, wo
 		Reason      string
 	}{workspaceID, sessionID, previousStatus, status, reason})
 	return nil
+}
+
+type failingStatusLifecyclePublisher struct {
+	mu    sync.Mutex
+	calls int
+	err   error
+}
+
+func (p *failingStatusLifecyclePublisher) PublishApprovalBatch(_ context.Context, _ approval.ApprovalBatchEvent) error {
+	return nil
+}
+
+func (p *failingStatusLifecyclePublisher) PublishSessionStatus(_ context.Context, _, _ uuid.UUID, _, _, _ string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls++
+	return p.err
 }
 
 type recordingDispatcher struct {
@@ -1116,8 +1137,21 @@ func TestConcurrentResolveApprovalCASOnlyOneWinner(t *testing.T) {
 	if winCount != 1 {
 		t.Fatalf("expected exactly 1 CAS winner, got %d", winCount)
 	}
-	if wokenCount != 1 || len(wakeup.Events()) != 1 {
-		t.Fatalf("expected exactly 1 batch wakeup, got wokenCount=%d published=%d", wokenCount, len(wakeup.Events()))
+	if wokenCount != 1 {
+		t.Fatalf("expected exactly 1 CAS winner reporting batch_woken, got %d", wokenCount)
+	}
+	// Wakeup delivery is at-least-once: the CAS winner publishes, and callers
+	// that lose the CAS on an already-resolved batch may re-publish from durable
+	// rows so a failed initial publish can be healed by a retry.
+	events := wakeup.Events()
+	if len(events) < 1 || len(events) > workers {
+		t.Fatalf("expected 1..%d wakeup events, got %d", workers, len(events))
+	}
+	batchID := created.Msg.GetApprovalBatchId()
+	for _, ev := range events {
+		if ev.ApprovalBatchID.String() != batchID {
+			t.Fatalf("wakeup batch id = %s, want %s", ev.ApprovalBatchID, batchID)
+		}
 	}
 }
 
@@ -2279,6 +2313,150 @@ func TestReconcileExpiredApprovalsAdvancesSession(t *testing.T) {
 	}
 	if len(lifecycle.statuses) != 1 || lifecycle.statuses[0].Status != "active" || lifecycle.statuses[0].Reason != "approval_expired" {
 		t.Fatalf("status events = %+v, want waiting_approval->active (approval_expired)", lifecycle.statuses)
+	}
+}
+
+func TestResolveApprovalRetryWithoutIdempotencyKeyHealsLostWakeup(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	store := newMemStore(func() time.Time { return fixedNow })
+
+	var (
+		mu        sync.Mutex
+		failNext  = true
+		delivered []approval.BatchWakeupEvent
+	)
+	wakeup := approval.BatchWakeupPublisherFunc(func(_ context.Context, ev approval.BatchWakeupEvent) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if failNext {
+			failNext = false
+			return errors.New("wakeup broker unavailable")
+		}
+		delivered = append(delivered, ev)
+		return nil
+	})
+	svc, err := approval.NewService(approval.ServiceConfig{
+		Store:           store,
+		WakeupPublisher: wakeup,
+		Now:             func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	wsID, sessID, userID, cpID, batchID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	store.sessions[sessID] = &memSession{id: sessID, workspaceID: wsID, status: "active"}
+	ctx := approval.WithScope(context.Background(), db.Scope{UserID: &userID, WorkspaceID: &wsID})
+
+	created, err := svc.CreateApprovalBatch(ctx, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
+		WorkspaceId:          wsID.String(),
+		SessionId:            sessID.String(),
+		CheckpointId:         cpID.String(),
+		ExpectedGitTreeSha:   "tree-heal",
+		ExpectedFencingToken: 7,
+		ApprovalBatchId:      batchID.String(),
+		TtlSeconds:           600,
+		Items: []*hubv1.ApprovalItemInput{{
+			MessageBlockId:        uuid.NewString(),
+			ToolName:              "bash",
+			ArgumentsSnapshotJson: `{"command":"echo heal"}`,
+		}},
+	}))
+	if err != nil {
+		t.Fatalf("CreateApprovalBatch: %v", err)
+	}
+	approvalID := created.Msg.Approvals[0].Id
+	approvalUUID := uuid.MustParse(approvalID)
+
+	req := &hubv1.ResolveApprovalRequest{
+		WorkspaceId: wsID.String(),
+		ApprovalId:  approvalID,
+		Decision:    hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED,
+	}
+
+	// The first request commits the decision/session transition but fails to
+	// publish the wakeup, so the RPC returns Internal.
+	if _, err := svc.ResolveApproval(ctx, connect.NewRequest(req)); connect.CodeOf(err) != connect.CodeInternal {
+		t.Fatalf("first ResolveApproval error = %v, want Internal", err)
+	}
+	if got := store.approvals[approvalUUID].status; got != "approved" {
+		t.Fatalf("approval status after failed publish = %q, want approved", got)
+	}
+	if got := store.sessions[sessID].status; got != "active" {
+		t.Fatalf("session status after failed publish = %q, want active", got)
+	}
+
+	// Retry without an idempotency key: CAS still loses, but the wakeup is
+	// rebuilt from durable committed rows and published.
+	retry, err := svc.ResolveApproval(ctx, connect.NewRequest(req))
+	if err != nil {
+		t.Fatalf("retry ResolveApproval: %v", err)
+	}
+	if retry.Msg.GetWonCas() {
+		t.Fatal("retry unexpectedly won CAS")
+	}
+	if retry.Msg.GetApproval().GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_APPROVED {
+		t.Fatalf("retry approval status = %v, want APPROVED", retry.Msg.GetApproval().GetStatus())
+	}
+
+	mu.Lock()
+	events := append([]approval.BatchWakeupEvent(nil), delivered...)
+	mu.Unlock()
+	if len(events) != 1 {
+		t.Fatalf("delivered wakeup events = %d, want 1", len(events))
+	}
+	ev := events[0]
+	if ev.ApprovalBatchID != batchID || len(ev.Approvals) != 1 ||
+		ev.Approvals[0].GetId() != approvalID || ev.SessionID != sessID {
+		t.Fatalf("rebuilt wakeup event = %+v, want batch %s approval %s", ev, batchID, approvalID)
+	}
+}
+
+func TestReconcileExpiredApprovalsSurfacesPublishStatusError(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	store := newMemStore(func() time.Time { return now })
+	publishErr := errors.New("status broker unavailable")
+	lifecycle := &failingStatusLifecyclePublisher{err: publishErr}
+	svc, err := approval.NewService(approval.ServiceConfig{
+		Store:     store,
+		Lifecycle: lifecycle,
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	wsID, sessID := uuid.New(), uuid.New()
+	store.sessions[sessID] = &memSession{id: sessID, workspaceID: wsID, status: "waiting_approval"}
+	approvalID := uuid.New()
+	store.approvals[approvalID] = &memApproval{
+		proto: &hubv1.ToolApproval{
+			Id:        approvalID.String(),
+			SessionId: sessID.String(),
+			Status:    hubv1.ApprovalStatus_APPROVAL_STATUS_PENDING,
+		},
+		workspaceID: wsID,
+		sessionID:   sessID,
+		status:      "pending",
+		expiresAt:   now.Add(-time.Minute),
+		createdAt:   now.Add(-time.Hour),
+	}
+
+	advanced, err := svc.ReconcileExpiredApprovals(context.Background(), 10)
+	if !errors.Is(err, publishErr) {
+		t.Fatalf("ReconcileExpiredApprovals error = %v, want wrapped publish failure", err)
+	}
+	if advanced != 1 {
+		t.Fatalf("advanced sessions = %d, want 1 even when publish fails", advanced)
+	}
+	if lifecycle.calls != 1 {
+		t.Fatalf("PublishSessionStatus calls = %d, want 1", lifecycle.calls)
+	}
+	if got := store.sessions[sessID].status; got != "active" {
+		t.Fatalf("session status = %q, want active", got)
+	}
+	if got := store.approvals[approvalID].status; got != "expired" {
+		t.Fatalf("approval status = %q, want expired", got)
 	}
 }
 
