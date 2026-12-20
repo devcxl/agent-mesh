@@ -1821,8 +1821,11 @@ type SessionHeartbeatRequest struct {
 	// refreshes a short-TTL durable waiter lease so work discovery distinguishes
 	// a live approval waiter from an orphaned session after a node crash.
 	ApprovalBatchId string `protobuf:"bytes,4,opt,name=approval_batch_id,json=approvalBatchId,proto3" json:"approval_batch_id,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Current worktree/session execution epoch held by the node. Older epochs
+	// must not extend the current epoch's deadline or refresh its waiter lease.
+	ExpectedFencingToken *int64 `protobuf:"varint,5,opt,name=expected_fencing_token,json=expectedFencingToken,proto3,oneof" json:"expected_fencing_token,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *SessionHeartbeatRequest) Reset() {
@@ -1881,6 +1884,13 @@ func (x *SessionHeartbeatRequest) GetApprovalBatchId() string {
 		return x.ApprovalBatchId
 	}
 	return ""
+}
+
+func (x *SessionHeartbeatRequest) GetExpectedFencingToken() int64 {
+	if x != nil && x.ExpectedFencingToken != nil {
+		return *x.ExpectedFencingToken
+	}
+	return 0
 }
 
 type SessionHeartbeatResponse struct {
@@ -11621,14 +11631,16 @@ const file_hub_v1_hub_proto_rawDesc = "" +
 	"\aclaimed\x18\x01 \x01(\bR\aclaimed\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12N\n" +
 	"\x15execution_deadline_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x13executionDeadlineAt\x12\x16\n" +
-	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xe9\x01\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xbf\x02\n" +
 	"\x17SessionHeartbeatRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12?\n" +
 	"\x19execution_timeout_seconds\x18\x02 \x01(\x05H\x00R\x17executionTimeoutSeconds\x88\x01\x01\x12$\n" +
 	"\x0elease_owner_id\x18\x03 \x01(\tR\fleaseOwnerId\x12*\n" +
-	"\x11approval_batch_id\x18\x04 \x01(\tR\x0fapprovalBatchIdB\x1c\n" +
-	"\x1a_execution_timeout_seconds\"\x9e\x01\n" +
+	"\x11approval_batch_id\x18\x04 \x01(\tR\x0fapprovalBatchId\x129\n" +
+	"\x16expected_fencing_token\x18\x05 \x01(\x03H\x01R\x14expectedFencingToken\x88\x01\x01B\x1c\n" +
+	"\x1a_execution_timeout_secondsB\x19\n" +
+	"\x17_expected_fencing_token\"\x9e\x01\n" +
 	"\x18SessionHeartbeatResponse\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\bR\baccepted\x12N\n" +
 	"\x15execution_deadline_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x13executionDeadlineAt\x12\x16\n" +

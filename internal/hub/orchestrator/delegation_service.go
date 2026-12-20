@@ -448,8 +448,12 @@ func (s *DelegationService) Heartbeat(
 	}
 	leaseOwner := strings.TrimSpace(msg.GetLeaseOwnerId())
 	leaseSeconds := msg.GetLeaseSeconds()
-	if leaseSeconds <= 0 {
+	if leaseSeconds == 0 {
 		leaseSeconds = s.leaseSeconds
+	}
+	if leaseSeconds < 1 || leaseSeconds > 3600 {
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			errors.New("lease_seconds must be between 1 and 3600"))
 	}
 
 	var resp *a2av1.HeartbeatResponse
@@ -476,6 +480,14 @@ func (s *DelegationService) Heartbeat(
 
 		// First heartbeat doubles as the claim when the node has not claimed yet.
 		if !current.ClaimToken.Valid {
+			if current.DeadlineAt.Valid && !current.DeadlineAt.Time.After(s.now().UTC()) {
+				resp = &a2av1.HeartbeatResponse{
+					Renewed: false,
+					Reason:  "deadline_exceeded",
+					Status:  delegationStatusToProto(current.Status),
+				}
+				return nil
+			}
 			if claimToken == nil {
 				id := uuid.New()
 				claimToken = &id

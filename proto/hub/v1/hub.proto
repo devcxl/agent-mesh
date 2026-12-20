@@ -358,6 +358,9 @@ message SessionHeartbeatRequest {
   // refreshes a short-TTL durable waiter lease so work discovery distinguishes
   // a live approval waiter from an orphaned session after a node crash.
   string approval_batch_id = 4;
+  // Current worktree/session execution epoch held by the node. Older epochs
+  // must not extend the current epoch's deadline or refresh its waiter lease.
+  optional int64 expected_fencing_token = 5;
 }
 
 message SessionHeartbeatResponse {

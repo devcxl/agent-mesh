@@ -1992,7 +1992,6 @@ func (s *BoardService) ConvergeTerminalSessions(ctx context.Context, limit int32
 			SELECT s.id, s.workspace_id, s.status
 			FROM sessions s
 			WHERE s.status IN ('completed', 'failed', 'aborted')
-			  AND s.terminal_at >= clock_timestamp() - interval '1 hour'
 			  AND (
 			      (s.task_id IS NOT NULL AND NOT EXISTS (
 			          SELECT 1 FROM hub_idempotency_keys k

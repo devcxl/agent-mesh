@@ -437,6 +437,177 @@ func TestDelegationHeartbeatClaimIntegration(t *testing.T) {
 	}
 }
 
+func TestDelegationHeartbeatRejectsInvalidLeaseSecondsIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 4)
+	svc, _ := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	issued, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000")))
+	if err != nil {
+		t.Fatalf("IssueTicket: %v", err)
+	}
+	for _, lease := range []int32{-1, 3601} {
+		if _, err := svc.Heartbeat(ctx, connect.NewRequest(&a2av1.HeartbeatRequest{
+			DelegationId: issued.Msg.GetDelegationId(),
+			Ticket:       issued.Msg.GetTicket(),
+			WorkspaceId:  f.workspaceID.String(),
+			LeaseOwnerId: "node-test",
+			LeaseSeconds: lease,
+		})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("lease_seconds=%d error = %v, want InvalidArgument", lease, err)
+		}
+	}
+	// An explicit 0 falls back to the service default; 3600 is the boundary.
+	if _, err := svc.Heartbeat(ctx, connect.NewRequest(&a2av1.HeartbeatRequest{
+		DelegationId: issued.Msg.GetDelegationId(),
+		Ticket:       issued.Msg.GetTicket(),
+		WorkspaceId:  f.workspaceID.String(),
+		LeaseOwnerId: "node-test",
+		LeaseSeconds: 3600,
+	})); err != nil {
+		t.Fatalf("boundary lease_seconds=3600: %v", err)
+	}
+}
+
+func TestDelegationHeartbeatClaimRespectsDeadlineIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 4)
+	svc, _ := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	issued, err := svc.IssueTicket(ctx, connect.NewRequest(issueReq(f, f.execDeviceID, "1.000000")))
+	if err != nil {
+		t.Fatalf("IssueTicket: %v", err)
+	}
+	delegationID := uuid.MustParse(issued.Msg.GetDelegationId())
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE agent_delegations SET deadline_at = now() - interval '1 minute' WHERE id = $1`, delegationID)
+		return err
+	}); err != nil {
+		t.Fatalf("expire delegation deadline: %v", err)
+	}
+
+	hb, err := svc.Heartbeat(ctx, connect.NewRequest(&a2av1.HeartbeatRequest{
+		DelegationId: issued.Msg.GetDelegationId(),
+		Ticket:       issued.Msg.GetTicket(),
+		WorkspaceId:  f.workspaceID.String(),
+		LeaseOwnerId: "node-test",
+		LeaseSeconds: 60,
+	}))
+	if err != nil {
+		t.Fatalf("Heartbeat: %v", err)
+	}
+	if hb.Msg.GetRenewed() {
+		t.Fatalf("expired delegation claimed: %+v", hb.Msg)
+	}
+	if got := depsScalar[string](t, sysPool, `SELECT status FROM agent_delegations WHERE id = $1`, delegationID); got != "dispatched" {
+		t.Fatalf("status after expired claim = %q, want dispatched", got)
+	}
+	if got := depsNullableUUID(t, sysPool, `SELECT claim_token FROM agent_delegations WHERE id = $1`, delegationID); got != nil {
+		t.Fatalf("claim_token after expired claim = %v, want NULL", got)
+	}
+
+	// The SQL claim query itself must also refuse an expired deadline.
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := db.New(tx).DelegationClaim(ctx, db.DelegationClaimParams{
+			ID:           uuidToPG(delegationID),
+			ClaimToken:   uuidToPG(uuid.New()),
+			LeaseOwnerID: "node-test",
+			LeaseSeconds: 60,
+		})
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("DelegationClaim expired deadline error = %v, want ErrNoRows", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A service clock past the deadline must block the first claim as well.
+	f2 := seedDelegationFixtures(t, sysPool, 4)
+	svcFuture, err := NewDelegationService(appPool, svc.TicketIssuer(), WithDelegationClock(func() time.Time {
+		return time.Now().Add(30 * time.Minute)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued2, err := svc.IssueTicket(scopeCtx(f2), connect.NewRequest(issueReq(f2, f2.execDeviceID, "1.000000")))
+	if err != nil {
+		t.Fatalf("IssueTicket second fixture: %v", err)
+	}
+	hb2, err := svcFuture.Heartbeat(scopeCtx(f2), connect.NewRequest(&a2av1.HeartbeatRequest{
+		DelegationId: issued2.Msg.GetDelegationId(),
+		Ticket:       issued2.Msg.GetTicket(),
+		WorkspaceId:  f2.workspaceID.String(),
+		LeaseOwnerId: "node-test",
+		LeaseSeconds: 60,
+	}))
+	if err != nil {
+		t.Fatalf("Heartbeat with future clock: %v", err)
+	}
+	if hb2.Msg.GetRenewed() || hb2.Msg.GetReason() != "deadline_exceeded" {
+		t.Fatalf("future clock heartbeat = %+v, want deadline_exceeded", hb2.Msg)
+	}
+}
+
+func TestDelegationIssueTicketConcurrentDeviceLimitIntegration(t *testing.T) {
+	sysPool, appPool := db.OpenTestPools(t)
+	f := seedDelegationFixtures(t, sysPool, 1)
+	svc, _ := newTestDelegationService(t, appPool)
+	ctx := scopeCtx(f)
+
+	// A second parent session avoids serializing both issues on the same parent row,
+	// so only the device row lock can enforce max_concurrent_sessions atomically.
+	secondParent := uuid.New()
+	if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO sessions (id, workspace_id, agent_id, device_id, max_budget_usd, status, session_depth, call_chain)
+			VALUES ($1, $2, $3, $4, 5.0000, 'active', 0, '{}')`,
+			secondParent, f.workspaceID, f.sourceAgent, f.execDeviceID)
+		return err
+	}); err != nil {
+		t.Fatalf("insert second parent session: %v", err)
+	}
+
+	reqA := issueReq(f, f.execDeviceID, "1.000000")
+	reqB := issueReq(f, f.execDeviceID, "1.000000")
+	reqB.ParentSessionId = secondParent.String()
+	reqs := []*a2av1.IssueTicketRequest{reqA, reqB}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range reqs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = svc.IssueTicket(ctx, connect.NewRequest(reqs[i]))
+		}(i)
+	}
+	wg.Wait()
+
+	succeeded, limited := 0, 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			succeeded++
+		case connect.CodeOf(err) == connect.CodeResourceExhausted:
+			limited++
+		default:
+			t.Fatalf("unexpected IssueTicket error: %v", err)
+		}
+	}
+	if succeeded != 1 || limited != 1 {
+		t.Fatalf("concurrent IssueTicket succeeded=%d limited=%d, want 1/1", succeeded, limited)
+	}
+	if got := depsScalar[int](t, sysPool, `
+		SELECT count(*)::int FROM agent_delegations
+		WHERE target_device_id = $1 AND status IN ('pending', 'dispatched', 'running', 'waiting_approval')`,
+		f.execDeviceID); got != 1 {
+		t.Fatalf("active delegations for device = %d, want 1", got)
+	}
+}
+
 func TestDelegationReturnArtifactConflictIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
 	f := seedDelegationFixtures(t, sysPool, 4)

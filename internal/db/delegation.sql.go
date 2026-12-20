@@ -56,6 +56,7 @@ SET status            = 'running',
 WHERE id = $4::uuid
   AND status IN ('pending', 'dispatched')
   AND (next_retry_at IS NULL OR next_retry_at <= now())
+  AND (deadline_at IS NULL OR deadline_at > now())
 RETURNING id, workspace_id, parent_session_id, child_session_id, trigger_block_id, source_agent_id, source_device_id, target_agent_id, target_device_id, target_endpoint_id, collaboration_mode, delegation_depth, call_chain, budget_limit_usd, spent_usd, git_sync_ref, git_patch_attachment_id, input_payload, output_payload, status, timeout_seconds, dispatched_at, completed_at, created_at, reserved_budget_usd, ticket_jti, ticket_expires_at, claim_token, lease_owner_id, lease_expires_at, last_heartbeat_at, fencing_token, attempt_count, max_attempts, next_retry_at, deadline_at, base_commit_sha, git_bundle_attachment_id, return_git_sync_ref, return_patch_attachment_id, return_commit_sha, merge_status, updated_at
 `
 
@@ -502,6 +503,7 @@ SELECT
     max_concurrent_sessions
 FROM devices
 WHERE id = $1::uuid
+FOR UPDATE
 `
 
 type DelegationGetDeviceRow struct {

@@ -31,7 +31,8 @@ SELECT
     status,
     max_concurrent_sessions
 FROM devices
-WHERE id = sqlc.arg(device_id)::uuid;
+WHERE id = sqlc.arg(device_id)::uuid
+FOR UPDATE;
 
 -- name: DelegationGetDeviceWorkspace :one
 SELECT
@@ -182,6 +183,7 @@ SET status            = 'running',
 WHERE id = sqlc.arg(id)::uuid
   AND status IN ('pending', 'dispatched')
   AND (next_retry_at IS NULL OR next_retry_at <= now())
+  AND (deadline_at IS NULL OR deadline_at > now())
 RETURNING *;
 
 -- name: DelegationSetStatus :execrows
