@@ -105,8 +105,21 @@ export function attachmentLink(payload) {
   if (!parsed) return "";
   const candidate = parsed.downloadUrl || parsed.download_url || parsed.url || parsed.href || "";
   if (typeof candidate !== "string") return "";
-  if (!/^(https?:|\/)/i.test(candidate)) return "";
-  return candidate;
+  // Reject control characters (and backslashes) that URL parsers may strip or
+  // normalize into a protocol-relative authority.
+  if (/[\u0000-\u001f\u007f\\]/.test(candidate)) return "";
+  if (/^https?:\/\//i.test(candidate)) {
+    try {
+      const url = new URL(candidate);
+      if (url.protocol === "http:" || url.protocol === "https:") return candidate;
+    } catch {
+      return "";
+    }
+    return "";
+  }
+  // Same-origin relative paths only: a single leading slash, never //host.
+  if (candidate.startsWith("/") && !candidate.startsWith("//")) return candidate;
+  return "";
 }
 
 // attachmentMeta reads the Hub-enriched attachment payload written by

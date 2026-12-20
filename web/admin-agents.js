@@ -28,16 +28,22 @@ export function canEditAgent(view, agent) {
   return Boolean(agent.workspaceId) && agent.workspaceId === workspaceId;
 }
 
-export async function loadAgentsSection(view) {
-  const workspaceId = view.activeWorkspaceId();
+export async function loadAgentsSection(view, options = {}) {
+  const workspaceId = options.workspaceId || view.activeWorkspaceId();
+  const isCurrent =
+    typeof options.isCurrent === "function"
+      ? options.isCurrent
+      : () => view.activeWorkspaceId() === workspaceId;
   const [result, models, tools] = await Promise.all([
     listAgents(workspaceId, { includeGlobal: true }),
     listModels({ workspaceId, includeGlobal: true }),
     listBuiltinCatalog(workspaceId).catch(() => []),
   ]);
+  if (!isCurrent()) return false;
   view.agents = result.agents;
   view.models = models;
   view.builtinTools = tools;
+  return true;
 }
 
 export function ensureAgentSelection(view) {
@@ -121,7 +127,8 @@ export async function saveAgent(view, input, existing = null) {
     ? await updateAgent(workspaceId, existing.id, payload)
     : await createAgent(workspaceId, payload);
   view.showToast(t(existing ? "admin.agents.saved" : "admin.agents.created"));
-  await loadAgentsSection(view);
+  const applied = await loadAgentsSection(view, { workspaceId });
+  if (!applied) return saved;
   if (saved?.id) view.selection.agents = saved.id;
   ensureAgentSelection(view);
   view.refresh();
@@ -134,7 +141,9 @@ export async function removeAgent(view, agent) {
   await deleteAgent(view.activeWorkspaceId(), agent.id);
   view.showToast(t("admin.agents.deleted"));
   if (view.selection.agents === agent.id) view.selection.agents = "";
-  await loadAgentsSection(view);
+  const workspaceId = view.activeWorkspaceId();
+  const applied = await loadAgentsSection(view, { workspaceId });
+  if (!applied) return;
   ensureAgentSelection(view);
   view.refresh();
 }

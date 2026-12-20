@@ -115,6 +115,9 @@ export class AdminView {
     this.loading = false;
     this.error = "";
     this.loadSeq = 0;
+    this.membersRequestSeq = 0;
+    this.devicesRequestSeq = 0;
+    this.agentsRequestSeq = 0;
     this.memberSearchTimer = 0;
     this.memorySearchTimer = 0;
 
@@ -317,14 +320,31 @@ export class AdminView {
 
   setWorkspace(workspaceId) {
     const next = this.resolveWorkspaceId(workspaceId);
-    if (next !== this.workspaceId) this.resetPhaseBState();
+    if (next !== this.workspaceId) {
+      // Invalidate every in-flight load before clearing tenant-scoped state so
+      // a late response from the previous workspace cannot repopulate it.
+      this.loadSeq += 1;
+      this.membersRequestSeq += 1;
+      this.devicesRequestSeq += 1;
+      this.agentsRequestSeq += 1;
+      this.members = [];
+      this.devices = [];
+      this.agents = [];
+      this.builtinTools = [];
+      this.selection.members = "";
+      this.selection.devices = "";
+      this.selection.agents = "";
+      this.loading = false;
+      this.resetPhaseBState();
+    }
     this.workspaceId = next;
     this.onAccessChange(this.hasAccess(workspaceId || ""));
   }
 
   async open() {
     if (!this.identity) await this.refreshIdentity();
-    this.workspaceId = this.resolveWorkspaceId((this.getState() || {}).workspaceId || "");
+    const next = this.resolveWorkspaceId((this.getState() || {}).workspaceId || "");
+    if (next !== this.workspaceId) this.setWorkspace(next);
     if (!this.hasAccess((this.getState() || {}).workspaceId || "")) {
       render(this);
       return;
@@ -375,6 +395,9 @@ export class AdminView {
     this.loading = false;
     this.error = "";
     this.loadSeq += 1;
+    this.membersRequestSeq += 1;
+    this.devicesRequestSeq += 1;
+    this.agentsRequestSeq += 1;
     this.onAccessChange(false);
   }
 
@@ -393,15 +416,20 @@ export class AdminView {
       render(this);
       return;
     }
-    this.workspaceId = this.resolveWorkspaceId(this.workspaceId || (this.getState() || {}).workspaceId);
+    const nextWorkspaceId = this.resolveWorkspaceId(
+      this.workspaceId || (this.getState() || {}).workspaceId,
+    );
+    if (nextWorkspaceId !== this.workspaceId) this.setWorkspace(nextWorkspaceId);
+    this.workspaceId = nextWorkspaceId;
+    const workspaceId = this.workspaceId;
     const seq = ++this.loadSeq;
     this.loading = true;
     this.error = "";
     render(this);
     try {
       if (this.section === "workspaces") await this.loadWorkspaces();
-      else if (this.section === "members") await this.loadMembers();
-      else if (this.section === "devices") await this.loadDevices();
+      else if (this.section === "members") await this.loadMembers({ seq, workspaceId });
+      else if (this.section === "devices") await this.loadDevices({ seq, workspaceId });
       else if (this.section === "models") await loadCatalogSection(this);
       else if (this.section === "secrets") await loadSecretsSection(this);
       else if (this.section === "notifications") await loadNotificationsSection(this);
@@ -410,7 +438,7 @@ export class AdminView {
       else if (this.section === "a2a") await loadDelegationsSection(this);
       else if (this.section === "audit") await loadAuditSection(this);
       else if (this.section === "deliveries") await loadDeliverySection(this);
-      else await this.loadAgents();
+      else await this.loadAgents({ seq, workspaceId });
       if (seq !== this.loadSeq) return;
       this.ensureSelection();
     } catch (err) {
@@ -447,22 +475,49 @@ export class AdminView {
     this.workspaces = await listWorkspaces({ includeArchived: true });
   }
 
-  async loadMembers() {
-    if (!this.canEditWorkspace(this.activeWorkspaceId())) {
-      this.members = [];
-      return;
+  isDataRequestCurrent(kind, requestSeq, workspaceId, loadSeq) {
+    if (requestSeq !== this[`${kind}RequestSeq`]) return false;
+    if (workspaceId !== this.activeWorkspaceId()) return false;
+    if (loadSeq !== undefined && loadSeq !== this.loadSeq) return false;
+    return true;
+  }
+
+  async loadMembers(options = {}) {
+    const workspaceId = options.workspaceId || this.activeWorkspaceId();
+    const requestSeq = ++this.membersRequestSeq;
+    const loadSeq = options.seq;
+    if (!this.canEditWorkspace(workspaceId)) {
+      if (this.isDataRequestCurrent("members", requestSeq, workspaceId, loadSeq)) {
+        this.members = [];
+        return true;
+      }
+      return false;
     }
-    const result = await listMembers(this.activeWorkspaceId(), { query: this.membersQuery });
+    const result = await listMembers(workspaceId, { query: this.membersQuery });
+    if (!this.isDataRequestCurrent("members", requestSeq, workspaceId, loadSeq)) return false;
     this.members = result.members;
+    return true;
   }
 
-  async loadDevices() {
-    const result = await listDevices(this.activeWorkspaceId(), { filter: this.deviceFilter });
+  async loadDevices(options = {}) {
+    const workspaceId = options.workspaceId || this.activeWorkspaceId();
+    const requestSeq = ++this.devicesRequestSeq;
+    const loadSeq = options.seq;
+    const result = await listDevices(workspaceId, { filter: this.deviceFilter });
+    if (!this.isDataRequestCurrent("devices", requestSeq, workspaceId, loadSeq)) return false;
     this.devices = result.devices;
+    return true;
   }
 
-  async loadAgents() {
-    await loadAgentsSection(this);
+  async loadAgents(options = {}) {
+    const workspaceId = options.workspaceId || this.activeWorkspaceId();
+    const requestSeq = ++this.agentsRequestSeq;
+    const loadSeq = options.seq;
+    const applied = await loadAgentsSection(this, {
+      workspaceId,
+      isCurrent: () => this.isDataRequestCurrent("agents", requestSeq, workspaceId, loadSeq),
+    });
+    return Boolean(applied);
   }
 
   // --- navigation --------------------------------------------------------
@@ -541,14 +596,18 @@ export class AdminView {
   onMemberSearch() {
     this.membersQuery = String(this.refs.search?.value || "");
     if (this.memberSearchTimer) window.clearTimeout(this.memberSearchTimer);
+    const workspaceId = this.activeWorkspaceId();
     this.memberSearchTimer = window.setTimeout(() => {
       this.memberSearchTimer = 0;
-      this.loadMembers()
-        .then(() => {
+      if (this.section !== "members" || this.activeWorkspaceId() !== workspaceId) return;
+      this.loadMembers({ workspaceId })
+        .then((applied) => {
+          if (!applied || this.activeWorkspaceId() !== workspaceId) return;
           this.ensureSelection();
           render(this);
         })
         .catch((err) => {
+          if (this.activeWorkspaceId() !== workspaceId) return;
           this.error = describeError(err);
           render(this);
         });

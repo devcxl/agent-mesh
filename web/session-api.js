@@ -10,13 +10,16 @@ const CLOSE_SESSION = "/hub.v1.HubControlService/CloseSession";
 
 // appendUserMessage sends one user turn. `blocks` is the proto-JSON shape:
 // [{blockType:"BLOCK_TYPE_TEXT", content}, {blockType:"BLOCK_TYPE_ATTACHMENT", attachmentId}].
-export function appendUserMessage({ workspaceId, sessionId, blocks }) {
+// Callers retrying the same pending turn must pass the same idempotencyKey so
+// the Hub replays the committed message instead of appending a duplicate.
+export function appendUserMessage({ workspaceId, sessionId, blocks, idempotencyKey }) {
+  const key = String(idempotencyKey || "").trim() || newIdempotencyKey();
   return rpc(
     APPEND_USER_MESSAGE,
     {
       workspaceId,
       sessionId,
-      idempotencyKey: newIdempotencyKey(),
+      idempotencyKey: key,
       blocks: Array.isArray(blocks) ? blocks : [],
     },
     { workspaceId },
