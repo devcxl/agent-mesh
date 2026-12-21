@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +24,7 @@ import (
 	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/audit"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -790,7 +790,7 @@ func (s *Service) ListWorkspaces(
 		pageSize = 200
 	}
 
-	offset, err := decodePageOffset(req.Msg.GetPageToken())
+	offset, err := connectx.DecodePageOffset(req.Msg.GetPageToken())
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
@@ -835,7 +835,7 @@ func (s *Service) ListWorkspaces(
 
 	if len(items) > pageSize {
 		items = items[:pageSize]
-		nextToken = encodePageOffset(offset + pageSize)
+		nextToken = connectx.EncodePageOffset(offset + pageSize)
 	}
 
 	return connect.NewResponse(&authv1.ListWorkspacesResponse{
@@ -1619,11 +1619,11 @@ func scanWorkspaceRow(row rowScanner) (*authv1.Workspace, error) {
 	return &authv1.Workspace{
 		Id:                    id.String(),
 		Name:                  name,
-		Description:           derefString(description),
-		RepoUrl:               derefString(repoURL),
+		Description:           connectx.DerefString(description),
+		RepoUrl:               connectx.DerefString(repoURL),
 		DefaultBranch:         defaultBranch,
-		GitSecretId:           uuidPtrToString(gitSecretID),
-		SystemPrompt:          derefString(systemPrompt),
+		GitSecretId:           connectx.UUIDPtrStringNonNil(gitSecretID),
+		SystemPrompt:          connectx.DerefString(systemPrompt),
 		SettingsJson:          string(settingsBytes),
 		Status:                workspaceStatusToProto(status),
 		OwnerUserId:           ownerID.String(),
@@ -1682,43 +1682,10 @@ func nullableString(s string) *string {
 	return &t
 }
 
-func derefString(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
-}
-
-func uuidPtrToString(p *uuid.UUID) string {
-	if p == nil || *p == uuid.Nil {
-		return ""
-	}
-	return p.String()
-}
-
-func encodePageOffset(offset int) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(offset)))
-}
-
-func decodePageOffset(token string) (int, error) {
-	if strings.TrimSpace(token) == "" {
-		return 0, nil
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil {
-		return 0, errors.New("invalid page_token")
-	}
-	offset, err := strconv.Atoi(string(raw))
-	if err != nil || offset < 0 {
-		return 0, errors.New("invalid page_token")
-	}
-	return offset, nil
-}
-
 func userRowToProto(u userRow) *authv1.User {
 	return &authv1.User{
 		Id:           u.ID.String(),
-		Email:        derefString(u.Email),
+		Email:        connectx.DerefString(u.Email),
 		DisplayName:  u.DisplayName,
 		SystemRole:   systemRoleToProto(u.SystemRole),
 		Status:       userStatusToProto(u.Status),

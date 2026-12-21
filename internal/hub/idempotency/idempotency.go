@@ -29,6 +29,14 @@ const (
 	MaxKeyLen = 160
 )
 
+// ValidateKey rejects idempotency keys longer than MaxKeyLen.
+func ValidateKey(key string) error {
+	if len(key) > MaxKeyLen {
+		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", MaxKeyLen))
+	}
+	return nil
+}
+
 var (
 	// ErrConflict is returned when a key is reused with a different operation or payload.
 	ErrConflict = errors.New("idempotency: key reused with different payload")

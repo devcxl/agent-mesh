@@ -16,6 +16,7 @@ import (
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/audit"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
 	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
@@ -45,8 +46,8 @@ func (s *Service) UpdateWorkspace(
 		return nil, err
 	}
 	idemKey := strings.TrimSpace(req.Msg.GetIdempotencyKey())
-	if len(idemKey) > idempotency.MaxKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", idempotency.MaxKeyLen))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
 
 	// Validate a git credential binding before the write transaction. The
@@ -165,8 +166,8 @@ func (s *Service) ArchiveWorkspace(
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("workspace_id is required"))
 	}
 	idemKey := strings.TrimSpace(req.Msg.GetIdempotencyKey())
-	if len(idemKey) > idempotency.MaxKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", idempotency.MaxKeyLen))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
 
 	scope := db.Scope{UserID: p.UserID, WorkspaceID: &wsID}
@@ -459,14 +460,14 @@ func workspaceRecordToProto(w db.Workspace) (*authv1.Workspace, error) {
 	return &authv1.Workspace{
 		Id:                    uuid.UUID(w.ID.Bytes).String(),
 		Name:                  w.Name,
-		Description:           derefString(w.Description),
-		RepoUrl:               derefString(w.RepoUrl),
+		Description:           connectx.DerefString(w.Description),
+		RepoUrl:               connectx.DerefString(w.RepoUrl),
 		DefaultBranch:         w.DefaultBranch,
-		GitSecretId:           uuidPtrToString(pgUUIDToPtr(w.GitSecretID)),
-		SystemPrompt:          derefString(w.SystemPrompt),
+		GitSecretId:           connectx.UUIDPtrStringNonNil(pgUUIDToPtr(w.GitSecretID)),
+		SystemPrompt:          connectx.DerefString(w.SystemPrompt),
 		SettingsJson:          string(w.Settings),
 		Status:                workspaceStatusToProto(w.Status),
-		OwnerUserId:           uuidPtrToString(pgUUIDToPtr(w.OwnerUserID)),
+		OwnerUserId:           connectx.UUIDPtrStringNonNil(pgUUIDToPtr(w.OwnerUserID)),
 		WorkspaceMode:         workspaceModeToProto(w.WorkspaceMode),
 		TagVocabVersion:       w.TagVocabVersion,
 		MonthlyBudgetUsd:      monthlyBudget,

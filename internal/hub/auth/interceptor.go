@@ -66,10 +66,10 @@ func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 	return p, true
 }
 
-// ScopeFromContext derives a fail-closed db.Scope from the Principal in ctx.
+// scopeFromPrincipal derives a fail-closed db.Scope from the Principal in ctx.
 // For human user principals (IsUser == true), DeviceID is intentionally omitted so PostgreSQL
 // RLS policies evaluate strictly against user membership/role rather than device execute grants.
-func ScopeFromContext(ctx context.Context) (db.Scope, bool) {
+func scopeFromPrincipal(ctx context.Context) (db.Scope, bool) {
 	p, ok := PrincipalFromContext(ctx)
 	if !ok {
 		return db.Scope{}, false

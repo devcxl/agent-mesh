@@ -16,6 +16,7 @@ import (
 
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
 )
 
 const (
@@ -370,7 +371,7 @@ func (s *Service) loadActiveUser(ctx context.Context, userID uuid.UUID) (userRow
 func passkeyUserFromRow(u userRow) PasskeyUser {
 	return PasskeyUser{
 		ID:          u.ID,
-		Email:       derefString(u.Email),
+		Email:       connectx.DerefString(u.Email),
 		DisplayName: u.DisplayName,
 	}
 }
