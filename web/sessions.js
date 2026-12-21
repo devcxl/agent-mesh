@@ -340,7 +340,15 @@ export class SessionsView {
     ]);
     row.appendChild(meta);
 
+    const statusLabel =
+      humanizeEnum(`SESSION_STATUS_${status}`, "SESSION_STATUS_") || t("session.statusFallback");
     const stats = el("span", { class: "sr-stats" }, [
+      el("span", {
+        class: "sr-status",
+        text: statusLabel,
+        attrs: { "data-testid": "session-row-status" },
+      }),
+      el("span", { text: "·" }),
       el("span", { text: budgetLabel(session) }),
       el("span", { text: "·" }),
       el("span", {

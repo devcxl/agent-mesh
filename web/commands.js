@@ -39,7 +39,7 @@ export function buildCommands({ state, getLocale, getThemeChoice, actions, canAd
     group: t("palette.actions"),
     label: t("palette.theme"),
     icon: "#i-sun",
-    hint: getThemeChoice(),
+    hint: t(`settings.${getThemeChoice()}`),
     run: () => actions.toggleTheme(),
   });
   commands.push({
@@ -47,7 +47,7 @@ export function buildCommands({ state, getLocale, getThemeChoice, actions, canAd
     group: t("palette.actions"),
     label: t("palette.language"),
     icon: "#i-globe",
-    hint: getLocale(),
+    hint: getLocale() === "zh-CN" ? "中文" : "English",
     run: () => actions.setLocaleChoice(getLocale() === "en" ? "zh-CN" : "en"),
   });
   commands.push({

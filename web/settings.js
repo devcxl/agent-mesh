@@ -400,7 +400,7 @@ export class SettingsView {
     if (!chip || !button) return;
 
     let chipText = t("settings.pushStatus.off");
-    let detail = t("settings.pushEnable");
+    let detail = t("settings.pushEnableHint");
     let canEnable = true;
     let enabled = Boolean(state.registered);
 

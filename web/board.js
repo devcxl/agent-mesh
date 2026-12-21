@@ -68,6 +68,8 @@ export class BoardView {
     this.streamWorkspace = "";
     this.streamErrorNotified = false;
     this.refreshTimer = null;
+    this.keyboardFocusTaskId = "";
+    this.focusRestoreTimer = null;
 
     this.dialogs = new TaskDialogs({ view: this, showToast: this.showToast });
     this.tagManagerView = new TagManager({ view: this, showToast: this.showToast });
@@ -282,8 +284,22 @@ export class BoardView {
     renderTagFilters(this);
     this.renderOnboarding();
     renderColumns(this);
+    this.restoreKeyboardFocus();
     this.updateToolbar();
     if (this.selectedTaskId) this.renderTaskDetail();
+  }
+
+  restoreKeyboardFocus() {
+    if (!this.keyboardFocusTaskId) return;
+    const card = [...(this.refs.columns?.querySelectorAll('[data-testid="task-card"]') || [])].find(
+      (node) => node.dataset.taskId === this.keyboardFocusTaskId,
+    );
+    if (!card) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== card && !active.classList?.contains("task-card")) {
+      return;
+    }
+    card.focus({ preventScroll: true });
   }
 
   onboardingDismissKey(workspaceId) {
@@ -511,7 +527,7 @@ export class BoardView {
     if (key === "ArrowLeft" || key === "ArrowRight") {
       const delta = key === "ArrowLeft" ? -1 : 1;
       const nextColumn = columns[(columnIndex + delta + columns.length) % columns.length];
-      if (nextColumn) this.moveTask(task.id, nextColumn.id, 0);
+      if (nextColumn) this.moveCardWithFocus(task.id, nextColumn.id, 0);
       return;
     }
     const siblings = visibleTasks(this)
@@ -522,7 +538,22 @@ export class BoardView {
     );
     const effective = currentIndex === -1 ? siblings.length : currentIndex;
     const nextIndex = key === "ArrowUp" ? Math.max(0, effective - 1) : effective + 1;
-    this.moveTask(task.id, currentColumn, nextIndex);
+    this.moveCardWithFocus(task.id, currentColumn, nextIndex);
+  }
+
+  async moveCardWithFocus(taskId, columnId, index) {
+    this.keyboardFocusTaskId = taskId;
+    const response = await this.moveTask(taskId, columnId, index);
+    if (!response) {
+      this.keyboardFocusTaskId = "";
+      return;
+    }
+    this.restoreKeyboardFocus();
+    if (this.focusRestoreTimer) clearTimeout(this.focusRestoreTimer);
+    this.focusRestoreTimer = setTimeout(() => {
+      this.focusRestoreTimer = null;
+      this.keyboardFocusTaskId = "";
+    }, 600);
   }
 
   selectTask(taskId, options = {}) {

@@ -82,6 +82,13 @@ export function renderCounts(refs, state) {
     mobileBadge.textContent = String(state.approvals);
     mobileBadge.hidden = state.approvals === 0;
   }
+  const needsYou = document.getElementById("board-needs-you");
+  if (needsYou) {
+    needsYou.textContent =
+      state.approvals > 0
+        ? t("board.needsYouCount", { count: state.approvals })
+        : t("board.needsYou");
+  }
 }
 
 export function updateConnection(refs) {

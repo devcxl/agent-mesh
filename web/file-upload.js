@@ -94,6 +94,7 @@ export class AttachmentUploader {
       }
       setProgress(1, t("files.upload.done"));
       row.dataset.state = "done";
+      setTimeout(() => row.remove(), 3000);
       if (typeof this.onUploaded === "function") {
         this.onUploaded(file, created.attachmentId);
       }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	hubv1connect "github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
+	toolv1connect "github.com/devcxl/agent-mesh/gen/proto/tool/v1/toolv1connect"
 )
 
 func TestPublicHubControlAllowlist(t *testing.T) {
@@ -38,6 +39,23 @@ func TestPublicHubControlAllowlist(t *testing.T) {
 		if isPublicAllowedHubControlProcedure(path) {
 			t.Fatalf("%s must stay internal-only", path)
 		}
+	}
+}
+
+func TestGuardPublicBuiltinToolAllowsOnlyCatalog(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	guarded := guardPublicBuiltinTool(next)
+
+	rec := httptest.NewRecorder()
+	guarded.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, toolv1connect.BuiltinToolServiceListBuiltinCatalogProcedure, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ListBuiltinCatalog status = %d, want 200", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	guarded.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, toolv1connect.BuiltinToolServiceExecuteBuiltinProcedure, nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("ExecuteBuiltin status = %d, want 403", rec.Code)
 	}
 }
 

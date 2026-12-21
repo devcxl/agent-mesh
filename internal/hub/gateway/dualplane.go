@@ -283,7 +283,9 @@ func NewDualPlaneServer(cfg DualPlaneConfig, deps ServerDeps) (*DualPlaneServer,
 	if deps.BuiltinToolService != nil {
 		toolPath, toolHandler := toolv1connect.NewBuiltinToolServiceHandler(deps.BuiltinToolService, handlerOpts...)
 		internalMux.Handle(toolPath, toolHandler)
-		publicMux.Handle(toolPath, rejectPublicInternalOnlyHandler())
+		// The admin console's agent editor needs the read-only builtin catalog;
+		// execution RPCs stay WG-only.
+		publicMux.Handle(toolPath, guardPublicBuiltinTool(toolHandler))
 	}
 
 	if gwServer != nil {
@@ -559,10 +561,25 @@ func rejectPublicInternalOnlyHandler() http.Handler {
 	})
 }
 
+func isPublicAllowedBuiltinToolProcedure(path string) bool {
+	return path == toolv1connect.BuiltinToolServiceListBuiltinCatalogProcedure
+}
+
+func guardPublicBuiltinTool(next http.Handler) http.Handler {
+	reject := rejectPublicInternalOnlyHandler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isPublicAllowedBuiltinToolProcedure(r.URL.Path) {
+			reject.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func withPublicMiddlewares(next http.Handler, cfg DualPlaneConfig, limiter *keyedRateLimiter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 1. Internal WireGuard-only RPC guard (defense-in-depth at outer middleware too).
-		if strings.HasPrefix(r.URL.Path, "/tool.v1.BuiltinToolService/") ||
+		if (strings.HasPrefix(r.URL.Path, "/tool.v1.BuiltinToolService/") && !isPublicAllowedBuiltinToolProcedure(r.URL.Path)) ||
 			(strings.HasPrefix(r.URL.Path, "/hub.v1.HubControlService/") && !isPublicAllowedHubControlProcedure(r.URL.Path)) {
 			writeConnectJSONError(w, http.StatusForbidden, "permission_denied", "procedure requires internal WireGuard plane")
 			return
