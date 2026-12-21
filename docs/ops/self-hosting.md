@@ -1,6 +1,6 @@
 # 自托管部署指南（v0.0.1-beta）
 
-> 适用版本：**v0.0.1-beta**（当前 beta.16）。数据库 schema 版本 **v27**（迁移 `00001`~`00027`，`00017` 为空号；45 张表 / 41 张 FORCE RLS）。
+> 适用版本：**v0.0.1-beta**（当前 beta.17）。数据库 schema 版本 **v27**（迁移 `00001`~`00027`，`00017` 为空号；45 张表 / 41 张 FORCE RLS）。
 > 适用范围：单机公网 Hub（Linux VPS）+ PostgreSQL 16/pgvector + WireGuard 星型中继；Node 支持 Linux/macOS/Windows；Desktop 支持 Linux/macOS/Windows。
 >
 > 本文只覆盖**部署与运维**。架构与协议见 [overview.md](../architecture/overview.md)、[hub.md](../architecture/hub.md)、[node.md](../architecture/node.md)。数据库升级见 [migrations.md](../database/migrations.md)，密钥托管见 [backup-secrets.md](backup-secrets.md)，灾难恢复见 [dr-runbook.md](dr-runbook.md)，观测见 [observability.md](observability.md)。
@@ -795,6 +795,13 @@ journalctl -u agent-hub -n 50 --no-pager
 2. **Hub 与内嵌 Web 升级**：替换 `agent-hub` 为 beta.16 二进制并重启，验证 `/healthz`、`/readyz` 200 与 Service Worker 缓存版本 `agentmesh-shell-v15`（Web 资源未变）。Hub 侧行为与 beta.15 一致。
 3. **Node 升级（推荐，功能生效点）**：替换 `agent-node` 为 beta.16 产物并重启节点。默认 `rule_based` 且未配置 `allow_cmd_prefixes` 时，工作树根内非危险的简单命令与根内读写直接免审批；危险可执行文件、破坏性 git 子命令与 `find -delete/-exec` 仍强制审批，Shell AST 守卫与显式策略语义不变。
 4. **回滚**：数据库与 Web 未变，回滚只需恢复 beta.15 的 `agent-hub`/`agent-node` 二进制并重启（`cp /usr/local/bin/agent-hub.bak-beta.15 /usr/local/bin/agent-hub && systemctl restart agent-hub`）。
+
+**beta.16 → beta.17（schema v27 不变，无数据库迁移）**：
+
+1. **无需迁移**：beta.17 不新增迁移或表结构；`goose version` 保持 **27**（45 张表 / 41 张 FORCE RLS）。
+2. **Hub 与内嵌 Web 升级**：替换 `agent-hub` 为 beta.17 二进制并重启，验证 `/healthz`、`/readyz` 200 与 Service Worker 缓存版本 `agentmesh-shell-v16`。Web 修复移动端管理入口、看板审批收件箱入口、键盘拖拽焦点、会话状态文字、文件上传成功行、设置推送说明、命令面板提示、管理台记忆信任筛选文案；管理台智能体编辑器现在可通过公网只读 `ListBuiltinCatalog` 获取内置工具目录，执行类工具 RPC 仍保持 WireGuard 内网限制。
+3. **Node / CLI / Desktop 升级**：按需替换为 beta.17 产物并重启（本题主要变更在 Hub 内嵌 Web 与公网网关）。
+4. **回滚**：数据库与 Web 不涉及迁移，恢复 beta.16（或 beta.15）的 `agent-hub` 二进制并重启即可；若需回退工具目录公开读取能力，同时回退到 beta.16 二进制。
 
 ### 6.2 密钥轮换
 

@@ -5,7 +5,7 @@
 
 多端协同 AI Coding Agent 工作台：**公网 Hub 星型 WireGuard 中继 + 端侧零出站沙箱执行节点 + Web/PWA 与 MyGo 原生桌面端**，同时支持**个人零配置**与**小团队 RBAC 隔离**的多设备并行编码、跨机多 AI 委派、远程审批、任务看板与工作空间标签管理。
 
-> **当前版本**：`v0.0.1-beta.16`（PostgreSQL 16 + pgvector schema **v27**；`agent-hub` 已内置数据库迁移与 Web/PWA 控制台）。完整分期进度与测试基线见[实施路线图](docs/architecture/roadmap.md)与[验收矩阵](docs/dev/architecture/acceptance-matrix.md)。
+> **当前版本**：`v0.0.1-beta.17`（PostgreSQL 16 + pgvector schema **v27**；`agent-hub` 已内置数据库迁移与 Web/PWA 控制台）。完整分期进度与测试基线见[实施路线图](docs/architecture/roadmap.md)与[验收矩阵](docs/dev/architecture/acceptance-matrix.md)。
 
 ## 5 分钟本地快速体验
 
@@ -41,7 +41,7 @@ docker compose exec hub agent-hub bootstrap \
 - 已交付：**检查点恢复收敛（beta.10 起默认仅对话恢复）**：默认/发布构建**不暴露破坏性工作树恢复**（仅 `-tags agentmesh_restore_dev` 开发/CI 能力），Desktop 先调用只读 Hub `PreflightRestoreCheckpoint`（鉴权/fencing/active-epoch 预检）再调用 Hub `RestoreCheckpoint` 切换对话分支（不调用 Node restore/complete/status/reconcile），并在 UI/状态/横幅明确说明本地文件与 Git 工作树未改变；未解决/损坏的 `restore-state` 触发 fail-closed 隔离（single/follow 拒绝执行，daemon 跳过受影响工作树，保留 artifact 并在 `/v1/status` 暴露），Hub preflight/restore 强制写权限（[#165](https://github.com/devcxl/agent-mesh/pull/165)、[#167](https://github.com/devcxl/agent-mesh/pull/167)；[#84](https://github.com/devcxl/agent-mesh/issues/84) 仍开放，后续独立 PR 启用）；
 - 已交付：443/TCP WSS 弱网降级（[#24](https://github.com/devcxl/agent-mesh/issues/24)）；
 - 仍开放：破坏性工作树恢复启用（[#84](https://github.com/devcxl/agent-mesh/issues/84)，后续独立 PR）、daemon 运维边界剩余项（[#154](https://github.com/devcxl/agent-mesh/issues/154)：Windows live daemon E2E、A2A daemon 模式）、投递重试/审计与用量扩展/真实嵌入（[#155](https://github.com/devcxl/agent-mesh/issues/155)）、MyGo 前置 Spike 收尾（[#4](https://github.com/devcxl/agent-mesh/issues/4)）、Windows AppContainer（[#42](https://github.com/devcxl/agent-mesh/issues/42)）及 [#43–#52](https://github.com/devcxl/agent-mesh/issues/43) 中的后续增强；
-- **beta.16 本地发版前校验基线**：简化节点命令审批——默认 `rule_based` 策略且未配置 `allow_cmd_prefixes` 时，位于工作树根内、非危险的简单命令（以及根内 `write_file`/`edit_file`/`fetch_attachment`）直接免审批；`sudo`/`rm`/`curl`/解释器包装等危险可执行文件、破坏性 git 子命令（`push`/`reset --hard`/`clean -f`）与 `find -delete/-exec` 仍强制审批，链式/管道/重定向/命令替换继续由 Shell AST 守卫拦截；显式 `allow_cmd_prefixes`、`require_approval`、`deny` 与 `deny_patterns` 语义保持不变。schema 仍为 **v27**（无新迁移，45 张表 / 41 张 FORCE RLS）。`go test ./internal/node/...`、`go vet ./internal/node/policy/...`、根 `go test ./...` 由 CI 与本地校验覆盖；DB 实库与发布 workflow 由 GitHub Actions 执行，详见 `docs/dev/architecture/acceptance-matrix.md`。
+- **beta.17 本地发版前校验基线**：Web/PWA 交互与功能修复——移动端底部导航恢复“管理”入口；看板“审批收件箱”明确跳转并显示待处理数；键盘移动任务后保持焦点；会话列表补充状态文字；文件上传成功行自动收起；设置推送说明与命令面板提示本地化；管理台记忆信任筛选文案补齐、智能体工具选择器通过公网只读目录可用（执行类 RPC 仍限 WireGuard 内网）。schema 仍为 **v27**（无新迁移，45 张表 / 41 张 FORCE RLS），Service Worker 缓存版本 `agentmesh-shell-v16`。`go test ./...`、`go vet ./...`、Web 单元测试与 Chromium 页面走查通过；DB 实库与发布 workflow 由 GitHub Actions 执行，详见 `docs/dev/architecture/acceptance-matrix.md`。
 
 ## Web / Desktop 飞行控制台
 

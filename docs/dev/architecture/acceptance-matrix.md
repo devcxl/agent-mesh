@@ -1,9 +1,10 @@
 # Acceptance matrix
 
-Status as of 2026-12-21, integration release `v0.0.1-beta.16` (beta.15
-security/reliability hardening plus default auto-approval for non-dangerous
-commands and workspace-confined writes; dangerous executables, destructive git
-subcommands and shell AST violations still require approval; schema v27
+Status as of 2026-12-22, integration release `v0.0.1-beta.17` (beta.16 node
+approval policy baseline plus Web/PWA interaction fixes: mobile admin nav,
+board approval-inbox entry and keyboard focus, session row status labels, file
+upload progress cleanup, localized settings/palette copy, admin memory trust
+filters, and public read-only builtin catalog for the agent editor; schema v27
 unchanged). This page maps every user-facing surface to the
 strongest layer that actually exercises it, the command or workflow that proves
 it, and the last recorded result. It is the single place to answer "is this
@@ -28,9 +29,9 @@ were run against a disposable `pgvector/pgvector:0.8.7-pg16` database at the
 schema current for each release.
 
 Destructive worktree restore is a **development/CI capability only** in
-beta.10–beta.16 (`-tags agentmesh_restore_dev`); default/release builds expose
+beta.10–beta.17 (`-tags agentmesh_restore_dev`); default/release builds expose
 conversation-only checkpoint restore and quarantine unresolved restore state.
-Issue #84 stays open for a post-beta.16 enablement PR.
+Issue #84 stays open for a post-beta.17 enablement PR.
 
 ## Surfaces
 
