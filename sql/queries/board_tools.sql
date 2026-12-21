@@ -1,5 +1,5 @@
 -- ============================================================================
--- Task Board & Builtin Control-Plane Tool Queries (Issue #15 / T3.3)
+-- Task board and builtin control-plane tool queries
 -- Matches migrations 00001..00008 and sqlc.yaml overrides.
 -- ============================================================================
 

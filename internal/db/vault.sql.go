@@ -74,7 +74,7 @@ type CreateSecretRow struct {
 }
 
 // ============================================================================
-// Vault Secrets & Model Catalog Queries (Issue #9 / T2.2)
+// Vault secrets and model catalog queries
 // ============================================================================
 func (q *Queries) CreateSecret(ctx context.Context, arg CreateSecretParams) (CreateSecretRow, error) {
 	row := q.db.QueryRow(ctx, createSecret,

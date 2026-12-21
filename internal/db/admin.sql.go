@@ -740,7 +740,7 @@ type AdminGetUsageSnapshotParams struct {
 }
 
 // ============================================================================
-// Usage-period snapshots (#141)
+// Usage-period snapshots
 // ============================================================================
 // Exact closed-period snapshot lookup used by GetUsageSummary for historical
 // reads. The caller still enforces workspace membership and system/admin scope.
@@ -785,7 +785,7 @@ WHERE id = $1
 FOR UPDATE
 `
 
-// Admin console Phase A queries (issue #123).
+// Admin console queries.
 //
 // These queries back AdminService reads and the AuthService workspace
 // update/archive mutations. Every caller re-checks RBAC in the app layer:
@@ -1160,7 +1160,7 @@ type AdminListAuditEventsRow struct {
 }
 
 // ============================================================================
-// Audit / event feed (Phase B3)
+// Audit and event feed
 //
 // A read-only union of the two existing workspace-scoped audit sources:
 // task_events (append-only task lifecycle) and tool_approvals (one row per
@@ -1692,7 +1692,7 @@ type AdminListNotificationDeliveriesRow struct {
 }
 
 // ============================================================================
-// Notification delivery history (issue #141)
+// Notification delivery history
 // ============================================================================
 func (q *Queries) AdminListNotificationDeliveries(ctx context.Context, arg AdminListNotificationDeliveriesParams) ([]AdminListNotificationDeliveriesRow, error) {
 	rows, err := q.db.Query(ctx, adminListNotificationDeliveries,
@@ -2202,7 +2202,7 @@ type AdminListWorkspaceMemoriesRow struct {
 }
 
 // ============================================================================
-// Memory management (Phase B1)
+// Memory management
 //
 // Workspace reads require membership (enforced in the admin package); global
 // reads require a system owner/admin and run under a system transaction. The
@@ -2899,7 +2899,7 @@ type AdminUsageWorkspaceBudgetRow struct {
 }
 
 // ============================================================================
-// Usage / cost reporting (Phase B1)
+// Usage and cost reporting
 //
 // Accounting rules:
 //   - total_spent_usd is SUM(sessions.spent_usd) for sessions created in the

@@ -318,7 +318,7 @@ type ApprovalGetSessionForBatchRow struct {
 }
 
 // ============================================================================
-// Approval State Machine, Batch Wakeup & Notification Channels (Issue #16 / T3.4)
+// Approval state machine, batch wakeup and notification channels
 // ============================================================================
 func (q *Queries) ApprovalGetSessionForBatch(ctx context.Context, arg ApprovalGetSessionForBatchParams) (ApprovalGetSessionForBatchRow, error) {
 	row := q.db.QueryRow(ctx, approvalGetSessionForBatch, arg.ID, arg.WorkspaceID)

@@ -1,5 +1,5 @@
 -- Gateway & Reaper Queries (Execution Lifecycle, Block Streaming, Checkpoints, Endpoints, Reconciliation)
--- All query names are prefixed with Gateway or Reaper per Wave 3 #14 contract.
+-- All query names are prefixed with Gateway or Reaper.
 
 -- ============================================================================
 -- Worktree Lease & Session Execution Lifecycle (00006 + 00008)

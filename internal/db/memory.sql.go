@@ -1009,7 +1009,7 @@ type MemorySessionSnapshotRow struct {
 }
 
 // ============================================================================
-// Long-Term Memory Extraction Queue & Hybrid Search (Issue #23 / T6.1)
+// Long-term memory extraction queue and hybrid search
 //
 // All queries are prefixed with `Memory` and only touch objects introduced by
 // 00001 (memories) and 00008 (memory_extraction_runs, claim/reap functions,

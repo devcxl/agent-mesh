@@ -1,5 +1,5 @@
 -- ============================================================================
--- Approval State Machine, Batch Wakeup & Notification Channels (Issue #16 / T3.4)
+-- Approval state machine, batch wakeup and notification channels
 -- ============================================================================
 
 -- name: ApprovalGetSessionForBatch :one

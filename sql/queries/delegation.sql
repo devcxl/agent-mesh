@@ -1,5 +1,5 @@
 -- ============================================================================
--- Cross-Device Multi-AI Delegation Queries (Wave 5 #21 / T5.2)
+-- Cross-device multi-AI delegation queries
 -- All query names are prefixed with Delegation to avoid sqlc symbol collisions.
 -- Hub read/write paths run through db.WithScopeTx (RLS enforced); lifecycle
 -- workers run through db.WithSystemTx.
@@ -276,7 +276,7 @@ WHERE id = ANY(sqlc.arg(ids)::uuid[])
 RETURNING id;
 
 -- ============================================================================
--- Admin console read-only listing (issue #123, Phase B2)
+-- Admin console read-only delegation listing
 --
 -- These queries back DelegationService.ListDelegations/GetDelegation. They
 -- deliberately never select ticket_jti, ticket_expires_at, input_payload or

@@ -1,5 +1,5 @@
 -- ============================================================================
--- Vault Secrets & Model Catalog Queries (Issue #9 / T2.2)
+-- Vault secrets and model catalog queries
 -- ============================================================================
 
 -- name: CreateSecret :one

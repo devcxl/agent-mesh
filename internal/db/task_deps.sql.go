@@ -334,7 +334,7 @@ type DepsGetTaskRow struct {
 
 // ============================================================================
 // task_deps.sql — task dependency DAG, subtask orchestration, start gating,
-// device routing and the offline queued-session dispatch queue (issue #22).
+// device routing and the offline queued-session dispatch queue.
 //
 // Every query is workspace-scoped so PostgreSQL FORCE RLS (00008/00009) and
 // the explicit predicates agree. Writers rely on the DB trigger

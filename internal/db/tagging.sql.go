@@ -870,7 +870,7 @@ type TaggingListSuggestionRowsRow struct {
 }
 
 // ============================================================================
-// Desktop review surface (issue #20): pending suggestions, accept/dismiss and
+// Desktop review surface: pending suggestions, accept/dismiss and
 // tag vocabulary CRUD. All queries are workspace-scoped so they agree with the
 // FORCE RLS policies created by 00008/00009; handlers run them through
 // db.WithScopeTx with the authenticated principal.
@@ -1382,7 +1382,7 @@ type TaggingReconcileCandidatesParams struct {
 }
 
 // ============================================================================
-// Tag auto-classification queue & policy runtime (Issue #20 / T5.1)
+// Tag auto-classification queue and policy runtime
 //
 // This file is the only new query surface for the tagging worker. It leans on
 // the 00007/00008 SQL functions for the queue state machine:

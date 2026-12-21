@@ -193,7 +193,7 @@ type BillingGetModelWithProviderRow struct {
 }
 
 // ============================================================================
-// Hub LLM Gateway & 6-Decimal Idempotent Billing Queries (Issue #13 / T3.1)
+// Hub LLM gateway and 6-decimal idempotent billing queries
 // All query names are prefixed with Billing to avoid sqlc symbol collisions.
 // ============================================================================
 func (q *Queries) BillingGetModelWithProvider(ctx context.Context, id pgtype.UUID) (BillingGetModelWithProviderRow, error) {

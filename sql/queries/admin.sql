@@ -1,4 +1,4 @@
--- Admin console Phase A queries (issue #123).
+-- Admin console queries.
 --
 -- These queries back AdminService reads and the AuthService workspace
 -- update/archive mutations. Every caller re-checks RBAC in the app layer:
@@ -239,7 +239,7 @@ WHERE at.agent_id = ANY(sqlc.arg(agent_ids)::uuid[])
 ORDER BY at.agent_id ASC, t.builtin_key ASC;
 
 -- ============================================================================
--- Usage / cost reporting (Phase B1)
+-- Usage and cost reporting
 --
 -- Accounting rules:
 --   * total_spent_usd is SUM(sessions.spent_usd) for sessions created in the
@@ -292,7 +292,7 @@ WHERE d.workspace_id = sqlc.arg(workspace_id)::uuid
   AND d.created_at < sqlc.arg(period_end)::timestamptz;
 
 -- ============================================================================
--- Usage-period snapshots (#141)
+-- Usage-period snapshots
 -- ============================================================================
 
 -- Exact closed-period snapshot lookup used by GetUsageSummary for historical
@@ -651,7 +651,7 @@ WHERE d.workspace_id = sqlc.arg(workspace_id)::uuid
   );
 
 -- ============================================================================
--- Memory management (Phase B1)
+-- Memory management
 --
 -- Workspace reads require membership (enforced in the admin package); global
 -- reads require a system owner/admin and run under a system transaction. The
@@ -825,7 +825,7 @@ WHERE id = sqlc.arg(memory_id)::uuid
   AND workspace_id = sqlc.arg(workspace_id)::uuid;
 
 -- ============================================================================
--- Audit / event feed (Phase B3)
+-- Audit and event feed
 --
 -- A read-only union of the two existing workspace-scoped audit sources:
 -- task_events (append-only task lifecycle) and tool_approvals (one row per
@@ -1124,7 +1124,7 @@ WHERE (sqlc.narg(event_types)::text[] IS NULL OR event_type = ANY(sqlc.narg(even
   AND created_at < COALESCE(sqlc.narg(to_ts)::timestamptz, 'infinity'::timestamptz);
 
 -- ============================================================================
--- Notification delivery history (issue #141)
+-- Notification delivery history
 -- ============================================================================
 
 -- name: AdminListNotificationDeliveries :many
