@@ -279,6 +279,21 @@ These do not block beta.12 release but stay tracked:
 
 ## Release record
 
+### v0.0.1-beta.16 — workspace-confined command auto-approval
+
+| Field | Value |
+| --- | --- |
+| Tag | `v0.0.1-beta.16` (annotated tag object `d800752c94c586835274d9f4109fafdeb8cfd58b`, commit `c32107854f24fc4b5c4d33905ab8acf2b7032ac6`) |
+| Release | <https://github.com/devcxl/agent-mesh/releases/tag/v0.0.1-beta.16> — 16 assets + `SHA256SUMS`, published as Latest 2026-12-21 (UTC 2026-12-21T00:38:53Z) |
+| Release workflow | [50701206853](https://github.com/devcxl/agent-mesh/actions/runs/50701206853) |
+| Packaged desktop smoke | [50702052340](https://github.com/devcxl/agent-mesh/actions/runs/50702052340) (packaged desktop `0.0.1-beta.16`, typed login accepted, refresh-token evidence PASS) |
+| Production | Not redeployed in this release; Hub behavior is unchanged from beta.15. The functional change is in `agent-node` and takes effect after upgrading node binaries. |
+| Highlights | Default `rule_based` node policy without `allow_cmd_prefixes` now auto-approves simple non-dangerous commands confined to the workspace/worktree root, plus workspace-confined `write_file`/`edit_file`/`fetch_attachment`; dangerous executables (`sudo`/`rm`/`curl`/shell wrappers), destructive git subcommands (`push`/`reset --hard`/`clean -f`) and `find -delete/-exec` still require approval; shell AST guard (chains/pipes/redirects/substitutions), explicit `allow_cmd_prefixes`, `require_approval`, `deny` and `deny_patterns` semantics unchanged |
+| Schema | **v27** unchanged (no new migrations); 45 core tables / 41 FORCE RLS tables |
+| API / protocol | No proto/API changes |
+| Local pre-release checks | 2026-12-21 on `c321078`: `go test ./internal/node/...`, `go test ./internal/node/policy/... ./internal/node/toolhost/local/... ./cmd/agent-node/...`, `go vet ./internal/node/policy/...`; new unit tests cover safe commands auto-allow, dangerous command approval, workspace-confined writes, boundary escapes, and explicit policy precedence. Main CI [50700090968](https://github.com/devcxl/agent-mesh/actions/runs/50700090968) (buf lint, SQL/go generated-code check, host/Windows builds, `go test -race`, desktop module tests, `dev-capability-restore`) and Docs [50700088513](https://github.com/devcxl/agent-mesh/actions/runs/50700088513) green |
+| Previous | `v0.0.1-beta.15` (16 assets + `SHA256SUMS`) |
+
 ### v0.0.1-beta.15 — security and reliability hardening
 
 | Field | Value |
