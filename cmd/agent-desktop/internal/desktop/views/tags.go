@@ -10,7 +10,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
-// tagsView renders the tag review surface (issue #20): the classifier
+// tagsView renders the tag review surface: the classifier
 // suggestion inbox on the left and the workspace vocabulary manager on the
 // right. Writes are disabled whenever the app is offline or cache-backed.
 func (s *Shell) tagsView(c *ui.Context, st app.State) {

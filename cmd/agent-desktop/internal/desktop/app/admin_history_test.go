@@ -26,7 +26,7 @@ func TestAdminNotificationDeliveryFiltersAndPagination(t *testing.T) {
 		}},
 		deliveryTotal: 45,
 	}
-	a := newPhaseBApp(t, admin, &fakeDelegations{}, ownerProfile())
+	a := newAdminSectionsApp(t, admin, &fakeDelegations{}, ownerProfile())
 	a.RefreshAdmin()
 	waitAdminHistory(t, a)
 
@@ -77,7 +77,7 @@ func TestAdminUsageSnapshotsAndSourceOverride(t *testing.T) {
 		}},
 		usageSnapshotTotal: 45,
 	}
-	a := newPhaseBApp(t, admin, &fakeDelegations{}, ownerProfile())
+	a := newAdminSectionsApp(t, admin, &fakeDelegations{}, ownerProfile())
 	a.RefreshAdmin()
 	waitAdminHistory(t, a)
 
@@ -120,7 +120,7 @@ func TestAdminUsageSnapshotsAndSourceOverride(t *testing.T) {
 
 func TestAdminReembedRBACAndResult(t *testing.T) {
 	admin := &fakeAdmin{reembedResult: hubclient.ReembedResult{Processed: 2, Ready: 1, Skipped: 1}}
-	a := newPhaseBApp(t, admin, &fakeDelegations{}, ownerProfile())
+	a := newAdminSectionsApp(t, admin, &fakeDelegations{}, ownerProfile())
 	a.RefreshAdmin()
 	waitAdminHistory(t, a)
 
@@ -158,7 +158,7 @@ func TestAdminReembedRBACAndResult(t *testing.T) {
 		Memberships: []hubclient.Membership{{WorkspaceID: "ws-1", Role: "admin"}},
 	}
 	wsFake := &fakeAdmin{}
-	wsApp := newPhaseBApp(t, wsFake, &fakeDelegations{}, wsAdmin)
+	wsApp := newAdminSectionsApp(t, wsFake, &fakeDelegations{}, wsAdmin)
 	wsApp.RefreshAdmin()
 	waitAdminHistory(t, wsApp)
 	wsApp.RequestReembedMemories(50)
@@ -168,7 +168,7 @@ func TestAdminReembedRBACAndResult(t *testing.T) {
 	})
 
 	memberFake := &fakeAdmin{}
-	memberApp := newPhaseBApp(t, memberFake, &fakeDelegations{}, memberProfile())
+	memberApp := newAdminSectionsApp(t, memberFake, &fakeDelegations{}, memberProfile())
 	memberApp.RefreshAdmin()
 	waitFor(t, "member admin denied", func() bool { return memberApp.State().Admin.Err != "" })
 	memberApp.RequestReembedMemories(50)
@@ -184,7 +184,7 @@ func TestAdminMemorySearchModeIsStored(t *testing.T) {
 		memorySearchMode:     hubclient.MemorySearchModeText,
 		memorySearchDegraded: "query embedding unavailable: provider down",
 	}
-	a := newPhaseBApp(t, admin, &fakeDelegations{}, ownerProfile())
+	a := newAdminSectionsApp(t, admin, &fakeDelegations{}, ownerProfile())
 	a.RefreshAdmin()
 	waitAdminHistory(t, a)
 

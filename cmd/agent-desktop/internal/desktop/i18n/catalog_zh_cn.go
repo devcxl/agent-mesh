@@ -1154,7 +1154,7 @@ var catalogZhCN = map[string]string{
 	"admin.notice.channelCreated":  "已创建渠道“%s”。",
 	"admin.notice.channelDeleted":  "已删除渠道。",
 
-	// 用量、记忆与 A2A 监控（#123 Phase B）。
+	// 用量、记忆与 A2A 监控。
 	"admin.usage.title":              "用量与成本",
 	"admin.usage.help":               "花费按所选时间窗内的会话行汇总。委派花费单独报告，绝不累加到总额。",
 	"admin.usage.budget":             "预算",

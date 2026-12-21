@@ -7,7 +7,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/hubclient"
 )
 
-func TestDepsBoardEventPatchesReviewAndRefreshesGraph(t *testing.T) {
+func TestTaskGraphBoardEventPatchesReviewAndRefreshesGraph(t *testing.T) {
 	graph := &fakeTaskGraph{}
 	a := newBoardApp(&fakeBoardActions{})
 	a.taskGraph = graph
@@ -44,7 +44,7 @@ func TestDepsBoardEventPatchesReviewAndRefreshesGraph(t *testing.T) {
 	waitFor(t, "graph reload after review delta", func() bool { return graph.loadCount() >= 2 })
 }
 
-func TestDepsBoardEventStaleCursorIgnored(t *testing.T) {
+func TestTaskGraphBoardEventStaleCursorIgnored(t *testing.T) {
 	graph := &fakeTaskGraph{}
 	a := newBoardApp(&fakeBoardActions{})
 	a.taskGraph = graph
@@ -74,7 +74,7 @@ func TestDepsBoardEventStaleCursorIgnored(t *testing.T) {
 	}
 }
 
-func TestDepsBoardEventOtherWorkspaceIgnored(t *testing.T) {
+func TestTaskGraphBoardEventOtherWorkspaceIgnored(t *testing.T) {
 	graph := &fakeTaskGraph{}
 	a := newBoardApp(&fakeBoardActions{})
 	a.taskGraph = graph

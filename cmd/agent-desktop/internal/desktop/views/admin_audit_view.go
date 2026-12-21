@@ -10,7 +10,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
-// adminAudit renders the Phase B3 read-only task/approval feed. Rows come from
+// adminAudit renders the read-only task/approval feed. Rows come from
 // the Hub's audit projection: task payloads are redacted and bounded, and
 // approval rows never carry arguments or decision notes. Payload text is
 // rendered with ui.Text, so it can never be interpreted as markup.

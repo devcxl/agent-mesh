@@ -62,7 +62,7 @@ func adminSectionIndex(section app.AdminSection) int {
 	return 0
 }
 
-// adminView is the Phase A administration console: workspaces, members,
+// adminView is the administration console: workspaces, members,
 // devices/enrollment and a read-only agent inventory. Non-admins see a
 // permission state; the Hub still enforces every mutation.
 func (s *Shell) adminView(c *ui.Context, st app.State) {

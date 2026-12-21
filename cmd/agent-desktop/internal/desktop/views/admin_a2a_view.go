@@ -11,7 +11,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
-// adminA2A renders the Phase B2 read-only A2A monitor. Delegations are never
+// adminA2A renders the read-only A2A monitor. Delegations are never
 // mutated here, and the client projection never contains ticket material.
 func (s *Shell) adminA2A(c *ui.Context, st app.State) {
 	t := c.Theme()

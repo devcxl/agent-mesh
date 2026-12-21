@@ -339,7 +339,7 @@ func (a *App) RefreshAdmin() {
 			})
 		}
 
-		a.refreshAdminPhaseB(ctx, api, workspaceID, epoch, systemAdmin)
+		a.refreshAdminSections(ctx, api, workspaceID, epoch, systemAdmin)
 	}()
 }
 

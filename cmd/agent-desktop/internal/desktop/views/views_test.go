@@ -370,7 +370,7 @@ func (f *fakeActions) RequestDeleteModel(string)                      {}
 func (f *fakeActions) RequestDeleteSecret(string, bool)               {}
 func (f *fakeActions) RequestDeleteChannel(string)                    {}
 
-// Phase B admin surfaces (issue #123).
+// Admin analytics surfaces.
 func (f *fakeActions) SetAdminUsageGroup(string)                                 {}
 func (f *fakeActions) SetAdminUsagePeriod(string, string)                        {}
 func (f *fakeActions) SetAdminUsageKind(string)                                  {}
@@ -1140,9 +1140,9 @@ func TestLocaleSwitchChangesLabels(t *testing.T) {
 	}
 }
 
-// TestAdminPhaseBSectionsRender proves the usage, memory and A2A sections
+// TestAdminSectionsRender proves the usage, memory and A2A sections
 // render real projection fields (and only those) for an admin.
-func TestAdminPhaseBSectionsRender(t *testing.T) {
+func TestAdminSectionsRender(t *testing.T) {
 	st := readyState()
 	st.Tab = app.TabAdmin
 	st.Account = app.Account{ID: "u-1", SystemRole: "owner",

@@ -1114,7 +1114,7 @@ func pendingApprovalItems(items []hubclient.Approval) []hubclient.Approval {
 
 // CreateCheckpoint snapshots the focused session's conversation branch at its
 // current head. It captures the worktree identity when the session browser
-// knows it, but never restores worktree files (that remains issue #84).
+// knows it, but never restores worktree files (that remains ).
 func (a *App) CreateCheckpoint(label string) {
 	a.mu.Lock()
 	workspaceID := a.state.CurrentWorkspace

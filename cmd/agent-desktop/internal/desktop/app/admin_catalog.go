@@ -9,8 +9,8 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
-// This file holds the catalog/vault/notification half of the admin console
-// (issue #123 Phase A remainder). Writes never put plaintext secret material
+// This file holds the catalog/vault/notification half of the admin console.
+// Writes never put plaintext secret material
 // into State: the one-time value is passed straight from the form to the RPC.
 
 // adminCatalogContext validates whether the signed-in user may mutate catalog

@@ -33,7 +33,7 @@ func testAdminPhaseB1(t *testing.T, f *e2eFixture) {
 		IdempotencyKey: "real-e2e-admin-b1-" + uuid.NewString(),
 	}))
 	if err != nil {
-		t.Fatalf("create Phase B1 workspace: %v", err)
+		t.Fatalf("create admin workspace: %v", err)
 	}
 	b1ID := b1Workspace.Msg.GetWorkspace().GetId()
 	if _, err := uuid.Parse(b1ID); err != nil {

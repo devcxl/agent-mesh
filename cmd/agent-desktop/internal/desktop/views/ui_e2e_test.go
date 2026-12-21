@@ -207,7 +207,7 @@ func (a *liveActions) SetNodeBin(path string) error { return a.app.SetNodeBin(pa
 func (a *liveActions) DetectNodeBin() string        { return "" }
 func (a *liveActions) SetupLocalNode() error        { return nil }
 
-// Admin console (issue #123).
+// Admin console.
 func (a *liveActions) RefreshAdmin() { a.app.RefreshAdmin() }
 func (a *liveActions) SelectAdminSection(section app.AdminSection) {
 	a.app.SelectAdminSection(section)
@@ -291,7 +291,7 @@ func (a *liveActions) RequestDeleteChannel(channelID string) {
 	a.app.RequestDeleteChannel(channelID)
 }
 
-// Phase B admin surfaces (issue #123).
+// Admin analytics surfaces.
 func (a *liveActions) SetAdminUsageGroup(group string) { a.app.SetAdminUsageGroup(group) }
 func (a *liveActions) SetAdminUsagePeriod(from, to string) {
 	a.app.SetAdminUsagePeriod(from, to)
@@ -2577,7 +2577,7 @@ func TestUIE2EAdminConsole(t *testing.T) {
 	}
 }
 
-// TestUIE2EAdminCatalog drives the Phase A remainder: model providers/models,
+// TestUIE2EAdminCatalog drives the catalog/vault/notification surfaces: model providers/models,
 // vault secret metadata plus write-only creation, and notification channels,
 // all against the real Hub and PostgreSQL. It also proves a workspace admin can
 // manage workspace-scoped secrets/channels but cannot write the global catalog.
@@ -2959,7 +2959,7 @@ func TestUIE2EAdminCatalog(t *testing.T) {
 	}
 }
 
-// TestUIE2EAdminUsageMemoryA2A drives Phase B1/B2 against the real Hub: usage
+// TestUIE2EAdminUsageMemoryA2A drives the analytics surfaces against the real Hub: usage
 // totals/series, memory list/search/verify/delete, the read-only A2A monitor,
 // and the member read-only RBAC boundary.
 func TestUIE2EAdminUsageMemoryA2A(t *testing.T) {
@@ -3253,7 +3253,7 @@ func seedAuditFixture(t *testing.T, f *uiFixture, workspaceID string, taskID uui
 	return approvalID, redactionID, secrets
 }
 
-// TestUIE2EAdminAudit drives the Phase B3 audit tab against the real Hub and
+// TestUIE2EAdminAudit drives the audit tab against the real Hub and
 // PostgreSQL: seeded task/approval rows, source and event-type filters, paging,
 // payload redaction, and the member read boundary.
 func TestUIE2EAdminAudit(t *testing.T) {

@@ -169,11 +169,11 @@ func (a *App) applyBoardEvent(event hubclient.BoardEvent) {
 	})
 	a.persistBoard(snap)
 	a.handleTagBoardEvent(event)
-	a.handleDepsBoardEvent(event)
+	a.handleTaskGraphBoardEvent(event)
 }
 
 // handleTagBoardEvent refreshes tasks/tags when the board stream reports a tag
-// mutation (issue #20). The event itself carries only the audit row; the new
+// mutation. The event itself carries only the audit row; the new
 // link/vocabulary state is authoritative on the Hub.
 func (a *App) handleTagBoardEvent(event hubclient.BoardEvent) {
 	if event.Proto == nil {

@@ -1155,7 +1155,7 @@ var catalogEn = map[string]string{
 	"admin.notice.channelCreated":  "Created channel \"%s\".",
 	"admin.notice.channelDeleted":  "Deleted the channel.",
 
-	// Usage, memory and A2A monitor (issue #123 Phase B).
+	// Usage, memory and A2A monitor.
 	"admin.usage.title":              "Usage & cost",
 	"admin.usage.help":               "Spend is summed from session rows for the selected window. Delegation spend is reported separately and is never added to the total.",
 	"admin.usage.budget":             "Budget",

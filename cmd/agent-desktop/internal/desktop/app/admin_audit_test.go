@@ -24,7 +24,7 @@ func TestAdminAuditFiltersAndPagination(t *testing.T) {
 		auditTotal: 45,
 	}
 	delegations := &fakeDelegations{}
-	a := newPhaseBApp(t, admin, delegations, ownerProfile())
+	a := newAdminSectionsApp(t, admin, delegations, ownerProfile())
 
 	a.RefreshAdmin()
 	waitAdminAudit(t, a)
@@ -92,7 +92,7 @@ func TestAdminAuditFiltersAndPagination(t *testing.T) {
 
 func TestAdminAuditLoadError(t *testing.T) {
 	admin := &fakeAdmin{auditErr: errors.New("boom")}
-	a := newPhaseBApp(t, admin, &fakeDelegations{}, ownerProfile())
+	a := newAdminSectionsApp(t, admin, &fakeDelegations{}, ownerProfile())
 
 	a.RefreshAdmin()
 	waitFor(t, "audit error", func() bool {
@@ -109,7 +109,7 @@ func TestAdminAuditRejectsStaleWorkspace(t *testing.T) {
 		auditEvents: []hubclient.AuditEvent{{ID: "evt-1", Source: hubclient.AuditSourceTask}},
 		auditTotal:  1,
 	}
-	a := newPhaseBApp(t, admin, &fakeDelegations{}, ownerProfile())
+	a := newAdminSectionsApp(t, admin, &fakeDelegations{}, ownerProfile())
 
 	a.RefreshAdmin()
 	waitAdminAudit(t, a)

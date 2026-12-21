@@ -9,7 +9,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
-// Phase B admin surfaces (issue #123): usage/cost, memory management and the
+// admin surfaces: usage/cost, memory management and the
 // read-only A2A monitor. Every read is stale-guarded by updateAdmin; every
 // mutation is authorized by the Hub even when the UI hides a control.
 
@@ -58,10 +58,10 @@ func adminUsageGroupValues() []string {
 	}
 }
 
-// refreshAdminPhaseB loads usage, memory and A2A data with the last submitted
+// refreshAdminSections loads usage, memory and A2A data with the last submitted
 // filters. It runs inside RefreshAdmin's goroutine so a workspace/section
 // switch cannot interleave with a stale response.
-func (a *App) refreshAdminPhaseB(ctx context.Context, api AdminAPI, workspaceID string, epoch uint64, systemAdmin bool) {
+func (a *App) refreshAdminSections(ctx context.Context, api AdminAPI, workspaceID string, epoch uint64, systemAdmin bool) {
 	a.mu.Lock()
 	usage := hubclient.UsageSummaryInput{
 		WorkspaceID: workspaceID,

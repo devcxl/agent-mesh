@@ -10,7 +10,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
-// adminMemory renders the Phase B1 memory console: filters, a paginated list
+// adminMemory renders the memory console: filters, a paginated list
 // and the hybrid search results. Content is plain text. Mutation controls are
 // hidden for read-only roles, but the Hub re-checks every verify/delete.
 func (s *Shell) adminMemory(c *ui.Context, st app.State) {

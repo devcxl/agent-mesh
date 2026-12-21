@@ -578,7 +578,7 @@ func (s *shellActions) SetupLocalNode() error {
 	return s.app.SetupLocalNode(detectAgentNodeBinary())
 }
 
-// Admin console (issue #123).
+// Admin console.
 func (s *shellActions) RefreshAdmin() { s.app.RefreshAdmin() }
 func (s *shellActions) SelectAdminSection(section app.AdminSection) {
 	s.app.SelectAdminSection(section)
@@ -666,7 +666,7 @@ func (s *shellActions) RequestDeleteChannel(channelID string) {
 	s.app.RequestDeleteChannel(channelID)
 }
 
-// Phase B admin surfaces (issue #123).
+// admin surfaces.
 func (s *shellActions) SetAdminUsageGroup(group string) { s.app.SetAdminUsageGroup(group) }
 func (s *shellActions) SetAdminUsagePeriod(from, to string) {
 	s.app.SetAdminUsagePeriod(from, to)

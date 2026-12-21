@@ -11,7 +11,7 @@ import (
 )
 
 // BoardModel lets the board panel read state from a richer model in later
-// lanes without changing the shell. Phase 1 uses app.State directly; the
+// lanes without changing the shell. The shell reads app.State directly; the
 // interface exists so board drag/optimistic updates can be added in place.
 type BoardModel interface {
 	Board() app.BoardState
@@ -79,7 +79,7 @@ type Actions interface {
 	ReclassifyTask(taskID string)
 	OpenSession(sessionID string)
 
-	// Tag review (issue #20).
+	// Tag review.
 	RefreshTags()
 	AcceptTagSuggestion(taskID, classifierRunID, tagID, proposedName string)
 	DismissTagSuggestion(taskID, classifierRunID, tagID, proposedName string)
@@ -90,7 +90,7 @@ type Actions interface {
 	RefreshTaggingPolicy()
 	SaveTaggingPolicy(in hubclient.TaggingPolicyInput)
 
-	// Task graph and review (issue #22).
+	// Task graph and review.
 	RefreshTaskGraph(taskID string)
 	AddDependency(taskID, dependsOnTaskID string)
 	RemoveDependency(taskID, dependsOnTaskID string)
@@ -153,7 +153,7 @@ type Actions interface {
 	DetectNodeBin() string
 	SetupLocalNode() error
 
-	// Admin console (issue #123).
+	// Admin console.
 	RefreshAdmin()
 	SelectAdminSection(section app.AdminSection)
 	AdminMemberSearch(query string)
@@ -193,7 +193,7 @@ type Actions interface {
 	RequestDeleteSecret(secretID string, global bool)
 	RequestDeleteChannel(channelID string)
 
-	// Usage, memory and A2A monitor (issue #123 Phase B).
+	// Usage, memory and A2A monitor.
 	SetAdminUsageGroup(group string)
 	SetAdminUsagePeriod(from, to string)
 	SetAdminUsageKind(kind string)
@@ -219,7 +219,7 @@ type Actions interface {
 	SelectDelegation(delegationID string)
 	CloseDelegationDetail()
 
-	// Audit feed (issue #123 Phase B3).
+	// Audit feed.
 	SetAdminAuditFilter(source, eventType, actorUserID, actorDeviceID, from, to string)
 	ResetAdminAuditFilters()
 	SetAdminAuditPage(delta int)
@@ -305,7 +305,7 @@ type Shell struct {
 	decomposeOpen bool
 	decomposeText string
 
-	// Admin console drafts (issue #123). Nothing here is secret material.
+	// Admin console drafts. Nothing here is secret material.
 	adminCreateOpen        bool
 	adminCreateName        string
 	adminCreateDescription string
@@ -332,7 +332,7 @@ type Shell struct {
 	adminTokenNote      string
 	adminTokenTTL       string
 
-	// Catalog/vault/notification drafts (issue #123 Phase A remainder).
+	// Catalog/vault/notification drafts.
 	// adminSecretPlaintext and adminChannelSecret are write-only form fields:
 	// they are cleared on submit and never copied into app.State.
 	adminProviderOpen       bool
@@ -386,11 +386,11 @@ type Shell struct {
 	adminChannelTestTitle   string
 	adminChannelTestBody    string
 
-	// Notification delivery history drafts (issue #141).
+	// Notification delivery history drafts.
 	adminNotificationFrom string
 	adminNotificationTo   string
 
-	// Usage/memory/A2A drafts (issue #123 Phase B). They are form buffers only;
+	// Usage/memory/A2A drafts. They are form buffers only;
 	// the submitted filters live in app.AdminState.
 	adminUsageFrom         string
 	adminUsageTo           string

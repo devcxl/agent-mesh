@@ -13,7 +13,7 @@ import (
 )
 
 // detailGraph renders the dependency DAG, subtask tree, review controls and
-// start-blocked override panel inside the task drawer (issue #22).
+// start-blocked override panel inside the task drawer.
 func (s *Shell) detailGraph(c *ui.Context, st app.State, board app.BoardState, card *kanban.Card, readOnly bool) {
 	graph := st.TaskGraph
 	if graph.TaskID != "" && graph.TaskID != card.ID {

@@ -12,7 +12,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
-// policyPanel configures the workspace classifier policy (issue #20). It is
+// policyPanel configures the workspace classifier policy. It is
 // intentionally compact: the editable form sits above the two library panes so
 // an operator can save a policy without losing the suggestion inbox.
 func (s *Shell) policyPanel(c *ui.Context, st app.State, readOnly bool) {

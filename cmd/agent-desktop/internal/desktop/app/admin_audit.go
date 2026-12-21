@@ -8,10 +8,10 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
-// Phase B3 audit feed (issue #123). The feed is read-only: rows are projected
+// audit feed. The feed is read-only: rows are projected
 // from task events and tool approvals by the Hub, and approvals never expose
 // arguments or decision notes. Filters stay in AdminState so a refresh or
-// section switch reuses them, exactly like the other Phase B surfaces.
+// section switch reuses them, exactly like the other surfaces.
 
 const adminAuditPageSize = 20
 

@@ -36,7 +36,7 @@ func adminPageNumbers(offset int32, total int64, size int) (page, pages int) {
 }
 
 // adminPager renders a range label and previous/next buttons. It is the only
-// pagination control the Phase B sections use, so offsets stay consistent.
+// pagination control the sections use, so offsets stay consistent.
 func (s *Shell) adminPager(c *ui.Context, prefix string, offset int32, total int64, size int, move func(delta int)) {
 	page, pages := adminPageNumbers(offset, total, size)
 	shown := 0

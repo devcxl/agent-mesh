@@ -17,10 +17,10 @@ import (
 	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 )
 
-// testAdminPhaseA drives the admin-console Phase A RPCs through the real public
+// testAdminConsole drives the admin-console RPCs through the real public
 // listener of the built Hub process: roster, device/agent reads, workspace
 // update, archive/unarchive, and cross-tenant denial/absence.
-func testAdminPhaseA(t *testing.T, f *e2eFixture) {
+func testAdminConsole(t *testing.T, f *e2eFixture) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 

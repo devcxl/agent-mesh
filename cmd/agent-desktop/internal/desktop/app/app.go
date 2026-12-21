@@ -54,7 +54,7 @@ type CheckpointAPI interface {
 	CreateCheckpoint(ctx context.Context, in hubclient.CreateCheckpointInput) (hubclient.Checkpoint, error)
 }
 
-// TaggingAPI is the tag review surface (issue #20): suggestion inbox and
+// TaggingAPI is the tag review surface: suggestion inbox and
 // vocabulary.
 type TaggingAPI interface {
 	ListTagSuggestions(ctx context.Context, workspaceID, taskID string) ([]hubclient.TagSuggestion, error)
@@ -70,7 +70,7 @@ type TaggingAPI interface {
 	ReclassifyTask(ctx context.Context, workspaceID, taskID string, force bool, idempotencyKey string) (hubclient.ReclassifyResult, error)
 }
 
-// TaskGraphAPI is the dependency/subtask/review surface (issue #22).
+// TaskGraphAPI is the dependency/subtask/review surface.
 type TaskGraphAPI interface {
 	GetTaskGraph(ctx context.Context, workspaceID, taskID string) (hubclient.TaskGraph, error)
 	AddTaskDependencies(ctx context.Context, workspaceID, taskID string, dependsOn []string, idempotencyKey string) (hubclient.TaskGraph, []string, []string, error)
@@ -90,7 +90,7 @@ type AccountAPI interface {
 	GetMe(ctx context.Context) (hubclient.UserProfile, error)
 }
 
-// AdminAPI is the admin console surface (issue #123): read rosters, devices
+// AdminAPI is the admin console surface: read rosters, devices
 // and agents, plus the workspace/member/device/enrollment mutations the Hub
 // authorizes server-side.
 type AdminAPI interface {
@@ -114,7 +114,7 @@ type AdminAPI interface {
 	CreateEnrollmentToken(ctx context.Context, in hubclient.EnrollmentTokenInput) (hubclient.EnrollmentToken, error)
 	RevokeDevice(ctx context.Context, deviceID, reason, idempotencyKey string) (bool, error)
 
-	// Catalog, vault and notification administration (issue #123 Phase A).
+	// Catalog, vault and notification administration.
 	ListModelProviders(ctx context.Context, workspaceID string, enabledOnly bool) ([]hubclient.ModelProvider, error)
 	UpsertModelProvider(ctx context.Context, workspaceID string, in hubclient.UpsertModelProviderInput) (hubclient.ModelProvider, error)
 	DeleteModelProvider(ctx context.Context, workspaceID, providerID, idempotencyKey string) (bool, error)
@@ -129,7 +129,7 @@ type AdminAPI interface {
 	DeleteNotificationChannel(ctx context.Context, workspaceID, channelID, idempotencyKey string) (bool, error)
 	TestNotificationChannel(ctx context.Context, workspaceID, channelID, title, body string) (hubclient.NotificationTestResult, error)
 
-	// Usage, memory and accounting reads (issue #123 Phase B1). Reads are open
+	// Usage, memory and accounting reads. Reads are open
 	// to workspace members; memory mutations are workspace owner/admin or
 	// system owner/admin, enforced by the Hub.
 	GetUsageSummary(ctx context.Context, in hubclient.UsageSummaryInput) (hubclient.UsageSummary, error)
@@ -141,28 +141,21 @@ type AdminAPI interface {
 	DeleteMemory(ctx context.Context, workspaceID, memoryID, idempotencyKey string) (bool, error)
 	VerifyMemory(ctx context.Context, workspaceID, memoryID, trustLevel, idempotencyKey string) (hubclient.Memory, error)
 
-	// ListAuditEvents reads the read-only audit feed (issue #123 Phase B3).
+	// ListAuditEvents reads the read-only audit feed.
 	// Membership is required by the Hub; approval arguments and decision notes
 	// are never part of the projection.
 	ListAuditEvents(ctx context.Context, in hubclient.ListAuditEventsInput) (hubclient.AuditEventPage, error)
 
-	// ListNotificationDeliveries reads the durable delivery attempt history
-	// (issue #141). It never returns channel config, endpoints or secrets.
+	// ListNotificationDeliveries reads the durable delivery attempt history.
+	// It never returns channel config, endpoints or secrets.
 	ListNotificationDeliveries(ctx context.Context, in hubclient.ListNotificationDeliveriesInput) (hubclient.NotificationDeliveryPage, error)
 }
 
-// DelegationAPI is the read-only A2A monitor surface (issue #123 Phase B2).
+// DelegationAPI is the read-only A2A monitor surface.
 // It never issues tickets or mutates a delegation.
 type DelegationAPI interface {
 	ListDelegations(ctx context.Context, in hubclient.ListDelegationsInput) (hubclient.DelegationPage, error)
 	GetDelegation(ctx context.Context, workspaceID, delegationID string) (hubclient.DelegationDetail, error)
-}
-
-// PasskeyAPI lists and removes registered WebAuthn credentials. Registration
-// itself lives in the Web client.
-type PasskeyAPI interface {
-	ListPasskeys(ctx context.Context) ([]hubclient.Passkey, error)
-	DeletePasskey(ctx context.Context, passkeyID, idempotencyKey string) error
 }
 
 // StreamAPI is the SSE surface: the workspace board and typed session streams.
@@ -256,16 +249,18 @@ type Options struct {
 	TaskGraph       TaskGraphAPI
 	Sessions        SessionsAPI
 	Account         AccountAPI
-	Passkeys        PasskeyAPI
-	Admin           AdminAPI
-	Delegations     DelegationAPI
-	Streams         StreamAPI
-	Files           FilesAPI
-	SessionHistory  SessionHistoryAPI
-	Composer        SessionComposerAPI
-	Dialogs         FileDialogs
-	Node            NodeAPI
-	NodeRestore     NodeRestoreAPI
+	// Passkeys lists and removes WebAuthn credentials. Registration itself lives
+	// in the Web client. Tests leave it nil to render the feature unavailable.
+	Passkeys       *hubclient.Client
+	Admin          AdminAPI
+	Delegations    DelegationAPI
+	Streams        StreamAPI
+	Files          FilesAPI
+	SessionHistory SessionHistoryAPI
+	Composer       SessionComposerAPI
+	Dialogs        FileDialogs
+	Node           NodeAPI
+	NodeRestore    NodeRestoreAPI
 	// NodeRunner/NodeLaunch enable optional agent-node autostart. Both are
 	// inert unless NodeLaunch.Enabled is set explicitly.
 	NodeRunner NodeRunner
@@ -325,7 +320,7 @@ type App struct {
 	cache               CacheAPI
 	sessionLister       SessionsAPI
 	account             AccountAPI
-	passkeys            PasskeyAPI
+	passkeys            *hubclient.Client
 	admin               AdminAPI
 	delegations         DelegationAPI
 	files               FilesAPI
@@ -351,7 +346,7 @@ type App struct {
 	rootCancel      context.CancelFunc
 	started         bool
 	// graphSync debounces dependency/review deltas into one TaskGraph reload;
-	// depsCursor drops replayed dependency events (issue #44).
+	// depsCursor drops replayed dependency events.
 	graphSync  *graphSyncDebouncer
 	depsCursor protocol.Cursor
 	// workspaceEpoch increases on every workspace switch. Async responses

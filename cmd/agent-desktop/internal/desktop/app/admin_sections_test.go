@@ -53,7 +53,7 @@ func (f *fakeDelegations) inspect() (calls int, in hubclient.ListDelegationsInpu
 	return f.listCalls, f.lastListIn, f.lastDetailID
 }
 
-func newPhaseBApp(t *testing.T, admin *fakeAdmin, delegations *fakeDelegations, profile hubclient.UserProfile) *App {
+func newAdminSectionsApp(t *testing.T, admin *fakeAdmin, delegations *fakeDelegations, profile hubclient.UserProfile) *App {
 	t.Helper()
 	a := New(Options{
 		Auth:        &fakeAuth{workspaces: []hubclient.Workspace{{ID: "ws-1", Name: "One"}}},
@@ -69,7 +69,7 @@ func newPhaseBApp(t *testing.T, admin *fakeAdmin, delegations *fakeDelegations, 
 	return a
 }
 
-func waitPhaseB(t *testing.T, a *App) {
+func waitAdminSections(t *testing.T, a *App) {
 	t.Helper()
 	waitFor(t, "phase B loaded", func() bool {
 		st := a.State()
@@ -90,10 +90,10 @@ func TestAdminPhaseBFiltersAndPagination(t *testing.T) {
 		Delegations: []hubclient.Delegation{{ID: "del-1", Status: "completed"}},
 		Total:       45,
 	}}
-	a := newPhaseBApp(t, admin, delegations, ownerProfile())
+	a := newAdminSectionsApp(t, admin, delegations, ownerProfile())
 
 	a.RefreshAdmin()
-	waitPhaseB(t, a)
+	waitAdminSections(t, a)
 	view := admin.inspect()
 	if view.lastUsageSummaryInput.GroupBy != hubclient.UsageGroupModel {
 		t.Fatalf("default group = %q, want model", view.lastUsageSummaryInput.GroupBy)
@@ -173,9 +173,9 @@ func TestAdminPhaseBFiltersAndPagination(t *testing.T) {
 func TestAdminMemoryMutationsRespectScopeRBAC(t *testing.T) {
 	admin := &fakeAdmin{}
 	delegations := &fakeDelegations{}
-	a := newPhaseBApp(t, admin, delegations, ownerProfile())
+	a := newAdminSectionsApp(t, admin, delegations, ownerProfile())
 	a.RefreshAdmin()
-	waitPhaseB(t, a)
+	waitAdminSections(t, a)
 
 	a.VerifyMemory("m-workspace", hubclient.MemoryTrustVerified, false)
 	waitFor(t, "workspace verify", func() bool { return admin.inspect().memoryVerifyCalls == 1 })
@@ -205,9 +205,9 @@ func TestAdminMemoryMutationsRespectScopeRBAC(t *testing.T) {
 		Memberships: []hubclient.Membership{{WorkspaceID: "ws-1", Role: "admin"}},
 	}
 	admin2 := &fakeAdmin{}
-	wsApp := newPhaseBApp(t, admin2, &fakeDelegations{}, workspaceAdmin)
+	wsApp := newAdminSectionsApp(t, admin2, &fakeDelegations{}, workspaceAdmin)
 	wsApp.RefreshAdmin()
-	waitPhaseB(t, wsApp)
+	waitAdminSections(t, wsApp)
 	wsApp.SetAdminMemoryScope(hubclient.MemoryScopeGlobal)
 	waitFor(t, "workspace admin falls back to workspace scope", func() bool {
 		return admin2.inspect().lastMemoryInput.Scope == hubclient.MemoryScopeWorkspace
@@ -224,7 +224,7 @@ func TestAdminMemoryMutationsRespectScopeRBAC(t *testing.T) {
 func TestAdminPhaseBMemberReadOnly(t *testing.T) {
 	admin := &fakeAdmin{}
 	delegations := &fakeDelegations{}
-	a := newPhaseBApp(t, admin, delegations, memberProfile())
+	a := newAdminSectionsApp(t, admin, delegations, memberProfile())
 
 	a.RefreshAdmin()
 	waitFor(t, "member denied", func() bool { return a.State().Admin.Err != "" })
@@ -250,9 +250,9 @@ func TestSelectDelegationLoadsDetail(t *testing.T) {
 		Delegation: hubclient.Delegation{ID: "del-1", Status: "completed"},
 		Timeline:   []hubclient.DelegationTimelineEntry{{Event: "created"}},
 	}}
-	a := newPhaseBApp(t, admin, delegations, ownerProfile())
+	a := newAdminSectionsApp(t, admin, delegations, ownerProfile())
 	a.RefreshAdmin()
-	waitPhaseB(t, a)
+	waitAdminSections(t, a)
 
 	a.SelectDelegation("del-1")
 	waitFor(t, "delegation detail", func() bool {

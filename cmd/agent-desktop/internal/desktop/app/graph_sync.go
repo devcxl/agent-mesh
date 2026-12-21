@@ -99,10 +99,10 @@ func (d *graphSyncDebouncer) Stop() {
 	d.mu.Unlock()
 }
 
-// handleDepsBoardEvent reconciles typed dependency/review board deltas (#44):
+// handleTaskGraphBoardEvent reconciles typed dependency/review board deltas:
 // it patches the cached review/parent fields and schedules a graph reload for
 // the selected task. Unknown kinds and stale cursors are ignored.
-func (a *App) handleDepsBoardEvent(event hubclient.BoardEvent) {
+func (a *App) handleTaskGraphBoardEvent(event hubclient.BoardEvent) {
 	deps := event.Deps
 	if deps == nil {
 		return

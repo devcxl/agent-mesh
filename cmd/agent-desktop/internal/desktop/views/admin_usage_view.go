@@ -11,7 +11,7 @@ import (
 	"github.com/devcxl/agent-mesh/cmd/agent-desktop/internal/desktop/i18n"
 )
 
-// adminUsage renders the Phase B1 usage/cost surface: a period summary with a
+// adminUsage renders the usage/cost surface: a period summary with a
 // real budget bar, a grouped spend series and the typed record feed. It reads
 // only persisted accounting rows; no chart or value is fabricated.
 func (s *Shell) adminUsage(c *ui.Context, st app.State) {
