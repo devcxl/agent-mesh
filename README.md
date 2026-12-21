@@ -5,7 +5,7 @@
 
 多端协同 AI Coding Agent 工作台：**公网 Hub 星型 WireGuard 中继 + 端侧零出站沙箱执行节点 + Web/PWA 与 MyGo 原生桌面端**，同时支持**个人零配置**与**小团队 RBAC 隔离**的多设备并行编码、跨机多 AI 委派、远程审批、任务看板与工作空间标签管理。
 
-> **当前版本**：`v0.0.1-beta.15`（PostgreSQL 16 + pgvector schema **v27**；`agent-hub` 已内置数据库迁移与 Web/PWA 控制台）。完整分期进度与测试基线见[实施路线图](docs/architecture/roadmap.md)与[验收矩阵](docs/dev/architecture/acceptance-matrix.md)。
+> **当前版本**：`v0.0.1-beta.16`（PostgreSQL 16 + pgvector schema **v27**；`agent-hub` 已内置数据库迁移与 Web/PWA 控制台）。完整分期进度与测试基线见[实施路线图](docs/architecture/roadmap.md)与[验收矩阵](docs/dev/architecture/acceptance-matrix.md)。
 
 ## 5 分钟本地快速体验
 
@@ -41,7 +41,7 @@ docker compose exec hub agent-hub bootstrap \
 - 已交付：**检查点恢复收敛（beta.10 起默认仅对话恢复）**：默认/发布构建**不暴露破坏性工作树恢复**（仅 `-tags agentmesh_restore_dev` 开发/CI 能力），Desktop 先调用只读 Hub `PreflightRestoreCheckpoint`（鉴权/fencing/active-epoch 预检）再调用 Hub `RestoreCheckpoint` 切换对话分支（不调用 Node restore/complete/status/reconcile），并在 UI/状态/横幅明确说明本地文件与 Git 工作树未改变；未解决/损坏的 `restore-state` 触发 fail-closed 隔离（single/follow 拒绝执行，daemon 跳过受影响工作树，保留 artifact 并在 `/v1/status` 暴露），Hub preflight/restore 强制写权限（[#165](https://github.com/devcxl/agent-mesh/pull/165)、[#167](https://github.com/devcxl/agent-mesh/pull/167)；[#84](https://github.com/devcxl/agent-mesh/issues/84) 仍开放，后续独立 PR 启用）；
 - 已交付：443/TCP WSS 弱网降级（[#24](https://github.com/devcxl/agent-mesh/issues/24)）；
 - 仍开放：破坏性工作树恢复启用（[#84](https://github.com/devcxl/agent-mesh/issues/84)，后续独立 PR）、daemon 运维边界剩余项（[#154](https://github.com/devcxl/agent-mesh/issues/154)：Windows live daemon E2E、A2A daemon 模式）、投递重试/审计与用量扩展/真实嵌入（[#155](https://github.com/devcxl/agent-mesh/issues/155)）、MyGo 前置 Spike 收尾（[#4](https://github.com/devcxl/agent-mesh/issues/4)）、Windows AppContainer（[#42](https://github.com/devcxl/agent-mesh/issues/42)）及 [#43–#52](https://github.com/devcxl/agent-mesh/issues/43) 中的后续增强；
-- **beta.15 本地发版前校验基线**：在 beta.14 一步模型配置/默认 worktree 基础上完成安全与可靠性加固——审批决策仅允许用户主体、运行时工具策略按位置严格匹配、设备目录按 workspace 授权过滤、LLM 网关幂等/栅栏/deadline/模型 fail-closed、会话心跳 fencing（`00026_session_heartbeat_fencing.sql`）、WSS 隧道流管理、节点租约/A2A/MCP/restore、HTTP SSE 设备来源 IP 绑定、task-less 子会话发现与启动、审批锁顺序与 wakeup 恢复，以及用量快照/统计兼容 `input_tokens`/`output_tokens`（`00027_fix_usage_snapshot_token_keys.sql`）；schema **v27**（`00026`/`00027` 仅替换数据库函数，不新增表，仍为 45 张表 / 41 张 FORCE RLS）。`buf lint`、`sqlc generate`、Web 语法与 22 项 Node 测试、根 `go test ./...`、`go vet ./...`、关键包 `-race` 与 `agentmesh_restore_dev` 测试通过；DB 实库与发布 workflow 由 GitHub Actions 执行，详见 `docs/dev/architecture/acceptance-matrix.md`。
+- **beta.16 本地发版前校验基线**：简化节点命令审批——默认 `rule_based` 策略且未配置 `allow_cmd_prefixes` 时，位于工作树根内、非危险的简单命令（以及根内 `write_file`/`edit_file`/`fetch_attachment`）直接免审批；`sudo`/`rm`/`curl`/解释器包装等危险可执行文件、破坏性 git 子命令（`push`/`reset --hard`/`clean -f`）与 `find -delete/-exec` 仍强制审批，链式/管道/重定向/命令替换继续由 Shell AST 守卫拦截；显式 `allow_cmd_prefixes`、`require_approval`、`deny` 与 `deny_patterns` 语义保持不变。schema 仍为 **v27**（无新迁移，45 张表 / 41 张 FORCE RLS）。`go test ./internal/node/...`、`go vet ./internal/node/policy/...`、根 `go test ./...` 由 CI 与本地校验覆盖；DB 实库与发布 workflow 由 GitHub Actions 执行，详见 `docs/dev/architecture/acceptance-matrix.md`。
 
 ## Web / Desktop 飞行控制台
 

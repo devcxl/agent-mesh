@@ -49,7 +49,7 @@ Agent-Mesh 是一个**多设备协同的 AI 编程工作台**。你可以把它�
 
 ## 现在是什么状态？
 
-项目处于 **v0.0.1-beta** 早期阶段（当前 beta.15）：核心后端、CLI、Web/PWA 与桌面端已经可用，管理控制台与 `agent-cli` 已支持智能体与工作区作用域模型目录管理（全局智能体/全局目录保持系统管理员只读）；桌面端默认以 `daemon` 模式托管并在启动时自动发现 `node.json` / `/etc/agent-node/node.json` 与引导初始化；节点入网主路径是独立 `agent-node` 的 `agent-node setup --hub <URL>`；beta.15 集中加固了审批/目录/LLM 网关/心跳 fencing/SSE 设备来源 IP/节点执行链路与 task-less 子会话派发（schema v27）；破坏性工作树恢复默认停用（仅 `agentmesh_restore_dev` 开发/CI 能力，跟踪 #84）。开始之前请先读[第一次运行](/guide/first-run)里的“已知限制”，避免踩坑。
+项目处于 **v0.0.1-beta** 早期阶段（当前 beta.16）：核心后端、CLI、Web/PWA 与桌面端已经可用，管理控制台与 `agent-cli` 已支持智能体与工作区作用域模型目录管理（全局智能体/全局目录保持系统管理员只读）；桌面端默认以 `daemon` 模式托管并在启动时自动发现 `node.json` / `/etc/agent-node/node.json` 与引导初始化；节点入网主路径是独立 `agent-node` 的 `agent-node setup --hub <URL>`；beta.15 集中加固了审批/目录/LLM 网关/心跳 fencing/SSE 设备来源 IP/节点执行链路与 task-less 子会话派发（schema v27），beta.16 进一步让工作树根内非危险命令默认免审批（危险命令仍强制审批）；破坏性工作树恢复默认停用（仅 `agentmesh_restore_dev` 开发/CI 能力，跟踪 #84）。开始之前请先读[第一次运行](/guide/first-run)里的“已知限制”，避免踩坑。
 
 ## 从哪里开始？
 

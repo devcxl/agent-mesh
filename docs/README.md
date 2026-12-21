@@ -34,7 +34,7 @@
 | 10 | [database/schema.md](database/schema.md) | 45 张表总览（schema v27）、复合外键、RLS 行级安全与演进记录 |
 | 11 | [database/scope-integrity.md](database/scope-integrity.md) · [execution-lifecycle.md](database/execution-lifecycle.md) · [classification-queue.md](database/classification-queue.md) | 00005 / 00006 / 00007 数据库写入契约 |
 | 12 | [database/migrations.md](database/migrations.md) | 数据库升级演练、带数据升级与故障恢复 |
-| 13 | [ops/self-hosting.md](ops/self-hosting.md) | **自托管部署指南**：Hub/PostgreSQL/WireGuard/TLS、Node 入网（`agent-node setup`）、Desktop 安装，以及至 beta.15（schema v27）的升级与回滚 |
+| 13 | [ops/self-hosting.md](ops/self-hosting.md) | **自托管部署指南**：Hub/PostgreSQL/WireGuard/TLS、Node 入网（`agent-node setup`）、Desktop 安装，以及至 beta.16（schema v27）的升级与回滚 |
 | 14 | [architecture/tech-stack.md](architecture/tech-stack.md) | Go 技术栈选型与 Monorepo 目录 |
 | 15 | [adr/](adr/) | 关键架构决策记录（ADR-0001 ~ 0015） |
 

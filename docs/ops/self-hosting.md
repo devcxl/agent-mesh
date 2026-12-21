@@ -1,6 +1,6 @@
 # 自托管部署指南（v0.0.1-beta）
 
-> 适用版本：**v0.0.1-beta**（当前 beta.15）。数据库 schema 版本 **v27**（迁移 `00001`~`00027`，`00017` 为空号；45 张表 / 41 张 FORCE RLS）。
+> 适用版本：**v0.0.1-beta**（当前 beta.16）。数据库 schema 版本 **v27**（迁移 `00001`~`00027`，`00017` 为空号；45 张表 / 41 张 FORCE RLS）。
 > 适用范围：单机公网 Hub（Linux VPS）+ PostgreSQL 16/pgvector + WireGuard 星型中继；Node 支持 Linux/macOS/Windows；Desktop 支持 Linux/macOS/Windows。
 >
 > 本文只覆盖**部署与运维**。架构与协议见 [overview.md](../architecture/overview.md)、[hub.md](../architecture/hub.md)、[node.md](../architecture/node.md)。数据库升级见 [migrations.md](../database/migrations.md)，密钥托管见 [backup-secrets.md](backup-secrets.md)，灾难恢复见 [dr-runbook.md](dr-runbook.md)，观测见 [observability.md](observability.md)。
@@ -788,6 +788,13 @@ journalctl -u agent-hub -n 50 --no-pager
 2. **Hub 与内嵌 Web 升级**：替换 `agent-hub` 为 beta.15 二进制并重启 `agent-hub`，验证 `/healthz`、`/readyz` 200 与 Service Worker 缓存版本 `agentmesh-shell-v15`。本版本修复审批决策越权、设备目录跨工作区读取、LLM 网关重放/fencing/deadline/模型 fail-closed、会话心跳 fencing、WSS 流管理、用量 token 统计、HTTP SSE 设备来源 IP 绑定、审批锁顺序/wakeup 恢复与 task-less 子会话派发。
 3. **Node / CLI / Desktop 升级**：替换为 beta.15 产物；节点租约/心跳传递配置的 execution timeout 并携带 fence token，修复 A2A/MCP/restore/本地工具、daemon MCP schema 指纹跨轮持久化、队列重试与启动恢复 fail-closed。HTTP SSE 设备 JWT 现在要求来源 IP 匹配 `devices.wg_ip`（loopback 需显式 `AGENT_MESH_ALLOW_LOOPBACK_DEVICE_AUTH`），请确认反向代理/设备配置正确。
 4. **回滚**：`00026`/`00027` 不改变表结构且 down 恢复旧函数签名；若需回退二进制，先执行 `goose ... down-to 25` 或恢复升级前 `pg_dump` 备份 + beta.14 二进制，避免旧 Hub 与新函数语义不一致。
+
+**beta.15 → beta.16（schema v27 不变，无数据库迁移）**：
+
+1. **无需迁移**：beta.16 仅调整节点命令审批策略，不新增迁移或表结构；`goose version` 保持 **27**（45 张表 / 41 张 FORCE RLS）。
+2. **Hub 与内嵌 Web 升级**：替换 `agent-hub` 为 beta.16 二进制并重启，验证 `/healthz`、`/readyz` 200 与 Service Worker 缓存版本 `agentmesh-shell-v15`（Web 资源未变）。Hub 侧行为与 beta.15 一致。
+3. **Node 升级（推荐，功能生效点）**：替换 `agent-node` 为 beta.16 产物并重启节点。默认 `rule_based` 且未配置 `allow_cmd_prefixes` 时，工作树根内非危险的简单命令与根内读写直接免审批；危险可执行文件、破坏性 git 子命令与 `find -delete/-exec` 仍强制审批，Shell AST 守卫与显式策略语义不变。
+4. **回滚**：数据库与 Web 未变，回滚只需恢复 beta.15 的 `agent-hub`/`agent-node` 二进制并重启（`cp /usr/local/bin/agent-hub.bak-beta.15 /usr/local/bin/agent-hub && systemctl restart agent-hub`）。
 
 ### 6.2 密钥轮换
 
