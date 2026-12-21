@@ -280,6 +280,21 @@ These do not block beta.12 release but stay tracked:
 
 ## Release record
 
+### v0.0.1-beta.17 — Web/PWA interaction fixes and admin builtin catalog access
+
+| Field | Value |
+| --- | --- |
+| Tag | `v0.0.1-beta.17` (annotated tag object `fc2b471be9b986e0bab2c5d4a95babac3733c80a`, commit `73b3b51a1c2175898742931dd0332d3f042e57f4`) |
+| Release | <https://github.com/devcxl/agent-mesh/releases/tag/v0.0.1-beta.17> — 16 assets + `SHA256SUMS`, published as Latest 2026-12-21 (UTC 2026-12-21T17:49:19Z) |
+| Release workflow | [50860562836](https://github.com/devcxl/agent-mesh/actions/runs/50860562836) — green, all platform artifacts + desktop packages built and checksummed |
+| Packaged desktop smoke | [50861775808](https://github.com/devcxl/agent-mesh/actions/runs/50861775808) (packaged desktop `0.0.1-beta.17`, typed login accepted, refresh-token evidence PASS) |
+| Production | Aliyun ECS `i-bp1fmdemew955xmtbg3h` (`121.40.42.31`), Hub upgraded from `0.0.1-beta.15` to `0.0.1-beta.17` (installed SHA-256 `f10c45a03b1b59c4a0576940ebc4a60aba79e6b2e45c207896fdeada8dde24c4`; pre-upgrade dump `/root/backups/agent_mesh_pre_beta17_20261221T175415Z.dump`, previous binary `/usr/local/bin/agent-hub.bak-beta.15`), systemd active since 2026-12-21T17:57:35Z, `/healthz` + `/readyz` `{"status":"ok"}`, schema **v27** unchanged (no migration; 45 core tables / 41 FORCE RLS), 0 error/fatal/panic log lines since restart; served `sw.js` cache `agentmesh-shell-v16`, `sw.js`/`board.js`/`sessions.js`/`i18n/en.js`/`i18n/zh-CN.js` SHA-256 match repo, public `/config.json` VAPID configuration served |
+| Highlights | Web/PWA interaction fixes: mobile bottom-nav Admin entry restored; board approval-inbox button clearly navigates with pending count; keyboard task move retains focus across DOM/SSE re-renders; session rows show status text; successful upload progress rows auto-dismiss; settings push hint and command palette hints localized; admin memory trust filter labels completed; `ListBuiltinCatalog` exposed read-only on the public plane for the admin agent tool picker while execution RPCs stay WireGuard-only |
+| Schema | **v27** unchanged (no new migrations); 45 core tables / 41 FORCE RLS |
+| API / protocol | No proto changes; public gateway now allows only read-only `BuiltinToolService/ListBuiltinCatalog` (guarded + unit-tested), all mutating/execution tools remain internal-only |
+| Local pre-release checks | 2026-12-21 on `73b3b51`: `go vet ./...`, `go test ./...` (approval actor tests pinned to injected clock), `node --test web/i18n/catalog_test.mjs web/*_test.mjs` (22 pass), Chromium page/interaction checks (board keyboard focus, mobile admin nav, admin memory labels, agent tool picker 21 tools, upload row dismissal, command palette hints). Main CI [50860541975](https://github.com/devcxl/agent-mesh/actions/runs/50860541975) attempt 2 green (attempt 1 hit an unrelated flaky desktop restore-order test and passed on rerun) and Docs [50860542557](https://github.com/devcxl/agent-mesh/actions/runs/50860542557) green |
+| Previous | `v0.0.1-beta.16` (16 assets + `SHA256SUMS`) |
+
 ### v0.0.1-beta.16 — workspace-confined command auto-approval
 
 | Field | Value |
