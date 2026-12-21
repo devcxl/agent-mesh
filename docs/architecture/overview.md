@@ -55,7 +55,7 @@ flowchart TB
         GW["gateway<br/>ConnectRPC / HTTPS / SSE"]
         WG["wg0 星型中继<br/>443/UDP · 内核 WireGuard"]
         FW["nftables ACL<br/>默认拒绝 + 角色规则"]
-        MODS["wgrelay · vault · approval<br/>orchestrator · storage · memory"]
+        MODS["wgrelay · vault · approval<br/>taskboard · delegation · storage · memory"]
     end
 
     DB[("PostgreSQL 16<br/>+ pgvector")]

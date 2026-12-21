@@ -364,7 +364,7 @@ erDiagram
 ### 5.2 怎么确认成功
 
 ```sql
--- 迁移到最新版本后：业务表数量应为 44（排除 goose 自己的版本表），38 张 FORCE RLS
+-- 迁移到最新版本后：业务表数量应为 45（排除 goose 自己的版本表），41 张 FORCE RLS
 SELECT count(*) FROM information_schema.tables
 WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
   AND table_name <> 'goose_db_version';

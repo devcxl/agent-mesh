@@ -25,30 +25,22 @@ docker compose exec hub agent-hub bootstrap \
 
 启动后访问 `http://127.0.0.1:8443` 登录 Web 控制台；在另一终端进入任意 Git 仓库执行 `go run ./cmd/agent-node setup --hub http://127.0.0.1:8443` 即可接入本机执行节点。详细图文路径与生产自部署请先看 **[第一次运行指南](docs/guide/first-run.md)** 与 **[自托管部署指南](docs/ops/self-hosting.md)**。
 
-## 实现状态
+## 能力概览
 
-- 已交付：Hub 控制面与双平面 Gateway、WireGuard 星型中继与零配置入网、LLM Gateway、审批状态机、任务看板与内置控制面工具、标签自动分类（00007/00008）、跨设备 A2A 委派与双向 Git 同步、长期记忆队列与混合检索（MVP Phase 2/3 核心后端能力，[#20](https://github.com/devcxl/agent-mesh/issues/20)–[#23](https://github.com/devcxl/agent-mesh/issues/23)）；
-- 已交付：Web 与 MyGo 桌面端的**飞行控制台**外壳（左栏导航 + 状态栏 + 命令面板 + 深浅主题 + 中英文）、可编辑看板、会话浏览/历史/实时 transcript、审批、文件、检查点、Passkey/Web Push 设置、自助字体（[#115](https://github.com/devcxl/agent-mesh/pull/115)–[#121](https://github.com/devcxl/agent-mesh/pull/121)）；
-- 已交付：**多轮会话**（`waiting_input` / `AppendUserMessage` / `WaitForTurn` / `CloseSession`；`agent-node --follow` 连续 3 轮 + 附件）与 Web/Desktop 输入框（[#122](https://github.com/devcxl/agent-mesh/issues/122)）；
-- 已交付：**管理控制台**（工作区/成员/设备/入网、智能体管理、模型目录/密钥/通知渠道、用量/记忆/A2A、审计流）Web + Desktop（[#123](https://github.com/devcxl/agent-mesh/issues/123)）；
-- 已交付：**智能体管理**：`AdminService` `GetAgent`/`CreateAgent`/`UpdateAgent`/`DeleteAgent`（工作区 Owner/Admin，全局智能体保持只读）、工具授权/审批策略编辑、默认智能体唯一性、被会话或委派引用时拒绝删除；Web/Desktop 管理台表单与 `agent-cli agent list|get|create|update|delete`，与内置工具 `agent_create`/`agent_update` 共享 `internal/hub/agentcfg` 校验（[#174](https://github.com/devcxl/agent-mesh/pull/174)）；
-- 已交付：**常驻节点 daemon**（`agent-node --daemon` / `--max-sessions`、`WaitForWork`、统一容量启动与首条指令）、桌面 supervisor + queued/reused UI、Web queued/reused 反馈与会话恢复（[#140](https://github.com/devcxl/agent-mesh/issues/140)、[#142](https://github.com/devcxl/agent-mesh/issues/142)、[#146](https://github.com/devcxl/agent-mesh/issues/146)）；
-- 已交付：**历史与可观测**（通知投递历史、持久审计事件/回填/变更钩子、用量周期快照、记忆查询嵌入/状态/重嵌入），Web + Desktop 管理界面（[#141](https://github.com/devcxl/agent-mesh/issues/141)）；
-- 已交付：**Hub 内置控制面工具接入 `agent-node`**：按 session/agent 发现启用授权与 `approval_policy`、`execution_target=hub` 合并与 `ExecuteBuiltin` 路由、审批/栅栏/确定性幂等键、daemon 每 worker 隔离（[#159](https://github.com/devcxl/agent-mesh/issues/159)）；
-- 已交付：**桌面本地节点 daemon 设置与监督加固**：`node-settings.json` 持久化（CLI > env > 文件 > 默认）、自有子进程热应用重启、外部节点不停止并显示 Restart required 横幅、稳定健康窗口后才重置退避、按设备隔离状态目录与 daemon 锁/socket/token 恢复（[#161](https://github.com/devcxl/agent-mesh/pull/161)；[#154](https://github.com/devcxl/agent-mesh/issues/154) 剩余项仍开放）；
-- 已交付：**`agent-node setup` 一键节点入网与自运维**：独立节点二进制保持不并入 `agent-cli`；交互登录/入网令牌、workspace 自动选择、自动检测/重复 `--worktree` 注册、WG 密钥生成、0600 非密钥配置 + 独立 token/key 文件（CLI > env > config > 默认，相对路径按配置目录解析）、loopback 直连内网/远程用户态 WireGuard + 公网 WSS 回退自动选择、Linux `--system` hardened systemd（sudo 用 `$SUDO_USER`，纯 root 回退专用账号，自动 `ReadWritePaths`、安装/备份/启用/启动校验）、幂等重跑复用设备令牌、`agent-node status`/`doctor`（不输出秘密，可操作失败非零）；见 [ADR-0016](docs/adr/0016-node-setup-ownership.md)、[CONTEXT.md](CONTEXT.md)；`agent-cli node token/join/worktree` 保持为 Hub/自动化路径；
-- 已交付：**审批连续性与 Hub 权威执行声明协议 v1**：跨节点重启恢复审批、`ListSessionApprovals`、`Get/Claim/CompleteApprovalExecution`、`authorized`/`claimed`/`completed` 状态、legacy/pre-cutover 审批 fail-closed 与手动核对、waiter 心跳/清理与 discovery 排除/对账、当前 head/活租约校验、普通等待后 abort + `expected_head_message_id` CAS、modified approval claim 指纹重绑、结果上限/脱敏（[#162](https://github.com/devcxl/agent-mesh/pull/162)、[#164](https://github.com/devcxl/agent-mesh/pull/164)、[#166](https://github.com/devcxl/agent-mesh/pull/166)、[#167](https://github.com/devcxl/agent-mesh/pull/167)）；
-- 已交付：**检查点恢复收敛（beta.10 起默认仅对话恢复）**：默认/发布构建**不暴露破坏性工作树恢复**（仅 `-tags agentmesh_restore_dev` 开发/CI 能力），Desktop 先调用只读 Hub `PreflightRestoreCheckpoint`（鉴权/fencing/active-epoch 预检）再调用 Hub `RestoreCheckpoint` 切换对话分支（不调用 Node restore/complete/status/reconcile），并在 UI/状态/横幅明确说明本地文件与 Git 工作树未改变；未解决/损坏的 `restore-state` 触发 fail-closed 隔离（single/follow 拒绝执行，daemon 跳过受影响工作树，保留 artifact 并在 `/v1/status` 暴露），Hub preflight/restore 强制写权限（[#165](https://github.com/devcxl/agent-mesh/pull/165)、[#167](https://github.com/devcxl/agent-mesh/pull/167)；[#84](https://github.com/devcxl/agent-mesh/issues/84) 仍开放，后续独立 PR 启用）；
-- 已交付：443/TCP WSS 弱网降级（[#24](https://github.com/devcxl/agent-mesh/issues/24)）；
-- 仍开放：破坏性工作树恢复启用（[#84](https://github.com/devcxl/agent-mesh/issues/84)，后续独立 PR）、daemon 运维边界剩余项（[#154](https://github.com/devcxl/agent-mesh/issues/154)：Windows live daemon E2E、A2A daemon 模式）、投递重试/审计与用量扩展/真实嵌入（[#155](https://github.com/devcxl/agent-mesh/issues/155)）、MyGo 前置 Spike 收尾（[#4](https://github.com/devcxl/agent-mesh/issues/4)）、Windows AppContainer（[#42](https://github.com/devcxl/agent-mesh/issues/42)）及 [#43–#52](https://github.com/devcxl/agent-mesh/issues/43) 中的后续增强；
-- **beta.17 本地发版前校验基线**：Web/PWA 交互与功能修复——移动端底部导航恢复“管理”入口；看板“审批收件箱”明确跳转并显示待处理数；键盘移动任务后保持焦点；会话列表补充状态文字；文件上传成功行自动收起；设置推送说明与命令面板提示本地化；管理台记忆信任筛选文案补齐、智能体工具选择器通过公网只读目录可用（执行类 RPC 仍限 WireGuard 内网）。schema 仍为 **v27**（无新迁移，45 张表 / 41 张 FORCE RLS），Service Worker 缓存版本 `agentmesh-shell-v16`。`go test ./...`、`go vet ./...`、Web 单元测试与 Chromium 页面走查通过；DB 实库与发布 workflow 由 GitHub Actions 执行，详见 `docs/dev/architecture/acceptance-matrix.md`。
+- **Hub 控制面**：账号/RBAC/RLS、工作空间、设备与入网、任务看板、会话、审批状态机、内置控制面工具、模型目录与 LLM Gateway、标签自动分类、长期记忆、A2A 委派、通知渠道与投递历史、审计与用量；
+- **Node 运行时**：零出站沙箱与 Shell AST 策略、Worktree 租约与检查点、双向 GitOps、MCP 宿主、`agent-node setup` 一键入网、`--follow` 多轮与 `--daemon` 常驻执行；
+- **客户端**：Web/PWA 与 MyGo 桌面端共享“飞行控制台”（看板、会话、审批、文件、检查点、设置、管理控制台），桌面端额外提供本机节点监督、任务编辑与标签策略；
+- **网络**：Hub 星型 WireGuard 中继 + 443/TCP WSS 弱网降级；
+- **已知限制与跟踪项**：破坏性工作树恢复默认停用（仅 `agentmesh_restore_dev` 开发构建），legacy/pre-cutover 审批需人工核对，详见[实施路线图](docs/architecture/roadmap.md)与[验收矩阵](docs/dev/architecture/acceptance-matrix.md)。
+
+版本变更历史见 GitHub Releases 与[验收矩阵](docs/dev/architecture/acceptance-matrix.md)；当前 schema 为 v27（45 张表 / 41 张 FORCE RLS）。
 
 ## Web / Desktop 飞行控制台
 
 Web/PWA 与 MyGo 桌面端共享同一套“飞行控制台”视觉与信息架构：左侧视图导航、顶部上下文栏、实时 mesh rail、右侧检查器抽屉，以及 `⌘K` / `Ctrl+K` 命令面板。日常使用不需要打开终端：
 
 - **看板**：新建/编辑/拖拽/归档任务，WIP 限制与覆盖确认、标签与分类建议、依赖 DAG、直接发起运行；
-- **会话**：`ListSessions` 列表、状态筛选、历史分页、实时 SSE transcript、检查点创建与**仅对话历史恢复**（默认不修改本地文件与 Git 工作树；破坏性工作树恢复在 beta.10 起默认构建停用，跟踪 [#84](https://github.com/devcxl/agent-mesh/issues/84)）；
+- **会话**：`ListSessions` 列表、状态筛选、历史分页、实时 SSE transcript、检查点创建与**仅对话历史恢复**（默认不修改本地文件与 Git 工作树；破坏性工作树恢复仅在 `agentmesh_restore_dev` 开发构建中可用）；
 - **多轮追问**：`waiting_input` 会话可直接追加文本或图片（`AppendUserMessage`），节点以 `agent-node --follow` 连续执行并在结束后回到等待输入；客户端可关闭会话；
 - **文件**：上传（SHA-256 + 预签名 PUT）、预览、下载、删除与配额；
 - **审批**：聚合待办、批准/修改后批准/拒绝，修改参数前做 JSON 校验；
@@ -71,6 +63,8 @@ v0.0.1-beta 支持在单台 Linux VPS 上自托管 Hub（PostgreSQL 16 + pgvecto
 | 文档 | 内容 |
 |---|---|
 | [docs/guide/what-is-agent-mesh.md](docs/guide/what-is-agent-mesh.md) | **新手必读**：5 分钟看懂定位、术语与核心场景 |
+| [docs/guide/reading-map.md](docs/guide/reading-map.md) | 按角色的阅读路线（初学者 / 后端 / 运维） |
+| [docs/guide/glossary.md](docs/guide/glossary.md) | 术语表 |
 | [docs/guide/first-run.md](docs/guide/first-run.md) | **第一次运行**：本地 5 分钟试跑、Web/Desktop 接入与第一轮 AI 任务 |
 | [docs/guide/core-concepts.md](docs/guide/core-concepts.md) | 核心概念速查（Hub / Node / Worktree / 审批 / 检查点） |
 | [docs/ops/self-hosting.md](docs/ops/self-hosting.md) | **自托管部署指南**：Linux VPS 部署、WireGuard、TLS、升级与故障排查 |
@@ -85,8 +79,7 @@ v0.0.1-beta 支持在单台 Linux VPS 上自托管 Hub（PostgreSQL 16 + pgvecto
 | [docs/architecture/runtime-flows.md](docs/architecture/runtime-flows.md) | 核心运行时闭环（入网、审批 TOCTOU、双向委派、对账、看板、分类、流式续传） |
 | [docs/dev/architecture/multi-turn-sessions.md](docs/dev/architecture/multi-turn-sessions.md) | 多轮会话契约：`waiting_input`、append/turn-end/wait/close、`agent-node --follow` |
 | [docs/dev/architecture/task-execution.md](docs/dev/architecture/task-execution.md) | 统一启动/容量、首条指令、`WaitForWork` 与常驻 `--daemon` 执行契约 |
-| [docs/dev/architecture/admin-console.md](docs/dev/architecture/admin-console.md) | 管理控制台：Phase A/B、权限矩阵、用量/记忆/A2A/审计语义 |
-| [docs/ops/self-hosting.md](docs/ops/self-hosting.md) | **自托管部署指南**：Hub/PostgreSQL/WireGuard/TLS、Node 入网（含 `agent-node setup` 与 beta.11→beta.12 无迁移升级）、Desktop 安装与运维 |
+| [docs/dev/architecture/admin-console.md](docs/dev/architecture/admin-console.md) | 管理控制台：权限矩阵、用量/记忆/A2A/审计语义 |
 | [docs/architecture/tech-stack.md](docs/architecture/tech-stack.md) | Go 技术栈选型、`go.work` 多模块解耦与 Monorepo 结构 |
 | [docs/database/schema.md](docs/database/schema.md) | 45 张表（schema v27）数据库设计、复合外键、RLS 行级安全与写入契约 |
 | [CONTEXT.md](CONTEXT.md) | 产品术语表（Hub、Device、Enrollment Token、Node Runtime、Setup、CLI 边界等） |
@@ -96,7 +89,7 @@ v0.0.1-beta 支持在单台 Linux VPS 上自托管 Hub（PostgreSQL 16 + pgvecto
 ## 技术基线
 
 - **数据库**：PostgreSQL 16+（composite FK、`ON DELETE SET NULL (col)`、`FORCE ROW LEVEL SECURITY`、`NUMERIC(18,6)`）、pgvector 0.8+（HNSW `iterative_scan`）、pg_trgm
-- **网络**：WireGuard 星型中继（Hub 固定 `10.66.0.1/16`，监听 443/UDP）+ 已交付的 443/TCP WSS 弱网降级（[#24](https://github.com/devcxl/agent-mesh/issues/24)）
+- **网络**：WireGuard 星型中继（Hub 固定 `10.66.0.1/16`，监听 443/UDP）+ 已交付的 443/TCP WSS 弱网降级
 - **语言/框架**：Go（`go.work` 仅串联服务端根模块；`cmd/agent-desktop` 为独立 `go.mod`，刻意不列入 `go.work`，以 `GOWORK=off` 单独构建/测试，桌面端 Go 1.27.3+）、pgx/v5、sqlc、goose、ConnectRPC；WireGuard/防火墙通过系统 `wg`、`nft` CLI 管理（未引入 `wgctrl-go`/`google/nftables`）
 - **桌面端**：MyGo（`github.com/egoist/mygo`，原生 UI `ui` 包，纯 Go 无 cgo）
 - **标签分类**：TypeSafe System One / OpenCode Console System One / Gemini API / 本地 Ollama（统一 `TagClassifier` 适配层）
@@ -110,9 +103,9 @@ agent-mesh/
 ├── cmd/               # agent-hub / agent-node / agent-desktop（独立 go.mod）/ agent-cli
 ├── web/               # Web / PWA 飞行控制台（看板/会话/审批/文件/设置，go:embed 托管）
 ├── proto/             # ConnectRPC 协议定义
-├── sql/migrations/    # goose 迁移脚本（00001 ~ 00024，schema v24）
+├── sql/migrations/    # goose 迁移脚本（00001 ~ 00027，schema v27；00017 为空号）
 ├── tests/db/          # PostgreSQL 迁移升级与契约测试（check_scope/execution/queue/auth_rls）
-├── internal/          # db / hub / node / llm / protocol
+├── internal/          # db / hub / node / llm / obs / protocol
 ├── cmd/agent-desktop/internal/desktop/  # MyGo 桌面端（app/views/kanban/tags 等视图与客户端）
 ├── docs/              # 架构、路线图、ADR 与数据库设计文档
 └── deploy/            # systemd / launchd / 安装脚本

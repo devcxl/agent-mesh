@@ -4,7 +4,7 @@
 >
 > **读完你会知道**：
 > 1. Hub 对外开哪些入口、分别给谁用；
-> 2. 内部 14 个包各管什么；
+> 2. 内部各业务包分别管什么；
 > 3. Hub 宕机后靠什么自愈，以及有哪些部署底线。
 >
 > **适合谁**：要部署、运维或排查 Hub 的后端同学。先看[核心概念](../guide/core-concepts.md)，查词用[术语表](../guide/glossary.md)。
@@ -34,7 +34,7 @@ Hub 像一家公司的前台兼档案室：访客登记（新设备入网）、�
 | 管理面 | 仅本机回环或 SSH 隧道 | — | 运维 CLI，不暴露公网 |
 
 公网平面由 `mountBoth` 同时挂载 **11 个 ConnectRPC 服务**（`Auth`、`Enrollment`、
-`Vault`、`Storage`、`Checkpoint`、`Approval`、`NotificationChannel`、`TaskBoard`、
+`Vault`、`Storage`、`Checkpoint`、`Approval`、`Notification`、`TaskBoard`、
 `Tagging`、`TaskGraph`、`Delegation`）以及 `/objects`（预签名本地上传/下载）、
 `/v1/streams/sessions/{id}`、`/v1/streams/workspaces/{id}/board` 两个 SSE 端点；
 `HubControlService` 在公网只放行 `SubscribeSessionStream`，`ToolService` 仅内网。
@@ -44,7 +44,7 @@ Hub 像一家公司的前台兼档案室：访客登记（新设备入网）、�
 > 登录方式现状：本地账号（`LoginLocal`）、OIDC（issuer discovery + JWKS + 授权码交换）
 > 与 Passkey（WebAuthn，配置 RP 后）均已接入生产 RPC。完整矩阵见 §3.0。
 
-## 3. 内部模块（14 个包）
+## 3. 内部模块
 
 所有业务数据库查询均经 `internal/db.WithScopeTx` 在事务内注入 `SET LOCAL` RLS（Row-Level Security，行级安全）上下文。连接池使用非 superuser、`NOBYPASSRLS` 角色 `agent_mesh_app`；遗漏注入即默认拒绝（Fail-Closed，见 [ADR-0014](../adr/0014-composite-fk-and-rls-isolation.md)）。
 
@@ -97,9 +97,9 @@ Hub 像一家公司的前台兼档案室：访客登记（新设备入网）、�
 - 管理 `tool_approvals` 全生命周期，按 `workspace_id` 隔离，记录 `decided_by_user_id` 与 `decided_by_device_id`；
 - 多端点击幂等：条件更新 `WHERE workspace_id = ? AND id = ? AND status = 'pending' AND expires_at > now()`；
 - 支持并行 `tool_use` 批次归组（`approval_batch_id`）：全部决断后才唤醒节点；「修改参数后批准」强制重检 `input_schema` 与硬策略；
-- 推送走 **`notification_channels`**（Web Push VAPID / Webhook / ntfy / Bark / Telegram / Slack / 飞书 / 企微 / Email），**载荷仅含脱敏摘要与深链接**。VAPID 是 Web Push 用来证明“推送来自本服务”的一套密钥协议。
+- 推送由 `notification` 包负责，走 **`notification_channels`**（Web Push VAPID / Webhook / ntfy / Bark / Telegram / Slack / 飞书 / 企微 / Email），**载荷仅含脱敏摘要与深链接**。VAPID 是 Web Push 用来证明“推送来自本服务”的一套密钥协议。
 
-### 3.5 `orchestrator` — 预算预扣、委派守护与任务调度
+### 3.5 `taskboard` / `delegation` — 看板、任务依赖图与 A2A 委派
 
 - 创建 `agent_delegations` 或 `session_create` 派生子会话前执行统一硬校验：
   - `session_depth ≤ 5` / `delegation_depth ≤ 5`、`call_chain` 无环；
@@ -150,7 +150,7 @@ Hub 像一家公司的前台兼档案室：访客登记（新设备入网）、�
 - `session_create` 纳入深度/防环/预算；`session_cancel` 仅限后代会话；`agent_create`/`agent_update` 禁止提权与修改全局 Agent；
 - 当前目录共 21 个可执行 key，见[内置工具目录](builtin-tools.md#3-已实现工具目录21-个-builtin_key)。
 
-另有两个支撑包：`catalog`（模型供应商/模型目录 RPC 与计价解析）与 `idempotency`（`hub_idempotency_keys` 幂等执行封装），合计 **14 个内部包**。`catalog` 的 `ListModelProviders` / `ListModels` 支持 `page_size`（默认 50、上限 200）与 `page_token`，返回稳定的 `next_page_token`；新增 `DeleteModelProvider` / `DeleteModel` RPC，要求 `owner`/`admin` 系统角色，支持 `idempotency_key` 重放，删除供应商按外键级联其模型。
+另有支撑包：`modelcatalog`（模型供应商/模型目录 RPC 与计价解析）、`notification`（通知渠道与投递历史）、`connectx`（RPC 解析、哈希、分页与错误映射）与 `idempotency`（`hub_idempotency_keys` 幂等执行封装）；`wss` 承载 443/TCP WSS 降级隧道，`webui` 托管内嵌 Web/PWA 资源。`modelcatalog` 的 `ListModelProviders` / `ListModels` 支持 `page_size`（默认 50、上限 200）与 `page_token`，返回稳定的 `next_page_token`；新增 `DeleteModelProvider` / `DeleteModel` RPC，要求 `owner`/`admin` 系统角色，支持 `idempotency_key` 重放，删除供应商按外键级联其模型。
 
 ## 4. 状态与自愈
 

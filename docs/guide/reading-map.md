@@ -31,12 +31,13 @@
 | 1 | [Agent-Mesh 是什么](what-is-agent-mesh.md) | 5 分钟 | 先有全局图 |
 | 2 | [核心概念速查](core-concepts.md) | 8 分钟 | 统一语言 |
 | 3 | [系统架构总览](../architecture/overview.md) | 15 分钟 | 拓扑、三平面、设计原则 |
-| 4 | [中心控制面 agent-hub](../architecture/hub.md) | 25 分钟 | 14 个内部包与写入边界 |
+| 4 | [中心控制面 agent-hub](../architecture/hub.md) | 25 分钟 | 内部服务包与写入边界 |
 | 5 | [设备执行节点 agent-node](../architecture/node.md) | 20 分钟 | 沙箱、租约、GitOps、A2A |
 | 6 | [核心运行时闭环](../architecture/runtime-flows.md) | 30 分钟 | 入网、审批、委派、看板、续传的端到端流程 |
 | 7 | [Go 技术栈与 Monorepo](../architecture/tech-stack.md) | 10 分钟 | 模块划分与构建方式 |
-| 8 | [数据库设计](../database/schema.md) | 20 分钟 | 44 张表（schema v24）、复合外键、RLS |
+| 8 | [数据库设计](../database/schema.md) | 20 分钟 | 45 张表（schema v27）、复合外键、RLS |
 | 9 | [执行生命周期契约](../database/execution-lifecycle.md) 与[同域完整性](../database/scope-integrity.md) | 20 分钟 | 改数据前必须知道的约束 |
+| 9b | [数据访问约定](../dev/architecture/data-access.md) | 5 分钟 | sqlc 与 `store_pgx.go` 的分工、RLS 事务边界 |
 | 10 | [内置工具目录](../architecture/builtin-tools.md) | 15 分钟 | 21 个 `builtin_key` 与授权/幂等 |
 | 11 | [ADR 目录](../adr/0001-wireguard-star-relay.md) | 按需 | 遇到“为什么这样设计”时查 |
 

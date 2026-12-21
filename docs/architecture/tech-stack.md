@@ -72,20 +72,25 @@ agent-mesh/
 │   └── queries/               # sqlc 查询（Lease 抢占、审批幂等、混合检索、看板排序）
 ├── internal/
 │   ├── db/                    # sqlc 自动生成的数据访问层
-│   ├── hub/                   # 14 个包
+│   ├── hub/                   # 业务服务包
 │   │   ├── auth/              # users / RBAC / Access JWT / Refresh Rotation / bootstrap
 │   │   ├── wgrelay/           # 宿主 `wg`/UAPI 热管理 + `nft` ACL（table inet agent_mesh）+ IPAM
 │   │   ├── vault/             # AES-256-GCM + AAD 凭证库与 KEK 轮换
 │   │   ├── llmgw/             # 云端 LLM 统一代理、429/5xx 熔断与真实计费结算
 │   │   ├── gateway/           # ConnectRPC 双平面 + SSE cursor + 流式节流落盘 + 优雅停机
 │   │   ├── approval/          # 审批状态机、批次唤醒与自托管通知投递
-│   │   ├── orchestrator/      # 预算预扣、委派防环、Ticket 签发、任务调度与看板流转
+│   │   ├── taskboard/         # 看板流转、任务依赖图与统一会话启动
+│   │   ├── delegation/        # 预算预扣、委派防环、Ticket 签发与 A2A 管理
 │   │   ├── reaper/            # hub_startup_reconcile 启动对账（30s 宽限）与周期巡检
 │   │   ├── storage/           # S3/R2 预签名、上传确认与 storage_objects 引用计数 GC
 │   │   ├── memory/            # memory_extraction_runs 队列 worker 与 HNSW iterative_scan 检索
 │   │   ├── tagging/           # 标签自动分类 worker（00007 + 00008 dismiss 过滤与熔断）
 │   │   ├── builtin/           # 内置工具目录、Hub 执行器、幂等键与授权校验
-│   │   ├── catalog/           # 模型供应商 / 模型目录管理 RPC 与计价解析
+│   │   ├── modelcatalog/      # 模型供应商 / 模型目录管理 RPC 与计价解析
+│   │   ├── notification/      # 通知渠道、投递器与投递历史
+│   │   ├── connectx/          # ConnectRPC 通用解析、分页、哈希与错误映射
+│   │   ├── wss/               # 443/TCP WSS 降级隧道
+│   │   ├── webui/             # 内嵌 Web/PWA 静态资源与安全响应头
 │   │   └── idempotency/       # hub_idempotency_keys 幂等执行封装
 │   ├── node/
 │   │   ├── wgclient/          # TUN / netstack 双模 + DNS 重解析

@@ -120,7 +120,7 @@ transaction.
 
 ## Tests
 
-- **DB integration** (`internal/hub/orchestrator/delegation_admin_test.go`,
+- **DB integration** (`internal/hub/delegation/delegation_admin_test.go`,
   real PostgreSQL, no mocks): filters (status/parent/target/date),
   pagination/ordering/total count, viewer/member reads, non-member RLS
   emptiness, cross-workspace list/get denial, missing id `NotFound`,
@@ -136,7 +136,7 @@ transaction.
 Commands:
 
 ```sh
-DATABASE_URL=... go test -race -count=1 ./internal/hub/orchestrator/...
+DATABASE_URL=... go test -race -count=1 ./internal/hub/taskboard/... ./internal/hub/delegation/...
 AGENT_MESH_REAL_E2E=1 DATABASE_URL=... go test -race -count=1 ./tests/e2e/real/... -v
 ```
 

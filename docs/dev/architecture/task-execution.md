@@ -14,7 +14,7 @@ not reintroduce duplicate sessions or capacity overruns.
 
 ## Canonical start path
 
-`internal/hub/orchestrator/session_start.go` owns the shared primitives. The
+`internal/hub/taskboard/session_start.go` owns the shared primitives. The
 online start (`BoardService.StartTaskSessionTx`) and the queued dispatch
 (`DepsService.ClaimQueuedTaskTx`) both use them:
 

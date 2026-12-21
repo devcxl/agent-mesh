@@ -12,7 +12,7 @@
 **生活类比**：A2A 委派像把作业转交给同学做——你不能口头说一句“帮我写”，而要给一张写清“做什么、多久有效、给谁”的便条（Delegation Ticket）。同学核对便条上的签名和有效期后才动手；过期或签名不对就拒绝。`spec.Command` 是便条上真正要执行的命令，所以这张便条本质上是一张“远程执行通行证”，必须锁在内网里。
 
 > 代码入口：`cmd/agent-node/a2a.go`（启停）、`internal/node/a2a/`（票证校验、worktree 冷启动、执行）。
-> Hub 侧：`internal/hub/orchestrator/delegation*.go`，RPC 定义见 `proto/a2a/v1/delegation.proto`。
+> Hub 侧：`internal/hub/delegation/delegation*.go`，RPC 定义见 `proto/a2a/v1/delegation.proto`。
 
 ## 1. 这是什么
 
