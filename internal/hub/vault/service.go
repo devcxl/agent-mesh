@@ -21,14 +21,14 @@ import (
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/audit"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 )
 
 const (
-	maxSecretNameLen     = 128
-	maxIdempotencyKeyLen = 160
-	idempotencyOpCreate  = "vault.create_secret"
-	idempotencyOpDelete  = "vault.delete_secret"
-	idempotencyTTL       = 24 * time.Hour
+	maxSecretNameLen    = 128
+	idempotencyOpCreate = "vault.create_secret"
+	idempotencyOpDelete = "vault.delete_secret"
 )
 
 var (
@@ -57,20 +57,7 @@ type CatalogHandler interface {
 }
 
 // ScopeExtractor retrieves the authenticated db.Scope from a request context.
-type ScopeExtractor func(ctx context.Context) (db.Scope, bool)
-
-type scopeCtxKey struct{}
-
-// WithScope attaches a db.Scope to ctx for handlers and tests.
-func WithScope(ctx context.Context, scope db.Scope) context.Context {
-	return context.WithValue(ctx, scopeCtxKey{}, scope)
-}
-
-// ScopeFromContext extracts a db.Scope previously attached via WithScope.
-func ScopeFromContext(ctx context.Context) (db.Scope, bool) {
-	scope, ok := ctx.Value(scopeCtxKey{}).(db.Scope)
-	return scope, ok
-}
+type ScopeExtractor = auth.ScopeExtractor
 
 // SecretMetadata represents non-secret metadata for a vault entry. Never holds plaintext.
 type SecretMetadata struct {
@@ -161,7 +148,7 @@ func NewService(pool *pgxpool.Pool, keyring *Keyring, opts ...ServiceOption) (*S
 	s := &Service{
 		pool:           pool,
 		keyring:        keyring,
-		scopeExtractor: ScopeFromContext,
+		scopeExtractor: auth.ScopeFromContext,
 		now:            time.Now,
 	}
 	for _, opt := range opts {
@@ -380,8 +367,8 @@ func (s *Service) DeleteSecretByID(ctx context.Context, scope db.Scope, secretID
 	if workspaceID != nil && *workspaceID == uuid.Nil {
 		return false, fmt.Errorf("%w: workspace_id must not be nil UUID", ErrInvalidSecret)
 	}
-	if len(idempotencyKey) > maxIdempotencyKeyLen {
-		return false, fmt.Errorf("%w: idempotency_key exceeds %d characters", ErrInvalidSecret, maxIdempotencyKeyLen)
+	if len(idempotencyKey) > idempotency.MaxKeyLen {
+		return false, fmt.Errorf("%w: idempotency_key exceeds %d characters", ErrInvalidSecret, idempotency.MaxKeyLen)
 	}
 
 	var deleted bool
@@ -819,8 +806,8 @@ func (s *Service) prepareSecretForInsert(input CreateSecretInput) (CreateSecretI
 	if input.CreatedByUserID != nil && *input.CreatedByUserID == uuid.Nil {
 		return CreateSecretInput{}, EncryptedPayload{}, fmt.Errorf("%w: created_by_user_id must not be nil UUID", ErrInvalidSecret)
 	}
-	if len(input.IdempotencyKey) > maxIdempotencyKeyLen {
-		return CreateSecretInput{}, EncryptedPayload{}, fmt.Errorf("%w: idempotency_key exceeds %d characters", ErrInvalidSecret, maxIdempotencyKeyLen)
+	if len(input.IdempotencyKey) > idempotency.MaxKeyLen {
+		return CreateSecretInput{}, EncryptedPayload{}, fmt.Errorf("%w: idempotency_key exceeds %d characters", ErrInvalidSecret, idempotency.MaxKeyLen)
 	}
 
 	id := input.ID
@@ -929,7 +916,7 @@ func (s *Service) insertSecretTx(ctx context.Context, tx pgx.Tx, input CreateSec
 }
 
 func (s *Service) claimIdempotency(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, key, operation, reqHash string) ([]byte, bool, error) {
-	expiresAt := s.now().UTC().Add(idempotencyTTL)
+	expiresAt := s.now().UTC().Add(idempotency.DefaultTTL)
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO hub_idempotency_keys (workspace_id, idempotency_key, operation, request_hash, status, expires_at)
 		VALUES ($1, $2, $3, $4, 'in_progress', $5)

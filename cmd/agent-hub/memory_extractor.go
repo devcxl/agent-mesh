@@ -4,8 +4,8 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
 	"github.com/devcxl/agent-mesh/internal/hub/memory"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 )
 
@@ -16,7 +16,7 @@ import (
 func buildMemoryExtractor(
 	_ context.Context,
 	cfg Config,
-	catalogSvc *catalog.Service,
+	catalogSvc *modelcatalog.Service,
 	vaultSvc *vault.Service,
 	logger *slog.Logger,
 ) memory.Extractor {
@@ -52,7 +52,7 @@ func buildMemoryExtractor(
 // is lazy so an empty catalog never blocks startup.
 func buildMemoryEmbedder(
 	cfg Config,
-	catalogSvc *catalog.Service,
+	catalogSvc *modelcatalog.Service,
 	vaultSvc *vault.Service,
 	logger *slog.Logger,
 ) memory.Embedder {

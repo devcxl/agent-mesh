@@ -18,6 +18,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/storage"
 )
 
@@ -137,7 +138,7 @@ func TestAttachmentListUsageAndDeleteIntegration(t *testing.T) {
 	t.Setenv(storage.WorkspaceQuotaEnv, "")
 	svc, srv, root := newLocalStorageHarness(t, appPool, 1<<20)
 
-	ctx := storage.WithScope(context.Background(), db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
+	ctx := auth.WithScope(context.Background(), db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
 	blobs := make([][]byte, 6)
 	created := make([]*hubv1.CreateUploadURLResponse, 6)
 	var wantBytes int64
@@ -306,7 +307,7 @@ func TestAttachmentQuotaRacesReplayAndWorkspaceOverrideIntegration(t *testing.T)
 	t.Setenv(storage.WorkspaceQuotaEnv, "")
 	svc, srv, _ := newLocalStorageHarness(t, appPool, 100)
 
-	ctx := storage.WithScope(context.Background(), db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
+	ctx := auth.WithScope(context.Background(), db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
 	firstBlob := []byte("quota-first-60-bytes-" + uuid.NewString())
 	first, err := svc.CreateUploadURL(ctx, connect.NewRequest(&hubv1.CreateUploadURLRequest{
 		WorkspaceId:    f.wsAID.String(),
@@ -356,7 +357,7 @@ func TestAttachmentQuotaRacesReplayAndWorkspaceOverrideIntegration(t *testing.T)
 	}
 
 	// Concurrent reservations must serialize: exactly one of N > quota uploads wins.
-	aliceCtx := storage.WithScope(context.Background(), db.Scope{UserID: &f.aliceID, WorkspaceID: &f.wsBID})
+	aliceCtx := auth.WithScope(context.Background(), db.Scope{UserID: &f.aliceID, WorkspaceID: &f.wsBID})
 	var wg sync.WaitGroup
 	results := make(chan error, 8)
 	for i := 0; i < 8; i++ {
@@ -426,7 +427,7 @@ func TestAttachmentListInvalidCursorIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
 	f := seedIntegrationFixtures(t, sysPool)
 	svc, _, _ := newLocalStorageHarness(t, appPool, 0)
-	ctx := storage.WithScope(context.Background(), db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
+	ctx := auth.WithScope(context.Background(), db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
 	if _, err := svc.ListAttachments(ctx, connect.NewRequest(&hubv1.ListAttachmentsRequest{
 		WorkspaceId: f.wsAID.String(),
 		PageToken:   "not-a-cursor",

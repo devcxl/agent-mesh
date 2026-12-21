@@ -11,6 +11,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 )
 
@@ -32,7 +33,7 @@ func TestSecretMutationsWriteRedactedAudit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	ownerCtx := vault.WithScope(ctx, db.Scope{UserID: &f.ownerID, WorkspaceID: &f.wsAID})
+	ownerCtx := auth.WithScope(ctx, db.Scope{UserID: &f.ownerID, WorkspaceID: &f.wsAID})
 
 	plaintext := "sk-secretAuditPlaintext000000000001"
 	name := "audit-secret-" + uuid.NewString()[:8]

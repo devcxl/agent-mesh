@@ -15,6 +15,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/storage"
 	"github.com/devcxl/agent-mesh/internal/llm/chat"
 )
@@ -99,7 +100,7 @@ func TestAttachmentLoaderIntegration(t *testing.T) {
 	f := seedIntegrationFixtures(t, sysPool)
 	loader, svc, srv := newAttachmentLoaderHarness(t, appPool, 1<<20)
 
-	ctx := storage.WithScope(context.Background(), db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
+	ctx := auth.WithScope(context.Background(), db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
 	blob := []byte("image-bytes-\x89PNG-" + uuid.NewString())
 	attachmentID := uuid.MustParse(uploadVerified(t, svc, srv, ctx, f.wsAID, "diagram.png", "image/png", blob))
 
@@ -149,7 +150,7 @@ func TestAttachmentLoaderEnforcesSizeCap(t *testing.T) {
 	f := seedIntegrationFixtures(t, sysPool)
 	loader, svc, srv := newAttachmentLoaderHarness(t, appPool, 8)
 
-	ctx := storage.WithScope(context.Background(), db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
+	ctx := auth.WithScope(context.Background(), db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
 	blob := []byte("this-is-larger-than-eight-bytes")
 	attachmentID := uuid.MustParse(uploadVerified(t, svc, srv, ctx, f.wsAID, "big.pdf", "application/pdf", blob))
 

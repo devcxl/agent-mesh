@@ -17,6 +17,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/storage"
 )
 
@@ -109,7 +110,7 @@ func TestStorageIdempotencyConcurrencyIntegration(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 
-	ctx := storage.WithScope(context.Background(), db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
+	ctx := auth.WithScope(context.Background(), db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
 
 	// --- Concurrent same-key CreateUploadURL executes once and both replay. ---
 	blob := []byte("storage-idempotency-concurrent-upload")

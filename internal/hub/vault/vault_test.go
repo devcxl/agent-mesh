@@ -21,6 +21,7 @@ import (
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 )
 
@@ -393,7 +394,7 @@ func TestVaultRLSAndRotationIntegration(t *testing.T) {
 	}
 
 	// Owner creates a secret in wsA via ConnectRPC handler (including idempotency replay).
-	ownerCtx := vault.WithScope(ctx, db.Scope{UserID: &f.ownerID, WorkspaceID: &f.wsAID})
+	ownerCtx := auth.WithScope(ctx, db.Scope{UserID: &f.ownerID, WorkspaceID: &f.wsAID})
 	createResp, err := svcV1.CreateSecret(ownerCtx, connect.NewRequest(&hubv1.CreateSecretRequest{
 		WorkspaceId:    f.wsAID.String(),
 		Name:           "ws-a-api-key",
@@ -421,7 +422,7 @@ func TestVaultRLSAndRotationIntegration(t *testing.T) {
 	}
 
 	// Admin in wsA creates another secret and lists metadata (sees wsA only, never global or wsB).
-	adminCtx := vault.WithScope(ctx, db.Scope{UserID: &f.adminID, WorkspaceID: &f.wsAID})
+	adminCtx := auth.WithScope(ctx, db.Scope{UserID: &f.adminID, WorkspaceID: &f.wsAID})
 	adminCreateResp, err := svcV1.CreateSecret(adminCtx, connect.NewRequest(&hubv1.CreateSecretRequest{
 		WorkspaceId:    f.wsAID.String(),
 		Name:           "ws-a-admin-env",
@@ -465,7 +466,7 @@ func TestVaultRLSAndRotationIntegration(t *testing.T) {
 	globalSecretID := uuid.MustParse(globalResp.Msg.GetSecret().GetId())
 
 	// A plain member can neither create nor delete a global secret.
-	memberGlobalCtx := vault.WithScope(ctx, db.Scope{UserID: &f.memberID})
+	memberGlobalCtx := auth.WithScope(ctx, db.Scope{UserID: &f.memberID})
 	if _, err := svcV1.CreateSecret(memberGlobalCtx, connect.NewRequest(&hubv1.CreateSecretRequest{
 		Name:           "member-global",
 		SecretType:     hubv1.SecretType_SECRET_TYPE_API_KEY,
@@ -483,7 +484,7 @@ func TestVaultRLSAndRotationIntegration(t *testing.T) {
 	}
 
 	// Admin without a workspace scope lists and deletes only global secrets.
-	adminGlobalCtx := vault.WithScope(ctx, db.Scope{UserID: &f.adminID})
+	adminGlobalCtx := auth.WithScope(ctx, db.Scope{UserID: &f.adminID})
 	globalList, err := svcV1.ListSecretsMetadata(adminGlobalCtx, connect.NewRequest(&hubv1.ListSecretsMetadataRequest{}))
 	if err != nil {
 		t.Fatalf("admin global list: %v", err)
@@ -509,7 +510,7 @@ func TestVaultRLSAndRotationIntegration(t *testing.T) {
 	} {
 		t.Run("RLS denies "+tc.name, func(t *testing.T) {
 			roleScope := db.Scope{UserID: &tc.userID, WorkspaceID: &f.wsAID}
-			roleCtx := vault.WithScope(ctx, roleScope)
+			roleCtx := auth.WithScope(ctx, roleScope)
 
 			// Service ListSecretsMetadata returns 0 rows.
 			listResp, err := svcV1.ListSecretsMetadata(roleCtx, connect.NewRequest(&hubv1.ListSecretsMetadataRequest{

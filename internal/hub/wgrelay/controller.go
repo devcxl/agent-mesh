@@ -52,7 +52,7 @@ var (
 )
 
 // DeviceTokenIssuer mints authenticated device session JWTs.
-// Wired to auth.JWTManager in Wave 3 (#14).
+// Wired to auth.JWTManager in .
 type DeviceTokenIssuer interface {
 	IssueDeviceToken(deviceID uuid.UUID, authTokenVersion int32) (string, error)
 }

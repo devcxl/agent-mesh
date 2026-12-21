@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -17,7 +16,6 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -26,6 +24,8 @@ import (
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
 	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
@@ -33,7 +33,6 @@ import (
 const (
 	defaultUploadTTL      = 15 * time.Minute
 	defaultDownloadTTL    = 15 * time.Minute
-	defaultIdempotencyTTL = 24 * time.Hour
 	defaultMaxUploadBytes = 512 * 1024 * 1024 // 512 MiB
 
 	defaultAttachmentPageSize = 50
@@ -89,19 +88,6 @@ type NamedBackend interface {
 // ObjectKey returns the workspace-isolated content-addressed object key.
 func ObjectKey(workspaceID uuid.UUID, sha256Hex string) string {
 	return fmt.Sprintf("workspaces/%s/blobs/%s", workspaceID.String(), strings.ToLower(sha256Hex))
-}
-
-type scopeContextKey struct{}
-
-// WithScope attaches a db.Scope to ctx for StorageService handlers.
-func WithScope(ctx context.Context, scope db.Scope) context.Context {
-	return context.WithValue(ctx, scopeContextKey{}, scope)
-}
-
-// ScopeFromContext extracts a db.Scope attached via WithScope.
-func ScopeFromContext(ctx context.Context) (db.Scope, bool) {
-	scope, ok := ctx.Value(scopeContextKey{}).(db.Scope)
-	return scope, ok
 }
 
 // ScopeResolver resolves the authenticated caller's db.Scope from a request context.
@@ -176,7 +162,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	}
 	idemTTL := cfg.IdempotencyTTL
 	if idemTTL <= 0 {
-		idemTTL = defaultIdempotencyTTL
+		idemTTL = idempotency.DefaultTTL
 	}
 	maxBytes := cfg.MaxUploadBytes
 	if maxBytes <= 0 {
@@ -196,7 +182,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	resolver := cfg.ScopeResolver
 	if resolver == nil {
 		resolver = func(ctx context.Context) (db.Scope, error) {
-			s, ok := ScopeFromContext(ctx)
+			s, ok := auth.ScopeFromContext(ctx)
 			if !ok {
 				return db.Scope{}, errors.New("missing auth scope")
 			}
@@ -286,12 +272,12 @@ func (s *Service) CreateUploadURL(
 		metadataBytes, _ = protocol.RedactJSON(rawMeta)
 	}
 
-	if len(req.Msg.IdempotencyKey) > 160 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(req.Msg.IdempotencyKey); err != nil {
+		return nil, err
 	}
 
 	objectKey := ObjectKey(wsID, sha256Hex)
-	reqHash := hashStrings(
+	reqHash := connectx.HashStrings(
 		"CreateUploadURL",
 		wsID.String(),
 		req.Msg.SessionId,
@@ -504,8 +490,8 @@ func (s *Service) ConfirmUpload(
 	if err != nil || attID == uuid.Nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid attachment_id"))
 	}
-	if len(req.Msg.IdempotencyKey) > 160 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(req.Msg.IdempotencyKey); err != nil {
+		return nil, err
 	}
 
 	flightKey := ""
@@ -571,7 +557,7 @@ func (s *Service) ConfirmUpload(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("attachment upload is not pending"))
 	}
 
-	reqHash := hashStrings("ConfirmUpload", wsID.String(), attID.String())
+	reqHash := connectx.HashStrings("ConfirmUpload", wsID.String(), attID.String())
 
 	// Phase 3: short write transaction that re-locks the attachment and any
 	// existing storage_objects row before committing the verified state.
@@ -1005,11 +991,11 @@ func (s *Service) DeleteAttachment(
 	if err != nil || attID == uuid.Nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid attachment_id"))
 	}
-	if len(req.Msg.GetIdempotencyKey()) > 160 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(req.Msg.GetIdempotencyKey()); err != nil {
+		return nil, err
 	}
 
-	reqHash := hashStrings("DeleteAttachment", wsID.String(), attID.String())
+	reqHash := connectx.HashStrings("DeleteAttachment", wsID.String(), attID.String())
 	var resp *hubv1.DeleteAttachmentResponse
 	var releasedObject *uuid.UUID
 	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
@@ -1589,33 +1575,15 @@ func normalizeSHA256Hex(raw string) (string, error) {
 	return hex.EncodeToString(decoded), nil
 }
 
-func hashStrings(parts ...string) string {
-	h := sha256.New()
-	for _, p := range parts {
-		_, _ = h.Write([]byte(p))
-		_, _ = h.Write([]byte{0})
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
 func mapStorageError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var connectErr *connect.Error
-	if errors.As(err, &connectErr) {
-		return connectErr
+	if mapped, ok := connectx.CommonError(err); ok {
+		return mapped
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		switch pgErr.Code {
-		case "42501":
-			return connect.NewError(connect.CodePermissionDenied, errors.New("workspace permission denied"))
-		case "23505":
-			return connect.NewError(connect.CodeAlreadyExists, errors.New("storage record conflict"))
-		case "23503", "23514":
-			return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid storage reference: %s", pgErr.Message))
-		}
+	if mapped, ok := connectx.MapPGError(err); ok {
+		return mapped
 	}
 	return connect.NewError(connect.CodeInternal, err)
 }

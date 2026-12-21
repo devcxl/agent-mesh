@@ -26,6 +26,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/storage"
 )
 
@@ -502,7 +503,7 @@ func TestConfigAndServiceValidation(t *testing.T) {
 		t.Fatalf("expected Unauthenticated, got %v", err)
 	}
 
-	scopedCtx := storage.WithScope(ctx, db.Scope{UserID: &userID, WorkspaceID: &wsID})
+	scopedCtx := auth.WithScope(ctx, db.Scope{UserID: &userID, WorkspaceID: &wsID})
 
 	cases := []struct {
 		name string
@@ -745,11 +746,11 @@ func TestStorageServiceIntegrationWithRLS(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 
-	bobWsACtx := storage.WithScope(ctx, db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
-	bobWsBCtx := storage.WithScope(ctx, db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsBID})
-	carolWsACtx := storage.WithScope(ctx, db.Scope{UserID: &f.carolID, WorkspaceID: &f.wsAID})
-	roDevWsACtx := storage.WithScope(ctx, db.Scope{DeviceID: &f.roDev, WorkspaceID: &f.wsAID})
-	aliceWsBCtx := storage.WithScope(ctx, db.Scope{UserID: &f.aliceID, WorkspaceID: &f.wsBID})
+	bobWsACtx := auth.WithScope(ctx, db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
+	bobWsBCtx := auth.WithScope(ctx, db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsBID})
+	carolWsACtx := auth.WithScope(ctx, db.Scope{UserID: &f.carolID, WorkspaceID: &f.wsAID})
+	roDevWsACtx := auth.WithScope(ctx, db.Scope{DeviceID: &f.roDev, WorkspaceID: &f.wsAID})
+	aliceWsBCtx := auth.WithScope(ctx, db.Scope{UserID: &f.aliceID, WorkspaceID: &f.wsBID})
 
 	blob := []byte("shared-artifact-content-for-dedup-and-gc")
 	blobSHA := sha256HexBytes(blob)
