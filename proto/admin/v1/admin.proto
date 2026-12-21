@@ -109,17 +109,6 @@ service AdminService {
   // are never returned.
   rpc ListAuditEvents(ListAuditEventsRequest) returns (ListAuditEventsResponse);
 
-  // ListNotificationDeliveries returns the durable delivery attempt history for
-  // one workspace. Each channel dispatch/test leaves one row with a final
-  // status, attempt number, duration, redacted error, and a masked recipient
-  // hint. Channel config, endpoints, chat ids, email addresses, secret material,
-  // and notification bodies are never returned. Workspace membership is
-  // required; cross-workspace rows never appear.
-  // Deprecated: use notification.v1.NotificationService.ListDeliveries instead.
-  rpc ListNotificationDeliveries(ListNotificationDeliveriesRequest)
-      returns (ListNotificationDeliveriesResponse) {
-    option deprecated = true;
-  }
 }
 
 enum DeviceStatus {
@@ -867,24 +856,3 @@ message NotificationDelivery {
   google.protobuf.Timestamp finished_at = 16;
 }
 
-message ListNotificationDeliveriesRequest {
-  // Required. Must match the authenticated X-Workspace-Id header when present.
-  string workspace_id = 1;
-  // Optional exact channel filter.
-  string channel_id = 2;
-  // Optional exact status filter.
-  NotificationDeliveryStatus status = 3;
-  // Optional created_at bounds. `to` is exclusive.
-  google.protobuf.Timestamp from = 4;
-  google.protobuf.Timestamp to = 5;
-  // Page size. Defaults to 50, values above 200 are clamped to 200.
-  int32 limit = 6;
-  // Zero-based row offset. Ordered by created_at DESC, id DESC.
-  int32 offset = 7;
-}
-
-message ListNotificationDeliveriesResponse {
-  repeated NotificationDelivery deliveries = 1;
-  // Number of deliveries matching the filters, independent of limit/offset.
-  int64 total_count = 2;
-}

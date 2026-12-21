@@ -181,7 +181,7 @@ type BoardTaskMoved struct {
 	Position     string
 }
 
-// Typed dependency/review board delta kinds (issue #44). The Hub sends them in
+// Typed dependency/review board delta kinds. The Hub sends them in
 // the shared {type,data} envelope with underscore-separated type names, which
 // decodeBoardDelta normalises to the dotted form below.
 const (
@@ -269,7 +269,7 @@ func (d BoardDepsEvent) Affects(taskID string) bool {
 // BoardEvent is a typed wrapper over task.v1.SubscribeBoardEventsResponse, the
 // payload of every non-snapshot board delta (orchestrator/board_events.go).
 // Task is set for upserts (so callers need not reach into Proto), Move for
-// task.moved deltas, and Deps for typed dependency/review deltas (#44).
+// task.moved deltas, and Deps for typed dependency/review deltas.
 type BoardEvent struct {
 	EventID string
 	Kind    string

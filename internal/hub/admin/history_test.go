@@ -15,18 +15,24 @@ import (
 
 	adminv1 "github.com/devcxl/agent-mesh/gen/proto/admin/v1"
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
+	notificationv1 "github.com/devcxl/agent-mesh/gen/proto/notification/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/audit"
+	"github.com/devcxl/agent-mesh/internal/hub/notification"
 )
 
 const deliveryChannelSecret = "https://endpoint.invalid/sk-historynone000000000001"
 
-// TestListNotificationDeliveriesRBACAndRedaction covers the durable delivery
-// read API: tenant isolation, membership roles, filters, pagination, and the
+// TestNotificationDeliveriesRBACAndRedaction covers the durable delivery read
+// API: tenant isolation, membership roles, filters, pagination, and the
 // guarantee that channel config/endpoint/secret never reach the response.
-func TestListNotificationDeliveriesRBACAndRedaction(t *testing.T) {
+func TestNotificationDeliveriesRBACAndRedaction(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
+	notifSvc, err := notification.NewService(notification.ServiceConfig{Pool: f.app})
+	if err != nil {
+		t.Fatalf("notification.NewService: %v", err)
+	}
 
 	channelID := uuid.New()
 	otherChannelID := uuid.New()
@@ -71,10 +77,10 @@ func TestListNotificationDeliveriesRBACAndRedaction(t *testing.T) {
 	seed(f.ws, channelID, "Primary hook", "webhook", "pending", now.Add(-1*time.Minute))
 	seed(f.otherWS, otherChannelID, "Foreign hook", "webhook", "delivered", now.Add(-time.Minute))
 
-	req := &adminv1.ListNotificationDeliveriesRequest{WorkspaceId: f.ws.String()}
-	memberResp, err := f.adminSvc.ListNotificationDeliveries(f.ctxFor(f.member, &f.ws), connect.NewRequest(req))
+	req := &notificationv1.ListDeliveriesRequest{WorkspaceId: f.ws.String()}
+	memberResp, err := notifSvc.ListDeliveries(f.ctxFor(f.member, &f.ws), connect.NewRequest(req))
 	if err != nil {
-		t.Fatalf("member ListNotificationDeliveries: %v", err)
+		t.Fatalf("member ListDeliveries: %v", err)
 	}
 	if got := memberResp.Msg.GetTotalCount(); got != 3 {
 		t.Fatalf("member total = %d, want 3 (tenant isolation)", got)
@@ -83,21 +89,21 @@ func TestListNotificationDeliveriesRBACAndRedaction(t *testing.T) {
 		t.Fatalf("member deliveries = %d, want 3", len(memberResp.Msg.GetDeliveries()))
 	}
 
-	viewerResp, err := f.adminSvc.ListNotificationDeliveries(f.ctxFor(f.viewer, &f.ws), connect.NewRequest(req))
+	viewerResp, err := notifSvc.ListDeliveries(f.ctxFor(f.viewer, &f.ws), connect.NewRequest(req))
 	if err != nil {
-		t.Fatalf("viewer ListNotificationDeliveries: %v", err)
+		t.Fatalf("viewer ListDeliveries: %v", err)
 	}
 	if viewerResp.Msg.GetTotalCount() != 3 {
 		t.Fatalf("viewer total = %d, want 3", viewerResp.Msg.GetTotalCount())
 	}
 
-	if _, err := f.adminSvc.ListNotificationDeliveries(f.ctxFor(f.outsider, &f.otherWS), connect.NewRequest(&adminv1.ListNotificationDeliveriesRequest{
+	if _, err := notifSvc.ListDeliveries(f.ctxFor(f.outsider, &f.otherWS), connect.NewRequest(&notificationv1.ListDeliveriesRequest{
 		WorkspaceId: f.ws.String(),
 	})); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("outsider cross-workspace read = %v, want PermissionDenied", err)
 	}
 
-	failedResp, err := f.adminSvc.ListNotificationDeliveries(f.ctxFor(f.member, &f.ws), connect.NewRequest(&adminv1.ListNotificationDeliveriesRequest{
+	failedResp, err := notifSvc.ListDeliveries(f.ctxFor(f.member, &f.ws), connect.NewRequest(&notificationv1.ListDeliveriesRequest{
 		WorkspaceId: f.ws.String(),
 		Status:      adminv1.NotificationDeliveryStatus_NOTIFICATION_DELIVERY_STATUS_FAILED,
 	}))
@@ -124,7 +130,7 @@ func TestListNotificationDeliveriesRBACAndRedaction(t *testing.T) {
 		t.Fatal("finished_at missing")
 	}
 
-	channelResp, err := f.adminSvc.ListNotificationDeliveries(f.ctxFor(f.member, &f.ws), connect.NewRequest(&adminv1.ListNotificationDeliveriesRequest{
+	channelResp, err := notifSvc.ListDeliveries(f.ctxFor(f.member, &f.ws), connect.NewRequest(&notificationv1.ListDeliveriesRequest{
 		WorkspaceId: f.ws.String(),
 		ChannelId:   channelID.String(),
 	}))
@@ -135,7 +141,7 @@ func TestListNotificationDeliveriesRBACAndRedaction(t *testing.T) {
 		t.Fatalf("channel filter total = %d, want 3", channelResp.Msg.GetTotalCount())
 	}
 
-	pageResp, err := f.adminSvc.ListNotificationDeliveries(f.ctxFor(f.member, &f.ws), connect.NewRequest(&adminv1.ListNotificationDeliveriesRequest{
+	pageResp, err := notifSvc.ListDeliveries(f.ctxFor(f.member, &f.ws), connect.NewRequest(&notificationv1.ListDeliveriesRequest{
 		WorkspaceId: f.ws.String(),
 		Limit:       1,
 		Offset:      1,
@@ -149,7 +155,7 @@ func TestListNotificationDeliveriesRBACAndRedaction(t *testing.T) {
 
 	from := timestamppb.New(now.Add(-150 * time.Second))
 	to := timestamppb.New(now)
-	windowResp, err := f.adminSvc.ListNotificationDeliveries(f.ctxFor(f.member, &f.ws), connect.NewRequest(&adminv1.ListNotificationDeliveriesRequest{
+	windowResp, err := notifSvc.ListDeliveries(f.ctxFor(f.member, &f.ws), connect.NewRequest(&notificationv1.ListDeliveriesRequest{
 		WorkspaceId: f.ws.String(),
 		From:        from,
 		To:          to,
@@ -161,7 +167,7 @@ func TestListNotificationDeliveriesRBACAndRedaction(t *testing.T) {
 		t.Fatalf("window total = %d, want 2", windowResp.Msg.GetTotalCount())
 	}
 
-	if _, err := f.adminSvc.ListNotificationDeliveries(f.ctxFor(f.member, &f.ws), connect.NewRequest(&adminv1.ListNotificationDeliveriesRequest{
+	if _, err := notifSvc.ListDeliveries(f.ctxFor(f.member, &f.ws), connect.NewRequest(&notificationv1.ListDeliveriesRequest{
 		WorkspaceId: f.ws.String(),
 		Status:      adminv1.NotificationDeliveryStatus(99),
 	})); connect.CodeOf(err) != connect.CodeInvalidArgument {

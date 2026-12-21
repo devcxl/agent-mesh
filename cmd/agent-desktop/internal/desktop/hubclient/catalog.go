@@ -13,6 +13,7 @@ import (
 
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
+	notificationv1 "github.com/devcxl/agent-mesh/gen/proto/notification/v1"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -472,8 +473,8 @@ func (c *Client) ListNotificationChannels(ctx context.Context, workspaceID strin
 	if err := c.ensureFresh(ctx, false); err != nil {
 		return nil, err
 	}
-	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[authv1.ListNotificationChannelsResponse], error) {
-		return c.notification.ListNotificationChannels(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&authv1.ListNotificationChannelsRequest{
+	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[notificationv1.ListChannelsResponse], error) {
+		return c.notification.ListChannels(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&notificationv1.ListChannelsRequest{
 			WorkspaceId: strings.TrimSpace(workspaceID),
 		})), workspaceID))
 	})
@@ -497,8 +498,8 @@ func (c *Client) CreateNotificationChannel(ctx context.Context, workspaceID stri
 	if err != nil {
 		return NotificationChannel{}, err
 	}
-	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[authv1.CreateNotificationChannelResponse], error) {
-		return c.notification.CreateNotificationChannel(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&authv1.CreateNotificationChannelRequest{
+	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[notificationv1.CreateChannelResponse], error) {
+		return c.notification.CreateChannel(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&notificationv1.CreateChannelRequest{
 			WorkspaceId:     strings.TrimSpace(workspaceID),
 			DeviceId:        strings.TrimSpace(in.DeviceID),
 			ChannelType:     channelType,
@@ -521,8 +522,8 @@ func (c *Client) DeleteNotificationChannel(ctx context.Context, workspaceID, cha
 	if err := c.ensureFresh(ctx, false); err != nil {
 		return false, err
 	}
-	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[authv1.DeleteNotificationChannelResponse], error) {
-		return c.notification.DeleteNotificationChannel(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&authv1.DeleteNotificationChannelRequest{
+	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[notificationv1.DeleteChannelResponse], error) {
+		return c.notification.DeleteChannel(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&notificationv1.DeleteChannelRequest{
 			ChannelId:      strings.TrimSpace(channelID),
 			IdempotencyKey: idempotencyKey,
 		})), workspaceID))
@@ -538,8 +539,8 @@ func (c *Client) TestNotificationChannel(ctx context.Context, workspaceID, chann
 	if err := c.ensureFresh(ctx, false); err != nil {
 		return NotificationTestResult{}, err
 	}
-	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[authv1.TestNotificationChannelResponse], error) {
-		return c.notification.TestNotificationChannel(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&authv1.TestNotificationChannelRequest{
+	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[notificationv1.TestChannelResponse], error) {
+		return c.notification.TestChannel(ctx, c.withWorkspace(c.withAuth(connect.NewRequest(&notificationv1.TestChannelRequest{
 			ChannelId: strings.TrimSpace(channelID),
 			Title:     strings.TrimSpace(title),
 			Body:      strings.TrimSpace(body),

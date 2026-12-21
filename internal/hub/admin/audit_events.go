@@ -35,7 +35,7 @@ const (
 //
 // Authorization intentionally prefers workspace membership for every caller,
 // including system owner/admins: unlike usage reporting there is no
-// cross-workspace admin read in Phase B3. The scoped transaction still applies
+// cross-workspace admin read in. The scoped transaction still applies
 // RLS, so a foreign row can never appear even if the explicit check regressed.
 func (s *Service) ListAuditEvents(
 	ctx context.Context,

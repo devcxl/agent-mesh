@@ -18,6 +18,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/audit"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 	"github.com/devcxl/agent-mesh/internal/hub/memory"
 )
 
@@ -682,9 +683,8 @@ func parseMemoryID(raw string) (uuid.UUID, error) {
 
 func normalizeIdempotencyKey(raw string) (string, error) {
 	key := strings.TrimSpace(raw)
-	if len(key) > maxIdempotencyKeyLen {
-		return "", connect.NewError(connect.CodeInvalidArgument,
-			fmt.Errorf("idempotency_key exceeds %d characters", maxIdempotencyKeyLen))
+	if err := idempotency.ValidateKey(key); err != nil {
+		return "", err
 	}
 	return key, nil
 }

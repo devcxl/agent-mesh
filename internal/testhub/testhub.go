@@ -37,13 +37,15 @@ import (
 	"github.com/devcxl/agent-mesh/internal/hub/admin"
 	"github.com/devcxl/agent-mesh/internal/hub/approval"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
+	"github.com/devcxl/agent-mesh/internal/hub/delegation"
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
 	"github.com/devcxl/agent-mesh/internal/hub/memory"
-	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
+	"github.com/devcxl/agent-mesh/internal/hub/notification"
 	"github.com/devcxl/agent-mesh/internal/hub/reaper"
 	"github.com/devcxl/agent-mesh/internal/hub/storage"
 	"github.com/devcxl/agent-mesh/internal/hub/tagging"
+	"github.com/devcxl/agent-mesh/internal/hub/taskboard"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/hub/wgrelay"
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -98,7 +100,7 @@ type Hub struct {
 	// AgentID is a workspace-local default agent seeded for StartTaskSession.
 	AgentID uuid.UUID
 
-	// Admin Phase A fixtures (#123). They exist so admin-console tests can
+	// Admin fixtures. They exist so admin-console tests can
 	// exercise rosters, device grants, and secret bindings without inventing
 	// rows: a second workspace member, a granted device with an endpoint, a
 	// global secret bound to a provider, and a notification channel.
@@ -118,7 +120,7 @@ type Hub struct {
 	SecretProviderID       uuid.UUID
 	NotificationChannelID  uuid.UUID
 
-	// Admin Phase B1 fixtures (#123). Usage rows feed GetUsageSummary /
+	// Admin fixtures. Usage rows feed GetUsageSummary /
 	// ListUsageRecords; memory rows exercise list/search/verify/delete over the
 	// real Hub. The embedded memory is bound to the same test model as the
 	// embedding pipeline so has_embedding and trust filters are real.
@@ -236,7 +238,7 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 			return err
 		}
 		// Workspace owner/admin without a system role: can manage workspace
-		// secrets and notification channels, but not the global catalog.
+		// secrets and notification channels, but not the global modelcatalog.
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO users (id, email, display_name, system_role, status, auth_provider, password_hash)
 			VALUES ($1, $2, 'E2E Workspace Admin', 'member', 'active', 'local', $3)`,
@@ -275,7 +277,7 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 			channelID, bootstrap.UserID, bootstrap.WorkspaceID); err != nil {
 			return err
 		}
-		// Admin Phase B1 usage fixture: one completed session with two settled
+		// Admin usage fixture: one completed session with two settled
 		// messages and one delegation. Spend is deliberately inconsistent with
 		// message cost so tests can distinguish session accounting from
 		// message-level series.
@@ -283,7 +285,7 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 			INSERT INTO sessions (
 				id, workspace_id, agent_id, title, max_budget_usd, spent_usd,
 				reserved_budget_usd, status, created_at, updated_at
-			) VALUES ($1, $2, $3, 'Admin Phase B1 usage', 5.000000, 2.500000, 0.250000, 'completed', now() - interval '2 hours', now() - interval '1 hour')`,
+			) VALUES ($1, $2, $3, 'Admin usage', 5.000000, 2.500000, 0.250000, 'completed', now() - interval '2 hours', now() - interval '1 hour')`,
 			usageSessionID, bootstrap.WorkspaceID, agentID); err != nil {
 			return err
 		}
@@ -460,7 +462,7 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 	if err != nil {
 		t.Fatalf("testhub: init vault keyring: %v", err)
 	}
-	catalogSvc, err := catalog.NewService(appPool, catalog.WithScopeExtractor(auth.ScopeFromContext))
+	catalogSvc, err := modelcatalog.NewService(appPool, modelcatalog.WithScopeExtractor(auth.ScopeFromContext))
 	if err != nil {
 		t.Fatalf("testhub: init catalog service: %v", err)
 	}
@@ -500,7 +502,7 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		t.Fatalf("testhub: seed workspace secret: %v", err)
 	}
 	secretProviderID := uuid.New()
-	if _, err := catalogSvc.UpsertProvider(ctx, catalog.ModelProviderInput{
+	if _, err := catalogSvc.UpsertProvider(ctx, modelcatalog.ModelProviderInput{
 		ID:           secretProviderID,
 		Name:         "e2e-secret-provider-" + secretProviderID.String(),
 		ProviderType: "openai_compatible",
@@ -511,22 +513,22 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		t.Fatalf("testhub: seed secret-bound provider: %v", err)
 	}
 
-	boardPublisher := orchestrator.NewInMemoryBoardEventPublisher(0)
+	boardPublisher := taskboard.NewInMemoryBoardEventPublisher(0)
 
-	// Tag review (#20) and the task graph (#22) are public RPC surfaces the
+	// Tag review and the task graph are public RPC surfaces the
 	// desktop exercises directly; wire the real Hub implementations so the
 	// in-process Hub matches cmd/agent-hub instead of answering Unimplemented.
-	depsSvc, err := orchestrator.NewDepsService(
+	taskGraphSvc, err := taskboard.NewTaskGraphService(
 		appPool,
-		orchestrator.WithDepsEventPublisher(boardPublisher),
+		taskboard.WithTaskGraphEventPublisher(boardPublisher),
 	)
 	if err != nil {
 		t.Fatalf("testhub: init deps service: %v", err)
 	}
 	broker := gateway.NewBroker(gateway.BrokerConfig{})
-	boardOpts := []orchestrator.BoardServiceOption{
-		orchestrator.WithBoardEventPublisher(boardPublisher),
-		orchestrator.WithBoardSessionInstructionPublisher(func(ctx context.Context, sessionID, messageID uuid.UUID, content string) {
+	boardOpts := []taskboard.BoardServiceOption{
+		taskboard.WithBoardEventPublisher(boardPublisher),
+		taskboard.WithBoardSessionInstructionPublisher(func(ctx context.Context, sessionID, messageID uuid.UUID, content string) {
 			_, _ = broker.PublishSessionDelta(sessionID.String(), &hubv1.BlockDeltaEvent{
 				MessageId:    messageID.String(),
 				SeqIndex:     0,
@@ -541,9 +543,9 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		// Gate start on dependencies and route to an eligible device exactly like
 		// cmd/agent-hub; without it StartTaskSession skips PrepareTaskStart and
 		// claims the caller's device.
-		boardOpts = append(boardOpts, orchestrator.WithBoardDependencyService(depsSvc))
+		boardOpts = append(boardOpts, taskboard.WithBoardDependencyService(taskGraphSvc))
 	}
-	boardSvc, err := orchestrator.NewBoardService(appPool, boardOpts...)
+	boardSvc, err := taskboard.NewBoardService(appPool, boardOpts...)
 	if err != nil {
 		t.Fatalf("testhub: init board service: %v", err)
 	}
@@ -566,17 +568,24 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		t.Fatalf("testhub: init flusher: %v", err)
 	}
 
+	notifier := e2eNotifier{recorder: notification.NewDBDeliveryRecorder(appPool)}
 	approvalSvc, err := approval.NewService(approval.ServiceConfig{
 		Pool:            appPool,
-		Vault:           vaultSvc,
 		ScopeExtractor:  auth.ScopeFromContext,
 		WakeupPublisher: batchWakeupPublisher{broker: broker},
-		// Deliveries are simulated: the UI gate must be able to exercise
-		// TestNotificationChannel without reaching the public internet.
-		Notifier: e2eNotifier{recorder: approval.NewDBDeliveryRecorder(appPool)},
+		Notifier:        notifier,
 	})
 	if err != nil {
 		t.Fatalf("testhub: init approval service: %v", err)
+	}
+	notificationSvc, err := notification.NewService(notification.ServiceConfig{
+		Pool:           appPool,
+		Vault:          vaultSvc,
+		Notifier:       notifier,
+		ScopeExtractor: auth.ScopeFromContext,
+	})
+	if err != nil {
+		t.Fatalf("testhub: init notification service: %v", err)
 	}
 
 	gwServer, err := gateway.NewServer(gateway.ServerConfig{
@@ -637,10 +646,10 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 		t.Fatalf("testhub: init storage service: %v", err)
 	}
 
-	// Read-only A2A monitoring (#123 Phase B2) needs the DelegationService
+	// Read-only A2A monitoring needs the DelegationService
 	// mounted on the public plane. A nil ticket issuer keeps issuance disabled,
 	// which is exactly what a read-only fixture needs.
-	delegationSvc, err := orchestrator.NewDelegationService(appPool, nil)
+	delegationSvc, err := delegation.NewDelegationService(appPool, nil)
 	if err != nil {
 		t.Fatalf("testhub: init delegation service: %v", err)
 	}
@@ -652,23 +661,23 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 			RateLimitBurst:          1000,
 		},
 		gateway.ServerDeps{
-			AuthService:                authSvc,
-			AdminService:               adminSvc,
-			EnrollmentService:          enrollmentSvc,
-			VaultService:               vaultHandler,
-			StorageService:             storageSvc,
-			LocalStorageHandler:        localBackend,
-			HubControlService:          gwServer,
-			CheckpointService:          gwServer,
-			ApprovalService:            approvalSvc,
-			NotificationChannelService: approvalSvc,
-			TaskBoardService:           boardSvc,
-			TaggingService:             tagAPI,
-			TaskGraphService:           orchestrator.NewTaskGraphHandler(depsSvc),
-			DelegationService:          delegationSvc,
-			GatewayServer:              gwServer,
-			WebFS:                      web.Assets,
-			Interceptors:               []connect.Interceptor{authInterceptor},
+			AuthService:         authSvc,
+			AdminService:        adminSvc,
+			EnrollmentService:   enrollmentSvc,
+			VaultService:        vaultHandler,
+			StorageService:      storageSvc,
+			LocalStorageHandler: localBackend,
+			HubControlService:   gwServer,
+			CheckpointService:   gwServer,
+			ApprovalService:     approvalSvc,
+			NotificationService: notificationSvc,
+			TaskBoardService:    boardSvc,
+			TaggingService:      tagAPI,
+			TaskGraphService:    taskboard.NewTaskGraphHandler(taskGraphSvc),
+			DelegationService:   delegationSvc,
+			GatewayServer:       gwServer,
+			WebFS:               web.Assets,
+			Interceptors:        []connect.Interceptor{authInterceptor},
 		},
 	)
 	if err != nil {
@@ -764,16 +773,16 @@ func start(t *testing.T, sysPool, appPool *pgxpool.Pool, opts Options) *Hub {
 // reports failure deterministically for URLs whose host is fail.invalid, so the
 // UI can exercise both the delivered and error surfaces.
 //
-// Test sends go through the real approval.Notifier delivery wrapper (with a
+// Test sends go through the real notification.Notifier delivery wrapper (with a
 // simulated sender), so they persist the same durable notification_deliveries
 // row as a production dispatch. Batch dispatch stays a no-op.
 type e2eNotifier struct {
-	recorder approval.DeliveryRecorder
+	recorder notification.DeliveryRecorder
 }
 
-func (e2eNotifier) DispatchApprovalBatchAsync(context.Context, approval.ApprovalNotification) {}
+func (e2eNotifier) DispatchApprovalBatchAsync(context.Context, notification.ApprovalNotification) {}
 
-func e2eDeliveryError(ch approval.ChannelRecord) error {
+func e2eDeliveryError(ch notification.ChannelRecord) error {
 	var cfg map[string]any
 	if len(ch.ConfigJSON) > 0 {
 		_ = json.Unmarshal(ch.ConfigJSON, &cfg)
@@ -787,19 +796,19 @@ func e2eDeliveryError(ch approval.ChannelRecord) error {
 	return nil
 }
 
-func (e2eNotifier) SendToChannel(_ context.Context, ch approval.ChannelRecord, _ []byte, _ approval.NotificationPayload) error {
+func (e2eNotifier) SendToChannel(_ context.Context, ch notification.ChannelRecord, _ []byte, _ notification.NotificationPayload) error {
 	return e2eDeliveryError(ch)
 }
 
 // e2eChannelSender is the simulated transport behind the real delivery wrapper.
 type e2eChannelSender struct{}
 
-func (e2eChannelSender) Send(_ context.Context, ch approval.ChannelRecord, _ []byte, _ approval.NotificationPayload) error {
+func (e2eChannelSender) Send(_ context.Context, ch notification.ChannelRecord, _ []byte, _ notification.NotificationPayload) error {
 	return e2eDeliveryError(ch)
 }
 
-func (n e2eNotifier) SendTestToChannel(ctx context.Context, ch approval.ChannelRecord, secret []byte, payload approval.NotificationPayload) error {
-	senders := map[authv1.NotificationChannelType]approval.ChannelSender{}
+func (n e2eNotifier) SendTestToChannel(ctx context.Context, ch notification.ChannelRecord, secret []byte, payload notification.NotificationPayload) error {
+	senders := map[authv1.NotificationChannelType]notification.ChannelSender{}
 	for _, channelType := range []authv1.NotificationChannelType{
 		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEB_PUSH,
 		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEBHOOK,
@@ -813,7 +822,7 @@ func (n e2eNotifier) SendTestToChannel(ctx context.Context, ch approval.ChannelR
 	} {
 		senders[channelType] = e2eChannelSender{}
 	}
-	notifier := approval.NewNotifier(approval.NotifierConfig{
+	notifier := notification.NewNotifier(notification.NotifierConfig{
 		Senders:  senders,
 		Recorder: n.recorder,
 	})

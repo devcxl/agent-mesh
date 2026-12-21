@@ -150,7 +150,7 @@ export async function enableWebPush(options = {}) {
   if (workspaceId) body.workspaceId = workspaceId;
 
   const response = await rpc(
-    "/auth.v1.NotificationChannelService/CreateNotificationChannel",
+    "/notification.v1.NotificationService/CreateChannel",
     body,
     rpcOptions(workspaceId),
   );
@@ -172,7 +172,7 @@ export async function disableWebPush(options = {}) {
       // "All workspaces" mode; delete it under its own workspace scope.
       const channelWorkspace = channel.workspaceId || workspaceId;
       await rpc(
-        "/auth.v1.NotificationChannelService/DeleteNotificationChannel",
+        "/notification.v1.NotificationService/DeleteChannel",
         { channelId: channel.id, idempotencyKey: newIdempotencyKey() },
         rpcOptions(channelWorkspace),
       );
@@ -198,7 +198,7 @@ export async function sendTestWebPush(options = {}) {
   }
   const channelWorkspace = channel.workspaceId || workspaceId;
   const response = await rpc(
-    "/auth.v1.NotificationChannelService/TestNotificationChannel",
+    "/notification.v1.NotificationService/TestChannel",
     { channelId: channel.id },
     rpcOptions(channelWorkspace),
   );
@@ -217,7 +217,7 @@ async function findExistingChannel(workspaceId, endpoint) {
   try {
     const body = workspaceId ? { workspaceId } : {};
     const response = await rpc(
-      "/auth.v1.NotificationChannelService/ListNotificationChannels",
+      "/notification.v1.NotificationService/ListChannels",
       body,
       rpcOptions(workspaceId),
     );

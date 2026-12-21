@@ -483,7 +483,7 @@ func TestListAuditEventsAuthorization(t *testing.T) {
 	}
 
 	// A foreign workspace member cannot read this tenant, even with a matching
-	// header: there is no cross-workspace system-admin path in Phase B3.
+	// header: there is no cross-workspace system-admin path.
 	if _, err := f.adminSvc.ListAuditEvents(f.ctxFor(f.outsider, &f.otherWS), connect.NewRequest(&adminv1.ListAuditEventsRequest{
 		WorkspaceId: f.ws.String(),
 	})); connect.CodeOf(err) != connect.CodePermissionDenied {

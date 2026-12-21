@@ -13,9 +13,9 @@ import (
 
 const taggingSuggestionPageSize = 200
 
-// TagSuggestion is one pending classifier proposal (issue #20). TagID is set
+// TagSuggestion is one pending classifier proposal. TagID is set
 // when the classifier matched an existing vocabulary tag; ProposedName is set
-// only for allow-new-tag drafts. Both kinds are dismissible (issue #43).
+// only for allow-new-tag drafts. Both kinds are dismissible.
 type TagSuggestion struct {
 	WorkspaceID     string
 	TaskID          string

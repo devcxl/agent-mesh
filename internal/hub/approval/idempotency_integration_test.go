@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/devcxl/agent-mesh/internal/testhub"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/approval"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
 )
 
 // stepClock is a manually advanced clock so idempotency expiry is deterministic.
@@ -111,7 +113,7 @@ func resolveWithKey(ctx context.Context, svc *approval.Service, wsID, approvalID
 // release the claim.
 func TestApprovalIdempotencyIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
-	f := seedPGFixtures(t, sysPool)
+	f := testhub.SeedApprovalFixtures(t, sysPool)
 
 	clock := &stepClock{t: time.Now().UTC()}
 	wakeup := &recordingWakeupPublisher{}
@@ -126,15 +128,15 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	bobWsA := approval.WithScope(ctx, db.Scope{UserID: &f.bobID, WorkspaceID: &f.wsAID})
-	blocks := seedApprovalBlocks(t, sysPool, f.sessAID, 7)
+	bobWsA := auth.WithScope(ctx, db.Scope{UserID: &f.BobID, WorkspaceID: &f.WsAID})
+	blocks := seedApprovalBlocks(t, sysPool, f.SessAID, 7)
 
 	keyStatus := func(t *testing.T, key string) string {
 		t.Helper()
 		var status string
 		if err := sysPool.QueryRow(ctx, `
 			SELECT status FROM hub_idempotency_keys WHERE workspace_id = $1 AND idempotency_key = $2`,
-			f.wsAID, key).Scan(&status); err != nil {
+			f.WsAID, key).Scan(&status); err != nil {
 			t.Fatalf("read idempotency key %q: %v", key, err)
 		}
 		return status
@@ -144,18 +146,18 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 		var n int
 		if err := sysPool.QueryRow(ctx, `
 			SELECT count(*) FROM hub_idempotency_keys WHERE workspace_id = $1 AND idempotency_key = $2`,
-			f.wsAID, key).Scan(&n); err != nil {
+			f.WsAID, key).Scan(&n); err != nil {
 			t.Fatalf("count idempotency key %q: %v", key, err)
 		}
 		return n > 0
 	}
 
 	// --- CreateApprovalBatch: first use executes, replay is byte-identical. ---
-	created := createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[0], f.cpAID, "abc123tree", "idem-create")
+	created := createApprovalWithKey(t, svc, bobWsA, f.WsAID, f.SessAID, blocks[0], f.CpAID, "abc123tree", "idem-create")
 	if got := keyStatus(t, "idem-create"); got != "completed" {
 		t.Fatalf("create key status = %q, want completed", got)
 	}
-	replayedCreate := createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[0], f.cpAID, "abc123tree", "idem-create")
+	replayedCreate := createApprovalWithKey(t, svc, bobWsA, f.WsAID, f.SessAID, blocks[0], f.CpAID, "abc123tree", "idem-create")
 	if replayedCreate.GetApprovalBatchId() != created.GetApprovalBatchId() ||
 		replayedCreate.GetApprovals()[0].GetId() != created.GetApprovals()[0].GetId() {
 		t.Fatalf("create replay diverged: first=%s/%s replay=%s/%s",
@@ -173,7 +175,7 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 
 	// --- ResolveApproval: first use executes; replay returns the same decision. ---
 	approval0 := uuid.MustParse(created.GetApprovals()[0].GetId())
-	first, err := resolveWithKey(bobWsA, svc, f.wsAID, approval0, hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "idem-resolve-replay")
+	first, err := resolveWithKey(bobWsA, svc, f.WsAID, approval0, hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "idem-resolve-replay")
 	if err != nil {
 		t.Fatalf("first ResolveApproval with key: %v", err)
 	}
@@ -187,7 +189,7 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 		t.Fatalf("resolve key status = %q, want completed", got)
 	}
 
-	replay, err := resolveWithKey(bobWsA, svc, f.wsAID, approval0, hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "idem-resolve-replay")
+	replay, err := resolveWithKey(bobWsA, svc, f.WsAID, approval0, hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "idem-resolve-replay")
 	if err != nil {
 		t.Fatalf("replayed ResolveApproval: %v", err)
 	}
@@ -200,12 +202,12 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 	}
 
 	// --- Same key + different request hash is a conflict. ---
-	conflictApproval := createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[1], f.cpAID, "abc123tree", "idem-create-conflict").GetApprovals()[0].GetId()
-	if _, err := resolveWithKey(bobWsA, svc, f.wsAID, uuid.MustParse(conflictApproval),
+	conflictApproval := createApprovalWithKey(t, svc, bobWsA, f.WsAID, f.SessAID, blocks[1], f.CpAID, "abc123tree", "idem-create-conflict").GetApprovals()[0].GetId()
+	if _, err := resolveWithKey(bobWsA, svc, f.WsAID, uuid.MustParse(conflictApproval),
 		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "idem-resolve-conflict"); err != nil {
 		t.Fatalf("resolve before conflict: %v", err)
 	}
-	_, err = resolveWithKey(bobWsA, svc, f.wsAID, uuid.MustParse(conflictApproval),
+	_, err = resolveWithKey(bobWsA, svc, f.WsAID, uuid.MustParse(conflictApproval),
 		hubv1.ApprovalDecision_APPROVAL_DECISION_REJECTED, "idem-resolve-conflict")
 	if connect.CodeOf(err) != connect.CodeAlreadyExists {
 		t.Fatalf("reused key with different payload error = %v, want AlreadyExists", err)
@@ -213,7 +215,7 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 
 	// --- Concurrent same-key requests: exactly one decision, both observe it. ---
 	concurrentApproval := uuid.MustParse(
-		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[2], f.cpAID, "abc123tree", "idem-create-concurrent").GetApprovals()[0].GetId())
+		createApprovalWithKey(t, svc, bobWsA, f.WsAID, f.SessAID, blocks[2], f.CpAID, "abc123tree", "idem-create-concurrent").GetApprovals()[0].GetId())
 	before := len(wakeup.Events())
 	type outcome struct {
 		resp *hubv1.ResolveApprovalResponse
@@ -225,7 +227,7 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			resp, err := resolveWithKey(bobWsA, svc, f.wsAID, concurrentApproval,
+			resp, err := resolveWithKey(bobWsA, svc, f.WsAID, concurrentApproval,
 				hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "idem-resolve-concurrent")
 			results <- outcome{resp: resp, err: err}
 		}()
@@ -257,15 +259,15 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 
 	// --- Expiry reclaims the key for a new request. ---
 	expiryFirst := uuid.MustParse(
-		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[3], f.cpAID, "abc123tree", "idem-create-expiry-a").GetApprovals()[0].GetId())
-	if _, err := resolveWithKey(bobWsA, svc, f.wsAID, expiryFirst,
+		createApprovalWithKey(t, svc, bobWsA, f.WsAID, f.SessAID, blocks[3], f.CpAID, "abc123tree", "idem-create-expiry-a").GetApprovals()[0].GetId())
+	if _, err := resolveWithKey(bobWsA, svc, f.WsAID, expiryFirst,
 		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "idem-resolve-expiry"); err != nil {
 		t.Fatalf("resolve before expiry: %v", err)
 	}
 	expirySecond := uuid.MustParse(
-		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[4], f.cpAID, "abc123tree", "idem-create-expiry-b").GetApprovals()[0].GetId())
+		createApprovalWithKey(t, svc, bobWsA, f.WsAID, f.SessAID, blocks[4], f.CpAID, "abc123tree", "idem-create-expiry-b").GetApprovals()[0].GetId())
 	clock.Advance(2 * time.Minute)
-	reclaimed, err := resolveWithKey(bobWsA, svc, f.wsAID, expirySecond,
+	reclaimed, err := resolveWithKey(bobWsA, svc, f.WsAID, expirySecond,
 		hubv1.ApprovalDecision_APPROVAL_DECISION_REJECTED, "idem-resolve-expiry")
 	if err != nil {
 		t.Fatalf("resolve after key expiry: %v", err)
@@ -275,7 +277,7 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 	}
 
 	// --- Failed requests release the claim so a retry can succeed. ---
-	if _, err := resolveWithKey(bobWsA, svc, f.wsAID, uuid.New(),
+	if _, err := resolveWithKey(bobWsA, svc, f.WsAID, uuid.New(),
 		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "idem-resolve-retry"); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Fatalf("resolve unknown approval error = %v, want NotFound", err)
 	}
@@ -283,8 +285,8 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 		t.Fatal("failed request left a durable idempotency claim")
 	}
 	retryApproval := uuid.MustParse(
-		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[5], f.cpAID, "abc123tree", "idem-create-retry").GetApprovals()[0].GetId())
-	retried, err := resolveWithKey(bobWsA, svc, f.wsAID, retryApproval,
+		createApprovalWithKey(t, svc, bobWsA, f.WsAID, f.SessAID, blocks[5], f.CpAID, "abc123tree", "idem-create-retry").GetApprovals()[0].GetId())
+	retried, err := resolveWithKey(bobWsA, svc, f.WsAID, retryApproval,
 		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "idem-resolve-retry")
 	if err != nil {
 		t.Fatalf("retry after failed claim: %v", err)
@@ -295,18 +297,18 @@ func TestApprovalIdempotencyIntegration(t *testing.T) {
 
 	// --- An observed committed in-progress claim yields a bounded Aborted. ---
 	inProgressApproval := uuid.MustParse(
-		createApprovalWithKey(t, svc, bobWsA, f.wsAID, f.sessAID, blocks[6], f.cpAID, "abc123tree", "idem-create-in-progress").GetApprovals()[0].GetId())
-	inProgressHash := resolveRequestHash(f.wsAID, inProgressApproval, "approved", "", "")
+		createApprovalWithKey(t, svc, bobWsA, f.WsAID, f.SessAID, blocks[6], f.CpAID, "abc123tree", "idem-create-in-progress").GetApprovals()[0].GetId())
+	inProgressHash := resolveRequestHash(f.WsAID, inProgressApproval, "approved", "", "")
 	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO hub_idempotency_keys
 			(workspace_id, idempotency_key, operation, request_hash, status, expires_at)
 			VALUES ($1, 'idem-resolve-in-progress', 'approval.ResolveApproval', $2, 'in_progress', $3)`,
-			f.wsAID, inProgressHash, clock.Now().Add(time.Hour))
+			f.WsAID, inProgressHash, clock.Now().Add(time.Hour))
 		return err
 	}); err != nil {
 		t.Fatalf("seed in-progress claim: %v", err)
 	}
-	if _, err := resolveWithKey(bobWsA, svc, f.wsAID, inProgressApproval,
+	if _, err := resolveWithKey(bobWsA, svc, f.WsAID, inProgressApproval,
 		hubv1.ApprovalDecision_APPROVAL_DECISION_APPROVED, "idem-resolve-in-progress"); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatalf("in-progress claim error = %v, want Aborted", err)
 	}

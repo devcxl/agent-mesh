@@ -1,6 +1,6 @@
-// Package admin implements the administration surfaces of the admin console
-// (issue #123). Phase A added read-only roster/device/agent projections; later
-// phases added workspace-scoped memory and agent mutations.
+// Package admin implements the administration surfaces of the admin console:
+// workspace/member/device/agent rosters and mutations, usage and memory
+// reporting, A2A monitoring, notification delivery history, and the audit feed.
 //
 // Authorization is always enforced twice: PostgreSQL RLS scope injection for
 // workspace-scoped access, plus an explicit role check in this package. Tables

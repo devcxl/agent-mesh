@@ -1,4 +1,4 @@
-// Notification delivery history (issue #141). A read-only, tenant-scoped feed of
+// Notification delivery history. A read-only, tenant-scoped feed of
 // durable delivery attempts: one row per channel send or test, with the final
 // status, attempt number, duration, redacted error, and a masked recipient hint.
 //
@@ -20,7 +20,7 @@ import {
   rowMeta,
 } from "./admin-kit.js";
 
-const PATH = "/admin.v1.AdminService/ListNotificationDeliveries";
+const PATH = "/notification.v1.NotificationService/ListDeliveries";
 
 const DELIVERY_STATUS_PROTO = {
   pending: "NOTIFICATION_DELIVERY_STATUS_PENDING",

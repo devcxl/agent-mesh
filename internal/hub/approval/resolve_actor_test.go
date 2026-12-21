@@ -17,7 +17,7 @@ import (
 func seedPendingApprovalForActorTest(t *testing.T, store *memStore, wsID, sessID uuid.UUID) string {
 	t.Helper()
 	store.sessions[sessID] = &memSession{id: sessID, workspaceID: wsID, status: "active"}
-	ctx := approval.WithScope(context.Background(), db.Scope{DeviceID: newUUID(t), WorkspaceID: &wsID})
+	ctx := auth.WithScope(context.Background(), db.Scope{DeviceID: newUUID(t), WorkspaceID: &wsID})
 	created, err := newActorTestService(t, store).CreateApprovalBatch(ctx, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
 		WorkspaceId:          wsID.String(),
 		SessionId:            sessID.String(),
@@ -72,11 +72,11 @@ func TestResolveApprovalRejectsDeviceScope(t *testing.T) {
 	}{
 		{
 			name: "device-only scope",
-			ctx:  approval.WithScope(context.Background(), db.Scope{DeviceID: &devID, WorkspaceID: &wsID}),
+			ctx:  auth.WithScope(context.Background(), db.Scope{DeviceID: &devID, WorkspaceID: &wsID}),
 		},
 		{
 			name: "mixed user and device scope",
-			ctx: approval.WithScope(context.Background(), db.Scope{
+			ctx: auth.WithScope(context.Background(), db.Scope{
 				UserID: newUUID(t), DeviceID: &devID, WorkspaceID: &wsID,
 			}),
 		},

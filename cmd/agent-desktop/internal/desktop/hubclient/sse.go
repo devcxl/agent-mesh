@@ -430,7 +430,7 @@ func decodeBoardDelta(payload []byte) (*BoardEvent, *BoardSnapshot, error) {
 				event.Move = boardTaskMovedFromProto(&moved)
 			}
 		default:
-			event.Deps = decodeDepsBoardEvent(event.Kind, probe.Data)
+			event.Deps = decodeTaskGraphBoardEvent(event.Kind, probe.Data)
 		}
 		if event.Task == nil && event.Move == nil && len(probe.Data) > 0 {
 			var legacyResp taskv1.SubscribeBoardEventsResponse
@@ -470,10 +470,10 @@ func decodeBoardDelta(payload []byte) (*BoardEvent, *BoardSnapshot, error) {
 	return event, nil, nil
 }
 
-// decodeDepsBoardEvent decodes the {type,data} payload of a dependency/review
+// decodeTaskGraphBoardEvent decodes the {type,data} payload of a dependency/review
 // board delta. Unknown kinds and malformed data return nil so callers ignore
 // them rather than failing the stream.
-func decodeDepsBoardEvent(kind string, raw json.RawMessage) *BoardDepsEvent {
+func decodeTaskGraphBoardEvent(kind string, raw json.RawMessage) *BoardDepsEvent {
 	switch kind {
 	case BoardKindDependenciesChanged, BoardKindReviewRejected, BoardKindReviewResubmitted,
 		BoardKindDecomposed, BoardKindStartOverride:

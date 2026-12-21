@@ -16,31 +16,31 @@ import (
 	adminv1 "github.com/devcxl/agent-mesh/gen/proto/admin/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/admin/v1/adminv1connect"
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
+	notificationv1 "github.com/devcxl/agent-mesh/gen/proto/notification/v1"
+	"github.com/devcxl/agent-mesh/gen/proto/notification/v1/notificationv1connect"
 )
 
 type usageStub struct {
 	adminv1connect.UnimplementedAdminServiceHandler
 
-	summary    *adminv1.GetUsageSummaryResponse
-	records    *adminv1.ListUsageRecordsResponse
-	snapshots  *adminv1.ListUsageSnapshotsResponse
-	memories   *adminv1.ListMemoriesResponse
-	search     *adminv1.SearchMemoriesResponse
-	verify     *adminv1.VerifyMemoryResponse
-	deleteOK   bool
-	reembed    *adminv1.ReembedMemoriesResponse
-	deliveries *adminv1.ListNotificationDeliveriesResponse
-	err        error
+	summary   *adminv1.GetUsageSummaryResponse
+	records   *adminv1.ListUsageRecordsResponse
+	snapshots *adminv1.ListUsageSnapshotsResponse
+	memories  *adminv1.ListMemoriesResponse
+	search    *adminv1.SearchMemoriesResponse
+	verify    *adminv1.VerifyMemoryResponse
+	deleteOK  bool
+	reembed   *adminv1.ReembedMemoriesResponse
+	err       error
 
-	lastSummary    *adminv1.GetUsageSummaryRequest
-	lastRecords    *adminv1.ListUsageRecordsRequest
-	lastSnapshots  *adminv1.ListUsageSnapshotsRequest
-	lastList       *adminv1.ListMemoriesRequest
-	lastSearch     *adminv1.SearchMemoriesRequest
-	lastVerify     *adminv1.VerifyMemoryRequest
-	lastDelete     *adminv1.DeleteMemoryRequest
-	lastReembed    *adminv1.ReembedMemoriesRequest
-	lastDeliveries *adminv1.ListNotificationDeliveriesRequest
+	lastSummary   *adminv1.GetUsageSummaryRequest
+	lastRecords   *adminv1.ListUsageRecordsRequest
+	lastSnapshots *adminv1.ListUsageSnapshotsRequest
+	lastList      *adminv1.ListMemoriesRequest
+	lastSearch    *adminv1.SearchMemoriesRequest
+	lastVerify    *adminv1.VerifyMemoryRequest
+	lastDelete    *adminv1.DeleteMemoryRequest
+	lastReembed   *adminv1.ReembedMemoriesRequest
 }
 
 func (s *usageStub) GetUsageSummary(_ context.Context, req *connect.Request[adminv1.GetUsageSummaryRequest]) (*connect.Response[adminv1.GetUsageSummaryResponse], error) {
@@ -85,17 +85,6 @@ func (s *usageStub) ReembedMemories(_ context.Context, req *connect.Request[admi
 		return connect.NewResponse(&adminv1.ReembedMemoriesResponse{}), nil
 	}
 	return connect.NewResponse(s.reembed), nil
-}
-
-func (s *usageStub) ListNotificationDeliveries(_ context.Context, req *connect.Request[adminv1.ListNotificationDeliveriesRequest]) (*connect.Response[adminv1.ListNotificationDeliveriesResponse], error) {
-	s.lastDeliveries = req.Msg
-	if s.err != nil {
-		return nil, s.err
-	}
-	if s.deliveries == nil {
-		return connect.NewResponse(&adminv1.ListNotificationDeliveriesResponse{}), nil
-	}
-	return connect.NewResponse(s.deliveries), nil
 }
 
 func (s *usageStub) ListMemories(_ context.Context, req *connect.Request[adminv1.ListMemoriesRequest]) (*connect.Response[adminv1.ListMemoriesResponse], error) {
@@ -172,13 +161,19 @@ func (s *delegationStub) GetDelegation(_ context.Context, req *connect.Request[a
 	return connect.NewResponse(s.detail), nil
 }
 
-func newPhaseBClient(t *testing.T, admin *usageStub, delegations *delegationStub) *Client {
+func newAdminDetailsClient(t *testing.T, admin *usageStub, delegations *delegationStub, notifications ...*notificationStub) *Client {
 	t.Helper()
 	mux := http.NewServeMux()
 	adminPath, adminHandler := adminv1connect.NewAdminServiceHandler(admin)
 	mux.Handle(adminPath, adminHandler)
 	a2aPath, a2aHandler := a2av1connect.NewDelegationServiceHandler(delegations)
 	mux.Handle(a2aPath, a2aHandler)
+	notif := &notificationStub{}
+	if len(notifications) > 0 && notifications[0] != nil {
+		notif = notifications[0]
+	}
+	notificationPath, notificationHandler := notificationv1connect.NewNotificationServiceHandler(notif)
+	mux.Handle(notificationPath, notificationHandler)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
@@ -221,7 +216,7 @@ func TestGetUsageSummaryMapsSummaryAndSeries(t *testing.T) {
 			Key: "e2e-model", SpentUsd: "2.000000", InputTokens: 110, OutputTokens: 55, SessionCount: 1,
 		}},
 	}}
-	client := newPhaseBClient(t, stub, &delegationStub{})
+	client := newAdminDetailsClient(t, stub, &delegationStub{})
 
 	summary, err := client.GetUsageSummary(context.Background(), UsageSummaryInput{
 		WorkspaceID: "ws-1", GroupBy: UsageGroupModel, PeriodStart: start,
@@ -265,7 +260,7 @@ func TestListUsageRecordsMapsTypesAndFilters(t *testing.T) {
 			}}},
 		},
 	}}
-	client := newPhaseBClient(t, stub, &delegationStub{})
+	client := newAdminDetailsClient(t, stub, &delegationStub{})
 
 	from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC)
@@ -304,7 +299,7 @@ func TestListMemoriesMapsScopeFiltersAndPermissions(t *testing.T) {
 			TrustLevel: adminv1.MemoryTrustLevel_MEMORY_TRUST_LEVEL_UNVERIFIED, HasEmbedding: true,
 		}},
 	}}
-	client := newPhaseBClient(t, stub, &delegationStub{})
+	client := newAdminDetailsClient(t, stub, &delegationStub{})
 
 	page, err := client.ListMemories(context.Background(), ListMemoriesInput{
 		WorkspaceID: "ws-1", Scope: MemoryScopeWorkspace, MemoryType: MemoryTypeFact,
@@ -355,7 +350,7 @@ func TestSearchVerifyAndDeleteMemories(t *testing.T) {
 		verify:   &adminv1.VerifyMemoryResponse{Memory: &adminv1.MemoryProjection{Id: "mem-1", TrustLevel: adminv1.MemoryTrustLevel_MEMORY_TRUST_LEVEL_VERIFIED}},
 		deleteOK: true,
 	}
-	client := newPhaseBClient(t, stub, &delegationStub{})
+	client := newAdminDetailsClient(t, stub, &delegationStub{})
 
 	result, err := client.SearchMemories(context.Background(), SearchMemoriesInput{
 		WorkspaceID: "ws-1", Query: "backup", Limit: 10, TrustLevel: MemoryTrustVerified,
@@ -425,7 +420,7 @@ func TestListAndGetDelegationsMapReadOnlyProjection(t *testing.T) {
 			Timeline: []*a2av1.DelegationTimelineEntry{{Event: "created", At: timestamppb.New(created)}},
 		}},
 	}
-	client := newPhaseBClient(t, &usageStub{}, stub)
+	client := newAdminDetailsClient(t, &usageStub{}, stub)
 
 	from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	page, err := client.ListDelegations(context.Background(), ListDelegationsInput{
@@ -467,7 +462,7 @@ func TestListAndGetDelegationsMapReadOnlyProjection(t *testing.T) {
 
 func TestDelegationErrorsMapPermissionDenied(t *testing.T) {
 	stub := &delegationStub{err: connect.NewError(connect.CodePermissionDenied, errors.New("not a member"))}
-	client := newPhaseBClient(t, &usageStub{}, stub)
+	client := newAdminDetailsClient(t, &usageStub{}, stub)
 	if _, err := client.ListDelegations(context.Background(), ListDelegationsInput{WorkspaceID: "ws-1"}); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("ListDelegations error = %v, want ErrPermissionDenied", err)
 	}
@@ -492,7 +487,10 @@ func TestUsageSnapshotsDeliveriesAndReembedMappings(t *testing.T) {
 				GeneratedAt:    timestampProto(created), CreatedAt: timestampProto(created),
 			}},
 		},
-		deliveries: &adminv1.ListNotificationDeliveriesResponse{
+		reembed: &adminv1.ReembedMemoriesResponse{Processed: 2, Ready: 1, Failed: 0, Skipped: 1},
+	}
+	notifStub := &notificationStub{
+		deliveries: &notificationv1.ListDeliveriesResponse{
 			TotalCount: 1,
 			Deliveries: []*adminv1.NotificationDelivery{{
 				Id: "del-1", ChannelId: "ch-1",
@@ -504,9 +502,8 @@ func TestUsageSnapshotsDeliveriesAndReembedMappings(t *testing.T) {
 				FinishedAt: timestampProto(created),
 			}},
 		},
-		reembed: &adminv1.ReembedMemoriesResponse{Processed: 2, Ready: 1, Failed: 0, Skipped: 1},
 	}
-	client := newPhaseBClient(t, stub, &delegationStub{})
+	client := newAdminDetailsClient(t, stub, &delegationStub{}, notifStub)
 
 	summary, err := client.GetUsageSummary(context.Background(), UsageSummaryInput{WorkspaceID: "ws-1"})
 	if err != nil {
@@ -536,9 +533,9 @@ func TestUsageSnapshotsDeliveriesAndReembedMappings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListNotificationDeliveries: %v", err)
 	}
-	if stub.lastDeliveries.GetChannelId() != "ch-1" ||
-		stub.lastDeliveries.GetStatus() != adminv1.NotificationDeliveryStatus_NOTIFICATION_DELIVERY_STATUS_DELIVERED {
-		t.Fatalf("delivery request = %+v", stub.lastDeliveries)
+	if notifStub.lastDeliveries.GetChannelId() != "ch-1" ||
+		notifStub.lastDeliveries.GetStatus() != adminv1.NotificationDeliveryStatus_NOTIFICATION_DELIVERY_STATUS_DELIVERED {
+		t.Fatalf("delivery request = %+v", notifStub.lastDeliveries)
 	}
 	if deliveries.Total != 1 || deliveries.Deliveries[0].ChannelType != "webhook" ||
 		deliveries.Deliveries[0].Status != DeliveryStatusDelivered ||
@@ -565,7 +562,7 @@ func TestSearchMemoriesReportsTextFallbackReason(t *testing.T) {
 		SearchMode:     adminv1.MemorySearchMode_MEMORY_SEARCH_MODE_TEXT,
 		DegradedReason: "query embedding unavailable: provider down",
 	}}
-	client := newPhaseBClient(t, stub, &delegationStub{})
+	client := newAdminDetailsClient(t, stub, &delegationStub{})
 	result, err := client.SearchMemories(context.Background(), SearchMemoriesInput{WorkspaceID: "ws-1", Query: "backup"})
 	if err != nil {
 		t.Fatalf("SearchMemories: %v", err)

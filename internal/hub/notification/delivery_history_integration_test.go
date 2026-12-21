@@ -1,4 +1,4 @@
-package approval_test
+package notification_test
 
 import (
 	"context"
@@ -13,8 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
+	notificationv1 "github.com/devcxl/agent-mesh/gen/proto/notification/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
-	"github.com/devcxl/agent-mesh/internal/hub/approval"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/notification"
 )
 
 const (
@@ -26,7 +28,7 @@ type deliveryStubSender struct {
 	err error
 }
 
-func (s deliveryStubSender) Send(context.Context, approval.ChannelRecord, []byte, approval.NotificationPayload) error {
+func (s deliveryStubSender) Send(context.Context, notification.ChannelRecord, []byte, notification.NotificationPayload) error {
 	return s.err
 }
 
@@ -42,26 +44,26 @@ func TestNotificationDeliveryHistoryRecordsRedactedAttempts(t *testing.T) {
 	fx := seedDeliveryFixture(t, ctx, sysPool)
 	defer cleanupDeliveryFixture(t, sysPool, fx)
 
-	senders := map[authv1.NotificationChannelType]approval.ChannelSender{
+	senders := map[authv1.NotificationChannelType]notification.ChannelSender{
 		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEBHOOK: deliveryStubSender{},
 		authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_SLACK: deliveryStubSender{
 			err: fmt.Errorf("http 503 upstream unavailable token=%s", deliveryTestSecretToken),
 		},
 	}
-	notifier := approval.NewNotifier(approval.NotifierConfig{
+	notifier := notification.NewNotifier(notification.NotifierConfig{
 		Pool:    appPool,
 		Senders: senders,
 	})
-	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool, Notifier: notifier})
+	svc, err := notification.NewService(notification.ServiceConfig{Pool: appPool, Notifier: notifier})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
 
 	scope := db.Scope{UserID: &fx.userID, WorkspaceID: &fx.wsID}
-	scopedCtx := approval.WithScope(ctx, scope)
+	scopedCtx := auth.WithScope(ctx, scope)
 
 	// Channel create/delete leave durable audit rows (never config/secrets).
-	createdChannel, err := svc.CreateNotificationChannel(scopedCtx, connect.NewRequest(&authv1.CreateNotificationChannelRequest{
+	createdChannel, err := svc.CreateChannel(scopedCtx, connect.NewRequest(&notificationv1.CreateChannelRequest{
 		WorkspaceId: fx.wsID.String(),
 		ChannelType: authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEBHOOK,
 		Name:        "Audited hook",
@@ -69,12 +71,12 @@ func TestNotificationDeliveryHistoryRecordsRedactedAttempts(t *testing.T) {
 		IsEnabled:   true,
 	}))
 	if err != nil {
-		t.Fatalf("CreateNotificationChannel: %v", err)
+		t.Fatalf("CreateChannel: %v", err)
 	}
-	if _, err := svc.DeleteNotificationChannel(scopedCtx, connect.NewRequest(&authv1.DeleteNotificationChannelRequest{
+	if _, err := svc.DeleteChannel(scopedCtx, connect.NewRequest(&notificationv1.DeleteChannelRequest{
 		ChannelId: createdChannel.Msg.GetChannel().GetId(),
 	})); err != nil {
-		t.Fatalf("DeleteNotificationChannel: %v", err)
+		t.Fatalf("DeleteChannel: %v", err)
 	}
 	var auditCount int
 	var auditText string
@@ -95,20 +97,20 @@ func TestNotificationDeliveryHistoryRecordsRedactedAttempts(t *testing.T) {
 	}
 
 	// Synchronous channel test through the RPC path.
-	testResp, err := svc.TestNotificationChannel(scopedCtx, connect.NewRequest(&authv1.TestNotificationChannelRequest{
+	testResp, err := svc.TestChannel(scopedCtx, connect.NewRequest(&notificationv1.TestChannelRequest{
 		ChannelId: fx.webhookChannelID.String(),
 	}))
 	if err != nil {
-		t.Fatalf("TestNotificationChannel: %v", err)
+		t.Fatalf("TestChannel: %v", err)
 	}
 	if !testResp.Msg.GetDelivered() {
-		t.Fatalf("TestNotificationChannel delivered=false: %s", testResp.Msg.GetErrorMessage())
+		t.Fatalf("TestChannel delivered=false: %s", testResp.Msg.GetErrorMessage())
 	}
 
 	// Asynchronous approval batch dispatch: one success, one failure.
 	batchID := uuid.New()
 	approvalID := uuid.New()
-	if err := notifier.DispatchApprovalBatch(ctx, approval.ApprovalNotification{
+	if err := notifier.DispatchApprovalBatch(ctx, notification.ApprovalNotification{
 		WorkspaceID:     fx.wsID,
 		SessionID:       uuid.New(),
 		ApprovalBatchID: batchID,

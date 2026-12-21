@@ -128,7 +128,7 @@ test("delivery history lists durable attempts, filters, paginates, and hides con
 
   const listResponse = page.waitForResponse(
     (response) =>
-      response.url().includes("/admin.v1.AdminService/ListNotificationDeliveries") &&
+      response.url().includes("/notification.v1.NotificationService/ListDeliveries") &&
       response.request().method() === "POST",
   );
   await openSection(page, "deliveries");
@@ -210,7 +210,7 @@ test("a real channel test send creates a durable delivered notification", async 
   await page.getByTestId("channel-test-body").fill("Delivery history must record this send");
   const sent = page.waitForResponse(
     (response) =>
-      response.url().includes("/auth.v1.NotificationChannelService/TestNotificationChannel") &&
+      response.url().includes("/notification.v1.NotificationService/TestChannel") &&
       response.request().method() === "POST",
   );
   await page.getByTestId("channel-test").click();

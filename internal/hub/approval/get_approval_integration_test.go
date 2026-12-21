@@ -2,6 +2,7 @@ package approval_test
 
 import (
 	"context"
+	"github.com/devcxl/agent-mesh/internal/testhub"
 	"strings"
 	"testing"
 
@@ -12,34 +13,35 @@ import (
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/approval"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
 )
 
 func strPtr(v string) *string { return &v }
 
 func TestGetApprovalNOBYPASSRLSIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
-	f := seedPGFixtures(t, sysPool)
+	f := testhub.SeedApprovalFixtures(t, sysPool)
 	ctx := context.Background()
 
 	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
 	if err != nil {
 		t.Fatalf("approval.NewService: %v", err)
 	}
-	daveWsB := approval.WithScope(ctx, db.Scope{UserID: &f.daveID, WorkspaceID: &f.wsBID})
-	aliceWsA := approval.WithScope(ctx, db.Scope{UserID: &f.aliceID, WorkspaceID: &f.wsAID})
-	aliceNoWS := approval.WithScope(ctx, db.Scope{UserID: &f.aliceID})
+	daveWsB := auth.WithScope(ctx, db.Scope{UserID: &f.DaveID, WorkspaceID: &f.WsBID})
+	aliceWsA := auth.WithScope(ctx, db.Scope{UserID: &f.AliceID, WorkspaceID: &f.WsAID})
+	aliceNoWS := auth.WithScope(ctx, db.Scope{UserID: &f.AliceID})
 
 	// A single approval read requires an explicit/resolved workspace.
 	if _, err := svc.GetApproval(aliceNoWS, connect.NewRequest(&hubv1.GetApprovalRequest{
-		ApprovalId: f.appBID.String(),
+		ApprovalId: f.AppBID.String(),
 	})); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("expected InvalidArgument without workspace, got %v", err)
 	}
 
 	// Cross-workspace read is hidden by RLS and mapped to NotFound.
 	if _, err := svc.GetApproval(aliceWsA, connect.NewRequest(&hubv1.GetApprovalRequest{
-		ApprovalId:  f.appBID.String(),
-		WorkspaceId: strPtr(f.wsAID.String()),
+		ApprovalId:  f.AppBID.String(),
+		WorkspaceId: strPtr(f.WsAID.String()),
 	})); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Fatalf("expected NotFound for cross-workspace approval, got %v", err)
 	}
@@ -49,21 +51,21 @@ func TestGetApprovalNOBYPASSRLSIntegration(t *testing.T) {
 		_, err := tx.Exec(ctx, `
 			UPDATE tool_approvals
 			SET arguments_snapshot = '{"api_key":"sk-ant-api03-abcdefghijklmnop123456"}'
-			WHERE id = $1`, f.appBID)
+			WHERE id = $1`, f.AppBID)
 		return err
 	}); err != nil {
 		t.Fatalf("seed secret arguments: %v", err)
 	}
 
 	resp, err := svc.GetApproval(daveWsB, connect.NewRequest(&hubv1.GetApprovalRequest{
-		ApprovalId:  f.appBID.String(),
-		WorkspaceId: strPtr(f.wsBID.String()),
+		ApprovalId:  f.AppBID.String(),
+		WorkspaceId: strPtr(f.WsBID.String()),
 	}))
 	if err != nil {
 		t.Fatalf("GetApproval: %v", err)
 	}
 	got := resp.Msg.GetApproval()
-	if got.GetId() != f.appBID.String() || got.GetSessionId() != f.sessBID.String() {
+	if got.GetId() != f.AppBID.String() || got.GetSessionId() != f.SessBID.String() {
 		t.Fatalf("unexpected approval identity: %+v", got)
 	}
 	if got.GetStatus() != hubv1.ApprovalStatus_APPROVAL_STATUS_PENDING {
@@ -85,15 +87,15 @@ func TestGetApprovalNOBYPASSRLSIntegration(t *testing.T) {
 			    decided_by_user_id = $2,
 			    decided_by_device_id = $3,
 			    decided_at = now()
-			WHERE id = $1`, f.appBID, f.aliceID, f.execDevID)
+			WHERE id = $1`, f.AppBID, f.AliceID, f.ExecDevID)
 		return err
 	}); err != nil {
 		t.Fatalf("resolve out-of-band: %v", err)
 	}
 
 	resp, err = svc.GetApproval(daveWsB, connect.NewRequest(&hubv1.GetApprovalRequest{
-		ApprovalId:  f.appBID.String(),
-		WorkspaceId: strPtr(f.wsBID.String()),
+		ApprovalId:  f.AppBID.String(),
+		WorkspaceId: strPtr(f.WsBID.String()),
 	}))
 	if err != nil {
 		t.Fatalf("GetApproval after resolve: %v", err)
@@ -108,7 +110,7 @@ func TestGetApprovalNOBYPASSRLSIntegration(t *testing.T) {
 	if got.GetModifiedArgumentsJson() == "" || got.GetDecidedAt() == nil {
 		t.Fatalf("missing modified arguments/decided_at: %+v", got)
 	}
-	if got.GetDecidedByUserId() != f.aliceID.String() || got.GetDecidedByDeviceId() != f.execDevID.String() {
+	if got.GetDecidedByUserId() != f.AliceID.String() || got.GetDecidedByDeviceId() != f.ExecDevID.String() {
 		t.Fatalf("unexpected decider: %+v", got)
 	}
 	if resp.Msg.GetBatchPendingCount() != 0 || resp.Msg.GetBatchTotalCount() != 1 {
@@ -126,7 +128,7 @@ func TestGetApprovalNOBYPASSRLSIntegration(t *testing.T) {
 			) VALUES
 				($1, $3, $4, $5, 'bash', '{"command":"ls"}', 'pending', $6, now() + interval '15 minutes', now() - interval '1 minute'),
 				($2, $3, $4, $7, 'bash', '{"command":"pwd"}', 'pending', $6, now() + interval '15 minutes', now() - interval '2 minutes')`,
-			extraID, uuid.New(), f.wsAID, f.sessAID, f.blkA1, batchID, f.blkA2)
+			extraID, uuid.New(), f.WsAID, f.SessAID, f.BlkA1, batchID, f.BlkA2)
 		return err
 	}); err != nil {
 		t.Fatalf("seed batched approvals: %v", err)
@@ -134,13 +136,13 @@ func TestGetApprovalNOBYPASSRLSIntegration(t *testing.T) {
 
 	batchResp, err := svc.GetApproval(aliceWsA, connect.NewRequest(&hubv1.GetApprovalRequest{
 		ApprovalId:  extraID.String(),
-		WorkspaceId: strPtr(f.wsAID.String()),
+		WorkspaceId: strPtr(f.WsAID.String()),
 	}))
 	if err != nil {
 		t.Fatalf("GetApproval batched: %v", err)
 	}
-	if got := batchResp.Msg.GetApproval(); got.GetTaskId() != f.taskAID.String() {
-		t.Fatalf("task_id = %q, want %q", got.GetTaskId(), f.taskAID)
+	if got := batchResp.Msg.GetApproval(); got.GetTaskId() != f.TaskAID.String() {
+		t.Fatalf("task_id = %q, want %q", got.GetTaskId(), f.TaskAID)
 	}
 	if batchResp.Msg.GetBatchPendingCount() != 2 || batchResp.Msg.GetBatchTotalCount() != 2 {
 		t.Fatalf("batch counts = %d/%d, want 2/2", batchResp.Msg.GetBatchPendingCount(), batchResp.Msg.GetBatchTotalCount())
@@ -153,7 +155,7 @@ func TestGetApprovalNOBYPASSRLSIntegration(t *testing.T) {
 	}
 	batchResp, err = svc.GetApproval(aliceWsA, connect.NewRequest(&hubv1.GetApprovalRequest{
 		ApprovalId:  extraID.String(),
-		WorkspaceId: strPtr(f.wsAID.String()),
+		WorkspaceId: strPtr(f.WsAID.String()),
 	}))
 	if err != nil {
 		t.Fatalf("GetApproval batched after approve: %v", err)
@@ -165,7 +167,7 @@ func TestGetApprovalNOBYPASSRLSIntegration(t *testing.T) {
 	// Unknown approval maps to NotFound.
 	if _, err := svc.GetApproval(daveWsB, connect.NewRequest(&hubv1.GetApprovalRequest{
 		ApprovalId:  "99999999-9999-4999-8999-999999999999",
-		WorkspaceId: strPtr(f.wsBID.String()),
+		WorkspaceId: strPtr(f.WsBID.String()),
 	})); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Fatalf("expected NotFound for unknown approval, got %v", err)
 	}

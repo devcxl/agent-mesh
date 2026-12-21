@@ -159,7 +159,7 @@ func (c *Client) tailPosition(ctx context.Context, workspaceID, columnID, exclud
 
 // StartTaskSession launches an agent session for the task and returns its id.
 // overrideToken/overrideNote are only sent when the caller repeats a start
-// after the dependency gate wrote a token into the task graph (issue #22).
+// after the dependency gate wrote a token into the task graph.
 func (c *Client) StartTaskSession(ctx context.Context, workspaceID, taskID, agentID, worktreeID, preferredDeviceID, maxBudgetUSD, idempotencyKey, overrideToken, overrideNote string) (StartTaskSessionResult, error) {
 	if err := c.ensureFresh(ctx, false); err != nil {
 		return StartTaskSessionResult{}, err

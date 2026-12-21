@@ -12,9 +12,10 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
-	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
+	notificationv1 "github.com/devcxl/agent-mesh/gen/proto/notification/v1"
+	"github.com/devcxl/agent-mesh/gen/proto/notification/v1/notificationv1connect"
 )
 
 type catalogStub struct {
@@ -131,20 +132,23 @@ func (s *catalogStub) DeleteSecret(_ context.Context, req *connect.Request[hubv1
 }
 
 type notificationStub struct {
-	authv1connect.UnimplementedNotificationChannelServiceHandler
+	notificationv1connect.UnimplementedNotificationServiceHandler
 
-	listResp   *authv1.ListNotificationChannelsResponse
-	listReq    *authv1.ListNotificationChannelsRequest
-	createReq  *authv1.CreateNotificationChannelRequest
-	createResp *authv1.CreateNotificationChannelResponse
-	deleteReq  *authv1.DeleteNotificationChannelRequest
+	listResp   *notificationv1.ListChannelsResponse
+	listReq    *notificationv1.ListChannelsRequest
+	createReq  *notificationv1.CreateChannelRequest
+	createResp *notificationv1.CreateChannelResponse
+	deleteReq  *notificationv1.DeleteChannelRequest
 	deleteOK   bool
-	testReq    *authv1.TestNotificationChannelRequest
-	testResp   *authv1.TestNotificationChannelResponse
+	testReq    *notificationv1.TestChannelRequest
+	testResp   *notificationv1.TestChannelResponse
 	err        error
+
+	deliveries     *notificationv1.ListDeliveriesResponse
+	lastDeliveries *notificationv1.ListDeliveriesRequest
 }
 
-func (s *notificationStub) ListNotificationChannels(_ context.Context, req *connect.Request[authv1.ListNotificationChannelsRequest]) (*connect.Response[authv1.ListNotificationChannelsResponse], error) {
+func (s *notificationStub) ListChannels(_ context.Context, req *connect.Request[notificationv1.ListChannelsRequest]) (*connect.Response[notificationv1.ListChannelsResponse], error) {
 	s.listReq = req.Msg
 	if s.err != nil {
 		return nil, s.err
@@ -152,7 +156,7 @@ func (s *notificationStub) ListNotificationChannels(_ context.Context, req *conn
 	return connect.NewResponse(s.listResp), nil
 }
 
-func (s *notificationStub) CreateNotificationChannel(_ context.Context, req *connect.Request[authv1.CreateNotificationChannelRequest]) (*connect.Response[authv1.CreateNotificationChannelResponse], error) {
+func (s *notificationStub) CreateChannel(_ context.Context, req *connect.Request[notificationv1.CreateChannelRequest]) (*connect.Response[notificationv1.CreateChannelResponse], error) {
 	s.createReq = req.Msg
 	if s.err != nil {
 		return nil, s.err
@@ -160,15 +164,15 @@ func (s *notificationStub) CreateNotificationChannel(_ context.Context, req *con
 	return connect.NewResponse(s.createResp), nil
 }
 
-func (s *notificationStub) DeleteNotificationChannel(_ context.Context, req *connect.Request[authv1.DeleteNotificationChannelRequest]) (*connect.Response[authv1.DeleteNotificationChannelResponse], error) {
+func (s *notificationStub) DeleteChannel(_ context.Context, req *connect.Request[notificationv1.DeleteChannelRequest]) (*connect.Response[notificationv1.DeleteChannelResponse], error) {
 	s.deleteReq = req.Msg
 	if s.err != nil {
 		return nil, s.err
 	}
-	return connect.NewResponse(&authv1.DeleteNotificationChannelResponse{Deleted: s.deleteOK}), nil
+	return connect.NewResponse(&notificationv1.DeleteChannelResponse{Deleted: s.deleteOK}), nil
 }
 
-func (s *notificationStub) TestNotificationChannel(_ context.Context, req *connect.Request[authv1.TestNotificationChannelRequest]) (*connect.Response[authv1.TestNotificationChannelResponse], error) {
+func (s *notificationStub) TestChannel(_ context.Context, req *connect.Request[notificationv1.TestChannelRequest]) (*connect.Response[notificationv1.TestChannelResponse], error) {
 	s.testReq = req.Msg
 	if s.err != nil {
 		return nil, s.err
@@ -176,12 +180,23 @@ func (s *notificationStub) TestNotificationChannel(_ context.Context, req *conne
 	return connect.NewResponse(s.testResp), nil
 }
 
+func (s *notificationStub) ListDeliveries(_ context.Context, req *connect.Request[notificationv1.ListDeliveriesRequest]) (*connect.Response[notificationv1.ListDeliveriesResponse], error) {
+	s.lastDeliveries = req.Msg
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.deliveries == nil {
+		return connect.NewResponse(&notificationv1.ListDeliveriesResponse{}), nil
+	}
+	return connect.NewResponse(s.deliveries), nil
+}
+
 func newCatalogTestClient(t *testing.T, catalog *catalogStub, notification *notificationStub) *Client {
 	t.Helper()
 	mux := http.NewServeMux()
 	vaultPath, vaultHandler := hubv1connect.NewVaultServiceHandler(catalog)
 	mux.Handle(vaultPath, vaultHandler)
-	notificationPath, notificationHandler := authv1connect.NewNotificationChannelServiceHandler(notification)
+	notificationPath, notificationHandler := notificationv1connect.NewNotificationServiceHandler(notification)
 	mux.Handle(notificationPath, notificationHandler)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -391,16 +406,16 @@ func TestNotificationChannelsMapAndTestResult(t *testing.T) {
 	created := time.Unix(1_700_000_000, 0)
 	tested := time.Unix(1_700_000_100, 0)
 	notification := &notificationStub{
-		listResp: &authv1.ListNotificationChannelsResponse{Channels: []*authv1.NotificationChannel{{
+		listResp: &notificationv1.ListChannelsResponse{Channels: []*authv1.NotificationChannel{{
 			Id: "c-1", WorkspaceId: "ws-1", ChannelType: authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEBHOOK,
 			Name: "hooks", ConfigJson: `{"url":"https://example.invalid"}`, SecretId: "s-1",
 			IsEnabled: true, CreatedAt: timestamppb.New(created),
 		}}},
-		createResp: &authv1.CreateNotificationChannelResponse{Channel: &authv1.NotificationChannel{
+		createResp: &notificationv1.CreateChannelResponse{Channel: &authv1.NotificationChannel{
 			Id: "c-2", WorkspaceId: "ws-1", ChannelType: authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_NTFY,
 			Name: "ntfy",
 		}},
-		testResp: &authv1.TestNotificationChannelResponse{Delivered: true, TestedAt: timestamppb.New(tested)},
+		testResp: &notificationv1.TestChannelResponse{Delivered: true, TestedAt: timestamppb.New(tested)},
 		deleteOK: true,
 	}
 	client := newCatalogTestClient(t, &catalogStub{}, notification)

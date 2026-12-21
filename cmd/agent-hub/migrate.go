@@ -18,7 +18,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/devcxl/agent-mesh/internal/db"
-	"github.com/devcxl/agent-mesh/internal/hub/approval"
+	"github.com/devcxl/agent-mesh/internal/hub/notification"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	sqlfs "github.com/devcxl/agent-mesh/sql"
 )
@@ -201,7 +201,7 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	}
 
 	if cfg.VAPIDPrivateKey != "" {
-		if _, err := approval.ParseVAPIDKeyPair(cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey); err != nil {
+		if _, err := notification.ParseVAPIDKeyPair(cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey); err != nil {
 			add("vapid", "fail", err.Error())
 		} else {
 			add("vapid", "ok", "VAPID key pair valid")

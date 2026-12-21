@@ -12,9 +12,10 @@ import (
 	adminv1 "github.com/devcxl/agent-mesh/gen/proto/admin/v1"
 	authv1 "github.com/devcxl/agent-mesh/gen/proto/auth/v1"
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
+	notificationv1 "github.com/devcxl/agent-mesh/gen/proto/notification/v1"
 )
 
-// testAdminHistory proves the #141 delivery history and durable audit hooks
+// testAdminHistory proves the delivery history and durable audit hooks
 // over the public listener: a real workspace update, member add, notification
 // channel create/test/delete, a durable delivery row, and audit rows with no
 // endpoint/secret leakage.
@@ -115,22 +116,22 @@ func testAdminHistory(t *testing.T, f *e2eFixture) {
 		t.Fatalf("ManageDeviceWorkspace remove: %v", err)
 	}
 
-	channel, err := clients.notify.CreateNotificationChannel(ctx, connect.NewRequest(&authv1.CreateNotificationChannelRequest{
+	channel, err := clients.notify.CreateChannel(ctx, connect.NewRequest(&notificationv1.CreateChannelRequest{
 		ChannelType: authv1.NotificationChannelType_NOTIFICATION_CHANNEL_TYPE_WEBHOOK,
 		Name:        "Real E2E history hook",
 		ConfigJson:  `{"url":"` + endpoint + `"}`,
 		IsEnabled:   true,
 	}))
 	if err != nil {
-		t.Fatalf("CreateNotificationChannel: %v", err)
+		t.Fatalf("CreateChannel: %v", err)
 	}
 	channelID := channel.Msg.GetChannel().GetId()
 
-	testResp, err := clients.notify.TestNotificationChannel(ctx, connect.NewRequest(&authv1.TestNotificationChannelRequest{
+	testResp, err := clients.notify.TestChannel(ctx, connect.NewRequest(&notificationv1.TestChannelRequest{
 		ChannelId: channelID,
 	}))
 	if err != nil {
-		t.Fatalf("TestNotificationChannel: %v", err)
+		t.Fatalf("TestChannel: %v", err)
 	}
 	if testResp.Msg.GetDelivered() {
 		t.Fatalf("unreachable channel reported delivered=true")
@@ -139,11 +140,11 @@ func testAdminHistory(t *testing.T, f *e2eFixture) {
 		t.Fatalf("test error leaked endpoint/secret: %q", testResp.Msg.GetErrorMessage())
 	}
 
-	deliveries, err := clients.admin.ListNotificationDeliveries(ctx, connect.NewRequest(&adminv1.ListNotificationDeliveriesRequest{
+	deliveries, err := clients.notify.ListDeliveries(ctx, connect.NewRequest(&notificationv1.ListDeliveriesRequest{
 		WorkspaceId: wsID,
 	}))
 	if err != nil {
-		t.Fatalf("ListNotificationDeliveries: %v", err)
+		t.Fatalf("ListDeliveries: %v", err)
 	}
 	if deliveries.Msg.GetTotalCount() < 1 || len(deliveries.Msg.GetDeliveries()) < 1 {
 		t.Fatalf("delivery history empty: %+v", deliveries.Msg)
@@ -165,10 +166,10 @@ func testAdminHistory(t *testing.T, f *e2eFixture) {
 		t.Fatalf("delivery response leaked endpoint/secret")
 	}
 
-	if _, err := clients.notify.DeleteNotificationChannel(ctx, connect.NewRequest(&authv1.DeleteNotificationChannelRequest{
+	if _, err := clients.notify.DeleteChannel(ctx, connect.NewRequest(&notificationv1.DeleteChannelRequest{
 		ChannelId: channelID,
 	})); err != nil {
-		t.Fatalf("DeleteNotificationChannel: %v", err)
+		t.Fatalf("DeleteChannel: %v", err)
 	}
 
 	audit, err := clients.admin.ListAuditEvents(ctx, connect.NewRequest(&adminv1.ListAuditEventsRequest{

@@ -303,7 +303,7 @@ test("a notification channel is created, tested, and deleted", async ({ page }) 
     await expect(rowByText(page, "channel-row", channelName)).toHaveCount(0);
   } finally {
     if (channelId) {
-      await deleteQuietly(page, "/auth.v1.NotificationChannelService/DeleteNotificationChannel", {
+      await deleteQuietly(page, "/notification.v1.NotificationService/DeleteChannel", {
         channelId,
         idempotencyKey: crypto.randomUUID(),
       });

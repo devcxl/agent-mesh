@@ -4868,12 +4868,7 @@ const file_auth_v1_auth_proto_rawDesc = "" +
 	"\x11BeginPasskeyLogin\x12!.auth.v1.BeginPasskeyLoginRequest\x1a\".auth.v1.BeginPasskeyLoginResponse\x12]\n" +
 	"\x12FinishPasskeyLogin\x12\".auth.v1.FinishPasskeyLoginRequest\x1a#.auth.v1.FinishPasskeyLoginResponse\x12K\n" +
 	"\fListPasskeys\x12\x1c.auth.v1.ListPasskeysRequest\x1a\x1d.auth.v1.ListPasskeysResponse\x12N\n" +
-	"\rDeletePasskey\x12\x1d.auth.v1.DeletePasskeyRequest\x1a\x1e.auth.v1.DeletePasskeyResponse2\xfc\x03\n" +
-	"\x1aNotificationChannelService\x12w\n" +
-	"\x19CreateNotificationChannel\x12).auth.v1.CreateNotificationChannelRequest\x1a*.auth.v1.CreateNotificationChannelResponse\"\x03\x88\x02\x01\x12t\n" +
-	"\x18ListNotificationChannels\x12(.auth.v1.ListNotificationChannelsRequest\x1a).auth.v1.ListNotificationChannelsResponse\"\x03\x88\x02\x01\x12w\n" +
-	"\x19DeleteNotificationChannel\x12).auth.v1.DeleteNotificationChannelRequest\x1a*.auth.v1.DeleteNotificationChannelResponse\"\x03\x88\x02\x01\x12q\n" +
-	"\x17TestNotificationChannel\x12'.auth.v1.TestNotificationChannelRequest\x1a(.auth.v1.TestNotificationChannelResponse\"\x03\x88\x02\x01\x1a\x03\x88\x02\x01B\x8c\x01\n" +
+	"\rDeletePasskey\x12\x1d.auth.v1.DeletePasskeyRequest\x1a\x1e.auth.v1.DeletePasskeyResponseB\x8c\x01\n" +
 	"\vcom.auth.v1B\tAuthProtoP\x01Z5github.com/devcxl/agent-mesh/gen/proto/auth/v1;authv1\xa2\x02\x03AXX\xaa\x02\aAuth.V1\xca\x02\aAuth\\V1\xe2\x02\x13Auth\\V1\\GPBMetadata\xea\x02\bAuth::V1b\x06proto3"
 
 var (
@@ -5039,33 +5034,25 @@ var file_auth_v1_auth_proto_depIdxs = []int32{
 	34, // 74: auth.v1.AuthService.FinishPasskeyLogin:input_type -> auth.v1.FinishPasskeyLoginRequest
 	36, // 75: auth.v1.AuthService.ListPasskeys:input_type -> auth.v1.ListPasskeysRequest
 	38, // 76: auth.v1.AuthService.DeletePasskey:input_type -> auth.v1.DeletePasskeyRequest
-	60, // 77: auth.v1.NotificationChannelService.CreateNotificationChannel:input_type -> auth.v1.CreateNotificationChannelRequest
-	62, // 78: auth.v1.NotificationChannelService.ListNotificationChannels:input_type -> auth.v1.ListNotificationChannelsRequest
-	64, // 79: auth.v1.NotificationChannelService.DeleteNotificationChannel:input_type -> auth.v1.DeleteNotificationChannelRequest
-	66, // 80: auth.v1.NotificationChannelService.TestNotificationChannel:input_type -> auth.v1.TestNotificationChannelRequest
-	26, // 81: auth.v1.AuthService.LoginLocal:output_type -> auth.v1.LoginLocalResponse
-	41, // 82: auth.v1.AuthService.LoginOIDC:output_type -> auth.v1.LoginOIDCResponse
-	43, // 83: auth.v1.AuthService.RefreshToken:output_type -> auth.v1.RefreshTokenResponse
-	45, // 84: auth.v1.AuthService.Logout:output_type -> auth.v1.LogoutResponse
-	47, // 85: auth.v1.AuthService.GetMe:output_type -> auth.v1.GetMeResponse
-	49, // 86: auth.v1.AuthService.CreateWorkspace:output_type -> auth.v1.CreateWorkspaceResponse
-	55, // 87: auth.v1.AuthService.ListWorkspaces:output_type -> auth.v1.ListWorkspacesResponse
-	51, // 88: auth.v1.AuthService.UpdateWorkspace:output_type -> auth.v1.UpdateWorkspaceResponse
-	53, // 89: auth.v1.AuthService.ArchiveWorkspace:output_type -> auth.v1.ArchiveWorkspaceResponse
-	57, // 90: auth.v1.AuthService.ManageWorkspaceMember:output_type -> auth.v1.ManageWorkspaceMemberResponse
-	59, // 91: auth.v1.AuthService.ManageDeviceWorkspace:output_type -> auth.v1.ManageDeviceWorkspaceResponse
-	29, // 92: auth.v1.AuthService.BeginPasskeyRegistration:output_type -> auth.v1.BeginPasskeyRegistrationResponse
-	31, // 93: auth.v1.AuthService.FinishPasskeyRegistration:output_type -> auth.v1.FinishPasskeyRegistrationResponse
-	33, // 94: auth.v1.AuthService.BeginPasskeyLogin:output_type -> auth.v1.BeginPasskeyLoginResponse
-	35, // 95: auth.v1.AuthService.FinishPasskeyLogin:output_type -> auth.v1.FinishPasskeyLoginResponse
-	37, // 96: auth.v1.AuthService.ListPasskeys:output_type -> auth.v1.ListPasskeysResponse
-	39, // 97: auth.v1.AuthService.DeletePasskey:output_type -> auth.v1.DeletePasskeyResponse
-	61, // 98: auth.v1.NotificationChannelService.CreateNotificationChannel:output_type -> auth.v1.CreateNotificationChannelResponse
-	63, // 99: auth.v1.NotificationChannelService.ListNotificationChannels:output_type -> auth.v1.ListNotificationChannelsResponse
-	65, // 100: auth.v1.NotificationChannelService.DeleteNotificationChannel:output_type -> auth.v1.DeleteNotificationChannelResponse
-	67, // 101: auth.v1.NotificationChannelService.TestNotificationChannel:output_type -> auth.v1.TestNotificationChannelResponse
-	81, // [81:102] is the sub-list for method output_type
-	60, // [60:81] is the sub-list for method input_type
+	26, // 77: auth.v1.AuthService.LoginLocal:output_type -> auth.v1.LoginLocalResponse
+	41, // 78: auth.v1.AuthService.LoginOIDC:output_type -> auth.v1.LoginOIDCResponse
+	43, // 79: auth.v1.AuthService.RefreshToken:output_type -> auth.v1.RefreshTokenResponse
+	45, // 80: auth.v1.AuthService.Logout:output_type -> auth.v1.LogoutResponse
+	47, // 81: auth.v1.AuthService.GetMe:output_type -> auth.v1.GetMeResponse
+	49, // 82: auth.v1.AuthService.CreateWorkspace:output_type -> auth.v1.CreateWorkspaceResponse
+	55, // 83: auth.v1.AuthService.ListWorkspaces:output_type -> auth.v1.ListWorkspacesResponse
+	51, // 84: auth.v1.AuthService.UpdateWorkspace:output_type -> auth.v1.UpdateWorkspaceResponse
+	53, // 85: auth.v1.AuthService.ArchiveWorkspace:output_type -> auth.v1.ArchiveWorkspaceResponse
+	57, // 86: auth.v1.AuthService.ManageWorkspaceMember:output_type -> auth.v1.ManageWorkspaceMemberResponse
+	59, // 87: auth.v1.AuthService.ManageDeviceWorkspace:output_type -> auth.v1.ManageDeviceWorkspaceResponse
+	29, // 88: auth.v1.AuthService.BeginPasskeyRegistration:output_type -> auth.v1.BeginPasskeyRegistrationResponse
+	31, // 89: auth.v1.AuthService.FinishPasskeyRegistration:output_type -> auth.v1.FinishPasskeyRegistrationResponse
+	33, // 90: auth.v1.AuthService.BeginPasskeyLogin:output_type -> auth.v1.BeginPasskeyLoginResponse
+	35, // 91: auth.v1.AuthService.FinishPasskeyLogin:output_type -> auth.v1.FinishPasskeyLoginResponse
+	37, // 92: auth.v1.AuthService.ListPasskeys:output_type -> auth.v1.ListPasskeysResponse
+	39, // 93: auth.v1.AuthService.DeletePasskey:output_type -> auth.v1.DeletePasskeyResponse
+	77, // [77:94] is the sub-list for method output_type
+	60, // [60:77] is the sub-list for method input_type
 	60, // [60:60] is the sub-list for extension type_name
 	60, // [60:60] is the sub-list for extension extendee
 	0,  // [0:60] is the sub-list for field type_name
@@ -5096,7 +5083,7 @@ func file_auth_v1_auth_proto_init() {
 			NumEnums:      9,
 			NumMessages:   59,
 			NumExtensions: 0,
-			NumServices:   2,
+			NumServices:   1,
 		},
 		GoTypes:           file_auth_v1_auth_proto_goTypes,
 		DependencyIndexes: file_auth_v1_auth_proto_depIdxs,

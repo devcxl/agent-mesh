@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func TestDecodeDepsBoardEventDependenciesChanged(t *testing.T) {
+func TestDecodeTaskGraphBoardEventDependenciesChanged(t *testing.T) {
 	payload := json.RawMessage(`{
 		"type":"task_dependencies_changed",
 		"data":{
@@ -49,7 +49,7 @@ func TestDecodeDepsBoardEventDependenciesChanged(t *testing.T) {
 	}
 }
 
-func TestDecodeDepsBoardEventReviewRejected(t *testing.T) {
+func TestDecodeTaskGraphBoardEventReviewRejected(t *testing.T) {
 	payload := json.RawMessage(`{"type":"task_review_rejected","data":{
 		"workspace_id":"ws-1","task_id":"t-2","parent_task_id":"t-1",
 		"review_note":"add tests","actor":{"actor_type":"ACTOR_TYPE_AGENT","device_id":"d-1"},
@@ -72,7 +72,7 @@ func TestDecodeDepsBoardEventReviewRejected(t *testing.T) {
 	}
 }
 
-func TestDecodeDepsBoardEventIgnoresUnknownKind(t *testing.T) {
+func TestDecodeTaskGraphBoardEventIgnoresUnknownKind(t *testing.T) {
 	payload := json.RawMessage(`{"type":"task_something_else","data":{"task_id":"t-1"}}`)
 	event, _, err := decodeBoardDelta(payload)
 	if err != nil {

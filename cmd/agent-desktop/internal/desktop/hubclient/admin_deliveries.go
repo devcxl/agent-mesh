@@ -9,6 +9,7 @@ import (
 	"connectrpc.com/connect"
 
 	adminv1 "github.com/devcxl/agent-mesh/gen/proto/admin/v1"
+	notificationv1 "github.com/devcxl/agent-mesh/gen/proto/notification/v1"
 )
 
 // Notification delivery status values mirror admin.v1.NotificationDeliveryStatus
@@ -71,8 +72,8 @@ func (c *Client) ListNotificationDeliveries(ctx context.Context, in ListNotifica
 	if err != nil {
 		return NotificationDeliveryPage{}, err
 	}
-	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[adminv1.ListNotificationDeliveriesResponse], error) {
-		return c.admin.ListNotificationDeliveries(ctx, c.withAuth(connect.NewRequest(&adminv1.ListNotificationDeliveriesRequest{
+	resp, err := call(ctx, c, func(ctx context.Context) (*connect.Response[notificationv1.ListDeliveriesResponse], error) {
+		return c.notification.ListDeliveries(ctx, c.withAuth(connect.NewRequest(&notificationv1.ListDeliveriesRequest{
 			WorkspaceId: strings.TrimSpace(in.WorkspaceID),
 			ChannelId:   strings.TrimSpace(in.ChannelID),
 			Status:      status,

@@ -14,6 +14,7 @@ import (
 	authv1connect "github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
+	notificationv1connect "github.com/devcxl/agent-mesh/gen/proto/notification/v1/notificationv1connect"
 	taggingv1connect "github.com/devcxl/agent-mesh/gen/proto/tagging/v1/taggingv1connect"
 	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/task/v1/taskv1connect"
@@ -27,7 +28,7 @@ type rpcClients struct {
 	hub         hubv1connect.HubControlServiceClient
 	storage     hubv1connect.StorageServiceClient
 	approvals   hubv1connect.ApprovalServiceClient
-	notify      authv1connect.NotificationChannelServiceClient
+	notify      notificationv1connect.NotificationServiceClient
 	vault       hubv1connect.VaultServiceClient
 	checkpoints hubv1connect.CheckpointServiceClient
 	tagging     taggingv1connect.TaggingServiceClient
@@ -70,7 +71,7 @@ func newClients(hubURL, token, workspaceID string) rpcClients {
 		hub:         hubv1connect.NewHubControlServiceClient(httpClient, hubURL, opts...),
 		storage:     hubv1connect.NewStorageServiceClient(httpClient, hubURL, opts...),
 		approvals:   hubv1connect.NewApprovalServiceClient(httpClient, hubURL, opts...),
-		notify:      authv1connect.NewNotificationChannelServiceClient(httpClient, hubURL, opts...),
+		notify:      notificationv1connect.NewNotificationServiceClient(httpClient, hubURL, opts...),
 		vault:       hubv1connect.NewVaultServiceClient(httpClient, hubURL, opts...),
 		checkpoints: hubv1connect.NewCheckpointServiceClient(httpClient, hubURL, opts...),
 		tagging:     taggingv1connect.NewTaggingServiceClient(httpClient, hubURL, opts...),

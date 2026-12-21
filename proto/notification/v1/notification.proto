@@ -8,9 +8,7 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/devcxl/agent-mesh/gen/proto/notification/v1;notificationv1";
 
-// NotificationService unifies notification channel management (formerly
-// auth.v1.NotificationChannelService) and delivery history queries (formerly
-// admin.v1.AdminService.ListNotificationDeliveries).
+// NotificationService manages notification channels and delivery history.
 service NotificationService {
   rpc CreateChannel(CreateChannelRequest) returns (CreateChannelResponse);
   rpc ListChannels(ListChannelsRequest) returns (ListChannelsResponse);

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/devcxl/agent-mesh/internal/testhub"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/approval"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -34,7 +36,7 @@ type claimApprovalSeed struct {
 	claimStatus string
 }
 
-func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures, opts claimApprovalSeed) (approvalID, blockID uuid.UUID, fingerprint string) {
+func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f testhub.ApprovalFixtures, opts claimApprovalSeed) (approvalID, blockID uuid.UUID, fingerprint string) {
 	t.Helper()
 	if opts.args == "" {
 		opts.args = `{"command":"git status"}`
@@ -51,7 +53,7 @@ func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures, opts c
 	approvalID, blockID = uuid.New(), uuid.New()
 	msgID := uuid.New()
 	if opts.checkpointID == nil && opts.treeSHA == nil && opts.expectedFence == nil {
-		cp := f.cpAID
+		cp := f.CpAID
 		tree := "abc123tree"
 		fence := int64(5)
 		opts.checkpointID, opts.treeSHA, opts.expectedFence = &cp, &tree, &fence
@@ -59,7 +61,7 @@ func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures, opts c
 	ctx := context.Background()
 	err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
 		var existingWorktree *uuid.UUID
-		if err := tx.QueryRow(ctx, `SELECT worktree_id FROM sessions WHERE id = $1`, f.sessAID).Scan(&existingWorktree); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT worktree_id FROM sessions WHERE id = $1`, f.SessAID).Scan(&existingWorktree); err != nil {
 			return err
 		}
 		if existingWorktree == nil {
@@ -67,7 +69,7 @@ func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures, opts c
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO worktrees (id, workspace_id, device_id, name, local_path, branch_name, base_branch, base_commit_sha, status)
 				VALUES ($1,$2,$3,$4,$5,'agent/claim','main',repeat('a',40),'active')`,
-				wtID, f.wsAID, f.execDevID, "claim-wt-"+wtID.String(), "/tmp/claim-"+wtID.String()); err != nil {
+				wtID, f.WsAID, f.ExecDevID, "claim-wt-"+wtID.String(), "/tmp/claim-"+wtID.String()); err != nil {
 				return err
 			}
 			existingWorktree = &wtID
@@ -78,7 +80,7 @@ func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures, opts c
 			    worktree_id = $4, execution_deadline_at = clock_timestamp() + interval '15 minutes',
 			    execution_started_at = COALESCE(execution_started_at, clock_timestamp())
 			WHERE id = $1`,
-			f.sessAID, f.execDevID, opts.fencing, *existingWorktree); err != nil {
+			f.SessAID, f.ExecDevID, opts.fencing, *existingWorktree); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -86,21 +88,21 @@ func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures, opts c
 			SET status = 'active', device_id = $2, lease_session_id = $1, lease_device_id = $2,
 			    lease_expires_at = clock_timestamp() + interval '15 minutes', fencing_token = $3
 			WHERE id = $4 AND workspace_id = $5`,
-			f.sessAID, f.execDevID, opts.fencing, *existingWorktree, f.wsAID); err != nil {
+			f.SessAID, f.ExecDevID, opts.fencing, *existingWorktree, f.WsAID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, workspace_id, role, status) VALUES ($1,$2,$3,'assistant','completed')`,
-			msgID, f.sessAID, f.wsAID); err != nil {
+			msgID, f.SessAID, f.WsAID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id = $2 WHERE id = $1`, f.sessAID, msgID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id = $2 WHERE id = $1`, f.SessAID, msgID); err != nil {
 			return err
 		}
 		payload := fmt.Sprintf(`{"tool_name":"bash","arguments":%s}`, opts.args)
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO message_blocks (id, message_id, session_id, workspace_id, seq_index, block_type, tool_call_id, payload)
 			VALUES ($1,$2,$3,$4,0,'tool_use',$5,$6::jsonb)`,
-			blockID, msgID, f.sessAID, f.wsAID, opts.callID, payload); err != nil {
+			blockID, msgID, f.SessAID, f.WsAID, opts.callID, payload); err != nil {
 			return err
 		}
 		var modified any
@@ -115,7 +117,7 @@ func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures, opts c
 				checkpoint_id, expected_git_tree_sha, expected_fencing_token,
 				approval_batch_id, expires_at
 			) VALUES ($1,$2,$3,$4,'bash',$5::jsonb,$6,$7::jsonb,$8,$9,$10,$11, now() + interval '15 minutes')`,
-			approvalID, f.wsAID, f.sessAID, blockID, opts.args, opts.status, modified,
+			approvalID, f.WsAID, f.SessAID, blockID, opts.args, opts.status, modified,
 			opts.checkpointID, opts.treeSHA, opts.expectedFence, batchID)
 		if err != nil {
 			return err
@@ -143,14 +145,14 @@ func seedClaimApproval(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures, opts c
 						approval_id, workspace_id, session_id, device_id, message_block_id,
 						tool_call_id, tool_name, arguments_fingerprint, status, result, completed_at
 					) VALUES ($1,$2,$3,$4,$5,$6,'bash',$7,'completed',$8::jsonb, now())`,
-					approvalID, f.wsAID, f.sessAID, f.execDevID, blockID, opts.callID, claimFP, result)
+					approvalID, f.WsAID, f.SessAID, f.ExecDevID, blockID, opts.callID, claimFP, result)
 			} else {
 				_, err = tx.Exec(ctx, `
 					INSERT INTO approval_execution_claims (
 						approval_id, workspace_id, session_id, device_id, message_block_id,
 						tool_call_id, tool_name, arguments_fingerprint, status
 					) VALUES ($1,$2,$3,$4,$5,$6,'bash',$7,$8)`,
-					approvalID, f.wsAID, f.sessAID, f.execDevID, blockID, opts.callID, claimFP, claimStatus)
+					approvalID, f.WsAID, f.SessAID, f.ExecDevID, blockID, opts.callID, claimFP, claimStatus)
 			}
 			if err != nil {
 				return err
@@ -201,20 +203,20 @@ func newExtraExecDevice(t *testing.T, sysPool *pgxpool.Pool, wsID uuid.UUID) uui
 
 func TestApprovalExecutionClaimLifecycleIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
-	f := seedPGFixtures(t, sysPool)
+	f := testhub.SeedApprovalFixtures(t, sysPool)
 	ctx := context.Background()
 	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
 	if err != nil {
 		t.Fatal(err)
 	}
-	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
-	roScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.roDevID, WorkspaceID: &f.wsAID})
+	execScope := auth.WithScope(ctx, db.Scope{DeviceID: &f.ExecDevID, WorkspaceID: &f.WsAID})
+	roScope := auth.WithScope(ctx, db.Scope{DeviceID: &f.RoDevID, WorkspaceID: &f.WsAID})
 
 	approvalID, blockID, fp := seedClaimApproval(t, sysPool, f, claimApprovalSeed{})
 	baseClaim := func(fingerprint, callID string) *connect.Request[hubv1.ClaimApprovalExecutionRequest] {
 		return connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-			WorkspaceId:          f.wsAID.String(),
-			SessionId:            f.sessAID.String(),
+			WorkspaceId:          f.WsAID.String(),
+			SessionId:            f.SessAID.String(),
 			ApprovalId:           approvalID.String(),
 			MessageBlockId:       blockID.String(),
 			ToolCallId:           callID,
@@ -231,7 +233,7 @@ func TestApprovalExecutionClaimLifecycleIntegration(t *testing.T) {
 
 	// Get before any execution claim reports the batch-creation authorized row.
 	getResp, err := svc.GetApprovalExecution(execScope, connect.NewRequest(&hubv1.GetApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(), FencingToken: 7,
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(), FencingToken: 7,
 	}))
 	if err != nil || !getResp.Msg.GetFound() ||
 		getResp.Msg.GetExecution().GetStatus() != hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_AUTHORIZED {
@@ -276,7 +278,7 @@ func TestApprovalExecutionClaimLifecycleIntegration(t *testing.T) {
 	// Completion validates device/fencing before persisting.
 	completeReq := func(fence int64, content string) *connect.Request[hubv1.CompleteApprovalExecutionRequest] {
 		return connect.NewRequest(&hubv1.CompleteApprovalExecutionRequest{
-			WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+			WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(),
 			FencingToken: fence, ResultContent: content, ResultFullOutput: content + "-full",
 			ResultTruncated: true, ResultIsError: false, ResultMetadataJson: `{"k":"v"}`,
 		})
@@ -303,7 +305,7 @@ func TestApprovalExecutionClaimLifecycleIntegration(t *testing.T) {
 	}
 
 	getAfter, err := svc.GetApprovalExecution(execScope, connect.NewRequest(&hubv1.GetApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(), FencingToken: 7,
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(), FencingToken: 7,
 	}))
 	if err != nil || !getAfter.Msg.GetFound() ||
 		getAfter.Msg.GetExecution().GetStatus() != hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED ||
@@ -325,16 +327,16 @@ func TestApprovalExecutionClaimLifecycleIntegration(t *testing.T) {
 
 func TestApprovalExecutionClaimValidationIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
-	f := seedPGFixtures(t, sysPool)
+	f := testhub.SeedApprovalFixtures(t, sysPool)
 	ctx := context.Background()
 	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
 	if err != nil {
 		t.Fatal(err)
 	}
-	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
-	roScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.roDevID, WorkspaceID: &f.wsAID})
-	extraDev := newExtraExecDevice(t, sysPool, f.wsAID)
-	extraScope := approval.WithScope(ctx, db.Scope{DeviceID: &extraDev, WorkspaceID: &f.wsAID})
+	execScope := auth.WithScope(ctx, db.Scope{DeviceID: &f.ExecDevID, WorkspaceID: &f.WsAID})
+	roScope := auth.WithScope(ctx, db.Scope{DeviceID: &f.RoDevID, WorkspaceID: &f.WsAID})
+	extraDev := newExtraExecDevice(t, sysPool, f.WsAID)
+	extraScope := auth.WithScope(ctx, db.Scope{DeviceID: &extraDev, WorkspaceID: &f.WsAID})
 
 	approvalID, blockID, fp := seedClaimApproval(t, sysPool, f, claimApprovalSeed{})
 	var callID string
@@ -343,7 +345,7 @@ func TestApprovalExecutionClaimValidationIntegration(t *testing.T) {
 	}
 	claim := func(fence int64, call string, fingerprint string) *connect.Request[hubv1.ClaimApprovalExecutionRequest] {
 		return connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-			WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+			WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(),
 			MessageBlockId: blockID.String(), ToolCallId: call, ToolName: "bash",
 			ArgumentsFingerprint: fingerprint, FencingToken: fence,
 		})
@@ -355,7 +357,7 @@ func TestApprovalExecutionClaimValidationIntegration(t *testing.T) {
 		t.Fatalf("other execute device claim error = %v, want PermissionDenied", err)
 	}
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: uuid.NewString(), ApprovalId: approvalID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: uuid.NewString(), ApprovalId: approvalID.String(),
 		MessageBlockId: blockID.String(), ToolCallId: callID, ToolName: "bash",
 		ArgumentsFingerprint: fp, FencingToken: 7,
 	})); connect.CodeOf(err) != connect.CodeNotFound {
@@ -374,7 +376,7 @@ func TestApprovalExecutionClaimValidationIntegration(t *testing.T) {
 	_ = sysPool.QueryRow(ctx, `SELECT tool_call_id FROM message_blocks WHERE id=$1`, pendingBlock).Scan(&pendingCall)
 	pendingFP, _ := protocol.RedactedJSONFingerprint([]byte(`{"command":"git status"}`))
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: pendingID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: pendingID.String(),
 		MessageBlockId: pendingBlock.String(), ToolCallId: pendingCall, ToolName: "bash",
 		ArgumentsFingerprint: pendingFP, FencingToken: 7,
 	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
@@ -392,7 +394,7 @@ func TestApprovalExecutionClaimValidationIntegration(t *testing.T) {
 	var unboundCall string
 	_ = sysPool.QueryRow(ctx, `SELECT tool_call_id FROM message_blocks WHERE id=$1`, unboundBlock).Scan(&unboundCall)
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: unboundID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: unboundID.String(),
 		MessageBlockId: unboundBlock.String(), ToolCallId: unboundCall, ToolName: "bash",
 		ArgumentsFingerprint: pendingFP, FencingToken: 7,
 	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
@@ -402,7 +404,7 @@ func TestApprovalExecutionClaimValidationIntegration(t *testing.T) {
 	var sameEpochCall string
 	_ = sysPool.QueryRow(ctx, `SELECT tool_call_id FROM message_blocks WHERE id=$1`, sameEpochBlock).Scan(&sameEpochCall)
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: sameEpochID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: sameEpochID.String(),
 		MessageBlockId: sameEpochBlock.String(), ToolCallId: sameEpochCall, ToolName: "bash",
 		ArgumentsFingerprint: sameEpochFP, FencingToken: 7,
 	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
@@ -421,9 +423,9 @@ func TestApprovalExecutionClaimValidationIntegration(t *testing.T) {
 	if status, fp := queryClaimFingerprint(t, sysPool, modID); status != "authorized" || fp != originalFP {
 		t.Fatalf("pre-resolve claim = %q/%s, want authorized/%s", status, fp, originalFP)
 	}
-	modResolveScope := approval.WithScope(ctx, db.Scope{UserID: &f.aliceID, WorkspaceID: &f.wsAID})
+	modResolveScope := auth.WithScope(ctx, db.Scope{UserID: &f.AliceID, WorkspaceID: &f.WsAID})
 	resolved, err := svc.ResolveApproval(modResolveScope, connect.NewRequest(&hubv1.ResolveApprovalRequest{
-		WorkspaceId: f.wsAID.String(), ApprovalId: modID.String(),
+		WorkspaceId: f.WsAID.String(), ApprovalId: modID.String(),
 		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
 		ModifiedArgumentsJson: `{"command":"git status -s"}`,
 		IdempotencyKey:        "modified-claim-" + modID.String(),
@@ -435,14 +437,14 @@ func TestApprovalExecutionClaimValidationIntegration(t *testing.T) {
 		t.Fatalf("post-resolve claim = %q/%s, want authorized/%s", status, fp, modFP)
 	}
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: modID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: modID.String(),
 		MessageBlockId: modBlock.String(), ToolCallId: modCall, ToolName: "bash",
 		ArgumentsFingerprint: originalFP, FencingToken: 7,
 	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("modified approval old fingerprint error = %v, want FailedPrecondition", err)
 	}
 	if resp, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: modID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: modID.String(),
 		MessageBlockId: modBlock.String(), ToolCallId: modCall, ToolName: "bash",
 		ArgumentsFingerprint: modFP, FencingToken: 7,
 	})); err != nil || resp.Msg.GetState() != hubv1.ApprovalExecutionClaimState_APPROVAL_EXECUTION_CLAIM_STATE_CREATED {
@@ -457,7 +459,7 @@ func TestApprovalExecutionClaimValidationIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: mutBlockID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: mutBlockID.String(),
 		MessageBlockId: mutBlock.String(), ToolCallId: mutCall, ToolName: "bash",
 		ArgumentsFingerprint: mutFP, FencingToken: 7,
 	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
@@ -469,22 +471,22 @@ func ptr64(v int64) *int64 { return &v }
 
 func TestCreateApprovalBatchRequiresBindingsIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
-	f := seedPGFixtures(t, sysPool)
+	f := testhub.SeedApprovalFixtures(t, sysPool)
 	ctx := context.Background()
 	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
 	if err != nil {
 		t.Fatal(err)
 	}
-	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+	execScope := auth.WithScope(ctx, db.Scope{DeviceID: &f.ExecDevID, WorkspaceID: &f.WsAID})
 	base := func(cp, tree string, fence int64) *hubv1.CreateApprovalBatchRequest {
 		return &hubv1.CreateApprovalBatchRequest{
-			WorkspaceId:          f.wsAID.String(),
-			SessionId:            f.sessAID.String(),
+			WorkspaceId:          f.WsAID.String(),
+			SessionId:            f.SessAID.String(),
 			CheckpointId:         cp,
 			ExpectedGitTreeSha:   tree,
 			ExpectedFencingToken: fence,
 			Items: []*hubv1.ApprovalItemInput{{
-				MessageBlockId:        f.blkA2.String(),
+				MessageBlockId:        f.BlkA2.String(),
 				ToolName:              "bash",
 				ArgumentsSnapshotJson: `{"command":"git status"}`,
 			}},
@@ -493,13 +495,13 @@ func TestCreateApprovalBatchRequiresBindingsIntegration(t *testing.T) {
 	if _, err := svc.CreateApprovalBatch(execScope, connect.NewRequest(base("", "abc123tree", 7))); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("missing checkpoint error = %v, want InvalidArgument", err)
 	}
-	if _, err := svc.CreateApprovalBatch(execScope, connect.NewRequest(base(f.cpAID.String(), "", 7))); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	if _, err := svc.CreateApprovalBatch(execScope, connect.NewRequest(base(f.CpAID.String(), "", 7))); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("missing tree error = %v, want InvalidArgument", err)
 	}
-	if _, err := svc.CreateApprovalBatch(execScope, connect.NewRequest(base(f.cpAID.String(), "abc123tree", 0))); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if _, err := svc.CreateApprovalBatch(execScope, connect.NewRequest(base(f.CpAID.String(), "abc123tree", 0))); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("missing fencing error = %v, want FailedPrecondition", err)
 	}
-	if _, err := svc.CreateApprovalBatch(execScope, connect.NewRequest(base(f.cpAID.String(), "different-tree", 7))); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if _, err := svc.CreateApprovalBatch(execScope, connect.NewRequest(base(f.CpAID.String(), "different-tree", 7))); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("mismatched checkpoint tree error = %v, want FailedPrecondition", err)
 	}
 
@@ -512,11 +514,11 @@ func TestCreateApprovalBatchRequiresBindingsIntegration(t *testing.T) {
 	blk1, blk2 := uuid.New(), uuid.New()
 	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, workspace_id, role, status) VALUES ($1,$2,$3,'assistant','completed')`,
-			msgID, f.sessAID, f.wsAID); err != nil {
+			msgID, f.SessAID, f.WsAID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2, device_id=$3, execution_fencing_token=7 WHERE id=$1`,
-			f.sessAID, msgID, f.execDevID); err != nil {
+			f.SessAID, msgID, f.ExecDevID); err != nil {
 			return err
 		}
 		for i, pair := range []struct {
@@ -529,7 +531,7 @@ func TestCreateApprovalBatchRequiresBindingsIntegration(t *testing.T) {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO message_blocks (id, message_id, session_id, workspace_id, seq_index, block_type, tool_call_id, payload)
 				VALUES ($1,$2,$3,$4,$5,'tool_use',$6,'{"tool_name":"bash","arguments":{"command":"git status"}}'::jsonb)`,
-				pair.block, msgID, f.sessAID, f.wsAID, i, fmt.Sprintf("legacy-call-%d", i)); err != nil {
+				pair.block, msgID, f.SessAID, f.WsAID, i, fmt.Sprintf("legacy-call-%d", i)); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `
@@ -538,7 +540,7 @@ func TestCreateApprovalBatchRequiresBindingsIntegration(t *testing.T) {
 					status, checkpoint_id, expected_git_tree_sha, expected_fencing_token,
 					approval_batch_id, expires_at
 				) VALUES ($1,$2,$3,$4,'bash','{"command":"git status"}'::jsonb,'approved',$5,$6,5,$7, now() + interval '15 minutes')`,
-				pair.appr, f.wsAID, f.sessAID, pair.block, f.cpAID, pair.tree, batchID); err != nil {
+				pair.appr, f.WsAID, f.SessAID, pair.block, f.CpAID, pair.tree, batchID); err != nil {
 				return err
 			}
 		}
@@ -547,14 +549,14 @@ func TestCreateApprovalBatchRequiresBindingsIntegration(t *testing.T) {
 		t.Fatalf("seed legacy mixed batch: %v", err)
 	}
 	listed, err := svc.ListSessionApprovals(execScope, connect.NewRequest(&hubv1.ListSessionApprovalsRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(),
 	}))
 	if err != nil {
 		t.Fatalf("ListSessionApprovals legacy: %v", err)
 	}
 	seenBound, seenUnbound := false, false
 	for _, a := range listed.Msg.GetApprovals() {
-		if a.GetId() == legacyBound.String() && a.GetCheckpointId() == f.cpAID.String() && a.GetExpectedFencingToken() == 5 {
+		if a.GetId() == legacyBound.String() && a.GetCheckpointId() == f.CpAID.String() && a.GetExpectedFencingToken() == 5 {
 			seenBound = true
 		}
 		if a.GetId() == legacyUnbound.String() && a.GetExpectedGitTreeSha() == "" {
@@ -567,7 +569,7 @@ func TestCreateApprovalBatchRequiresBindingsIntegration(t *testing.T) {
 	// The unbound sibling cannot be claimed/executed.
 	fp, _ := protocol.RedactedJSONFingerprint([]byte(`{"command":"git status"}`))
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(),
 		ApprovalId: legacyUnbound.String(), MessageBlockId: blk2.String(),
 		ToolCallId: "legacy-call-1", ToolName: "bash",
 		ArgumentsFingerprint: fp, FencingToken: 7,
@@ -602,13 +604,13 @@ func queryClaimFingerprint(t *testing.T, pool *pgxpool.Pool, approvalID uuid.UUI
 
 func TestClaimRejectsSupersededBranchHead(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
-	f := seedPGFixtures(t, sysPool)
+	f := testhub.SeedApprovalFixtures(t, sysPool)
 	ctx := context.Background()
 	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
 	if err != nil {
 		t.Fatal(err)
 	}
-	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+	execScope := auth.WithScope(ctx, db.Scope{DeviceID: &f.ExecDevID, WorkspaceID: &f.WsAID})
 
 	approvalID, blockID, fp := seedClaimApproval(t, sysPool, f, claimApprovalSeed{})
 	var callID string
@@ -618,16 +620,16 @@ func TestClaimRejectsSupersededBranchHead(t *testing.T) {
 	// Head moves between node revalidation and claim.
 	newHead := uuid.New()
 	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, workspace_id, role, status) VALUES ($1,$2,$3,'user','completed')`, newHead, f.sessAID, f.wsAID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, workspace_id, role, status) VALUES ($1,$2,$3,'user','completed')`, newHead, f.SessAID, f.WsAID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2 WHERE id=$1`, f.sessAID, newHead)
+		_, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2 WHERE id=$1`, f.SessAID, newHead)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(),
 		MessageBlockId: blockID.String(), ToolCallId: callID, ToolName: "bash",
 		ArgumentsFingerprint: fp, FencingToken: 7,
 	})); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "stale_branch_head") {
@@ -645,16 +647,16 @@ func TestClaimRejectsSupersededBranchHead(t *testing.T) {
 	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
 		// Restore the session to a worktree lease/epoch matching the fixture.
 		var wtID uuid.UUID
-		if err := tx.QueryRow(ctx, `SELECT worktree_id FROM sessions WHERE id=$1`, f.sessAID).Scan(&wtID); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT worktree_id FROM sessions WHERE id=$1`, f.SessAID).Scan(&wtID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, workspace_id, role, status) VALUES ($1,$2,$3,'assistant','completed')`, headerMsg, f.sessAID, f.wsAID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, workspace_id, role, status) VALUES ($1,$2,$3,'assistant','completed')`, headerMsg, f.SessAID, f.WsAID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2, device_id=$3, execution_fencing_token=7, execution_deadline_at=clock_timestamp()+interval '15 minutes' WHERE id=$1`, f.sessAID, headerMsg, f.execDevID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2, device_id=$3, execution_fencing_token=7, execution_deadline_at=clock_timestamp()+interval '15 minutes' WHERE id=$1`, f.SessAID, headerMsg, f.ExecDevID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE worktrees SET status='active', lease_session_id=$2, lease_device_id=$3, lease_expires_at=clock_timestamp()+interval '15 minutes', fencing_token=7 WHERE id=$1 AND workspace_id=$4`, wtID, f.sessAID, f.execDevID, f.wsAID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE worktrees SET status='active', lease_session_id=$2, lease_device_id=$3, lease_expires_at=clock_timestamp()+interval '15 minutes', fencing_token=7 WHERE id=$1 AND workspace_id=$4`, wtID, f.SessAID, f.ExecDevID, f.WsAID); err != nil {
 			return err
 		}
 		firstBlock, secondBlock = uuid.New(), uuid.New()
@@ -667,7 +669,7 @@ func TestClaimRejectsSupersededBranchHead(t *testing.T) {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO message_blocks (id, message_id, session_id, workspace_id, seq_index, block_type, tool_call_id, payload)
 				VALUES ($1,$2,$3,$4,$5,'tool_use',$6,'{"tool_name":"bash","arguments":{"command":"git status"}}'::jsonb)`,
-				item.block, headerMsg, f.sessAID, f.wsAID, i, item.call); err != nil {
+				item.block, headerMsg, f.SessAID, f.WsAID, i, item.call); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `
@@ -675,7 +677,7 @@ func TestClaimRejectsSupersededBranchHead(t *testing.T) {
 					id, workspace_id, session_id, message_block_id, tool_name, arguments_snapshot, status,
 					checkpoint_id, expected_git_tree_sha, expected_fencing_token, approval_batch_id, expires_at
 				) VALUES ($1,$2,$3,$4,'bash','{"command":"git status"}'::jsonb,'approved',$5,'abc123tree',5,$6, now()+interval '15 minutes')`,
-				item.appr, f.wsAID, f.sessAID, item.block, f.cpAID, batchID); err != nil {
+				item.appr, f.WsAID, f.SessAID, item.block, f.CpAID, batchID); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `
@@ -683,7 +685,7 @@ func TestClaimRejectsSupersededBranchHead(t *testing.T) {
 					approval_id, workspace_id, session_id, device_id, message_block_id,
 					tool_call_id, tool_name, arguments_fingerprint, status
 				) VALUES ($1,$2,$3,$4,$5,$6,'bash',$7,'authorized')`,
-				item.appr, f.wsAID, f.sessAID, f.execDevID, item.block, item.call, fpBoth); err != nil {
+				item.appr, f.WsAID, f.SessAID, f.ExecDevID, item.block, item.call, fpBoth); err != nil {
 				return err
 			}
 		}
@@ -692,7 +694,7 @@ func TestClaimRejectsSupersededBranchHead(t *testing.T) {
 		t.Fatalf("seed multi-tool batch: %v", err)
 	}
 	firstResp, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: firstApproval.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: firstApproval.String(),
 		MessageBlockId: firstBlock.String(), ToolCallId: "multi-1", ToolName: "bash",
 		ArgumentsFingerprint: fpBoth, FencingToken: 7,
 	}))
@@ -701,16 +703,16 @@ func TestClaimRejectsSupersededBranchHead(t *testing.T) {
 	}
 	movedHead := uuid.New()
 	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, workspace_id, role, status) VALUES ($1,$2,$3,'tool','completed')`, movedHead, f.sessAID, f.wsAID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, session_id, workspace_id, role, status) VALUES ($1,$2,$3,'tool','completed')`, movedHead, f.SessAID, f.WsAID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2 WHERE id=$1`, f.sessAID, movedHead)
+		_, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2 WHERE id=$1`, f.SessAID, movedHead)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: secondApproval.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: secondApproval.String(),
 		MessageBlockId: secondBlock.String(), ToolCallId: "multi-2", ToolName: "bash",
 		ArgumentsFingerprint: fpBoth, FencingToken: 7,
 	})); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "stale_branch_head") {
@@ -724,13 +726,13 @@ func TestClaimRejectsSupersededBranchHead(t *testing.T) {
 func TestClaimRequiresLiveWorktreeLease(t *testing.T) {
 	cases := []struct {
 		name   string
-		mutate func(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures)
+		mutate func(t *testing.T, sysPool *pgxpool.Pool, f testhub.ApprovalFixtures)
 	}{
 		{
 			name: "released lease retaining fencing number",
-			mutate: func(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures) {
+			mutate: func(t *testing.T, sysPool *pgxpool.Pool, f testhub.ApprovalFixtures) {
 				if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := tx.Exec(ctx, `UPDATE worktrees SET lease_session_id=NULL, lease_device_id=NULL, lease_expires_at=NULL WHERE id=(SELECT worktree_id FROM sessions WHERE id=$1)`, f.sessAID)
+					_, err := tx.Exec(ctx, `UPDATE worktrees SET lease_session_id=NULL, lease_device_id=NULL, lease_expires_at=NULL WHERE id=(SELECT worktree_id FROM sessions WHERE id=$1)`, f.SessAID)
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -739,9 +741,9 @@ func TestClaimRequiresLiveWorktreeLease(t *testing.T) {
 		},
 		{
 			name: "expired lease without new acquisition",
-			mutate: func(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures) {
+			mutate: func(t *testing.T, sysPool *pgxpool.Pool, f testhub.ApprovalFixtures) {
 				if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := tx.Exec(ctx, `UPDATE worktrees SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=(SELECT worktree_id FROM sessions WHERE id=$1)`, f.sessAID)
+					_, err := tx.Exec(ctx, `UPDATE worktrees SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=(SELECT worktree_id FROM sessions WHERE id=$1)`, f.SessAID)
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -750,13 +752,13 @@ func TestClaimRequiresLiveWorktreeLease(t *testing.T) {
 		},
 		{
 			name: "wrong holder session",
-			mutate: func(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures) {
+			mutate: func(t *testing.T, sysPool *pgxpool.Pool, f testhub.ApprovalFixtures) {
 				if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
 					other := uuid.New()
-					if _, err := tx.Exec(ctx, `INSERT INTO sessions (id, workspace_id, agent_id, status) VALUES ($1,$2,$3,'active')`, other, f.wsAID, f.agentAID); err != nil {
+					if _, err := tx.Exec(ctx, `INSERT INTO sessions (id, workspace_id, agent_id, status) VALUES ($1,$2,$3,'active')`, other, f.WsAID, f.AgentAID); err != nil {
 						return err
 					}
-					_, err := tx.Exec(ctx, `UPDATE worktrees SET lease_session_id=$2 WHERE id=(SELECT worktree_id FROM sessions WHERE id=$1)`, f.sessAID, other)
+					_, err := tx.Exec(ctx, `UPDATE worktrees SET lease_session_id=$2 WHERE id=(SELECT worktree_id FROM sessions WHERE id=$1)`, f.SessAID, other)
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -765,15 +767,15 @@ func TestClaimRequiresLiveWorktreeLease(t *testing.T) {
 		},
 		{
 			name: "concurrent takeover advanced epoch",
-			mutate: func(t *testing.T, sysPool *pgxpool.Pool, f pgFixtures) {
+			mutate: func(t *testing.T, sysPool *pgxpool.Pool, f testhub.ApprovalFixtures) {
 				if err := db.WithSystemTx(context.Background(), sysPool, func(ctx context.Context, tx pgx.Tx) error {
 					other := uuid.New()
 					var wtID uuid.UUID
-					if err := tx.QueryRow(ctx, `SELECT worktree_id FROM sessions WHERE id=$1`, f.sessAID).Scan(&wtID); err != nil {
+					if err := tx.QueryRow(ctx, `SELECT worktree_id FROM sessions WHERE id=$1`, f.SessAID).Scan(&wtID); err != nil {
 						return err
 					}
 					if _, err := tx.Exec(ctx, `INSERT INTO sessions (id, workspace_id, agent_id, device_id, worktree_id, status) VALUES ($1,$2,$3,$4,$5,'active')`,
-						other, f.wsAID, f.agentAID, f.execDevID, wtID); err != nil {
+						other, f.WsAID, f.AgentAID, f.ExecDevID, wtID); err != nil {
 						return err
 					}
 					if _, err := tx.Exec(ctx, `UPDATE worktrees SET lease_session_id=NULL, lease_device_id=NULL, lease_expires_at=NULL WHERE id=$1`, wtID); err != nil {
@@ -783,7 +785,7 @@ func TestClaimRequiresLiveWorktreeLease(t *testing.T) {
 					var token int64
 					if err := tx.QueryRow(ctx, `
 						SELECT acquired, fencing_token FROM worktree_lease_acquire($1,$2,$3,NULL,60,120)`,
-						wtID, other, f.execDevID).Scan(&acquired, &token); err != nil {
+						wtID, other, f.ExecDevID).Scan(&acquired, &token); err != nil {
 						return err
 					}
 					if !acquired || token != 8 {
@@ -799,13 +801,13 @@ func TestClaimRequiresLiveWorktreeLease(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			sysPool, appPool := db.OpenTestPools(t)
-			f := seedPGFixtures(t, sysPool)
+			f := testhub.SeedApprovalFixtures(t, sysPool)
 			ctx := context.Background()
 			svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
 			if err != nil {
 				t.Fatal(err)
 			}
-			execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+			execScope := auth.WithScope(ctx, db.Scope{DeviceID: &f.ExecDevID, WorkspaceID: &f.WsAID})
 			approvalID, blockID, fp := seedClaimApproval(t, sysPool, f, claimApprovalSeed{})
 			var callID string
 			if err := sysPool.QueryRow(ctx, `SELECT tool_call_id FROM message_blocks WHERE id=$1`, blockID).Scan(&callID); err != nil {
@@ -813,7 +815,7 @@ func TestClaimRequiresLiveWorktreeLease(t *testing.T) {
 			}
 			tc.mutate(t, sysPool, f)
 			if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-				WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+				WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(),
 				MessageBlockId: blockID.String(), ToolCallId: callID, ToolName: "bash",
 				ArgumentsFingerprint: fp, FencingToken: 7,
 			})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
@@ -828,20 +830,20 @@ func TestClaimRequiresLiveWorktreeLease(t *testing.T) {
 
 func TestLegacyCutoverApprovalFailsClosedWithoutClaim(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
-	f := seedPGFixtures(t, sysPool)
+	f := testhub.SeedApprovalFixtures(t, sysPool)
 	ctx := context.Background()
 	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
 	if err != nil {
 		t.Fatal(err)
 	}
-	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+	execScope := auth.WithScope(ctx, db.Scope{DeviceID: &f.ExecDevID, WorkspaceID: &f.WsAID})
 	approvalID, blockID, fp := seedClaimApproval(t, sysPool, f, claimApprovalSeed{noClaim: true})
 	var callID string
 	if err := sysPool.QueryRow(ctx, `SELECT tool_call_id FROM message_blocks WHERE id=$1`, blockID).Scan(&callID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(),
 		MessageBlockId: blockID.String(), ToolCallId: callID, ToolName: "bash",
 		ArgumentsFingerprint: fp, FencingToken: 7,
 	})); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "legacy_cutover") {
@@ -851,7 +853,7 @@ func TestLegacyCutoverApprovalFailsClosedWithoutClaim(t *testing.T) {
 		t.Fatal("legacy approval claim request created a claim row")
 	}
 	getResp, err := svc.GetApprovalExecution(execScope, connect.NewRequest(&hubv1.GetApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(), FencingToken: 7,
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(), FencingToken: 7,
 	}))
 	if err != nil || getResp.Msg.GetFound() {
 		t.Fatalf("legacy GetApprovalExecution = %+v err=%v, want not found", getResp, err)
@@ -860,27 +862,27 @@ func TestLegacyCutoverApprovalFailsClosedWithoutClaim(t *testing.T) {
 
 func TestCreateApprovalBatchClaimProtocolCutover(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
-	f := seedPGFixtures(t, sysPool)
+	f := testhub.SeedApprovalFixtures(t, sysPool)
 	ctx := context.Background()
 	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE sessions SET device_id=$2 WHERE id=$1`, f.sessAID, f.execDevID)
+		_, err := tx.Exec(ctx, `UPDATE sessions SET device_id=$2 WHERE id=$1`, f.SessAID, f.ExecDevID)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+	execScope := auth.WithScope(ctx, db.Scope{DeviceID: &f.ExecDevID, WorkspaceID: &f.WsAID})
 
 	// Version 1 creates authorized claim rows atomically with the batch.
 	resp, err := svc.CreateApprovalBatch(execScope, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(),
-		CheckpointId: f.cpAID.String(), ExpectedGitTreeSha: "abc123tree", ExpectedFencingToken: 7,
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(),
+		CheckpointId: f.CpAID.String(), ExpectedGitTreeSha: "abc123tree", ExpectedFencingToken: 7,
 		ExecutionClaimProtocolVersion: approval.ExecutionClaimProtocolVersion,
 		Items: []*hubv1.ApprovalItemInput{{
-			MessageBlockId: f.blkA2.String(), ToolName: "bash",
+			MessageBlockId: f.BlkA2.String(), ToolName: "bash",
 			ArgumentsSnapshotJson: `{"command":"git status"}`,
 		}},
 	}))
@@ -904,7 +906,7 @@ func TestCreateApprovalBatchClaimProtocolCutover(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantFP, _ := protocol.RedactedJSONFingerprint([]byte(`{"command":"git status"}`))
-	if claimBlock != f.blkA2.String() || claimCall != "call-a2" || claimTool != "bash" || claimFP != wantFP || claimDevice != f.execDevID {
+	if claimBlock != f.BlkA2.String() || claimCall != "call-a2" || claimTool != "bash" || claimFP != wantFP || claimDevice != f.ExecDevID {
 		t.Fatalf("authorized claim identity = block=%s call=%s tool=%s fp=%s dev=%s", claimBlock, claimCall, claimTool, claimFP, claimDevice)
 	}
 
@@ -912,23 +914,23 @@ func TestCreateApprovalBatchClaimProtocolCutover(t *testing.T) {
 	legacyBlock := uuid.New()
 	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
 		var msgID uuid.UUID
-		if err := tx.QueryRow(ctx, `SELECT id FROM messages WHERE session_id=$1 LIMIT 1`, f.sessAID).Scan(&msgID); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT id FROM messages WHERE session_id=$1 LIMIT 1`, f.SessAID).Scan(&msgID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO message_blocks (id, message_id, session_id, workspace_id, seq_index, block_type, tool_call_id, payload)
 			VALUES ($1,$2,$3,$4,7,'tool_use','legacy-cutover','{"tool_name":"bash","arguments":{"command":"echo legacy"}}'::jsonb)`,
-			legacyBlock, msgID, f.sessAID, f.wsAID); err != nil {
+			legacyBlock, msgID, f.SessAID, f.WsAID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2 WHERE id=$1`, f.sessAID, msgID)
+		_, err := tx.Exec(ctx, `UPDATE sessions SET head_message_id=$2 WHERE id=$1`, f.SessAID, msgID)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	legacyResp, err := svc.CreateApprovalBatch(execScope, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(),
-		CheckpointId: f.cpAID.String(), ExpectedGitTreeSha: "abc123tree", ExpectedFencingToken: 7,
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(),
+		CheckpointId: f.CpAID.String(), ExpectedGitTreeSha: "abc123tree", ExpectedFencingToken: 7,
 		ExecutionClaimProtocolVersion: 0,
 		Items: []*hubv1.ApprovalItemInput{{
 			MessageBlockId: legacyBlock.String(), ToolName: "bash",
@@ -950,7 +952,7 @@ func TestCreateApprovalBatchClaimProtocolCutover(t *testing.T) {
 	// sole reason for fail-closed rejection.
 	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
 		var wtID *uuid.UUID
-		if err := tx.QueryRow(ctx, `SELECT worktree_id FROM sessions WHERE id=$1`, f.sessAID).Scan(&wtID); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT worktree_id FROM sessions WHERE id=$1`, f.SessAID).Scan(&wtID); err != nil {
 			return err
 		}
 		if wtID == nil {
@@ -958,21 +960,21 @@ func TestCreateApprovalBatchClaimProtocolCutover(t *testing.T) {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO worktrees (id, workspace_id, device_id, name, local_path, branch_name, base_branch, base_commit_sha, status)
 				VALUES ($1,$2,$3,$4,$5,'agent/legacy','main',repeat('b',40),'active')`,
-				id, f.wsAID, f.execDevID, "legacy-wt-"+id.String(), "/tmp/legacy-"+id.String()); err != nil {
+				id, f.WsAID, f.ExecDevID, "legacy-wt-"+id.String(), "/tmp/legacy-"+id.String()); err != nil {
 				return err
 			}
 			wtID = &id
 		}
-		if _, err := tx.Exec(ctx, `UPDATE sessions SET execution_fencing_token=8, device_id=$2, worktree_id=$3, execution_deadline_at=clock_timestamp()+interval '15 minutes' WHERE id=$1`, f.sessAID, f.execDevID, *wtID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET execution_fencing_token=8, device_id=$2, worktree_id=$3, execution_deadline_at=clock_timestamp()+interval '15 minutes' WHERE id=$1`, f.SessAID, f.ExecDevID, *wtID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE worktrees SET status='active', device_id=$2, lease_session_id=$1, lease_device_id=$2, lease_expires_at=clock_timestamp()+interval '15 minutes', fencing_token=8 WHERE id=$3 AND workspace_id=$4`, f.sessAID, f.execDevID, *wtID, f.wsAID)
+		_, err := tx.Exec(ctx, `UPDATE worktrees SET status='active', device_id=$2, lease_session_id=$1, lease_device_id=$2, lease_expires_at=clock_timestamp()+interval '15 minutes', fencing_token=8 WHERE id=$3 AND workspace_id=$4`, f.SessAID, f.ExecDevID, *wtID, f.WsAID)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: legacyID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: legacyID.String(),
 		MessageBlockId: legacyBlock.String(), ToolCallId: "legacy-cutover", ToolName: "bash",
 		ArgumentsFingerprint: mustFingerprint(t, `{"command":"echo legacy"}`), FencingToken: 8,
 	})); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "legacy_cutover") {
@@ -989,17 +991,17 @@ func TestCreateApprovalBatchClaimProtocolCutover(t *testing.T) {
 // rows safely.
 func TestCreateResolveModifiedClaimServiceFlowIntegration(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
-	f := seedPGFixtures(t, sysPool)
+	f := testhub.SeedApprovalFixtures(t, sysPool)
 	ctx := context.Background()
 	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
 	if err != nil {
 		t.Fatal(err)
 	}
-	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
-	userScope := approval.WithScope(ctx, db.Scope{UserID: &f.aliceID, WorkspaceID: &f.wsAID})
+	execScope := auth.WithScope(ctx, db.Scope{DeviceID: &f.ExecDevID, WorkspaceID: &f.WsAID})
+	userScope := auth.WithScope(ctx, db.Scope{UserID: &f.AliceID, WorkspaceID: &f.WsAID})
 
 	var msgID uuid.UUID
-	if err := sysPool.QueryRow(ctx, `SELECT message_id FROM message_blocks WHERE id=$1`, f.blkA2).Scan(&msgID); err != nil {
+	if err := sysPool.QueryRow(ctx, `SELECT message_id FROM message_blocks WHERE id=$1`, f.BlkA2).Scan(&msgID); err != nil {
 		t.Fatal(err)
 	}
 	wtID := uuid.New()
@@ -1007,7 +1009,7 @@ func TestCreateResolveModifiedClaimServiceFlowIntegration(t *testing.T) {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO worktrees (id, workspace_id, device_id, name, local_path, branch_name, base_branch, base_commit_sha, status)
 			VALUES ($1,$2,$3,$4,$5,'agent/modified','main',repeat('c',40),'active')`,
-			wtID, f.wsAID, f.execDevID, "modified-wt-"+wtID.String(), "/tmp/modified-"+wtID.String()); err != nil {
+			wtID, f.WsAID, f.ExecDevID, "modified-wt-"+wtID.String(), "/tmp/modified-"+wtID.String()); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -1017,7 +1019,7 @@ func TestCreateResolveModifiedClaimServiceFlowIntegration(t *testing.T) {
 			    execution_started_at=COALESCE(execution_started_at, clock_timestamp()),
 			    head_message_id=$4
 			WHERE id=$1`,
-			f.sessAID, f.execDevID, wtID, msgID); err != nil {
+			f.SessAID, f.ExecDevID, wtID, msgID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
@@ -1025,18 +1027,18 @@ func TestCreateResolveModifiedClaimServiceFlowIntegration(t *testing.T) {
 			SET status='active', device_id=$2, lease_session_id=$1, lease_device_id=$2,
 			    lease_expires_at=clock_timestamp() + interval '15 minutes', fencing_token=7
 			WHERE id=$3 AND workspace_id=$4`,
-			f.sessAID, f.execDevID, wtID, f.wsAID)
+			f.SessAID, f.ExecDevID, wtID, f.WsAID)
 		return err
 	}); err != nil {
 		t.Fatalf("prepare claim session: %v", err)
 	}
 
 	created, err := svc.CreateApprovalBatch(execScope, connect.NewRequest(&hubv1.CreateApprovalBatchRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(),
-		CheckpointId: f.cpAID.String(), ExpectedGitTreeSha: "abc123tree", ExpectedFencingToken: 7,
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(),
+		CheckpointId: f.CpAID.String(), ExpectedGitTreeSha: "abc123tree", ExpectedFencingToken: 7,
 		ExecutionClaimProtocolVersion: approval.ExecutionClaimProtocolVersion,
 		Items: []*hubv1.ApprovalItemInput{{
-			MessageBlockId: f.blkA2.String(), ToolId: f.toolAID.String(), ToolName: "bash",
+			MessageBlockId: f.BlkA2.String(), ToolId: f.ToolAID.String(), ToolName: "bash",
 			ArgumentsSnapshotJson: `{"command":"git status"}`,
 		}},
 	}))
@@ -1054,7 +1056,7 @@ func TestCreateResolveModifiedClaimServiceFlowIntegration(t *testing.T) {
 	}
 
 	resolved, err := svc.ResolveApproval(userScope, connect.NewRequest(&hubv1.ResolveApprovalRequest{
-		WorkspaceId: f.wsAID.String(), ApprovalId: approvalID.String(),
+		WorkspaceId: f.WsAID.String(), ApprovalId: approvalID.String(),
 		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
 		ModifiedArgumentsJson: `{"command":"git status -s"}`,
 		DecisionNote:          "safe read-only variant",
@@ -1072,7 +1074,7 @@ func TestCreateResolveModifiedClaimServiceFlowIntegration(t *testing.T) {
 
 	// Idempotent replay returns the original resolution without mutating.
 	replay, err := svc.ResolveApproval(userScope, connect.NewRequest(&hubv1.ResolveApprovalRequest{
-		WorkspaceId: f.wsAID.String(), ApprovalId: approvalID.String(),
+		WorkspaceId: f.WsAID.String(), ApprovalId: approvalID.String(),
 		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
 		ModifiedArgumentsJson: `{"command":"git status -s"}`,
 		DecisionNote:          "safe read-only variant",
@@ -1088,7 +1090,7 @@ func TestCreateResolveModifiedClaimServiceFlowIntegration(t *testing.T) {
 	// A conflicting repeat (different modified arguments, no idempotency key)
 	// must not win CAS and must not silently mutate the claim fingerprint.
 	conflict, err := svc.ResolveApproval(userScope, connect.NewRequest(&hubv1.ResolveApprovalRequest{
-		WorkspaceId: f.wsAID.String(), ApprovalId: approvalID.String(),
+		WorkspaceId: f.WsAID.String(), ApprovalId: approvalID.String(),
 		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
 		ModifiedArgumentsJson: `{"command":"git status --porcelain --ignored"}`,
 	}))
@@ -1105,8 +1107,8 @@ func TestCreateResolveModifiedClaimServiceFlowIntegration(t *testing.T) {
 
 	claim7 := func(fp string) (*connect.Response[hubv1.ClaimApprovalExecutionResponse], error) {
 		return svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-			WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
-			MessageBlockId: f.blkA2.String(), ToolCallId: "call-a2", ToolName: "bash",
+			WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(),
+			MessageBlockId: f.BlkA2.String(), ToolCallId: "call-a2", ToolName: "bash",
 			ArgumentsFingerprint: fp, FencingToken: 7,
 		}))
 	}
@@ -1122,18 +1124,18 @@ func TestCreateResolveModifiedClaimServiceFlowIntegration(t *testing.T) {
 	// Simulate the node acquiring the next execution epoch after the approval
 	// pause; the claim fencing token must advance past the approval epoch.
 	if err := db.WithSystemTx(ctx, sysPool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE sessions SET execution_fencing_token=8 WHERE id=$1`, f.sessAID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET execution_fencing_token=8 WHERE id=$1`, f.SessAID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE worktrees SET fencing_token=8 WHERE id=$1 AND workspace_id=$2`, wtID, f.wsAID)
+		_, err := tx.Exec(ctx, `UPDATE worktrees SET fencing_token=8 WHERE id=$1 AND workspace_id=$2`, wtID, f.WsAID)
 		return err
 	}); err != nil {
 		t.Fatalf("advance execution epoch: %v", err)
 	}
 	claim := func(fp string) (*connect.Response[hubv1.ClaimApprovalExecutionResponse], error) {
 		return svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-			WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
-			MessageBlockId: f.blkA2.String(), ToolCallId: "call-a2", ToolName: "bash",
+			WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(),
+			MessageBlockId: f.BlkA2.String(), ToolCallId: "call-a2", ToolName: "bash",
 			ArgumentsFingerprint: fp, FencingToken: 8,
 		}))
 	}
@@ -1147,7 +1149,7 @@ func TestCreateResolveModifiedClaimServiceFlowIntegration(t *testing.T) {
 		t.Fatalf("duplicate modified claim = %+v err=%v, want IN_FLIGHT", duplicate, err)
 	}
 	completed, err := svc.CompleteApprovalExecution(execScope, connect.NewRequest(&hubv1.CompleteApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(),
 		FencingToken: 8, ResultContent: "modified result",
 	}))
 	if err != nil || completed.Msg.GetExecution().GetStatus() != hubv1.ApprovalExecutionStatus_APPROVAL_EXECUTION_STATUS_COMPLETED {
@@ -1167,7 +1169,7 @@ func TestCreateResolveModifiedClaimServiceFlowIntegration(t *testing.T) {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO message_blocks (id, message_id, session_id, workspace_id, seq_index, block_type, tool_call_id, payload)
 			VALUES ($1,$2,$3,$4,9,'tool_use','legacy-modified-call','{"tool_name":"bash","arguments":{"command":"git status"}}'::jsonb)`,
-			legacyBlock, msgID, f.sessAID, f.wsAID); err != nil {
+			legacyBlock, msgID, f.SessAID, f.WsAID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
@@ -1175,13 +1177,13 @@ func TestCreateResolveModifiedClaimServiceFlowIntegration(t *testing.T) {
 				id, workspace_id, session_id, message_block_id, tool_id, tool_name, arguments_snapshot,
 				status, checkpoint_id, expected_git_tree_sha, expected_fencing_token, expires_at
 			) VALUES ($1,$2,$3,$4,$5,'bash','{"command":"git status"}'::jsonb,'pending',$6,'abc123tree',7, now() + interval '10 minutes')`,
-			legacyApproval, f.wsAID, f.sessAID, legacyBlock, f.toolAID, f.cpAID)
+			legacyApproval, f.WsAID, f.SessAID, legacyBlock, f.ToolAID, f.CpAID)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	legacyResolved, err := svc.ResolveApproval(userScope, connect.NewRequest(&hubv1.ResolveApprovalRequest{
-		WorkspaceId: f.wsAID.String(), ApprovalId: legacyApproval.String(),
+		WorkspaceId: f.WsAID.String(), ApprovalId: legacyApproval.String(),
 		Decision:              hubv1.ApprovalDecision_APPROVAL_DECISION_MODIFIED_APPROVED,
 		ModifiedArgumentsJson: `{"command":"git status -s"}`,
 	}))
@@ -1204,13 +1206,13 @@ func mustFingerprint(t *testing.T, raw string) string {
 
 func TestCompleteApprovalExecutionRedactsAndBoundsPayload(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
-	f := seedPGFixtures(t, sysPool)
+	f := testhub.SeedApprovalFixtures(t, sysPool)
 	ctx := context.Background()
 	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
 	if err != nil {
 		t.Fatal(err)
 	}
-	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+	execScope := auth.WithScope(ctx, db.Scope{DeviceID: &f.ExecDevID, WorkspaceID: &f.WsAID})
 
 	approvalID, blockID, fp := seedClaimApproval(t, sysPool, f, claimApprovalSeed{})
 	var callID string
@@ -1218,7 +1220,7 @@ func TestCompleteApprovalExecutionRedactsAndBoundsPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(),
 		MessageBlockId: blockID.String(), ToolCallId: callID, ToolName: "bash",
 		ArgumentsFingerprint: fp, FencingToken: 7,
 	})); err != nil {
@@ -1226,7 +1228,7 @@ func TestCompleteApprovalExecutionRedactsAndBoundsPayload(t *testing.T) {
 	}
 	completeReq := func(content, full, meta string) *connect.Request[hubv1.CompleteApprovalExecutionRequest] {
 		return connect.NewRequest(&hubv1.CompleteApprovalExecutionRequest{
-			WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+			WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(),
 			FencingToken: 7, ResultContent: content, ResultFullOutput: full,
 			ResultIsError: true, ResultMetadataJson: meta,
 		})
@@ -1281,20 +1283,20 @@ func TestCompleteApprovalExecutionRedactsAndBoundsPayload(t *testing.T) {
 // claimed (not corrupted/completed), and a bounded completion then succeeds.
 func TestCompleteApprovalExecutionOversizedStillRejectedWhileClaimed(t *testing.T) {
 	sysPool, appPool := db.OpenTestPools(t)
-	f := seedPGFixtures(t, sysPool)
+	f := testhub.SeedApprovalFixtures(t, sysPool)
 	ctx := context.Background()
 	svc, err := approval.NewService(approval.ServiceConfig{Pool: appPool})
 	if err != nil {
 		t.Fatal(err)
 	}
-	execScope := approval.WithScope(ctx, db.Scope{DeviceID: &f.execDevID, WorkspaceID: &f.wsAID})
+	execScope := auth.WithScope(ctx, db.Scope{DeviceID: &f.ExecDevID, WorkspaceID: &f.WsAID})
 	approvalID, blockID, fp := seedClaimApproval(t, sysPool, f, claimApprovalSeed{})
 	var callID string
 	if err := sysPool.QueryRow(ctx, `SELECT tool_call_id FROM message_blocks WHERE id=$1`, blockID).Scan(&callID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.ClaimApprovalExecution(execScope, connect.NewRequest(&hubv1.ClaimApprovalExecutionRequest{
-		WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+		WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(),
 		MessageBlockId: blockID.String(), ToolCallId: callID, ToolName: "bash",
 		ArgumentsFingerprint: fp, FencingToken: 7,
 	})); err != nil {
@@ -1302,7 +1304,7 @@ func TestCompleteApprovalExecutionOversizedStillRejectedWhileClaimed(t *testing.
 	}
 	complete := func(content, full, meta string) *connect.Request[hubv1.CompleteApprovalExecutionRequest] {
 		return connect.NewRequest(&hubv1.CompleteApprovalExecutionRequest{
-			WorkspaceId: f.wsAID.String(), SessionId: f.sessAID.String(), ApprovalId: approvalID.String(),
+			WorkspaceId: f.WsAID.String(), SessionId: f.SessAID.String(), ApprovalId: approvalID.String(),
 			FencingToken: 7, ResultContent: content, ResultFullOutput: full, ResultMetadataJson: meta,
 		})
 	}

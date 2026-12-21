@@ -33,23 +33,6 @@ service AuthService {
   rpc DeletePasskey(DeletePasskeyRequest) returns (DeletePasskeyResponse);
 }
 
-// Deprecated: use notification.v1.NotificationService instead.
-service NotificationChannelService {
-  option deprecated = true;
-  rpc CreateNotificationChannel(CreateNotificationChannelRequest) returns (CreateNotificationChannelResponse) {
-    option deprecated = true;
-  }
-  rpc ListNotificationChannels(ListNotificationChannelsRequest) returns (ListNotificationChannelsResponse) {
-    option deprecated = true;
-  }
-  rpc DeleteNotificationChannel(DeleteNotificationChannelRequest) returns (DeleteNotificationChannelResponse) {
-    option deprecated = true;
-  }
-  rpc TestNotificationChannel(TestNotificationChannelRequest) returns (TestNotificationChannelResponse) {
-    option deprecated = true;
-  }
-}
-
 enum SystemRole {
   SYSTEM_ROLE_UNSPECIFIED = 0;
   SYSTEM_ROLE_OWNER = 1;

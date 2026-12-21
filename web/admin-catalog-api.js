@@ -1,6 +1,6 @@
 // Connect-JSON transport for the admin catalog: model providers and models
 // (VaultService), secrets metadata (VaultService), and generic notification
-// channels (NotificationChannelService).
+// channels (notification.v1.NotificationService).
 //
 // Every request reuses api.js rpc(), so auth refresh, 401 retry, and error
 // mapping match the rest of the console. Enum values may arrive as proto names
@@ -19,10 +19,10 @@ export const CATALOG_PATHS = {
   listSecrets: "/hub.v1.VaultService/ListSecretsMetadata",
   createSecret: "/hub.v1.VaultService/CreateSecret",
   deleteSecret: "/hub.v1.VaultService/DeleteSecret",
-  listChannels: "/auth.v1.NotificationChannelService/ListNotificationChannels",
-  createChannel: "/auth.v1.NotificationChannelService/CreateNotificationChannel",
-  deleteChannel: "/auth.v1.NotificationChannelService/DeleteNotificationChannel",
-  testChannel: "/auth.v1.NotificationChannelService/TestNotificationChannel",
+  listChannels: "/notification.v1.NotificationService/ListChannels",
+  createChannel: "/notification.v1.NotificationService/CreateChannel",
+  deleteChannel: "/notification.v1.NotificationService/DeleteChannel",
+  testChannel: "/notification.v1.NotificationService/TestChannel",
 };
 
 const CATALOG_ENUM_PREFIXES = [

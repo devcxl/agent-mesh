@@ -18,6 +18,7 @@ import (
 	"github.com/devcxl/agent-mesh/gen/proto/auth/v1/authv1connect"
 	enrollmentv1connect "github.com/devcxl/agent-mesh/gen/proto/enrollment/v1/enrollmentv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
+	notificationv1connect "github.com/devcxl/agent-mesh/gen/proto/notification/v1/notificationv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/tagging/v1/taggingv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/task/v1/taskv1connect"
 	toolv1connect "github.com/devcxl/agent-mesh/gen/proto/tool/v1/toolv1connect"
@@ -109,7 +110,7 @@ type Client struct {
 	checkpoint   hubv1connect.CheckpointServiceClient
 	storage      hubv1connect.StorageServiceClient
 	vault        hubv1connect.VaultServiceClient
-	notification authv1connect.NotificationChannelServiceClient
+	notification notificationv1connect.NotificationServiceClient
 	tools        toolv1connect.BuiltinToolServiceClient
 
 	onTokensChanged func(Tokens)
@@ -173,7 +174,7 @@ func New(cfg Config) (*Client, error) {
 	c.checkpoint = hubv1connect.NewCheckpointServiceClient(hc, base)
 	c.storage = hubv1connect.NewStorageServiceClient(hc, base)
 	c.vault = hubv1connect.NewVaultServiceClient(hc, base)
-	c.notification = authv1connect.NewNotificationChannelServiceClient(hc, base)
+	c.notification = notificationv1connect.NewNotificationServiceClient(hc, base)
 	c.tools = toolv1connect.NewBuiltinToolServiceClient(hc, base)
 	return c, nil
 }
@@ -197,10 +198,10 @@ func (c *Client) Fingerprint() string { return c.fingerprint }
 // AuthService exposes the generated auth client for future lanes.
 func (c *Client) AuthService() authv1connect.AuthServiceClient { return c.auth }
 
-// AdminService exposes the generated admin read client (issue #123).
+// AdminService exposes the generated admin read client.
 func (c *Client) AdminService() adminv1connect.AdminServiceClient { return c.admin }
 
-// DelegationService exposes the read-only A2A monitor client (issue #123 B2).
+// DelegationService exposes the read-only A2A monitor client.
 func (c *Client) DelegationService() a2av1connect.DelegationServiceClient { return c.a2a }
 
 // EnrollmentService exposes the generated enrollment client.
@@ -211,10 +212,10 @@ func (c *Client) EnrollmentService() enrollmentv1connect.EnrollmentServiceClient
 // TaskBoardService exposes the generated board client for future lanes.
 func (c *Client) TaskBoardService() taskv1connect.TaskBoardServiceClient { return c.task }
 
-// TaskGraphService exposes the dependency/subtask/review RPCs (issue #22).
+// TaskGraphService exposes the dependency/subtask/review RPCs.
 func (c *Client) TaskGraphService() taskv1connect.TaskGraphServiceClient { return c.graph }
 
-// TaggingService exposes the tag suggestion and vocabulary RPCs (issue #20).
+// TaggingService exposes the tag suggestion and vocabulary RPCs.
 func (c *Client) TaggingService() taggingv1connect.TaggingServiceClient { return c.tagging }
 
 // HubControlService exposes the generated hub client for future lanes.

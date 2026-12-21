@@ -13,8 +13,7 @@ import (
 )
 
 const (
-	maxIdempotencyKeyLen = 160
-	adminIdempotencyTTL  = 24 * time.Hour
+	adminIdempotencyTTL = 24 * time.Hour
 )
 
 var errAdminIdempotencyConflict = errors.New("admin: idempotency key reused with different request")

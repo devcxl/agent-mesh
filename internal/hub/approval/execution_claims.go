@@ -16,6 +16,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -131,11 +132,11 @@ func (s *Service) GetApprovalExecution(
 	if scope.DeviceID == nil {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("approval execution claims require an authenticated executing device"))
 	}
-	sessionID, err := parseNonNilUUID(req.Msg.GetSessionId(), "session_id")
+	sessionID, err := connectx.ParseNonNilUUID(req.Msg.GetSessionId(), "session_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	approvalID, err := parseNonNilUUID(req.Msg.GetApprovalId(), "approval_id")
+	approvalID, err := connectx.ParseNonNilUUID(req.Msg.GetApprovalId(), "approval_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
@@ -176,15 +177,15 @@ func (s *Service) ClaimApprovalExecution(
 	if scope.DeviceID == nil {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("approval execution claims require an authenticated executing device"))
 	}
-	sessionID, err := parseNonNilUUID(msg.GetSessionId(), "session_id")
+	sessionID, err := connectx.ParseNonNilUUID(msg.GetSessionId(), "session_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	approvalID, err := parseNonNilUUID(msg.GetApprovalId(), "approval_id")
+	approvalID, err := connectx.ParseNonNilUUID(msg.GetApprovalId(), "approval_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	blockID, err := parseNonNilUUID(msg.GetMessageBlockId(), "message_block_id")
+	blockID, err := connectx.ParseNonNilUUID(msg.GetMessageBlockId(), "message_block_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
@@ -246,11 +247,11 @@ func (s *Service) CompleteApprovalExecution(
 	if scope.DeviceID == nil {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("approval execution completion requires an authenticated executing device"))
 	}
-	sessionID, err := parseNonNilUUID(msg.GetSessionId(), "session_id")
+	sessionID, err := connectx.ParseNonNilUUID(msg.GetSessionId(), "session_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	approvalID, err := parseNonNilUUID(msg.GetApprovalId(), "approval_id")
+	approvalID, err := connectx.ParseNonNilUUID(msg.GetApprovalId(), "approval_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}

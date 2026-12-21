@@ -34,10 +34,10 @@ function apiResponse(pathname) {
       user: { id: WORKSPACE_ID, email: "e2e@example.test", displayName: "E2E" },
     };
   }
-  if (pathname.endsWith("/NotificationChannelService/ListNotificationChannels")) {
+  if (pathname.endsWith("/NotificationService/ListChannels")) {
     return { channels: [] };
   }
-  if (pathname.endsWith("/NotificationChannelService/TestNotificationChannel")) {
+  if (pathname.endsWith("/NotificationService/TestChannel")) {
     return { delivered: true };
   }
   return {};

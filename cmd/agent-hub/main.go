@@ -31,16 +31,19 @@ import (
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/hub/auth/oidcprovider"
 	"github.com/devcxl/agent-mesh/internal/hub/builtin"
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
+	"github.com/devcxl/agent-mesh/internal/hub/delegation"
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
 	"github.com/devcxl/agent-mesh/internal/hub/llmgw"
 	"github.com/devcxl/agent-mesh/internal/hub/memory"
-	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
+	"github.com/devcxl/agent-mesh/internal/hub/notification"
 	"github.com/devcxl/agent-mesh/internal/hub/reaper"
 	"github.com/devcxl/agent-mesh/internal/hub/storage"
 	"github.com/devcxl/agent-mesh/internal/hub/tagging"
+	"github.com/devcxl/agent-mesh/internal/hub/taskboard"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/hub/wgrelay"
+	"github.com/devcxl/agent-mesh/internal/hub/wss"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 	"github.com/devcxl/agent-mesh/web"
 
@@ -74,8 +77,8 @@ func main() {
 }
 
 // Compile-time proof that the gateway broker satisfies the orchestrator board
-// publisher contract used by DepsService/BoardService.
-var _ orchestrator.BoardEventPublisher = (*gateway.BoardEventPublisher)(nil)
+// publisher contract used by TaskGraphService/BoardService.
+var _ taskboard.BoardEventPublisher = (*gateway.BoardEventPublisher)(nil)
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
@@ -374,14 +377,14 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("init storage backend: %w", err)
 	}
-	var webPushVAPID *approval.VAPIDKeyPair
+	var webPushVAPID *notification.VAPIDKeyPair
 	if cfg.VAPIDPrivateKey != "" {
-		webPushVAPID, err = approval.ParseVAPIDKeyPair(cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey)
+		webPushVAPID, err = notification.ParseVAPIDKeyPair(cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey)
 		if err != nil {
 			return fmt.Errorf("load Web Push VAPID key: %w", err)
 		}
 	} else if cfg.VAPIDAllowEphemeral {
-		webPushVAPID, err = approval.GenerateVAPIDKeyPair()
+		webPushVAPID, err = notification.GenerateVAPIDKeyPair()
 		if err != nil {
 			return fmt.Errorf("generate ephemeral Web Push VAPID key: %w", err)
 		}
@@ -497,7 +500,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 
 	// 3. Initialize Vault & Model Catalog (wired to auth.ScopeFromContext).
-	catalogSvc, err := catalog.NewService(pool, catalog.WithScopeExtractor(auth.ScopeFromContext))
+	catalogSvc, err := modelcatalog.NewService(pool, modelcatalog.WithScopeExtractor(auth.ScopeFromContext))
 	if err != nil {
 		return fmt.Errorf("init catalog service: %w", err)
 	}
@@ -555,7 +558,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 	}
 
-	// 5. Initialize the LLM gateway, task board, and builtin tool executor (Wave 3).
+	// 5. Initialize the LLM gateway, task board, and builtin tool executor.
 	// Attachment bytes are resolved from object storage inside the authenticated
 	// session workspace so multimodal turns (images/PDFs) reach the provider.
 	attachmentLoader, err := storage.NewAttachmentLoader(storage.AttachmentLoaderConfig{
@@ -575,27 +578,27 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	// The board broker is shared by the gateway SSE handlers and the
 	// orchestrator services, so every board delta (task upsert, dependency,
-	// review — issue #44) travels one fan-out/replay path.
+	// review) travels one fan-out/replay path.
 	broker := gateway.NewBroker(gateway.BrokerConfig{})
 	// Tagging + dependency orchestration share one board publisher so desktop
 	// subscribers observe tag/dependency/review deltas from every surface.
-	var boardPublisher orchestrator.BoardEventPublisher = gateway.NewBoardEventPublisher(broker)
+	var boardPublisher taskboard.BoardEventPublisher = gateway.NewBoardEventPublisher(broker)
 	var tagEnqueue func(ctx context.Context, taskID uuid.UUID, trigger string)
-	depsSvc, err := orchestrator.NewDepsService(
+	taskGraphSvc, err := taskboard.NewTaskGraphService(
 		pool,
-		orchestrator.WithDepsEventPublisher(boardPublisher),
-		orchestrator.WithDepsQueueObserver(func(ctx context.Context, queue, state string, size int64) {
+		taskboard.WithTaskGraphEventPublisher(boardPublisher),
+		taskboard.WithTaskGraphQueueObserver(func(ctx context.Context, queue, state string, size int64) {
 			instruments.RecordQueueBacklog(ctx, queue, state, size)
 		}),
 	)
 	if err != nil {
 		return fmt.Errorf("init deps service: %w", err)
 	}
-	// Offline queued sessions (#22) are claimed by a background dispatcher once
+	// Offline queued sessions are claimed by a background dispatcher once
 	// their target device is online. A zero interval disables it entirely.
-	var queueDispatcher *orchestrator.QueueDispatcher
+	var queueDispatcher *taskboard.QueueDispatcher
 	if cfg.QueueDispatchInterval > 0 {
-		queueDispatcher, err = orchestrator.NewQueueDispatcher(depsSvc, orchestrator.QueueDispatcherConfig{
+		queueDispatcher, err = taskboard.NewQueueDispatcher(taskGraphSvc, taskboard.QueueDispatcherConfig{
 			Interval: cfg.QueueDispatchInterval,
 			Logger:   logger,
 		})
@@ -603,11 +606,11 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 			return fmt.Errorf("init queue dispatcher: %w", err)
 		}
 	}
-	boardSvc, err := orchestrator.NewBoardService(
+	boardSvc, err := taskboard.NewBoardService(
 		pool,
-		orchestrator.WithBoardEventPublisher(boardPublisher),
-		orchestrator.WithBoardDependencyService(depsSvc),
-		orchestrator.WithBoardSessionInstructionPublisher(func(ctx context.Context, sessionID, messageID uuid.UUID, content string) {
+		taskboard.WithBoardEventPublisher(boardPublisher),
+		taskboard.WithBoardDependencyService(taskGraphSvc),
+		taskboard.WithBoardSessionInstructionPublisher(func(ctx context.Context, sessionID, messageID uuid.UUID, content string) {
 			_, _ = broker.PublishSessionDelta(sessionID.String(), &hubv1.BlockDeltaEvent{
 				MessageId:    messageID.String(),
 				SeqIndex:     0,
@@ -617,7 +620,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 				Role:         hubv1.MessageRole_MESSAGE_ROLE_USER,
 			})
 		}),
-		orchestrator.WithBoardTaskChangeHook(func(ctx context.Context, taskID uuid.UUID, trigger string) {
+		taskboard.WithBoardTaskChangeHook(func(ctx context.Context, taskID uuid.UUID, trigger string) {
 			if tagEnqueue != nil {
 				tagEnqueue(ctx, taskID, trigger)
 			}
@@ -640,7 +643,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		return fmt.Errorf("init builtin tool executor: %w", err)
 	}
 
-	// 5a. Wire tag auto-classification (#20): durable worker + review RPC API.
+	// 5a. Wire tag auto-classification: durable worker + review RPC API.
 	// The worker is fail-open and drains tag_classification_runs in the
 	// background; create/update hooks enqueue runs after commit.
 	tagStore := tagging.NewStore(pool)
@@ -676,7 +679,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	tagEnqueue = newTaggingEnqueueHook(tagWorker, logger)
 
-	// 5b. Wire long-term memory (Wave 6): memory_search/memory_write builtins plus
+	// 5b. Wire long-term memory (): memory_search/memory_write builtins plus
 	// the durable extraction worker. DeterministicExtractor is the safe,
 	// no-network default; AGENT_MESH_MEMORY_EXTRACTOR=llm opts into the catalog +
 	// Vault backed path with a fail-open deterministic fallback.
@@ -692,7 +695,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	memoryEnqueue := newMemoryEnqueueHook(memoryWorker, logger)
 
-	// 5c. Wire A2A delegation (#21). Tickets are signed with dedicated A2A
+	// 5c. Wire A2A delegation. Tickets are signed with dedicated A2A
 	// signing material (Ed25519 preferred, legacy HS256 fallback) shared only
 	// with worker nodes, never the Hub's user-JWT signing key. When neither key
 	// is present, ticket issuance is disabled (fail closed) instead of silently
@@ -701,10 +704,10 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	delegationSvc, err := orchestrator.NewDelegationService(
+	delegationSvc, err := delegation.NewDelegationService(
 		pool,
 		ticketIssuer,
-		orchestrator.WithDelegationScopeExtractor(auth.ScopeFromContext),
+		delegation.WithDelegationScopeExtractor(auth.ScopeFromContext),
 	)
 	if err != nil {
 		return fmt.Errorf("init delegation service: %w", err)
@@ -746,7 +749,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 
 	// Approval notifier dispatches redacted summaries asynchronously; Wait drains in-flight sends on shutdown.
-	notifier := approval.NewNotifier(approval.NotifierConfig{
+	notifier := notification.NewNotifier(notification.NotifierConfig{
 		Pool:         pool,
 		Vault:        vaultSvc,
 		WebPushVAPID: webPushVAPID,
@@ -764,7 +767,6 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 
 	approvalSvc, err := approval.NewService(approval.ServiceConfig{
 		Pool:            pool,
-		Vault:           vaultSvc,
 		Notifier:        notifier,
 		ScopeExtractor:  auth.ScopeFromContext,
 		WakeupPublisher: &sessionWakeupPublisher{broker: broker},
@@ -773,6 +775,15 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 	})
 	if err != nil {
 		return fmt.Errorf("init approval service: %w", err)
+	}
+	notificationSvc, err := notification.NewService(notification.ServiceConfig{
+		Pool:           pool,
+		Vault:          vaultSvc,
+		Notifier:       notifier,
+		ScopeExtractor: auth.ScopeFromContext,
+	})
+	if err != nil {
+		return fmt.Errorf("init notification service: %w", err)
 	}
 
 	// Reaper convergence is applied after the SQL pass: sessions it transitioned
@@ -811,10 +822,10 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 		return fmt.Errorf("init gateway server: %w", err)
 	}
 
-	// 7b. Authenticator for the 443/TCP WSS fallback tunnel (#24). When set, the
+	// 7b. Authenticator for the 443/TCP WSS fallback tunnel. When set, the
 	// dual-plane server mounts /v1/node/tunnel on the public plane and proxies
 	// authenticated node RPCs into the internal WireGuard-plane mux.
-	deviceAuthenticator, err := gateway.NewDBDeviceAuthenticator(pool, jwtMgr)
+	deviceAuthenticator, err := wss.NewDBDeviceAuthenticator(pool, jwtMgr)
 	if err != nil {
 		return fmt.Errorf("init wss tunnel authenticator: %w", err)
 	}
@@ -835,27 +846,26 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) error {
 			TrustedProxyHeaders:     cfg.TrustedProxyHeaders,
 		},
 		gateway.ServerDeps{
-			AuthService:                authSvc,
-			AdminService:               adminSvc,
-			EnrollmentService:          wgController,
-			VaultService:               vaultHandler,
-			StorageService:             storageSvc,
-			HubControlService:          gwServer,
-			CheckpointService:          gwServer,
-			ApprovalService:            approvalSvc,
-			NotificationChannelService: approvalSvc,
-			NotificationService:        gateway.NewNotificationServiceAdapter(approvalSvc, adminSvc),
-			TaskBoardService:           boardSvc,
-			TaggingService:             tagAPI,
-			TaskGraphService:           orchestrator.NewTaskGraphHandler(depsSvc),
-			BuiltinToolService:         builtinExec,
-			DelegationService:          delegationSvc,
-			LocalStorageHandler:        localHandler,
-			GatewayServer:              gwServer,
-			WebFS:                      web.WithVAPIDPublicKey(web.Assets, webPushVAPID.PublicKey()),
-			WSSTunnelAuthenticator:     deviceAuthenticator,
-			Interceptors:               []connect.Interceptor{gateway.NewTracingInterceptor(tracer), authInterceptor},
-			Readiness:                  dbReadinessChecker{pool: pool},
+			AuthService:            authSvc,
+			AdminService:           adminSvc,
+			EnrollmentService:      wgController,
+			VaultService:           vaultHandler,
+			StorageService:         storageSvc,
+			HubControlService:      gwServer,
+			CheckpointService:      gwServer,
+			ApprovalService:        approvalSvc,
+			NotificationService:    notificationSvc,
+			TaskBoardService:       boardSvc,
+			TaggingService:         tagAPI,
+			TaskGraphService:       taskboard.NewTaskGraphHandler(taskGraphSvc),
+			BuiltinToolService:     builtinExec,
+			DelegationService:      delegationSvc,
+			LocalStorageHandler:    localHandler,
+			GatewayServer:          gwServer,
+			WebFS:                  web.WithVAPIDPublicKey(web.Assets, webPushVAPID.PublicKey()),
+			WSSTunnelAuthenticator: deviceAuthenticator,
+			Interceptors:           []connect.Interceptor{gateway.NewTracingInterceptor(tracer), authInterceptor},
+			Readiness:              dbReadinessChecker{pool: pool},
 		},
 	)
 	if err != nil {
