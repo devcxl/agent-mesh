@@ -46,6 +46,9 @@ func newUUID(t *testing.T) *uuid.UUID {
 func newActorTestService(t *testing.T, store *memStore) *approval.Service {
 	t.Helper()
 	fixedNow := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	store.mu.Lock()
+	store.now = func() time.Time { return fixedNow }
+	store.mu.Unlock()
 	svc, err := approval.NewService(approval.ServiceConfig{
 		Store: store,
 		Now:   func() time.Time { return fixedNow },
