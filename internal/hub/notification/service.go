@@ -59,6 +59,7 @@ type CreateChannelParams struct {
 
 // ListDeliveriesParams holds parameters for Store.ListNotificationDeliveries.
 type ListDeliveriesParams struct {
+	UserID      uuid.UUID
 	WorkspaceID uuid.UUID
 	ChannelID   *uuid.UUID
 	Status      *string
@@ -463,6 +464,7 @@ func (s *Service) ListDeliveries(
 	}
 
 	deliveries, total, err := s.store.ListNotificationDeliveries(ctx, ListDeliveriesParams{
+		UserID:      *scope.UserID,
 		WorkspaceID: wsID,
 		ChannelID:   channelID,
 		Status:      status,

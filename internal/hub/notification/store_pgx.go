@@ -352,7 +352,7 @@ func (s *pgxStore) GetNotificationChannel(ctx context.Context, scope db.Scope, c
 func (s *pgxStore) ListNotificationDeliveries(ctx context.Context, p ListDeliveriesParams) ([]*adminv1.NotificationDelivery, int64, error) {
 	var deliveries []*adminv1.NotificationDelivery
 	var total int64
-	scope := db.Scope{WorkspaceID: &p.WorkspaceID}
+	scope := db.Scope{UserID: &p.UserID, WorkspaceID: &p.WorkspaceID}
 	err := db.WithScopeReadOnlyTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		if err := requireActiveWorkspaceMemberTx(ctx, tx, p.WorkspaceID); err != nil {
 			return err

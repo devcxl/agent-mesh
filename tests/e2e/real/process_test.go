@@ -191,7 +191,7 @@ func cleanEnv(overrides map[string]string) []string {
 		if i := strings.IndexByte(entry, '='); i >= 0 {
 			key = entry[:i]
 		}
-		if strings.HasPrefix(key, "AGENT_MESH_") || strings.HasPrefix(key, "DATABASE_URL") ||
+		if strings.HasPrefix(key, "AGENT_MESH_") || strings.HasPrefix(key, "XDG_CONFIG_HOME") || strings.HasPrefix(key, "DATABASE_URL") ||
 			strings.HasPrefix(key, "PG") || strings.HasPrefix(key, "OTEL_") {
 			continue
 		}
