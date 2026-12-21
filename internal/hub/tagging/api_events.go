@@ -13,6 +13,7 @@ import (
 
 	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -170,13 +171,10 @@ func mapTaggingError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var connErr *connect.Error
-	if errors.As(err, &connErr) {
-		return connErr
+	if mapped, ok := connectx.CommonError(err); ok {
+		return mapped
 	}
 	switch {
-	case errors.Is(err, db.ErrMissingPrincipal), errors.Is(err, db.ErrMissingWorkspaceID):
-		return connect.NewError(connect.CodeUnauthenticated, err)
 	case errors.Is(err, ErrUnauthenticated):
 		return connect.NewError(connect.CodeUnauthenticated, err)
 	case errors.Is(err, ErrWorkspaceMismatch), errors.Is(err, ErrWorkspaceWriteDenied):
@@ -193,15 +191,11 @@ func mapTaggingError(err error) error {
 		return connect.NewError(connect.CodeNotFound, err)
 	}
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		switch pgErr.Code {
-		case "42501":
-			return connect.NewError(connect.CodePermissionDenied, errors.New("permission denied by workspace policy"))
-		case "23505":
-			return connect.NewError(connect.CodeAlreadyExists, errors.New(pgErr.Message))
-		case "23503", "23514", "22001":
-			return connect.NewError(connect.CodeInvalidArgument, errors.New(pgErr.Message))
-		}
+	if errors.As(err, &pgErr) && pgErr.Code == "22001" {
+		return connect.NewError(connect.CodeInvalidArgument, errors.New(pgErr.Message))
+	}
+	if mapped, ok := connectx.MapPGError(err); ok {
+		return mapped
 	}
 	return connect.NewError(connect.CodeInternal, err)
 }

@@ -15,6 +15,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
 )
 
 const (
@@ -54,7 +55,7 @@ func (s *Server) ListCheckpoints(
 	if err != nil || sessionID == uuid.Nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid session_id"))
 	}
-	worktreeID, err := parseOptionalUUID(req.Msg.GetWorktreeId(), "worktree_id")
+	worktreeID, err := connectx.ParseOptionalUUID(req.Msg.GetWorktreeId(), "worktree_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}

@@ -9,11 +9,11 @@ import (
 
 // BoardEventPublisher adapts Broker to the orchestrator's BoardEventPublisher
 // interface. Orchestrator board deltas (task upserts, dependency/review events,
-// issue #44) are published onto the same workspace topics the HTTP SSE handlers
+// ) are published onto the same workspace topics the HTTP SSE handlers
 // subscribe to, so every board delta shares one fan-out path, one replay ring
 // and one Last-Event-ID cursor space.
 //
-// The struct is duck-typed against orchestrator.BoardEventPublisher; importing
+// The struct is duck-typed against taskboard.BoardEventPublisher; importing
 // the orchestrator package here would invert the dependency direction.
 type BoardEventPublisher struct {
 	broker *Broker

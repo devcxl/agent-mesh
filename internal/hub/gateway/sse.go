@@ -18,6 +18,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -606,7 +607,7 @@ func loadSessionSnapshotTx(ctx context.Context, tx pgx.Tx, sessionID uuid.UUID) 
 		WorkspaceId:            wsID.String(),
 		Status:                 dbSessionStatusToProto(status),
 		HeadMessageId:          uuidPtrStr(headMessageID),
-		Summary:                derefStr(summary),
+		Summary:                connectx.DerefString(summary),
 		CompactedUpToMessageId: uuidPtrStr(compactedMsgID),
 		MaxBudgetUsd:           maxBudgetStr,
 		SpentUsd:               spentStr,
@@ -770,10 +771,10 @@ func loadActiveBranchMessagesTx(
 				MessageId:    messageID.String(),
 				SeqIndex:     seqIndex,
 				BlockType:    dbBlockTypeToProto(blockType),
-				Content:      derefStr(content),
+				Content:      connectx.DerefString(content),
 				PayloadJson:  string(payload),
 				ToolId:       uuidPtrStr(toolID),
-				ToolCallId:   derefStr(toolCallID),
+				ToolCallId:   connectx.DerefString(toolCallID),
 				AttachmentId: uuidPtrStr(attachmentID),
 				CreatedAt:    timestamppb.New(createdAt),
 				IsFinal:      msgStatus != "streaming",

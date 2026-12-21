@@ -18,6 +18,7 @@ import (
 	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
 	toolv1 "github.com/devcxl/agent-mesh/gen/proto/tool/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -389,16 +390,16 @@ func TestMapBuiltinError(t *testing.T) {
 }
 
 func TestBuiltinArgumentParsingHelpers(t *testing.T) {
-	if got, err := parseOptionalUUID("", "x"); err != nil || got != nil {
+	if got, err := connectx.ParseOptionalUUID("", "x"); err != nil || got != nil {
 		t.Fatalf("empty optional uuid = %v, %v", got, err)
 	}
-	if got, err := parseOptionalUUID(uuid.NewString(), "x"); err != nil || got == nil {
+	if got, err := connectx.ParseOptionalUUID(uuid.NewString(), "x"); err != nil || got == nil {
 		t.Fatalf("valid optional uuid = %v, %v", got, err)
 	}
-	if _, err := parseOptionalUUID("not-uuid", "x"); err == nil {
+	if _, err := connectx.ParseOptionalUUID("not-uuid", "x"); err == nil {
 		t.Fatal("invalid optional uuid should fail")
 	}
-	if _, err := parseOptionalUUID(uuid.Nil.String(), "x"); err == nil {
+	if _, err := connectx.ParseOptionalUUID(uuid.Nil.String(), "x"); err == nil {
 		t.Fatal("nil optional uuid should fail")
 	}
 

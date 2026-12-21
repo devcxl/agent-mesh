@@ -15,7 +15,9 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
-	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
+	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
+	"github.com/devcxl/agent-mesh/internal/hub/taskboard"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -44,8 +46,8 @@ func (s *Server) CloseSession(
 	if idemKey == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key is required"))
 	}
-	if len(idemKey) > maxIdempotencyKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
 
 	terminalStatus := "completed"
@@ -62,13 +64,13 @@ func (s *Server) CloseSession(
 	}
 	redactedReason, _ := protocol.RedactText(reason)
 
-	reqHash := hashStrings("CloseSession", sessionID.String(), terminalStatus, redactedReason,
+	reqHash := connectx.HashPipeStrings("CloseSession", sessionID.String(), terminalStatus, redactedReason,
 		uuidPtrStr(scope.DeviceID), uuidPtrStr(scope.UserID))
 
 	var (
 		resp          *hubv1.CloseSessionResponse
 		previous      string
-		pendingEvents []orchestrator.PendingBoardEvent
+		pendingEvents []taskboard.PendingBoardEvent
 		publishEvent  bool
 	)
 	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {

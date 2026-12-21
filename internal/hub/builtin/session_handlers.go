@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -144,11 +145,11 @@ func handleSessionList(ctx context.Context, hctx HandlerContext, argsJSON json.R
 	if s := strings.TrimSpace(args.Status); s != "" {
 		statusFilter = &s
 	}
-	parentFilter, err := parseOptionalUUID(args.ParentSessionID, "parent_session_id")
+	parentFilter, err := connectx.ParseOptionalUUID(args.ParentSessionID, "parent_session_id")
 	if err != nil {
 		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	taskFilter, err := parseOptionalUUID(args.TaskID, "task_id")
+	taskFilter, err := connectx.ParseOptionalUUID(args.TaskID, "task_id")
 	if err != nil {
 		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 	}
@@ -231,15 +232,15 @@ func handleSessionCreate(ctx context.Context, hctx HandlerContext, argsJSON json
 	if err != nil || agentID == uuid.Nil {
 		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, errors.New("valid agent_id is required"))
 	}
-	worktreeID, err := parseOptionalUUID(args.WorktreeID, "worktree_id")
+	worktreeID, err := connectx.ParseOptionalUUID(args.WorktreeID, "worktree_id")
 	if err != nil {
 		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	deviceID, err := parseOptionalUUID(args.DeviceID, "device_id")
+	deviceID, err := connectx.ParseOptionalUUID(args.DeviceID, "device_id")
 	if err != nil {
 		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	modelOverrideID, err := parseOptionalUUID(args.ModelOverrideID, "model_override_id")
+	modelOverrideID, err := connectx.ParseOptionalUUID(args.ModelOverrideID, "model_override_id")
 	if err != nil {
 		return HandlerResult{}, connect.NewError(connect.CodeInvalidArgument, err)
 	}
@@ -348,7 +349,7 @@ func handleSessionCreate(ctx context.Context, hctx HandlerContext, argsJSON json
 	}
 	title, _ = protocol.DefaultRedactor.RedactText(title)
 
-	childID := newUUIDv7()
+	childID := connectx.NewUUIDv7()
 
 	// A child inherits the parent's executing device unless one was requested.
 	// When that device is online and has execute access we start the child
@@ -564,11 +565,11 @@ func scanSessionView(row rowScanner) (sessionView, error) {
 	return sessionView{
 		ID:                id.String(),
 		WorkspaceID:       wsID.String(),
-		WorktreeID:        uuidPtrString(wtID),
+		WorktreeID:        connectx.UUIDPtrString(wtID),
 		AgentID:           agentID.String(),
-		DeviceID:          uuidPtrString(devID),
-		ParentSessionID:   uuidPtrString(parID),
-		TaskID:            uuidPtrString(taskID),
+		DeviceID:          connectx.UUIDPtrString(devID),
+		ParentSessionID:   connectx.UUIDPtrString(parID),
+		TaskID:            connectx.UUIDPtrString(taskID),
 		Title:             title,
 		MaxBudgetUSD:      maxAmt.String(),
 		SpentUSD:          spentAmt.String(),
@@ -579,25 +580,6 @@ func scanSessionView(row rowScanner) (sessionView, error) {
 		CreatedAt:         createdAt,
 		UpdatedAt:         updatedAt,
 	}, nil
-}
-
-func parseOptionalUUID(raw string, field string) (*uuid.UUID, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return nil, nil
-	}
-	id, err := uuid.Parse(trimmed)
-	if err != nil || id == uuid.Nil {
-		return nil, fmt.Errorf("invalid %s", field)
-	}
-	return &id, nil
-}
-
-func uuidPtrString(p *uuid.UUID) string {
-	if p == nil || *p == uuid.Nil {
-		return ""
-	}
-	return p.String()
 }
 
 func decodeSessionOffset(token string) (int, error) {

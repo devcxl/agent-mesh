@@ -14,22 +14,22 @@ import (
 	taggingv1 "github.com/devcxl/agent-mesh/gen/proto/tagging/v1"
 	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
-	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
+	"github.com/devcxl/agent-mesh/internal/hub/taskboard"
 )
 
 type taskTagHarness struct {
 	api     *API
 	sysPool *pgxpool.Pool
 	appPool *pgxpool.Pool
-	board   *orchestrator.BoardService
+	board   *taskboard.BoardService
 	fixture *apiFixture
 }
 
 func newTaskTagHarness(t *testing.T) *taskTagHarness {
 	t.Helper()
 	api, sysPool, appPool, f := newAPITestHarness(t)
-	board, err := orchestrator.NewBoardService(appPool,
-		orchestrator.WithBoardScopeExtractor(func(context.Context) (db.Scope, bool) {
+	board, err := taskboard.NewBoardService(appPool,
+		taskboard.WithBoardScopeExtractor(func(context.Context) (db.Scope, bool) {
 			return f.scope(), true
 		}))
 	if err != nil {

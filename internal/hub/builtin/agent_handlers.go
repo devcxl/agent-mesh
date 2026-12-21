@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/devcxl/agent-mesh/internal/hub/agentcfg"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -228,7 +229,7 @@ func handleAgentCreate(ctx context.Context, hctx HandlerContext, argsJSON json.R
 		return HandlerResult{}, err
 	}
 
-	agentID := newUUIDv7()
+	agentID := connectx.NewUUIDv7()
 	row := hctx.Tx.QueryRow(ctx, `
 		INSERT INTO agents (
 			id, workspace_id, name, role_type, model_id, system_prompt,

@@ -15,7 +15,6 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -25,16 +24,15 @@ import (
 	"github.com/devcxl/agent-mesh/internal/db"
 	hubapproval "github.com/devcxl/agent-mesh/internal/hub/approval"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
-	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
+	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
+	"github.com/devcxl/agent-mesh/internal/hub/taskboard"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
 var _ toolv1connect.BuiltinToolServiceHandler = (*Executor)(nil)
 
-const (
-	maxIdempotencyKeyLen  = 160
-	defaultIdempotencyTTL = 24 * time.Hour
-)
+const ()
 
 var (
 	ErrStaleFencingToken     = errors.New("builtin: stale or missing fencing_token")
@@ -43,27 +41,11 @@ var (
 	ErrPrivilegeEscalation   = errors.New("builtin: privilege escalation forbidden")
 )
 
-type scopeCtxKey struct{}
-
-// WithScope attaches a db.Scope to ctx (useful for tests or non-interceptor callers).
-func WithScope(ctx context.Context, scope db.Scope) context.Context {
-	return context.WithValue(ctx, scopeCtxKey{}, scope)
-}
-
-// ScopeFromContext extracts a db.Scope from auth.ScopeFromContext or builtin.WithScope.
-func ScopeFromContext(ctx context.Context) (db.Scope, bool) {
-	if s, ok := auth.ScopeFromContext(ctx); ok {
-		return s, true
-	}
-	s, ok := ctx.Value(scopeCtxKey{}).(db.Scope)
-	return s, ok
-}
-
 // ScopeExtractor resolves the authenticated db.Scope from ctx.
-type ScopeExtractor func(ctx context.Context) (db.Scope, bool)
+type ScopeExtractor = auth.ScopeExtractor
 
 // PrincipalExtractor resolves the authenticated auth.Principal from ctx.
-type PrincipalExtractor func(ctx context.Context) (auth.Principal, bool)
+type PrincipalExtractor = auth.PrincipalExtractor
 
 // TaskChangeTrigger mirrors the board service trigger vocabulary.
 const (
@@ -120,7 +102,7 @@ type HandlerContext struct {
 	CallChain          []uuid.UUID
 	AllowedTools       map[uuid.UUID]AgentToolGrant
 	AllowedBuiltinKeys map[string]AgentToolGrant
-	Board              *orchestrator.BoardService
+	Board              *taskboard.BoardService
 	// TaskChangeHook is invoked by task handlers after their Tx commits.
 	TaskChangeHook TaskChangeHook
 	Now            func() time.Time
@@ -184,10 +166,10 @@ func WithSkipDefaultHandlers() ExecutorOption {
 }
 
 // Executor implements toolv1connect.BuiltinToolServiceHandler, enforces hub_idempotency_keys
-// and session fencing tokens, and provides RegisterHandler for extensible Wave 6 memory tools.
+// and session fencing tokens, and provides RegisterHandler for extensible memory tools.
 type Executor struct {
 	pool               *pgxpool.Pool
-	board              *orchestrator.BoardService
+	board              *taskboard.BoardService
 	scopeExtractor     ScopeExtractor
 	principalExtractor PrincipalExtractor
 	taskChangeHook     TaskChangeHook
@@ -199,14 +181,14 @@ type Executor struct {
 }
 
 // NewExecutor constructs an Executor and registers the canonical task, agent, and session handlers.
-func NewExecutor(pool *pgxpool.Pool, board *orchestrator.BoardService, opts ...ExecutorOption) (*Executor, error) {
+func NewExecutor(pool *pgxpool.Pool, board *taskboard.BoardService, opts ...ExecutorOption) (*Executor, error) {
 	if pool == nil {
 		return nil, db.ErrNilPool
 	}
 	e := &Executor{
 		pool:               pool,
 		board:              board,
-		scopeExtractor:     ScopeFromContext,
+		scopeExtractor:     auth.ScopeFromContext,
 		principalExtractor: auth.PrincipalFromContext,
 		now:                time.Now,
 		handlers:           make(map[string]Handler),
@@ -225,7 +207,7 @@ func NewExecutor(pool *pgxpool.Pool, board *orchestrator.BoardService, opts ...E
 }
 
 // RegisterHandler registers (or replaces) the Handler for builtinKey in a thread-safe manner.
-// Wave 6 (#23) uses this to attach memory_search and memory_write during consolidation.
+// uses this to attach memory_search and memory_write during consolidation.
 func (e *Executor) RegisterHandler(builtinKey string, h Handler) {
 	key := strings.TrimSpace(builtinKey)
 	if key == "" || h == nil {
@@ -338,8 +320,8 @@ func (e *Executor) ExecuteBuiltin(
 	}
 
 	idemKey := strings.TrimSpace(req.Msg.GetIdempotencyKey())
-	if len(idemKey) > maxIdempotencyKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("idempotency_key exceeds %d characters", maxIdempotencyKeyLen))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
 
 	var msgBlockID *uuid.UUID
@@ -911,7 +893,7 @@ func (e *Executor) acquireIdempotencyTx(
 	operation string,
 	reqHash string,
 ) (*toolv1.ExecuteBuiltinResponse, bool, error) {
-	expiresAt := e.now().UTC().Add(defaultIdempotencyTTL)
+	expiresAt := e.now().UTC().Add(idempotency.DefaultTTL)
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO hub_idempotency_keys (
 			workspace_id, idempotency_key, operation, request_hash, status, expires_at
@@ -1028,30 +1010,11 @@ func isTerminalSessionStatus(status string) bool {
 }
 
 func mapBuiltinError(err error) error {
-	var connectErr *connect.Error
-	if errors.As(err, &connectErr) {
-		return connectErr
+	if mapped, ok := connectx.CommonError(err); ok {
+		return mapped
 	}
-	if errors.Is(err, db.ErrMissingPrincipal) || errors.Is(err, db.ErrMissingWorkspaceID) {
-		return connect.NewError(connect.CodeUnauthenticated, err)
-	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		switch pgErr.Code {
-		case "42501":
-			return connect.NewError(connect.CodePermissionDenied, errors.New("permission denied by workspace policy"))
-		case "23505":
-			return connect.NewError(connect.CodeAlreadyExists, errors.New(pgErr.Message))
-		case "23503", "23514":
-			return connect.NewError(connect.CodeInvalidArgument, errors.New(pgErr.Message))
-		}
+	if mapped, ok := connectx.MapPGError(err); ok {
+		return mapped
 	}
 	return connect.NewError(connect.CodeInternal, err)
-}
-
-func newUUIDv7() uuid.UUID {
-	if id, err := uuid.NewV7(); err == nil {
-		return id
-	}
-	return uuid.New()
 }

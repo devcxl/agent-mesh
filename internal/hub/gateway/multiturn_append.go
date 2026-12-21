@@ -16,6 +16,8 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
+	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 	"github.com/devcxl/agent-mesh/internal/llm/chat"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
@@ -73,15 +75,15 @@ func (s *Server) AppendUserMessage(
 	if idemKey == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key is required"))
 	}
-	if len(idemKey) > maxIdempotencyKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
 
 	blocks, hashParts, err := parseAppendBlocks(req.Msg.GetBlocks())
 	if err != nil {
 		return nil, err
 	}
-	reqHash := hashStrings(append([]string{"AppendUserMessage", sessionID.String()}, hashParts...)...)
+	reqHash := connectx.HashPipeStrings(append([]string{"AppendUserMessage", sessionID.String()}, hashParts...)...)
 
 	var resp *hubv1.AppendUserMessageResponse
 	var publishMessageID uuid.UUID

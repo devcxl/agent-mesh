@@ -21,7 +21,7 @@ const (
 	// TicketEd25519KeyIDEnv is the optional kid for the single-key form.
 	TicketEd25519KeyIDEnv = "AGENT_MESH_A2A_TICKET_ED25519_KEY_ID"
 	// TicketEd25519DefaultKeyID must match the Hub-side default
-	// orchestrator.DefaultDelegationTicketEd25519KeyID.
+	// taskboard.DefaultDelegationTicketEd25519KeyID.
 	TicketEd25519DefaultKeyID = "a2a-ticket-ed25519-v1"
 )
 

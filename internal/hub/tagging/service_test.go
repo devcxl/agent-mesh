@@ -12,7 +12,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
 	"github.com/devcxl/agent-mesh/internal/llm/classify"
 )
 
@@ -75,7 +75,7 @@ func TestEnqueueDelegatesToPermanentQueue(t *testing.T) {
 func TestClassifyRunRecordsRunsAndCost(t *testing.T) {
 	store := allowedStore(t)
 	models := store.models
-	models[0].Pricing = catalog.ModelPricingMicros{InputUSD: 1_000_000, OutputUSD: 2_000_000}
+	models[0].Pricing = modelcatalog.ModelPricingMicros{InputUSD: 1_000_000, OutputUSD: 2_000_000}
 	store.models = models
 	adapter := &fakeAdapter{kind: classify.KindOllama, result: classify.Result{
 		Suggestions: []classify.Suggestion{{TagID: tagBackend, TagName: "backend", Confidence: 0.9}},

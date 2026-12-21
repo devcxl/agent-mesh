@@ -13,6 +13,8 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
+	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 )
 
 // ReleaseWorktreeLease clears a worktree lease only when the caller is the
@@ -48,10 +50,10 @@ func (s *Server) ReleaseWorktreeLease(
 	}
 
 	idemKey := strings.TrimSpace(req.Msg.GetIdempotencyKey())
-	if len(idemKey) > maxIdempotencyKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
-	reqHash := hashStrings("ReleaseWorktreeLease", scope.DeviceID.String(), sessionID.String(), worktreeID.String(), fmt.Sprintf("%d", fencingToken))
+	reqHash := connectx.HashPipeStrings("ReleaseWorktreeLease", scope.DeviceID.String(), sessionID.String(), worktreeID.String(), fmt.Sprintf("%d", fencingToken))
 
 	var resp *hubv1.ReleaseWorktreeLeaseResponse
 	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {

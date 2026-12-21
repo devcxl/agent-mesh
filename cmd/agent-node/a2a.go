@@ -24,7 +24,7 @@ const (
 	a2aShutdownTimeout = 10 * time.Second
 )
 
-// startA2AListener starts the OPT-IN inbound A2A delegation endpoint (#21).
+// startA2AListener starts the OPT-IN inbound A2A delegation endpoint.
 // An empty cfg.A2AListen leaves the endpoint completely inert: no listener, no
 // goroutine, no ticket handling.
 //

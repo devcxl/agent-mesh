@@ -13,7 +13,7 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
-	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
+	"github.com/devcxl/agent-mesh/internal/hub/taskboard"
 )
 
 // workDiscoveryFixture seeds one workspace with an executing device, an offline
@@ -140,7 +140,7 @@ func seedWorkDiscoveryFixture(t *testing.T, sysPool *pgxpool.Pool) *workDiscover
 		); err != nil {
 			return err
 		}
-		boardID, err := orchestrator.EnsureDefaultBoardTx(ctx, tx, f.workspace)
+		boardID, err := taskboard.EnsureDefaultBoardTx(ctx, tx, f.workspace)
 		if err != nil {
 			return err
 		}

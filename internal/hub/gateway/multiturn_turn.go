@@ -15,6 +15,8 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
+	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 )
 
 const (
@@ -52,14 +54,14 @@ func (s *Server) SessionTurnEnd(
 	}
 
 	idemKey := strings.TrimSpace(req.Msg.GetIdempotencyKey())
-	if len(idemKey) > maxIdempotencyKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
-	turnMessageID, err := parseOptionalUUID(req.Msg.GetTurnMessageId(), "turn_message_id")
+	turnMessageID, err := connectx.ParseOptionalUUID(req.Msg.GetTurnMessageId(), "turn_message_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	reqHash := hashStrings("SessionTurnEnd", sessionID.String(), fmt.Sprintf("%d", expectedToken),
+	reqHash := connectx.HashPipeStrings("SessionTurnEnd", sessionID.String(), fmt.Sprintf("%d", expectedToken),
 		uuidPtrStr(turnMessageID), scope.DeviceID.String())
 
 	var (
@@ -252,7 +254,7 @@ func (s *Server) WaitForTurn(
 	if err != nil || sessionID == uuid.Nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid session_id"))
 	}
-	afterMessageID, err := parseOptionalUUID(req.Msg.GetAfterMessageId(), "after_message_id")
+	afterMessageID, err := connectx.ParseOptionalUUID(req.Msg.GetAfterMessageId(), "after_message_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}

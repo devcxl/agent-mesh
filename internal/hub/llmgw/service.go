@@ -21,7 +21,7 @@ import (
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/llm/chat"
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -113,7 +113,7 @@ func WithProviderFactory(fn ProviderFactory) ServiceOption {
 
 // WithAttachmentLoader installs the storage-backed attachment byte loader used
 // to inline image/PDF content before dispatch. Without it, attachment blocks are
-// rejected by the adapters exactly as before (#89).
+// rejected by the adapters exactly as before.
 func WithAttachmentLoader(loader AttachmentLoader) ServiceOption {
 	return func(s *Service) {
 		if loader != nil {
@@ -1353,12 +1353,12 @@ func listEnabledModelCandidatesTx(ctx context.Context, tx pgx.Tx, workspaceID uu
 	return out, rows.Err()
 }
 
-func decodePricingJSON(raw []byte) (catalog.ModelPricingMicros, error) {
-	pb, err := catalog.DecodePricingJSON(raw)
+func decodePricingJSON(raw []byte) (modelcatalog.ModelPricingMicros, error) {
+	pb, err := modelcatalog.DecodePricingJSON(raw)
 	if err != nil {
-		return catalog.ModelPricingMicros{}, err
+		return modelcatalog.ModelPricingMicros{}, err
 	}
-	return catalog.ParseModelPricing(pb)
+	return modelcatalog.ParseModelPricing(pb)
 }
 
 func protoToChatRequest(req *hubv1.StreamChatRequest) chat.ChatRequest {

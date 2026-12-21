@@ -15,6 +15,8 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
+	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
 )
 
 const (
@@ -89,11 +91,11 @@ func (s *Server) RegisterWorktree(
 	}
 
 	idemKey := strings.TrimSpace(req.Msg.GetIdempotencyKey())
-	if len(idemKey) > maxIdempotencyKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
 
-	reqHash := hashStrings("RegisterWorktree", scope.DeviceID.String(), scope.WorkspaceID.String(),
+	reqHash := connectx.HashPipeStrings("RegisterWorktree", scope.DeviceID.String(), scope.WorkspaceID.String(),
 		worktreeIDString(worktreeID), name, localPath, branchName, baseBranch, baseSHA, fmt.Sprintf("%v", req.Msg.GetIsMain()))
 
 	var (

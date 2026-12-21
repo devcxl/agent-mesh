@@ -120,11 +120,11 @@ func TestWebUIRealHub(t *testing.T) {
 	// A workspace admin is not a system admin: it may manage workspace secrets
 	// and channels but the model catalog stays read-only for it.
 	workspaceAdmin := seedWorkspaceAdmin(t, hub.SysPool, workspaceID)
-	// Phase B surfaces (issue #123): a real budget makes utilization deterministic
+	// Admin analytics surfaces: a real budget makes utilization deterministic
 	// and a stored XSS payload proves memory content is rendered as text.
 	seedUsageBudget(t, hub.SysPool, workspaceID, "10.000000")
 	xssMemoryID := seedXSSMemory(t, hub.SysPool, workspaceID)
-	// Phase B3 audit feed (issue #123): real task_events rows plus a decided
+	// Audit feed: real task_events rows plus a decided
 	// approval whose arguments and decision note must never reach the browser.
 	audit := seedAuditFeed(t, hub.SysPool, workspaceID, hub.Bootstrap.BoardID, hub.Bootstrap.UserID, hub.AgentID, suggestion.TaskID)
 	durableAudit := seedDurableAuditEvents(t, hub.SysPool, workspaceID, hub.Bootstrap.UserID)
@@ -406,7 +406,7 @@ func seedFailedEmbeddingMemory(t *testing.T, pool *pgxpool.Pool, workspaceID uui
 	return id
 }
 
-// Audit feed fixtures (issue #123, Phase B3). The token/secret/note strings are
+// Audit feed fixtures. The token/secret/note strings are
 // deliberately credential-shaped so the browser suite can prove the redaction
 // and projection boundaries: task payloads arrive redacted, and approval
 // arguments/decision notes are never part of the response at all.

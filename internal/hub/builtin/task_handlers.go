@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
-	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
+	"github.com/devcxl/agent-mesh/internal/hub/taskboard"
 )
 
 func (e *Executor) registerTaskHandlers() {
@@ -26,16 +26,16 @@ func (e *Executor) registerTaskHandlers() {
 	e.RegisterHandlerFunc("task_start_session", handleTaskStartSession)
 }
 
-func requireBoardService(hctx HandlerContext) (*orchestrator.BoardService, error) {
+func requireBoardService(hctx HandlerContext) (*taskboard.BoardService, error) {
 	if hctx.Board == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("task board service not configured"))
 	}
 	return hctx.Board, nil
 }
 
-func agentBoardActor(hctx HandlerContext) orchestrator.BoardActor {
+func agentBoardActor(hctx HandlerContext) taskboard.BoardActor {
 	agentID := hctx.AgentID
-	return orchestrator.BoardActor{
+	return taskboard.BoardActor{
 		ActorType: taskv1.ActorType_ACTOR_TYPE_AGENT,
 		AgentID:   &agentID,
 		DeviceID:  hctx.DeviceID,

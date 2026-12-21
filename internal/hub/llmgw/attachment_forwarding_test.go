@@ -11,8 +11,8 @@ import (
 
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
 	"github.com/devcxl/agent-mesh/internal/hub/llmgw"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
 	"github.com/devcxl/agent-mesh/internal/llm/chat"
 )
 
@@ -88,7 +88,7 @@ func newAttachmentGateway(
 				ProviderName: "openai-compatible",
 				ProviderType: "openai_compatible",
 				BaseURL:      strPtr("http://127.0.0.1:9"),
-				Pricing:      catalog.ModelPricingMicros{InputUSD: 1_000_000, OutputUSD: 2_000_000},
+				Pricing:      modelcatalog.ModelPricingMicros{InputUSD: 1_000_000, OutputUSD: 2_000_000},
 			}},
 		}, nil
 	}
@@ -246,7 +246,7 @@ func TestOpenAIOptionsFromCapabilities(t *testing.T) {
 				ProviderType:     "openai_compatible",
 				BaseURL:          strPtr("http://127.0.0.1:9"),
 				CapabilitiesJSON: caps,
-				Pricing:          catalog.ModelPricingMicros{InputUSD: 1_000_000, OutputUSD: 2_000_000},
+				Pricing:          modelcatalog.ModelPricingMicros{InputUSD: 1_000_000, OutputUSD: 2_000_000},
 			}},
 		}, nil
 	}

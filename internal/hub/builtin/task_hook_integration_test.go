@@ -13,7 +13,7 @@ import (
 
 	toolv1 "github.com/devcxl/agent-mesh/gen/proto/tool/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
-	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
+	"github.com/devcxl/agent-mesh/internal/hub/taskboard"
 )
 
 type taskChangeRecorder struct {
@@ -70,7 +70,7 @@ func TestBuiltinTaskHooksEnqueueOnceIntegration(t *testing.T) {
 		t.Fatalf("seed task tools: %v", err)
 	}
 
-	board, err := orchestrator.NewBoardService(appPool)
+	board, err := taskboard.NewBoardService(appPool)
 	if err != nil {
 		t.Fatalf("new board: %v", err)
 	}

@@ -21,8 +21,8 @@ import (
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
 	"github.com/devcxl/agent-mesh/internal/hub/llmgw"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/llm/chat"
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -107,7 +107,7 @@ func (c *controlImpl) StreamChat(ctx context.Context, stream *connect.BidiStream
 }
 
 func TestBillingFixedPointAndAbortedEstimation(t *testing.T) {
-	pricing := catalog.ModelPricingMicros{
+	pricing := modelcatalog.ModelPricingMicros{
 		InputUSD:      3_000_000,  // $3.000000 / 1M
 		OutputUSD:     15_000_000, // $15.000000 / 1M
 		CacheReadUSD:  300_000,    // $0.300000 / 1M
@@ -205,7 +205,7 @@ func TestRedactionBeforeCloudEgressAndOllamaOption(t *testing.T) {
 					ProviderType: "anthropic",
 					BaseURL:      &upstream.URL,
 					SecretID:     &secID,
-					Pricing:      catalog.ModelPricingMicros{InputUSD: 3_000_000, OutputUSD: 15_000_000},
+					Pricing:      modelcatalog.ModelPricingMicros{InputUSD: 3_000_000, OutputUSD: 15_000_000},
 				}},
 			}, nil
 		},
@@ -421,7 +421,7 @@ func TestCircuitBreakerRetryAndFallback(t *testing.T) {
 			ProviderType:     "openai_compatible",
 			BaseURL:          &primarySrv.URL,
 			CapabilitiesJSON: []byte(`{"tools":true,"reasoning":true}`),
-			Pricing:          catalog.ModelPricingMicros{InputUSD: 1_000_000, OutputUSD: 2_000_000},
+			Pricing:          modelcatalog.ModelPricingMicros{InputUSD: 1_000_000, OutputUSD: 2_000_000},
 		}
 		allEnabled := []llmgw.ModelCandidate{
 			primary,
@@ -442,7 +442,7 @@ func TestCircuitBreakerRetryAndFallback(t *testing.T) {
 				ProviderType:     "openai_compatible",
 				BaseURL:          &fallbackSrv.URL,
 				CapabilitiesJSON: []byte(`{"tools":true,"reasoning":true}`),
-				Pricing:          catalog.ModelPricingMicros{InputUSD: 2_000_000, OutputUSD: 4_000_000},
+				Pricing:          modelcatalog.ModelPricingMicros{InputUSD: 2_000_000, OutputUSD: 4_000_000},
 			},
 		}
 
@@ -572,7 +572,7 @@ func TestMidStreamCancelAbortsAndEstimatesCost(t *testing.T) {
 					ProviderName: "oai",
 					ProviderType: "openai_compatible",
 					BaseURL:      &srv.URL,
-					Pricing:      catalog.ModelPricingMicros{InputUSD: 1_000_000, OutputUSD: 10_000_000},
+					Pricing:      modelcatalog.ModelPricingMicros{InputUSD: 1_000_000, OutputUSD: 10_000_000},
 				}},
 			}, nil
 		},

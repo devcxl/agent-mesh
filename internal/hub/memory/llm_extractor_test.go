@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/llm/chat"
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -226,21 +226,21 @@ func TestChatExtractionLLMRejectsUnknownFields(t *testing.T) {
 }
 
 type fakeCatalog struct {
-	models    []catalog.ModelRecord
-	providers []catalog.ModelProviderRecord
+	models    []modelcatalog.ModelRecord
+	providers []modelcatalog.ModelProviderRecord
 }
 
-func (f *fakeCatalog) GetModel(_ context.Context, id uuid.UUID) (*catalog.ModelRecord, error) {
+func (f *fakeCatalog) GetModel(_ context.Context, id uuid.UUID) (*modelcatalog.ModelRecord, error) {
 	for i := range f.models {
 		if f.models[i].ID == id {
 			return &f.models[i], nil
 		}
 	}
-	return nil, catalog.ErrModelNotFound
+	return nil, modelcatalog.ErrModelNotFound
 }
 
-func (f *fakeCatalog) ListModelRecords(_ context.Context, providerID *uuid.UUID, enabledOnly bool) ([]catalog.ModelRecord, error) {
-	out := make([]catalog.ModelRecord, 0, len(f.models))
+func (f *fakeCatalog) ListModelRecords(_ context.Context, providerID *uuid.UUID, enabledOnly bool) ([]modelcatalog.ModelRecord, error) {
+	out := make([]modelcatalog.ModelRecord, 0, len(f.models))
 	for _, model := range f.models {
 		if providerID != nil && model.ProviderID != *providerID {
 			continue
@@ -253,17 +253,17 @@ func (f *fakeCatalog) ListModelRecords(_ context.Context, providerID *uuid.UUID,
 	return out, nil
 }
 
-func (f *fakeCatalog) GetProvider(_ context.Context, id uuid.UUID) (*catalog.ModelProviderRecord, error) {
+func (f *fakeCatalog) GetProvider(_ context.Context, id uuid.UUID) (*modelcatalog.ModelProviderRecord, error) {
 	for i := range f.providers {
 		if f.providers[i].ID == id {
 			return &f.providers[i], nil
 		}
 	}
-	return nil, catalog.ErrProviderNotFound
+	return nil, modelcatalog.ErrProviderNotFound
 }
 
-func (f *fakeCatalog) ListProviders(_ context.Context, enabledOnly bool) ([]catalog.ModelProviderRecord, error) {
-	out := make([]catalog.ModelProviderRecord, 0, len(f.providers))
+func (f *fakeCatalog) ListProviders(_ context.Context, enabledOnly bool) ([]modelcatalog.ModelProviderRecord, error) {
+	out := make([]modelcatalog.ModelProviderRecord, 0, len(f.providers))
 	for _, provider := range f.providers {
 		if enabledOnly && !provider.IsEnabled {
 			continue
@@ -294,7 +294,7 @@ func TestResolveExtractionModelByCodeAndProvider(t *testing.T) {
 	secretID := uuid.New()
 	modelID, providerID := uuid.New(), uuid.New()
 	cat := &fakeCatalog{
-		providers: []catalog.ModelProviderRecord{{
+		providers: []modelcatalog.ModelProviderRecord{{
 			ID:               providerID,
 			Name:             "opencode",
 			ProviderType:     "openai_compatible",
@@ -303,7 +303,7 @@ func TestResolveExtractionModelByCodeAndProvider(t *testing.T) {
 			ExtraHeadersJSON: []byte(`{"X-Tenant":"acme","ignored":7}`),
 			IsEnabled:        true,
 		}},
-		models: []catalog.ModelRecord{{
+		models: []modelcatalog.ModelRecord{{
 			ID:              modelID,
 			ProviderID:      providerID,
 			ModelCode:       "deepseek-v4.1-flash",
@@ -311,7 +311,7 @@ func TestResolveExtractionModelByCodeAndProvider(t *testing.T) {
 			ContextWindow:   128000,
 			MaxOutputTokens: 2048,
 			IsEnabled:       true,
-			Pricing: catalog.ModelPricingMicros{
+			Pricing: modelcatalog.ModelPricingMicros{
 				InputUSD:  protocol.USDAmount(500_000),
 				OutputUSD: protocol.USDAmount(1_000_000),
 			},
@@ -348,8 +348,8 @@ func TestResolveExtractionModelByCodeAndProvider(t *testing.T) {
 
 func TestResolveExtractionModelErrors(t *testing.T) {
 	providerID := uuid.New()
-	enabledProvider := catalog.ModelProviderRecord{ID: providerID, Name: "p", IsEnabled: true}
-	baseModel := catalog.ModelRecord{
+	enabledProvider := modelcatalog.ModelProviderRecord{ID: providerID, Name: "p", IsEnabled: true}
+	baseModel := modelcatalog.ModelRecord{
 		ID: uuid.New(), ProviderID: providerID, ModelCode: "m", DisplayName: "m",
 		ContextWindow: 1000, MaxOutputTokens: 100, IsEnabled: true,
 	}
@@ -359,7 +359,7 @@ func TestResolveExtractionModelErrors(t *testing.T) {
 	otherModel.ProviderID = otherProviderID
 
 	t.Run("missing model", func(t *testing.T) {
-		cat := &fakeCatalog{providers: []catalog.ModelProviderRecord{enabledProvider}}
+		cat := &fakeCatalog{providers: []modelcatalog.ModelProviderRecord{enabledProvider}}
 		_, err := ResolveExtractionModel(context.Background(), cat, nil, ModelSelector{ModelCode: "nope"})
 		if !errors.Is(err, ErrExtractionModelNotFound) {
 			t.Fatalf("expected not found, got %v", err)
@@ -368,11 +368,11 @@ func TestResolveExtractionModelErrors(t *testing.T) {
 
 	t.Run("ambiguous model code", func(t *testing.T) {
 		cat := &fakeCatalog{
-			providers: []catalog.ModelProviderRecord{
+			providers: []modelcatalog.ModelProviderRecord{
 				enabledProvider,
 				{ID: otherProviderID, Name: "other", IsEnabled: true},
 			},
-			models: []catalog.ModelRecord{baseModel, otherModel},
+			models: []modelcatalog.ModelRecord{baseModel, otherModel},
 		}
 		_, err := ResolveExtractionModel(context.Background(), cat, nil, ModelSelector{ModelCode: "m"})
 		if !errors.Is(err, ErrExtractionModelAmbiguous) {
@@ -382,8 +382,8 @@ func TestResolveExtractionModelErrors(t *testing.T) {
 
 	t.Run("provider override mismatch", func(t *testing.T) {
 		cat := &fakeCatalog{
-			providers: []catalog.ModelProviderRecord{enabledProvider, {ID: otherProviderID, Name: "other", IsEnabled: true}},
-			models:    []catalog.ModelRecord{baseModel},
+			providers: []modelcatalog.ModelProviderRecord{enabledProvider, {ID: otherProviderID, Name: "other", IsEnabled: true}},
+			models:    []modelcatalog.ModelRecord{baseModel},
 		}
 		_, err := ResolveExtractionModel(context.Background(), cat, nil, ModelSelector{ModelCode: "m", Provider: "other"})
 		if !errors.Is(err, ErrExtractionModelNotFound) {
@@ -394,7 +394,7 @@ func TestResolveExtractionModelErrors(t *testing.T) {
 	t.Run("disabled model", func(t *testing.T) {
 		disabled := baseModel
 		disabled.IsEnabled = false
-		cat := &fakeCatalog{providers: []catalog.ModelProviderRecord{enabledProvider}, models: []catalog.ModelRecord{disabled}}
+		cat := &fakeCatalog{providers: []modelcatalog.ModelProviderRecord{enabledProvider}, models: []modelcatalog.ModelRecord{disabled}}
 		_, err := ResolveExtractionModel(context.Background(), cat, nil, ModelSelector{ModelID: disabled.ID.String()})
 		if !errors.Is(err, ErrExtractionModelDisabled) {
 			t.Fatalf("expected disabled model, got %v", err)
@@ -405,7 +405,7 @@ func TestResolveExtractionModelErrors(t *testing.T) {
 		secretID := uuid.New()
 		provider := enabledProvider
 		provider.SecretID = &secretID
-		cat := &fakeCatalog{providers: []catalog.ModelProviderRecord{provider}, models: []catalog.ModelRecord{baseModel}}
+		cat := &fakeCatalog{providers: []modelcatalog.ModelProviderRecord{provider}, models: []modelcatalog.ModelRecord{baseModel}}
 		secrets := &fakeSecretDecryptor{err: errors.New("permission denied for secret")}
 		_, err := ResolveExtractionModel(context.Background(), cat, secrets, ModelSelector{ModelCode: "m"})
 		if !errors.Is(err, ErrExtractionSecretUnavailable) {
@@ -443,11 +443,11 @@ func TestLazyLLMExtractorStartsWithEmptyCatalogAndResolvesLater(t *testing.T) {
 	}
 
 	secretID, providerID, modelID := uuid.New(), uuid.New(), uuid.New()
-	cat.providers = []catalog.ModelProviderRecord{{
+	cat.providers = []modelcatalog.ModelProviderRecord{{
 		ID: providerID, Name: "lazy-provider", ProviderType: "openai_compatible",
 		BaseURL: stringPtrForTest("https://example.invalid/v1"), SecretID: &secretID, IsEnabled: true,
 	}}
-	cat.models = []catalog.ModelRecord{{
+	cat.models = []modelcatalog.ModelRecord{{
 		ID: modelID, ProviderID: providerID, ModelCode: "lazy-model", DisplayName: "Lazy",
 		ContextWindow: 4096, MaxOutputTokens: 512, IsEnabled: true,
 	}}

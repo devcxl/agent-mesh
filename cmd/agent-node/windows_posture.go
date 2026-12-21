@@ -10,7 +10,7 @@ import (
 // is a no-op on hosts where Windows capabilities are not detectable (non-Windows
 // platforms report Platform=false). AppContainer availability, the configured
 // launch mode and downgrade reasons are logged so operators can see when a
-// high-risk tool will require approval or fail closed (#42).
+// high-risk tool will require approval or fail closed.
 func logWindowsSecurityPosture(logger *slog.Logger, security sandbox.HostSecurity) {
 	caps := security.Capabilities
 	if !caps.Platform {

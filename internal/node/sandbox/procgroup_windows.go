@@ -94,7 +94,7 @@ func newPlatformRunner() Runner {
 
 // Launch enforces the Windows launch policy and dispatches to the AppContainer or
 // legacy Job Object runner. High-risk tools fail closed when AppContainer cannot be
-// applied (#42).
+// applied.
 func (r *windowsRestrictedRunner) Launch(ctx context.Context, req LaunchRequest) (*Result, error) {
 	policy := req.Policy
 	risk := policy.Risk

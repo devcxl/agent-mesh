@@ -1,5 +1,4 @@
-// Package tagging implements the Hub-side tag auto-classification worker
-// (Issue #20 / T5.1).
+// Package tagging implements the Hub-side tag auto-classification worker.
 //
 // The worker is a durable, lease-based queue consumer around the 00007/00008
 // PostgreSQL state machine:
@@ -31,7 +30,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/llm/classify"
 )
@@ -134,7 +133,7 @@ type ModelConfig struct {
 	ProviderID       uuid.UUID
 	ModelCode        string
 	Capabilities     []byte
-	Pricing          catalog.ModelPricingMicros
+	Pricing          modelcatalog.ModelPricingMicros
 	ProviderType     string
 	BaseURL          *string
 	SecretID         *uuid.UUID

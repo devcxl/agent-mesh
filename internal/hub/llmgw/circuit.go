@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
 	"github.com/devcxl/agent-mesh/internal/llm/chat"
 )
 
@@ -263,7 +263,7 @@ type ModelCandidate struct {
 	ContextWindow    int32
 	MaxOutputTokens  int32
 	CapabilitiesJSON []byte
-	Pricing          catalog.ModelPricingMicros
+	Pricing          modelcatalog.ModelPricingMicros
 	ProviderName     string
 	ProviderType     string
 	BaseURL          *string

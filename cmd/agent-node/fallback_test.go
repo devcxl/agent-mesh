@@ -15,16 +15,16 @@ import (
 
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
-	"github.com/devcxl/agent-mesh/internal/hub/gateway"
+	"github.com/devcxl/agent-mesh/internal/hub/wss"
 	"github.com/devcxl/agent-mesh/internal/node/wgclient"
 )
 
 type fixedTunnelAuth struct {
-	identity  gateway.TunnelIdentity
+	identity  wss.TunnelIdentity
 	lastToken atomic.Value
 }
 
-func (f *fixedTunnelAuth) AuthenticateTunnel(_ context.Context, req gateway.TunnelAuthRequest) (gateway.TunnelIdentity, error) {
+func (f *fixedTunnelAuth) AuthenticateTunnel(_ context.Context, req wss.TunnelAuthRequest) (wss.TunnelIdentity, error) {
 	f.lastToken.Store(req.Token)
 	return f.identity, nil
 }
@@ -134,12 +134,12 @@ func TestControlPlaneFailoverToWSSTunnel(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
 
-	authenticator := &fixedTunnelAuth{identity: gateway.TunnelIdentity{
+	authenticator := &fixedTunnelAuth{identity: wss.TunnelIdentity{
 		DeviceID:   deviceID,
-		AccessMode: gateway.TunnelAccessExecute,
+		AccessMode: wss.TunnelAccessExecute,
 		Scope:      db.Scope{DeviceID: &deviceID, WorkspaceID: &workspaceID},
 	}}
-	handler, err := gateway.NewTunnelHandler(gateway.TunnelConfig{
+	handler, err := wss.NewTunnelHandler(wss.TunnelConfig{
 		Backend:       backend,
 		Authenticator: authenticator,
 	})

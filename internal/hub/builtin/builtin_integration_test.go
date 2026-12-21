@@ -16,6 +16,7 @@ import (
 	toolv1 "github.com/devcxl/agent-mesh/gen/proto/tool/v1"
 	"github.com/devcxl/agent-mesh/internal/db"
 	hubapproval "github.com/devcxl/agent-mesh/internal/hub/approval"
+	"github.com/devcxl/agent-mesh/internal/hub/auth"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
@@ -107,7 +108,7 @@ func seedBuiltinFixture(t *testing.T, sysPool *pgxpool.Pool) builtinFixture {
 
 func (f builtinFixture) scopeCtx() context.Context {
 	user, ws := f.userID, f.wsID
-	return WithScope(context.Background(), db.Scope{UserID: &user, WorkspaceID: &ws})
+	return auth.WithScope(context.Background(), db.Scope{UserID: &user, WorkspaceID: &ws})
 }
 
 func newExecuteRequest(sessionID uuid.UUID, key, args string, fencing int64) *connect.Request[toolv1.ExecuteBuiltinRequest] {
@@ -190,7 +191,7 @@ func TestExecuteBuiltinFencingIdempotencyIntegration(t *testing.T) {
 
 	// Missing workspace scope is rejected.
 	user := f.userID
-	noWS := WithScope(context.Background(), db.Scope{UserID: &user})
+	noWS := auth.WithScope(context.Background(), db.Scope{UserID: &user})
 	_, err = e.ExecuteBuiltin(noWS, newExecuteRequest(f.sessionID, "", `{}`, 7))
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("missing workspace error = %v, want InvalidArgument", err)
@@ -312,7 +313,7 @@ func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
 	})
 	user := f.userID
 	ws := f.wsID
-	approvalCtx := WithScope(context.Background(), db.Scope{DeviceID: &devID, UserID: &user, WorkspaceID: &ws})
+	approvalCtx := auth.WithScope(context.Background(), db.Scope{DeviceID: &devID, UserID: &user, WorkspaceID: &ws})
 
 	approvalReq := func(args string) *connect.Request[toolv1.ExecuteBuiltinRequest] {
 		return connect.NewRequest(&toolv1.ExecuteBuiltinRequest{
@@ -408,10 +409,10 @@ func TestExecuteBuiltinFailClosedAndApprovalReplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new approval service: %v", err)
 	}
-	approvalScopeCtx := hubapproval.WithScope(context.Background(), db.Scope{
+	approvalScopeCtx := auth.WithScope(context.Background(), db.Scope{
 		DeviceID: &devID, UserID: &user, WorkspaceID: &ws,
 	})
-	resolveScopeCtx := hubapproval.WithScope(context.Background(), db.Scope{
+	resolveScopeCtx := auth.WithScope(context.Background(), db.Scope{
 		UserID: &user, WorkspaceID: &ws,
 	})
 	if _, err := approvalSvc.ResolveApproval(resolveScopeCtx, connect.NewRequest(&hubv1.ResolveApprovalRequest{
@@ -562,7 +563,7 @@ func TestExecuteBuiltinApprovalRequiresBindingsAndClaim(t *testing.T) {
 				})
 			})
 			user, ws := f.userID, f.wsID
-			scopeCtx := WithScope(context.Background(), db.Scope{DeviceID: &devID, UserID: &user, WorkspaceID: &ws})
+			scopeCtx := auth.WithScope(context.Background(), db.Scope{DeviceID: &devID, UserID: &user, WorkspaceID: &ws})
 			_, err = e.ExecuteBuiltin(scopeCtx, connect.NewRequest(&toolv1.ExecuteBuiltinRequest{
 				SessionId: f.sessionID.String(), BuiltinKey: "echo", ArgumentsJson: `{"a":1,"b":2}`,
 				MessageBlockId: blockID.String(), FencingToken: 7,
@@ -626,7 +627,7 @@ func TestExecuteBuiltinCachedResponseEnforcesCurrentAuthorization(t *testing.T) 
 	})
 	scope := func(deviceID uuid.UUID) context.Context {
 		ws := f.wsID
-		return WithScope(context.Background(), db.Scope{DeviceID: &deviceID, WorkspaceID: &ws})
+		return auth.WithScope(context.Background(), db.Scope{DeviceID: &deviceID, WorkspaceID: &ws})
 	}
 
 	key := "device-bound-replay"

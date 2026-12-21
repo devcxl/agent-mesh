@@ -97,7 +97,7 @@ type Config struct {
 	FallbackRecoveryInterval  time.Duration
 	FallbackFailoverThreshold int
 
-	// Opt-in inbound A2A delegation endpoint (#21). Empty A2AListen disables it.
+	// Opt-in inbound A2A delegation endpoint. Empty A2AListen disables it.
 	// A2ATicketEd25519* configure EdDSA verification (preferred);
 	// A2ATicketKey is the legacy HS256 shared key. A2ARoot is the node-local
 	// root for bare repos/worktrees.
@@ -108,7 +108,7 @@ type Config struct {
 	A2ATicketEd25519PublicKey  string
 	A2ATicketEd25519KeyID      string
 
-	// WindowsAppContainer selects the Windows sandbox launch posture (#42):
+	// WindowsAppContainer selects the Windows sandbox launch posture:
 	// auto (default) uses AppContainer when available, require refuses launch
 	// without it, off keeps the legacy Job Object + approval behavior.
 	WindowsAppContainer sandbox.AppContainerMode

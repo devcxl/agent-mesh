@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/devcxl/agent-mesh/internal/db"
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/llm/chat"
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -225,14 +225,14 @@ func TestMemoryExtractionModelCatalogAndVaultResolution(t *testing.T) {
 		t.Fatalf("EncryptAndStoreSystem: %v", err)
 	}
 
-	catalogSvc, err := catalog.NewService(appPool)
+	catalogSvc, err := modelcatalog.NewService(appPool)
 	if err != nil {
-		t.Fatalf("catalog.NewService: %v", err)
+		t.Fatalf("modelcatalog.NewService: %v", err)
 	}
 	providerID, modelID := uuid.New(), uuid.New()
 	providerName := "memory-it-provider-" + uuid.NewString()
 	modelCode := "memory-it-model-" + uuid.NewString()
-	if _, err := catalogSvc.UpsertProvider(ctx, catalog.ModelProviderInput{
+	if _, err := catalogSvc.UpsertProvider(ctx, modelcatalog.ModelProviderInput{
 		ID:               providerID,
 		Name:             providerName,
 		ProviderType:     "openai_compatible",
@@ -243,14 +243,14 @@ func TestMemoryExtractionModelCatalogAndVaultResolution(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertProvider: %v", err)
 	}
-	if _, err := catalogSvc.UpsertModelRecord(ctx, catalog.ModelInput{
+	if _, err := catalogSvc.UpsertModelRecord(ctx, modelcatalog.ModelInput{
 		ID:              modelID,
 		ProviderID:      providerID,
 		ModelCode:       modelCode,
 		DisplayName:     "Memory Test Model",
 		ContextWindow:   8192,
 		MaxOutputTokens: 512,
-		Pricing: catalog.ModelPricingMicros{
+		Pricing: modelcatalog.ModelPricingMicros{
 			InputUSD:  protocol.USDAmount(100_000),
 			OutputUSD: protocol.USDAmount(200_000),
 		},

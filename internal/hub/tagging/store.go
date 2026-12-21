@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/devcxl/agent-mesh/internal/db"
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
 	"github.com/devcxl/agent-mesh/internal/llm/classify"
 )
 
@@ -510,12 +510,12 @@ func (s *pgStore) RecordPolicySuccess(ctx context.Context, policyID uuid.UUID) e
 // decodeModelPricing decodes the models.pricing_per_1m JSON into fixed-point
 // micro-dollar pricing. Malformed pricing degrades to zero cost instead of
 // failing classification.
-func decodeModelPricing(raw []byte) (catalog.ModelPricingMicros, error) {
-	pb, err := catalog.DecodePricingJSON(raw)
+func decodeModelPricing(raw []byte) (modelcatalog.ModelPricingMicros, error) {
+	pb, err := modelcatalog.DecodePricingJSON(raw)
 	if err != nil {
-		return catalog.ModelPricingMicros{}, err
+		return modelcatalog.ModelPricingMicros{}, err
 	}
-	return catalog.ParseModelPricing(pb)
+	return modelcatalog.ParseModelPricing(pb)
 }
 
 // ResolveDeviceEndpoint mirrors the llmgw resolution for providers bound to a

@@ -248,7 +248,7 @@ func runNodeRuntime(ctx context.Context, args []string, stderr io.Writer) int {
 	checkpointClient := hubv1connect.NewCheckpointServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
 	builtinClient := toolv1connect.NewBuiltinToolServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
 
-	// Opt-in inbound A2A delegation endpoint (#21). Disabled unless
+	// Opt-in inbound A2A delegation endpoint. Disabled unless
 	// AGENT_MESH_A2A_LISTEN is set.
 	a2aShutdown, err := startA2AListener(ctx, cfg, httpClient, interceptor, logger)
 	if err != nil {

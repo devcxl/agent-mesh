@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
+	"github.com/devcxl/agent-mesh/internal/hub/delegation"
 )
 
 // newA2ATicketIssuer selects the Delegation Ticket issuer at startup.
@@ -14,16 +14,16 @@ import (
 // (with a deprecation warning). If both are configured, Ed25519 wins. When
 // neither is configured issuance stays disabled (fail closed); callers must
 // treat a nil issuer as "A2A ticketing off".
-func newA2ATicketIssuer(cfg Config, logger *slog.Logger) (orchestrator.TicketIssuer, error) {
+func newA2ATicketIssuer(cfg Config, logger *slog.Logger) (delegation.TicketIssuer, error) {
 	edKey := strings.TrimSpace(cfg.A2ATicketEd25519PrivateKey)
 	hmacKey := strings.TrimSpace(cfg.A2ATicketKey)
 
 	if edKey != "" {
-		privateKey, err := orchestrator.ParseEd25519TicketPrivateKey(edKey)
+		privateKey, err := delegation.ParseEd25519TicketPrivateKey(edKey)
 		if err != nil {
 			return nil, fmt.Errorf("init A2A Ed25519 ticket issuer: %w", err)
 		}
-		issuer, err := orchestrator.NewEd25519TicketIssuer(privateKey, cfg.A2ATicketEd25519KeyID)
+		issuer, err := delegation.NewEd25519TicketIssuer(privateKey, cfg.A2ATicketEd25519KeyID)
 		if err != nil {
 			return nil, fmt.Errorf("init A2A Ed25519 ticket issuer: %w", err)
 		}
@@ -35,7 +35,7 @@ func newA2ATicketIssuer(cfg Config, logger *slog.Logger) (orchestrator.TicketIss
 	}
 
 	if hmacKey != "" {
-		issuer, err := orchestrator.NewHMACTicketIssuer([]byte(hmacKey), "a2a-ticket-v1")
+		issuer, err := delegation.NewHMACTicketIssuer([]byte(hmacKey), "a2a-ticket-v1")
 		if err != nil {
 			return nil, fmt.Errorf("init A2A HS256 ticket issuer: %w", err)
 		}

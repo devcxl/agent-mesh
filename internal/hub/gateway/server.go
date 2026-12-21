@@ -28,31 +28,30 @@ import (
 	"github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
 	"github.com/devcxl/agent-mesh/internal/hub/auth"
+	"github.com/devcxl/agent-mesh/internal/hub/connectx"
 	"github.com/devcxl/agent-mesh/internal/hub/idempotency"
-	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
+	"github.com/devcxl/agent-mesh/internal/hub/taskboard"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
 
 const (
 	defaultLeaseSeconds            int32 = 60
 	defaultExecutionTimeoutSeconds int32 = 300
-	maxIdempotencyKeyLen                 = 160
-	gatewayIdempotencyTTL                = 24 * time.Hour
 )
 
 // ChatStreamer handles bidirectional StreamChat RPCs.
-// Wave 3 #13 (llmgw) implements this interface and is wired during consolidation.
+// (llmgw) implements this interface and is wired during consolidation.
 type ChatStreamer interface {
 	StreamChat(ctx context.Context, stream *connect.BidiStream[hubv1.StreamChatRequest, hubv1.StreamChatResponse]) error
 }
 
 // SessionFinalizer runs the task-aware terminal transition (session finish plus
-// board automation) inside the caller's transaction. orchestrator.BoardService
+// board automation) inside the caller's transaction. taskboard.BoardService
 // implements it; a nil finalizer falls back to the raw session_execution_finish
 // SQL path.
 type SessionFinalizer interface {
-	FinishTaskSessionTx(ctx context.Context, tx pgx.Tx, workspaceID, sessionID uuid.UUID, terminalStatus, terminalReason string, actorDeviceID *uuid.UUID, expectedFencingToken *int64) (orchestrator.SessionFinishResult, []orchestrator.PendingBoardEvent, error)
-	PublishEvents(ctx context.Context, workspaceID uuid.UUID, events []orchestrator.PendingBoardEvent)
+	FinishTaskSessionTx(ctx context.Context, tx pgx.Tx, workspaceID, sessionID uuid.UUID, terminalStatus, terminalReason string, actorDeviceID *uuid.UUID, expectedFencingToken *int64) (taskboard.SessionFinishResult, []taskboard.PendingBoardEvent, error)
+	PublishEvents(ctx context.Context, workspaceID uuid.UUID, events []taskboard.PendingBoardEvent)
 }
 
 // HTTPScopeAuthenticator extracts a fail-closed db.Scope from an HTTP request (e.g. for SSE endpoints).
@@ -213,8 +212,8 @@ func (s *Server) AcquireWorktreeLease(
 	}
 
 	idemKey := strings.TrimSpace(req.Msg.GetIdempotencyKey())
-	if len(idemKey) > maxIdempotencyKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
 	leaseOwnerID := strings.TrimSpace(req.Msg.GetLeaseOwnerId())
 	if len(leaseOwnerID) > 128 {
@@ -227,7 +226,7 @@ func (s *Server) AcquireWorktreeLease(
 		expectedTok = &v
 	}
 
-	reqHash := hashStrings("AcquireWorktreeLease", worktreeID.String(), sessionID.String(), scope.DeviceID.String(), fmt.Sprintf("%v", expectedTok), fmt.Sprintf("%d:%d:%s", leaseSeconds, timeoutSeconds, leaseOwnerID))
+	reqHash := connectx.HashPipeStrings("AcquireWorktreeLease", worktreeID.String(), sessionID.String(), scope.DeviceID.String(), fmt.Sprintf("%v", expectedTok), fmt.Sprintf("%d:%d:%s", leaseSeconds, timeoutSeconds, leaseOwnerID))
 
 	var resp *hubv1.AcquireWorktreeLeaseResponse
 	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
@@ -543,11 +542,11 @@ func (s *Server) SessionClaim(
 	}
 
 	idemKey := strings.TrimSpace(req.Msg.GetIdempotencyKey())
-	if len(idemKey) > maxIdempotencyKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
 
-	reqHash := hashStrings("SessionClaim", taskID.String(), sessionID.String(), uuidPtrStr(scope.DeviceID), fmt.Sprintf("%d", timeoutSeconds))
+	reqHash := connectx.HashPipeStrings("SessionClaim", taskID.String(), sessionID.String(), uuidPtrStr(scope.DeviceID), fmt.Sprintf("%d", timeoutSeconds))
 
 	var resp *hubv1.SessionClaimResponse
 	var claimedFresh bool
@@ -863,8 +862,8 @@ func (s *Server) SessionFinish(
 	}
 
 	idemKey := strings.TrimSpace(req.Msg.GetIdempotencyKey())
-	if len(idemKey) > maxIdempotencyKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
 	var termReason *string
 	if r := strings.TrimSpace(req.Msg.GetTerminalReason()); r != "" {
@@ -881,7 +880,7 @@ func (s *Server) SessionFinish(
 	// Best-effort force flush any buffered streaming blocks before finishing session.
 	_, _ = s.flusher.FlushAndEvictSession(ctx, sessionID)
 
-	reqHash := hashStrings("SessionFinish", sessionID.String(), termStatus, derefStr(termReason), uuidPtrStr(scope.DeviceID), fmt.Sprintf("%v", expectedTok))
+	reqHash := connectx.HashPipeStrings("SessionFinish", sessionID.String(), termStatus, connectx.DerefString(termReason), uuidPtrStr(scope.DeviceID), fmt.Sprintf("%v", expectedTok))
 
 	var resp *hubv1.SessionFinishResponse
 	var (
@@ -889,7 +888,7 @@ func (s *Server) SessionFinish(
 		newStatusStr  string
 		headMsgID     *uuid.UUID
 		taskReleased  bool
-		pendingEvents []orchestrator.PendingBoardEvent
+		pendingEvents []taskboard.PendingBoardEvent
 	)
 	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
 		if idemKey != "" {
@@ -938,7 +937,7 @@ func (s *Server) SessionFinish(
 		}
 
 		if s.board != nil {
-			res, events, err := s.board.FinishTaskSessionTx(ctx, tx, *scope.WorkspaceID, sessionID, termStatus, derefStr(termReason), scope.DeviceID, expectedTok)
+			res, events, err := s.board.FinishTaskSessionTx(ctx, tx, *scope.WorkspaceID, sessionID, termStatus, connectx.DerefString(termReason), scope.DeviceID, expectedTok)
 			if err != nil {
 				return err
 			}
@@ -998,8 +997,8 @@ func (s *Server) SessionFinish(
 
 			out := &hubv1.SessionFinishResponse{
 				Transitioned:    transitioned,
-				PreviousStatus:  derefStr(prevStatus),
-				Status:          derefStr(status),
+				PreviousStatus:  connectx.DerefString(prevStatus),
+				Status:          connectx.DerefString(status),
 				AlreadyTerminal: alreadyTerminal,
 				LeaseReleased:   leaseReleased,
 				TaskReleased:    tskReleased,
@@ -1009,8 +1008,8 @@ func (s *Server) SessionFinish(
 				out.TerminalAt = timestamppb.New(*terminalAt)
 			}
 			resp = out
-			prevStatusStr = derefStr(prevStatus)
-			newStatusStr = derefStr(status)
+			prevStatusStr = connectx.DerefString(prevStatus)
+			newStatusStr = connectx.DerefString(status)
 			taskReleased = tskReleased
 		}
 
@@ -1156,8 +1155,8 @@ func (s *Server) ReportDeviceEndpoints(
 	}
 
 	idemKey := strings.TrimSpace(req.Msg.GetIdempotencyKey())
-	if len(idemKey) > maxIdempotencyKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
 
 	var outEndpoints []*hubv1.DeviceEndpoint
@@ -1180,7 +1179,7 @@ func (s *Server) ReportDeviceEndpoints(
 		// because every endpoint write is an UPSERT keyed by
 		// (device_id, port, base_path).
 		if idemKey != "" && scope.WorkspaceID != nil {
-			cached, hit, err := s.claimIdempotency(ctx, tx, *scope.WorkspaceID, idemKey, "hub.ReportDeviceEndpoints", hashStrings("ReportDeviceEndpoints", scope.DeviceID.String(), protoVer, strings.Join(builtinKeys, ",")))
+			cached, hit, err := s.claimIdempotency(ctx, tx, *scope.WorkspaceID, idemKey, "hub.ReportDeviceEndpoints", connectx.HashPipeStrings("ReportDeviceEndpoints", scope.DeviceID.String(), protoVer, strings.Join(builtinKeys, ",")))
 			if err != nil {
 				return err
 			}
@@ -1282,7 +1281,7 @@ func (s *Server) ReportDeviceEndpoints(
 	return connect.NewResponse(resp), nil
 }
 
-// StreamChat delegates bidirectional chat streaming to the injectable ChatStreamer (#13).
+// StreamChat delegates bidirectional chat streaming to the injectable ChatStreamer.
 func (s *Server) StreamChat(
 	ctx context.Context,
 	stream *connect.BidiStream[hubv1.StreamChatRequest, hubv1.StreamChatResponse],
@@ -1324,8 +1323,8 @@ func (s *Server) PushMessageBlocks(
 	if idemKey == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key is required"))
 	}
-	if len(idemKey) > maxIdempotencyKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
 
 	blocks := req.Msg.GetBlocks()
@@ -1699,23 +1698,23 @@ func (s *Server) CreateCheckpoint(
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid message_id"))
 	}
 
-	worktreeID, err := parseOptionalUUID(req.Msg.GetWorktreeId(), "worktree_id")
+	worktreeID, err := connectx.ParseOptionalUUID(req.Msg.GetWorktreeId(), "worktree_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	parentCPID, err := parseOptionalUUID(req.Msg.GetParentCheckpointId(), "parent_checkpoint_id")
+	parentCPID, err := connectx.ParseOptionalUUID(req.Msg.GetParentCheckpointId(), "parent_checkpoint_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	diffAttID, err := parseOptionalUUID(req.Msg.GetDiffAttachmentId(), "diff_attachment_id")
+	diffAttID, err := connectx.ParseOptionalUUID(req.Msg.GetDiffAttachmentId(), "diff_attachment_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	bundleAttID, err := parseOptionalUUID(req.Msg.GetBundleAttachmentId(), "bundle_attachment_id")
+	bundleAttID, err := connectx.ParseOptionalUUID(req.Msg.GetBundleAttachmentId(), "bundle_attachment_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	compactedSnapID, err := parseOptionalUUID(req.Msg.GetCompactedUpToMessageIdSnapshot(), "compacted_up_to_message_id_snapshot")
+	compactedSnapID, err := connectx.ParseOptionalUUID(req.Msg.GetCompactedUpToMessageIdSnapshot(), "compacted_up_to_message_id_snapshot")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
@@ -1729,8 +1728,8 @@ func (s *Server) CreateCheckpoint(
 	}
 
 	idemKey := strings.TrimSpace(req.Msg.GetIdempotencyKey())
-	if len(idemKey) > maxIdempotencyKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
 
 	var summarySnap *string
@@ -1743,7 +1742,7 @@ func (s *Server) CreateCheckpoint(
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("fencing_token must be non-negative"))
 	}
 
-	reqHash := hashStrings("CreateCheckpoint", scope.WorkspaceID.String(), sessionID.String(), messageID.String(), req.Msg.GetLabel(), req.Msg.GetGitHeadSha(), req.Msg.GetGitTreeSha())
+	reqHash := connectx.HashPipeStrings("CreateCheckpoint", scope.WorkspaceID.String(), sessionID.String(), messageID.String(), req.Msg.GetLabel(), req.Msg.GetGitHeadSha(), req.Msg.GetGitTreeSha())
 
 	var resp *hubv1.CreateCheckpointResponse
 	err = db.WithScopeTx(ctx, s.pool, scope, func(ctx context.Context, tx pgx.Tx) error {
@@ -1879,7 +1878,7 @@ func (s *Server) PreflightRestoreCheckpoint(
 	if err != nil || checkpointID == uuid.Nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid checkpoint_id"))
 	}
-	requestedWorktree, err := parseOptionalUUID(req.Msg.GetWorktreeId(), "worktree_id")
+	requestedWorktree, err := connectx.ParseOptionalUUID(req.Msg.GetWorktreeId(), "worktree_id")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
@@ -1923,7 +1922,7 @@ func (s *Server) PreflightRestoreCheckpoint(
 			}
 			return err
 		}
-		cpWorktreeID, err := parseOptionalUUID(cp.GetWorktreeId(), "checkpoint worktree_id")
+		cpWorktreeID, err := connectx.ParseOptionalUUID(cp.GetWorktreeId(), "checkpoint worktree_id")
 		if err != nil {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("checkpoint has an invalid worktree id"))
 		}
@@ -1987,8 +1986,8 @@ func (s *Server) RestoreCheckpoint(
 	}
 
 	idemKey := strings.TrimSpace(req.Msg.GetIdempotencyKey())
-	if len(idemKey) > maxIdempotencyKeyLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("idempotency_key exceeds 160 characters"))
+	if err := idempotency.ValidateKey(idemKey); err != nil {
+		return nil, err
 	}
 
 	if req.Msg.GetFencingToken() < 0 {
@@ -1998,7 +1997,7 @@ func (s *Server) RestoreCheckpoint(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("Hub RestoreCheckpoint supports conversation-only rewind; worktree restore is disabled"))
 	}
 
-	reqHash := hashStrings("RestoreCheckpoint", scope.WorkspaceID.String(), sessionID.String(), checkpointID.String(), fmt.Sprintf("%d:%v", req.Msg.GetFencingToken(), req.Msg.GetCreateSafetySnapshot()))
+	reqHash := connectx.HashPipeStrings("RestoreCheckpoint", scope.WorkspaceID.String(), sessionID.String(), checkpointID.String(), fmt.Sprintf("%d:%v", req.Msg.GetFencingToken(), req.Msg.GetCreateSafetySnapshot()))
 
 	var resp *hubv1.RestoreCheckpointResponse
 	var currentStatus string
@@ -2055,7 +2054,7 @@ func (s *Server) RestoreCheckpoint(
 			}
 			return err
 		}
-		if cpWorktreeID, err := parseOptionalUUID(cp.GetWorktreeId(), "checkpoint worktree_id"); err != nil {
+		if cpWorktreeID, err := connectx.ParseOptionalUUID(cp.GetWorktreeId(), "checkpoint worktree_id"); err != nil {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("checkpoint has an invalid worktree id"))
 		} else if cpWorktreeID != nil && sessWorktreeID != nil && *cpWorktreeID != *sessWorktreeID {
 			return connect.NewError(connect.CodeFailedPrecondition,
@@ -2122,7 +2121,7 @@ func (s *Server) RestoreCheckpoint(
 		resp = &hubv1.RestoreCheckpointResponse{
 			RestoredCheckpoint:             cp,
 			NewHeadMessageId:               uuidPtrStr(newHead),
-			RestoredSummary:                derefStr(newSummary),
+			RestoredSummary:                connectx.DerefString(newSummary),
 			RestoredCompactedUpToMessageId: uuidPtrStr(newCompacted),
 			SummaryRestored:                shouldRestoreSummary,
 		}
@@ -2200,7 +2199,7 @@ func (s *Server) claimIdempotency(
 	requestHash string,
 ) (json.RawMessage, bool, error) {
 	payload, replayed, err := idempotency.AcquireHashed(
-		ctx, tx, wsID, key, operation, requestHash, s.now(), gatewayIdempotencyTTL,
+		ctx, tx, wsID, key, operation, requestHash, s.now(), idempotency.DefaultTTL,
 	)
 	if err != nil {
 		return nil, false, err
@@ -2336,17 +2335,17 @@ func scanCheckpointRow(row pgx.Row) (*hubv1.Checkpoint, error) {
 		MessageId:                      msgID.String(),
 		WorktreeId:                     uuidPtrStr(wtID),
 		ParentCheckpointId:             uuidPtrStr(parentCPID),
-		Label:                          derefStr(label),
-		GitHeadSha:                     derefStr(headSHA),
-		GitTreeSha:                     derefStr(treeSHA),
-		GitRefName:                     derefStr(refName),
+		Label:                          connectx.DerefString(label),
+		GitHeadSha:                     connectx.DerefString(headSHA),
+		GitTreeSha:                     connectx.DerefString(treeSHA),
+		GitRefName:                     connectx.DerefString(refName),
 		DiffAttachmentId:               uuidPtrStr(diffAttID),
 		AgentStateJson:                 string(agentState),
-		GitBranchName:                  derefStr(branchName),
+		GitBranchName:                  connectx.DerefString(branchName),
 		GitHeadDetached:                headDetached,
-		GitStageTreeSha:                derefStr(stageTreeSHA),
+		GitStageTreeSha:                connectx.DerefString(stageTreeSHA),
 		IsSafetySnapshot:               isSafety,
-		SessionSummarySnapshot:         derefStr(summarySnap),
+		SessionSummarySnapshot:         connectx.DerefString(summarySnap),
 		CompactedUpToMessageIdSnapshot: uuidPtrStr(compactedSnap),
 		BundleAttachmentId:             uuidPtrStr(bundleAttID),
 		RefStatus:                      dbCheckpointRefStatusToProto(refStatus),
@@ -2419,36 +2418,12 @@ func writeHTTPDBError(w http.ResponseWriter, err error) {
 	}
 }
 
-func parseOptionalUUID(raw, field string) (*uuid.UUID, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return nil, nil
-	}
-	id, err := uuid.Parse(trimmed)
-	if err != nil || id == uuid.Nil {
-		return nil, fmt.Errorf("invalid %s", field)
-	}
-	return &id, nil
-}
-
 func nullableStr(s string) *string {
 	t := strings.TrimSpace(s)
 	if t == "" {
 		return nil
 	}
 	return &t
-}
-
-func derefStr(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
-}
-
-func hashStrings(parts ...string) string {
-	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
-	return hex.EncodeToString(sum[:])
 }
 
 func numericToUSDString(n pgtype.Numeric) (string, error) {

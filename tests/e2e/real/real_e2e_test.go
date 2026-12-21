@@ -40,7 +40,7 @@ func TestRealBinariesEndToEnd(t *testing.T) {
 	t.Run("daemon_restart_pending_turn", func(t *testing.T) { testDaemonRestartPendingTurn(t, f) })
 	t.Run("daemon_approval", func(t *testing.T) { testDaemonApproval(t, f) })
 	t.Run("daemon_approval_restart", func(t *testing.T) { testDaemonApprovalRestart(t, f) })
-	t.Run("admin_phase_a", func(t *testing.T) { testAdminPhaseA(t, f) })
+	t.Run("admin_phase_a", func(t *testing.T) { testAdminConsole(t, f) })
 	t.Run("admin_a2a_list", func(t *testing.T) { testAdminA2AList(t, f) })
 	t.Run("admin_phase_b1", func(t *testing.T) { testAdminPhaseB1(t, f) })
 	t.Run("admin_usage_snapshots", func(t *testing.T) { testAdminUsageSnapshots(t, f) })

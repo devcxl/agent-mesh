@@ -17,7 +17,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
 	"github.com/devcxl/agent-mesh/internal/llm/classify"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
@@ -613,7 +613,7 @@ func truncate(value string, maxRunes int) string {
 // classificationCostUSD converts provider-reported token usage into USD using
 // the fixed-point pricing helpers. It reports false when no positive cost can be
 // derived, so the cost counter is not polluted with meaningless zero samples.
-func classificationCostUSD(pricing catalog.ModelPricingMicros, usage classify.TokenUsage) (float64, bool) {
+func classificationCostUSD(pricing modelcatalog.ModelPricingMicros, usage classify.TokenUsage) (float64, bool) {
 	if pricing.InputUSD == 0 && pricing.OutputUSD == 0 {
 		return 0, false
 	}

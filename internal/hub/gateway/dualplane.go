@@ -31,6 +31,8 @@ import (
 	"github.com/devcxl/agent-mesh/gen/proto/tagging/v1/taggingv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/task/v1/taskv1connect"
 	"github.com/devcxl/agent-mesh/gen/proto/tool/v1/toolv1connect"
+	"github.com/devcxl/agent-mesh/internal/hub/webui"
+	"github.com/devcxl/agent-mesh/internal/hub/wss"
 )
 
 const (
@@ -55,32 +57,31 @@ type ReadinessChecker interface {
 
 // ServerDeps holds the ConnectRPC handlers and HTTP dependencies mounted by DualPlaneServer.
 type ServerDeps struct {
-	AuthService                authv1connect.AuthServiceHandler
-	AdminService               adminv1connect.AdminServiceHandler
-	EnrollmentService          enrollmentv1connect.EnrollmentServiceHandler
-	VaultService               hubv1connect.VaultServiceHandler
-	StorageService             hubv1connect.StorageServiceHandler
-	HubControlService          hubv1connect.HubControlServiceHandler
-	CheckpointService          hubv1connect.CheckpointServiceHandler
-	ApprovalService            hubv1connect.ApprovalServiceHandler
-	NotificationChannelService authv1connect.NotificationChannelServiceHandler
-	NotificationService        notificationv1connect.NotificationServiceHandler
-	TaskBoardService           taskv1connect.TaskBoardServiceHandler
-	TaggingService             taggingv1connect.TaggingServiceHandler
-	TaskGraphService           taskv1connect.TaskGraphServiceHandler
-	BuiltinToolService         toolv1connect.BuiltinToolServiceHandler
-	DelegationService          a2av1connect.DelegationServiceHandler
-	LocalStorageHandler        http.Handler
-	GatewayServer              *Server
-	WebFS                      fs.FS
-	Interceptors               []connect.Interceptor
+	AuthService         authv1connect.AuthServiceHandler
+	AdminService        adminv1connect.AdminServiceHandler
+	EnrollmentService   enrollmentv1connect.EnrollmentServiceHandler
+	VaultService        hubv1connect.VaultServiceHandler
+	StorageService      hubv1connect.StorageServiceHandler
+	HubControlService   hubv1connect.HubControlServiceHandler
+	CheckpointService   hubv1connect.CheckpointServiceHandler
+	ApprovalService     hubv1connect.ApprovalServiceHandler
+	NotificationService notificationv1connect.NotificationServiceHandler
+	TaskBoardService    taskv1connect.TaskBoardServiceHandler
+	TaggingService      taggingv1connect.TaggingServiceHandler
+	TaskGraphService    taskv1connect.TaskGraphServiceHandler
+	BuiltinToolService  toolv1connect.BuiltinToolServiceHandler
+	DelegationService   a2av1connect.DelegationServiceHandler
+	LocalStorageHandler http.Handler
+	GatewayServer       *Server
+	WebFS               fs.FS
+	Interceptors        []connect.Interceptor
 	// WSSTunnelAuthenticator enables the 443/TCP WSS control-plane fallback tunnel on the
 	// public plane when non-nil. The tunnel backend is the internal WireGuard-plane mux so
 	// tunneled RPCs observe identical handlers, interceptors and db.Scope semantics.
-	WSSTunnelAuthenticator TunnelAuthenticator
+	WSSTunnelAuthenticator wss.TunnelAuthenticator
 	// WSSTunnelConfig optionally overrides tunnel defaults. Backend and Authenticator are
 	// always set by the dual-plane server.
-	WSSTunnelConfig *TunnelConfig
+	WSSTunnelConfig *wss.TunnelConfig
 	// Readiness is pinged by /readyz. It should only cover cheap, critical
 	// dependencies (for example the database Ping). /healthz never calls it.
 	// A nil checker makes /readyz report 503 (readiness is not configured).
@@ -185,7 +186,7 @@ type DualPlaneServer struct {
 	publicServer    *http.Server
 	publicTLSConfig *tls.Config
 	autocertMgr     *autocert.Manager
-	tunnel          *tunnelHandler
+	tunnel          *wss.TunnelHandler
 }
 
 // NewDualPlaneServer constructs the internal and public muxes, guards, rate limiters,
@@ -246,16 +247,8 @@ func NewDualPlaneServer(cfg DualPlaneConfig, deps ServerDeps) (*DualPlaneServer,
 	if deps.ApprovalService != nil {
 		mountBoth(hubv1connect.NewApprovalServiceHandler(deps.ApprovalService, handlerOpts...))
 	}
-	if deps.NotificationChannelService != nil {
-		mountBoth(authv1connect.NewNotificationChannelServiceHandler(deps.NotificationChannelService, handlerOpts...))
-	}
 	if deps.NotificationService != nil {
 		mountBoth(notificationv1connect.NewNotificationServiceHandler(deps.NotificationService, handlerOpts...))
-	} else if deps.NotificationChannelService != nil || deps.AdminService != nil {
-		mountBoth(notificationv1connect.NewNotificationServiceHandler(
-			NewNotificationServiceAdapter(deps.NotificationChannelService, deps.AdminService),
-			handlerOpts...,
-		))
 	}
 	if deps.TaskBoardService != nil {
 		mountBoth(taskv1connect.NewTaskBoardServiceHandler(deps.TaskBoardService, handlerOpts...))
@@ -267,7 +260,7 @@ func NewDualPlaneServer(cfg DualPlaneConfig, deps ServerDeps) (*DualPlaneServer,
 		mountBoth(taskv1connect.NewTaskGraphServiceHandler(deps.TaskGraphService, handlerOpts...))
 	}
 
-	// A2A delegation (#21). Tickets are self-authenticating (HS256) and the global
+	// A2A delegation. Tickets are self-authenticating (HS256) and the global
 	// auth interceptor still applies, so both planes can host the same handler.
 	if deps.DelegationService != nil {
 		mountBoth(a2av1connect.NewDelegationServiceHandler(deps.DelegationService, handlerOpts...))
@@ -302,26 +295,26 @@ func NewDualPlaneServer(cfg DualPlaneConfig, deps ServerDeps) (*DualPlaneServer,
 
 	// Weak-network 443/TCP WSS control-plane fallback: mounted only when an authenticator is
 	// configured, so the public plane is unchanged by default.
-	var tunnelServer *tunnelHandler
+	var tunnelServer *wss.TunnelHandler
 	if deps.WSSTunnelAuthenticator != nil {
-		tunnelCfg := TunnelConfig{}
+		tunnelCfg := wss.TunnelConfig{}
 		if deps.WSSTunnelConfig != nil {
 			tunnelCfg = *deps.WSSTunnelConfig
 		}
 		tunnelCfg.Backend = http.Handler(internalMux)
 		tunnelCfg.Authenticator = deps.WSSTunnelAuthenticator
-		tunnelHTTP, tunnelErr := NewTunnelHandler(tunnelCfg)
+		tunnelHTTP, tunnelErr := wss.NewTunnelHandler(tunnelCfg)
 		if tunnelErr != nil {
 			return nil, tunnelErr
 		}
-		publicMux.Handle(TunnelPath, tunnelHTTP)
-		if handler, ok := tunnelHTTP.(*tunnelHandler); ok {
+		publicMux.Handle(wss.TunnelPath, tunnelHTTP)
+		if handler, ok := tunnelHTTP.(*wss.TunnelHandler); ok {
 			tunnelServer = handler
 		}
 	}
 
 	// Static PWA / Web light-client fallback on public plane.
-	publicMux.Handle("/", NewWebHandler(deps.WebFS))
+	publicMux.Handle("/", webui.NewWebHandler(deps.WebFS))
 
 	limiter := newKeyedRateLimiter(
 		rate.Limit(cfg.RateLimitRPS),

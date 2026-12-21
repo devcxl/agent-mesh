@@ -13,7 +13,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
-	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
+	"github.com/devcxl/agent-mesh/internal/hub/delegation"
 )
 
 func a2aTicketTestLogger() *slog.Logger {
@@ -48,7 +48,7 @@ func TestNewA2ATicketIssuerSelection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := issuer.(*orchestrator.HMACTicketIssuer); !ok {
+		if _, ok := issuer.(*delegation.HMACTicketIssuer); !ok {
 			t.Fatalf("issuer = %T, want *HMACTicketIssuer", issuer)
 		}
 	})
@@ -58,11 +58,11 @@ func TestNewA2ATicketIssuerSelection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		edIssuer, ok := issuer.(*orchestrator.Ed25519TicketIssuer)
+		edIssuer, ok := issuer.(*delegation.Ed25519TicketIssuer)
 		if !ok {
 			t.Fatalf("issuer = %T, want *Ed25519TicketIssuer", issuer)
 		}
-		if edIssuer.KeyID() != orchestrator.DefaultDelegationTicketEd25519KeyID {
+		if edIssuer.KeyID() != delegation.DefaultDelegationTicketEd25519KeyID {
 			t.Fatalf("default kid = %q", edIssuer.KeyID())
 		}
 	})
@@ -75,7 +75,7 @@ func TestNewA2ATicketIssuerSelection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := issuer.(*orchestrator.Ed25519TicketIssuer); !ok {
+		if _, ok := issuer.(*delegation.Ed25519TicketIssuer); !ok {
 			t.Fatalf("issuer = %T, want *Ed25519TicketIssuer", issuer)
 		}
 	})
@@ -110,7 +110,7 @@ func TestA2AEd25519IssuerTokenHeaderAndSignature(t *testing.T) {
 		t.Fatal(err)
 	}
 	delegationID := uuid.NewString()
-	claims := orchestrator.DelegationTicketClaims{
+	claims := delegation.DelegationTicketClaims{
 		RegisteredClaims: jwt.RegisteredClaims{ID: uuid.NewString()},
 		WorkspaceID:      uuid.NewString(),
 		DelegationID:     delegationID,
@@ -124,7 +124,7 @@ func TestA2AEd25519IssuerTokenHeaderAndSignature(t *testing.T) {
 		if tok.Method.Alg() != jwt.SigningMethodEdDSA.Alg() {
 			t.Fatalf("alg = %v, want EdDSA", tok.Method.Alg())
 		}
-		if kid, _ := tok.Header["kid"].(string); kid != orchestrator.DefaultDelegationTicketEd25519KeyID {
+		if kid, _ := tok.Header["kid"].(string); kid != delegation.DefaultDelegationTicketEd25519KeyID {
 			t.Fatalf("kid = %q", kid)
 		}
 		return edPub, nil

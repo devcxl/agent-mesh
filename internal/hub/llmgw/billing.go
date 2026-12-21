@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/devcxl/agent-mesh/internal/db"
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
 	"github.com/devcxl/agent-mesh/internal/llm/chat"
 	"github.com/devcxl/agent-mesh/internal/protocol"
 )
@@ -53,7 +53,7 @@ type SettlementResult struct {
 
 // ComputeMessageCost computes exact 6-decimal fixed-point USD cost from integer token counts
 // and ModelPricingMicros without ever touching float64.
-func ComputeMessageCost(pricing catalog.ModelPricingMicros, usage chat.TokenUsage) (protocol.USDAmount, error) {
+func ComputeMessageCost(pricing modelcatalog.ModelPricingMicros, usage chat.TokenUsage) (protocol.USDAmount, error) {
 	if usage.InputTokens < 0 || usage.OutputTokens < 0 || usage.CacheReadTokens < 0 || usage.CacheWriteTokens < 0 {
 		return 0, fmt.Errorf("%w: token counts must be non-negative", ErrInvalidCostAmount)
 	}

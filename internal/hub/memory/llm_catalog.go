@@ -13,7 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/devcxl/agent-mesh/internal/hub/catalog"
+	"github.com/devcxl/agent-mesh/internal/hub/modelcatalog"
 	"github.com/devcxl/agent-mesh/internal/hub/vault"
 	"github.com/devcxl/agent-mesh/internal/llm/chat"
 	"github.com/devcxl/agent-mesh/internal/protocol"
@@ -38,12 +38,12 @@ type SecretDecryptor interface {
 }
 
 // CatalogReader is the narrow model-catalog surface used to resolve an extraction
-// model. *catalog.Service satisfies it without exposing catalog RPCs to the worker.
+// model. *modelcatalog.Service satisfies it without exposing catalog RPCs to the worker.
 type CatalogReader interface {
-	GetModel(ctx context.Context, id uuid.UUID) (*catalog.ModelRecord, error)
-	ListModelRecords(ctx context.Context, providerID *uuid.UUID, enabledOnly bool) ([]catalog.ModelRecord, error)
-	GetProvider(ctx context.Context, id uuid.UUID) (*catalog.ModelProviderRecord, error)
-	ListProviders(ctx context.Context, enabledOnly bool) ([]catalog.ModelProviderRecord, error)
+	GetModel(ctx context.Context, id uuid.UUID) (*modelcatalog.ModelRecord, error)
+	ListModelRecords(ctx context.Context, providerID *uuid.UUID, enabledOnly bool) ([]modelcatalog.ModelRecord, error)
+	GetProvider(ctx context.Context, id uuid.UUID) (*modelcatalog.ModelProviderRecord, error)
+	ListProviders(ctx context.Context, enabledOnly bool) ([]modelcatalog.ModelProviderRecord, error)
 }
 
 // ModelSelector identifies the extraction model. ModelID takes precedence over
@@ -107,12 +107,12 @@ func ResolveExtractionModel(
 	if err != nil {
 		return nil, fmt.Errorf("%w: list providers: %v", ErrExtractionProviderNotFound, err)
 	}
-	providerByID := make(map[uuid.UUID]catalog.ModelProviderRecord, len(providers))
+	providerByID := make(map[uuid.UUID]modelcatalog.ModelProviderRecord, len(providers))
 	for _, p := range providers {
 		providerByID[p.ID] = p
 	}
 
-	var override *catalog.ModelProviderRecord
+	var override *modelcatalog.ModelProviderRecord
 	if sel.Provider != "" {
 		override, err = findProvider(providers, sel.Provider)
 		if err != nil {
@@ -187,7 +187,7 @@ func (s ModelSelector) normalized() (ModelSelector, error) {
 	return s, nil
 }
 
-func findProvider(providers []catalog.ModelProviderRecord, ref string) (*catalog.ModelProviderRecord, error) {
+func findProvider(providers []modelcatalog.ModelProviderRecord, ref string) (*modelcatalog.ModelProviderRecord, error) {
 	if id, err := uuid.Parse(ref); err == nil && id != uuid.Nil {
 		for i := range providers {
 			if providers[i].ID == id {
@@ -208,13 +208,13 @@ func selectModel(
 	ctx context.Context,
 	cat CatalogReader,
 	sel ModelSelector,
-	override *catalog.ModelProviderRecord,
-) (*catalog.ModelRecord, error) {
+	override *modelcatalog.ModelProviderRecord,
+) (*modelcatalog.ModelRecord, error) {
 	if sel.ModelID != "" {
 		id, _ := uuid.Parse(sel.ModelID)
 		model, err := cat.GetModel(ctx, id)
 		if err != nil {
-			if errors.Is(err, catalog.ErrModelNotFound) {
+			if errors.Is(err, modelcatalog.ErrModelNotFound) {
 				return nil, fmt.Errorf("%w: %s", ErrExtractionModelNotFound, sel.ModelID)
 			}
 			return nil, fmt.Errorf("%w: %v", ErrExtractionModelNotFound, err)
@@ -229,7 +229,7 @@ func selectModel(
 	if err != nil {
 		return nil, fmt.Errorf("%w: list models: %v", ErrExtractionModelNotFound, err)
 	}
-	var matches []catalog.ModelRecord
+	var matches []modelcatalog.ModelRecord
 	for _, model := range models {
 		if !strings.EqualFold(strings.TrimSpace(model.ModelCode), sel.ModelCode) {
 			continue
@@ -249,7 +249,7 @@ func selectModel(
 	}
 }
 
-func decryptProviderKey(ctx context.Context, secrets SecretDecryptor, provider catalog.ModelProviderRecord) (string, error) {
+func decryptProviderKey(ctx context.Context, secrets SecretDecryptor, provider modelcatalog.ModelProviderRecord) (string, error) {
 	if provider.SecretID == nil {
 		return "", nil
 	}

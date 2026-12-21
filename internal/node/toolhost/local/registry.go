@@ -226,7 +226,7 @@ func (r *Registry) Execute(ctx context.Context, name string, rawArgs json.RawMes
 // checkWindowsLaunchPolicy enforces the fail-closed Windows posture for tools that
 // run through the sandbox launcher. On non-Windows hosts the probe platform flag is
 // false and this is a no-op. High-risk tools must not silently downgrade when
-// AppContainer cannot be applied (#42). A blocked launch is denied immediately:
+// AppContainer cannot be applied. A blocked launch is denied immediately:
 // no approval prompt is surfaced for an operation that can never run.
 func (r *Registry) checkWindowsLaunchPolicy(ctx context.Context, name string, rawArgs json.RawMessage) error {
 	security := r.env.WindowsSecurity

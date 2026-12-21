@@ -13,7 +13,7 @@ import (
 
 	hubv1connect "github.com/devcxl/agent-mesh/gen/proto/hub/v1/hubv1connect"
 	"github.com/devcxl/agent-mesh/internal/db"
-	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
+	"github.com/devcxl/agent-mesh/internal/hub/taskboard"
 )
 
 // multiturnFixture seeds an isolated workspace for the multi-turn session
@@ -289,7 +289,7 @@ func seedMultiTurnFixture(t *testing.T, sysPool *pgxpool.Pool) *multiturnFixture
 
 // startMultiTurnServer starts the gateway with one fixed actor scope and returns
 // the control client plus the server (for broker/topic assertions).
-func startMultiTurnServer(t *testing.T, pool *pgxpool.Pool, scope db.Scope, board *orchestrator.BoardService) (hubv1connect.HubControlServiceClient, *Server) {
+func startMultiTurnServer(t *testing.T, pool *pgxpool.Pool, scope db.Scope, board *taskboard.BoardService) (hubv1connect.HubControlServiceClient, *Server) {
 	t.Helper()
 	var boardFinalizer SessionFinalizer
 	if board != nil {
@@ -310,9 +310,9 @@ func startMultiTurnServer(t *testing.T, pool *pgxpool.Pool, scope db.Scope, boar
 	return hubv1connect.NewHubControlServiceClient(ts.Client(), ts.URL), srv
 }
 
-func mustNewBoard(t *testing.T, appPool *pgxpool.Pool) *orchestrator.BoardService {
+func mustNewBoard(t *testing.T, appPool *pgxpool.Pool) *taskboard.BoardService {
 	t.Helper()
-	board, err := orchestrator.NewBoardService(appPool)
+	board, err := taskboard.NewBoardService(appPool)
 	if err != nil {
 		t.Fatalf("NewBoardService: %v", err)
 	}

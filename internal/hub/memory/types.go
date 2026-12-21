@@ -1,4 +1,4 @@
-// Package memory implements long-term memory extraction (Issue #23 / T6.1):
+// Package memory implements long-term memory extraction:
 // a durable lease-based extraction queue, trust-aware extraction, acyclic
 // supersede chains, and hybrid HNSW + pg_trgm retrieval fused with Reciprocal
 // Rank Fusion.

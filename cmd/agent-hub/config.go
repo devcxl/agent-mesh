@@ -13,9 +13,10 @@ import (
 
 	"github.com/devcxl/agent-mesh/internal/hub/admin"
 	"github.com/devcxl/agent-mesh/internal/hub/auth/oidcprovider"
+	"github.com/devcxl/agent-mesh/internal/hub/delegation"
 	"github.com/devcxl/agent-mesh/internal/hub/gateway"
-	"github.com/devcxl/agent-mesh/internal/hub/orchestrator"
 	"github.com/devcxl/agent-mesh/internal/hub/reaper"
+	"github.com/devcxl/agent-mesh/internal/hub/taskboard"
 )
 
 // Config holds runtime configuration for agent-hub loaded from environment variables and flags.
@@ -101,7 +102,7 @@ type Config struct {
 	// snapshot sweep. Zero disables it.
 	UsageSnapshotSweepInterval time.Duration
 
-	// Long-term memory extraction (Issue #46). Extractor is deterministic or llm;
+	// Long-term memory extraction. Extractor is deterministic or llm;
 	// the llm path resolves a model catalog row and decrypts its provider secret.
 	MemoryExtractor string
 	MemoryModelID   string
@@ -175,7 +176,7 @@ func LoadConfigFromEnv() Config {
 		S3ForcePathStyle:           envBoolWarn("AGENT_MESH_S3_FORCE_PATH_STYLE", false, &warnings),
 		StorageGCInterval:          envDurationAllowZeroWarn("AGENT_MESH_STORAGE_GC_INTERVAL", time.Minute, &warnings),
 		ReaperInterval:             envDurationWarn("AGENT_MESH_REAPER_INTERVAL", reaper.DefaultInterval, &warnings),
-		QueueDispatchInterval:      envDurationAllowZeroWarn("AGENT_MESH_QUEUE_DISPATCH_INTERVAL", orchestrator.DefaultQueueDispatchInterval, &warnings),
+		QueueDispatchInterval:      envDurationAllowZeroWarn("AGENT_MESH_QUEUE_DISPATCH_INTERVAL", taskboard.DefaultQueueDispatchInterval, &warnings),
 		QueueMetricsInterval:       envDurationAllowZeroWarn("AGENT_MESH_QUEUE_METRICS_INTERVAL", defaultQueueMetricsInterval, &warnings),
 		UsageSnapshotSweepInterval: envDurationAllowZeroWarn("AGENT_MESH_USAGE_SNAPSHOT_SWEEP_INTERVAL", admin.DefaultUsageSnapshotSweepInterval, &warnings),
 		ReaperLimit:                int32(envIntWarn("AGENT_MESH_REAPER_LIMIT", int(reaper.DefaultLimit), &warnings)),
@@ -210,7 +211,7 @@ func (c Config) ValidateServe() error {
 		return errors.New("AGENT_MESH_A2A_TICKET_KEY must be at least 16 bytes when set")
 	}
 	if c.A2ATicketEd25519PrivateKey != "" {
-		if _, err := orchestrator.ParseEd25519TicketPrivateKey(c.A2ATicketEd25519PrivateKey); err != nil {
+		if _, err := delegation.ParseEd25519TicketPrivateKey(c.A2ATicketEd25519PrivateKey); err != nil {
 			return fmt.Errorf("AGENT_MESH_A2A_TICKET_ED25519_PRIVATE_KEY is invalid: %w", err)
 		}
 	}
