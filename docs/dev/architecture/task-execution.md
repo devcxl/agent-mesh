@@ -6,8 +6,9 @@ and the `waiting_input` promotion gate. Headless work discovery landed as
 step 2), and the resident multi-session `agent-node --daemon` (step 3) consumes
 it: it claims queued sessions and pending follow-ups, resumes pending approval
 batches across node restarts (#154), runs one turn, and parks each session back
-in `waiting_input`. Automatic desktop node hand-off / auto-follow for newly
-started sessions and the queued/reused-session UI remain the next lane.
+in `waiting_input`. The same-machine single-session desktop hand-off landed
+for [#85](https://github.com/devcxl/agent-mesh/issues/85) (see below); the
+queued/reused-session UI and desktop auto-follow remain the next lane.
 
 This note records the invariants behind `StartTaskSession` so future work does
 not reintroduce duplicate sessions or capacity overruns.
@@ -390,11 +391,36 @@ new approval (there is no automatic replay/backfill). Restoring a checkpoint
 worktree depends on the live lease guard snapshot and session id, and a stale
 pre-pause token is rejected.
 
+## Desktop single-session handoff (#85)
+
+For a same-machine desktop running single-session mode, `StartTaskSession` and
+the board move auto-start response carry the effective `worktree_id` and
+`device_id` binding in addition to the session id. The desktop then:
+
+1. resolves the local device's registered worktree through
+   `HubControlService.ListWorktrees` and checks `local_path` exists;
+2. launches one `agent-node` with `--workspace-id`, `--session-id`,
+   `--worktree-id`, `--worktree-dir` plus explicit `--daemon=false
+   --follow=false`, the configured `--config`, and the configured node
+   environment, so a setup-generated `node.json` with `daemon=true` cannot
+   turn the handoff into a daemon;
+3. observes `queued -> claimed -> node_started -> running` (plus `failed` /
+   `completed`) in Desktop state. Offline/queued sessions show the Hub queue
+   reason (for example `device_offline`); worktree/device/path/binary/process
+   failures carry a machine reason and a retry action.
+
+Repeated starts for the same session id are idempotent: a live or completed
+handoff never spawns a second process, and only an explicit retry re-arms a
+failed handoff. Daemon-mode configurations keep using `WaitForWork` discovery
+instead. Manual static `agent-node` arguments remain supported as a
+troubleshooting fallback, and the desktop supervisor does not start its
+settings-driven child while a handoff process holds the local node slot.
+
 ## Next lane
 
 Still open in [#140](https://github.com/devcxl/agent-mesh/issues/140):
 
-- desktop supervisor auto-follow/autostart for newly created sessions;
+- desktop supervisor auto-follow for newly created sessions;
 - the queued/reused-session UI surface.
 
 The daemon does not create worktrees or sessions; the Hub still owns start,

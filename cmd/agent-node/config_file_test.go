@@ -238,3 +238,44 @@ func TestSaveNodeConfigFileAtomic0600NoSecretFields(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigHandoffOverridesDaemonConfig(t *testing.T) {
+	isolateNodeConfigEnv(t)
+	dir := t.TempDir()
+	tokenPath := filepath.Join(dir, "node.token")
+	if err := os.WriteFile(tokenPath, []byte("handoff-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workDir := filepath.Join(dir, "worktree")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "node.json")
+	raw := `{"hub_url":"http://127.0.0.1:7443","token_file":"` + tokenPath + `","workspace_id":"11111111-1111-4111-8111-111111111111","daemon":true,"max_sessions":4}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Desktop handoff forces single-session mode even though setup writes daemon=true.
+	t.Setenv("AGENT_MESH_DAEMON", "1")
+	cfg, err := LoadConfig([]string{
+		"--config", cfgPath,
+		"--daemon=false",
+		"--follow=false",
+		"--workspace-id", "11111111-1111-4111-8111-111111111111",
+		"--session-id", "22222222-2222-4222-8222-222222222222",
+		"--worktree-id", "33333333-3333-4333-8333-333333333333",
+		"--worktree-dir", workDir,
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("LoadConfig handoff: %v", err)
+	}
+	if cfg.Daemon || cfg.Follow {
+		t.Fatalf("handoff flags did not override config/env: daemon=%v follow=%v", cfg.Daemon, cfg.Follow)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("handoff config should validate as single-session: %v", err)
+	}
+	if cfg.Token != "handoff-token" || cfg.WorktreeDir != workDir || cfg.WorktreeID != "33333333-3333-4333-8333-333333333333" {
+		t.Fatalf("handoff config = %+v", cfg)
+	}
+}

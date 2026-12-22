@@ -14,6 +14,7 @@ type nodeRunArgs struct {
 	stateDir     string
 	socket       string
 	follow       bool
+	handoff      bool
 	maxTurns     int
 	daemon       bool
 	maxSessions  int
@@ -64,6 +65,11 @@ func (h *harness) startNode(args nodeRunArgs) *managedProcess {
 			argv = append(argv, "--max-sessions", strconv.Itoa(args.maxSessions))
 		}
 	} else {
+		if args.handoff {
+			// Matches the desktop handoff arguments: explicitly force
+			// single-session mode even if node.json says daemon=true.
+			argv = append(argv, "--daemon=false", "--follow=false")
+		}
 		argv = append(argv,
 			"--workspace-id", args.workspace,
 			"--session-id", args.sessionID,

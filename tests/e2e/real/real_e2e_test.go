@@ -1,11 +1,17 @@
 package real_e2e
 
 import (
+	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
+	"github.com/google/uuid"
+
 	hubv1 "github.com/devcxl/agent-mesh/gen/proto/hub/v1"
+	taskv1 "github.com/devcxl/agent-mesh/gen/proto/task/v1"
 )
 
 // TestRealBinariesEndToEnd proves user-visible features against the built Hub,
@@ -16,6 +22,7 @@ func TestRealBinariesEndToEnd(t *testing.T) {
 	f := newE2EFixture(t)
 
 	t.Run("no_tool_turn", func(t *testing.T) { testNoToolTurn(t, f) })
+	t.Run("single_session_handoff", func(t *testing.T) { testSingleSessionHandoff(t, f) })
 	t.Run("attachments", func(t *testing.T) { testAttachments(t, f) })
 	t.Run("tagging_policy", func(t *testing.T) { testTaggingPolicy(t, f) })
 	t.Run("manual_task_tags", func(t *testing.T) { testManualTaskTags(t, f) })
@@ -132,4 +139,74 @@ func testNoToolTurn(t *testing.T, f *e2eFixture) {
 	if last.GetRole() != hubv1.MessageRole_MESSAGE_ROLE_ASSISTANT {
 		t.Fatalf("last message role = %s, want assistant", last.GetRole())
 	}
+}
+
+// testSingleSessionHandoff proves the formal single-session handoff contract:
+// the CLI-registered worktree is discoverable through ListWorktrees, the
+// StartTaskSession response carries the resolved session worktree/device, and
+// a real Node launched with those values (forcing single-session mode) leases
+// the worktree and completes one turn.
+func testSingleSessionHandoff(t *testing.T, f *e2eFixture) {
+	taskID := f.newTask(t, "Single-session handoff task", realE2EPrompt)
+	resp, err := f.clients.board.StartTaskSession(context.Background(), connect.NewRequest(&taskv1.StartTaskSessionRequest{
+		WorkspaceId:    f.boot.WorkspaceID,
+		TaskId:         taskID,
+		AgentId:        f.agentID,
+		IdempotencyKey: "real-e2e-handoff-" + uuid.NewString(),
+	}))
+	if err != nil {
+		t.Fatalf("StartTaskSession(handoff): %v", err)
+	}
+	if resp.Msg.GetQueued() {
+		t.Fatalf("handoff start unexpectedly queued: %s", resp.Msg.GetQueueReason())
+	}
+	sessionID := resp.Msg.GetSessionId()
+	if resp.Msg.GetWorktreeId() != f.worktree || resp.Msg.GetDeviceId() != f.device.DeviceID {
+		t.Fatalf("start response worktree/device = %q/%q, want %s/%s",
+			resp.Msg.GetWorktreeId(), resp.Msg.GetDeviceId(), f.worktree, f.device.DeviceID)
+	}
+
+	// The desktop resolves the registered local_path from ListWorktrees.
+	listResp, err := f.clients.hub.ListWorktrees(context.Background(), connect.NewRequest(&hubv1.ListWorktreesRequest{
+		DeviceId: f.device.DeviceID,
+	}))
+	if err != nil {
+		t.Fatalf("ListWorktrees(handoff): %v", err)
+	}
+	localPath := ""
+	for _, wt := range listResp.Msg.GetWorktrees() {
+		if wt.GetId() == resp.Msg.GetWorktreeId() {
+			localPath = wt.GetLocalPath()
+		}
+	}
+	if localPath != f.repoDir {
+		t.Fatalf("ListWorktrees local_path = %q, want %q", localPath, f.repoDir)
+	}
+
+	before := f.stub.Count(stubKindText)
+	node := f.startNode(t, nodeRunArgs{
+		name:       "agent-node-handoff",
+		hubURL:     f.hubURL,
+		workspace:  f.boot.WorkspaceID,
+		sessionID:  sessionID,
+		worktreeID: resp.Msg.GetWorktreeId(),
+		repoDir:    localPath,
+		modelID:    f.modelID,
+		token:      f.device.SessionToken,
+		stateDir:   filepath.Join(f.h.tempDir, "node-state-handoff"),
+		socket:     filepath.Join(f.h.tempDir, "node-handoff.sock"),
+		handoff:    true,
+	})
+	if err := node.wait(2 * time.Minute); err != nil {
+		t.Fatalf("handoff agent-node failed: %v\n%s", err, f.h.logTail("agent-node-handoff"))
+	}
+	if got := f.stub.Count(stubKindText); got != before+1 {
+		t.Fatalf("model stub text requests = %d, want %d", got, before+1)
+	}
+	final := f.h.readSessionState(sessionID, f.repoDir)
+	f.h.assertCompleted(t, final, sessionID)
+	if final.assistantCount != 1 || final.textContent != realE2EReply {
+		t.Fatalf("handoff turn state = %+v", final)
+	}
+	assertRepoUnchanged(t, f.repoDir, f.baseSHA)
 }
