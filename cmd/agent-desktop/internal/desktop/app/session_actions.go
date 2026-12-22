@@ -522,6 +522,7 @@ func (a *App) RetryRestoreCheckpoint() {
 		status = a.restoreStatuses[sessionID]
 	}
 	offline := a.state.Offline
+	liveFencing := a.state.Node.FencingToken
 	if sessionID == "" || status == nil || status.InProgress || !status.Retryable {
 		a.mu.Unlock()
 		return
@@ -531,11 +532,18 @@ func (a *App) RetryRestoreCheckpoint() {
 		a.update(func(s *State) { s.Session.Err = i18n.T("session.notice.offlineRestore") })
 		return
 	}
+	fencing := status.FencingToken
+	// Prefer the node's current lease token so retrying after reconnecting a
+	// node with a fresh epoch (the active-epoch guidance) supplies the matching
+	// fencing token instead of replaying a stale one.
+	if liveFencing > 0 && liveFencing != fencing {
+		fencing = liveFencing
+	}
 	dialog := RestoreDialog{
 		CheckpointID:   status.CheckpointID,
 		Selected:       status.Selected,
 		Step:           RestoreStepConfirm,
-		FencingToken:   status.FencingToken,
+		FencingToken:   fencing,
 		SafetySnapshot: status.SafetySnapshot,
 	}
 	key := status.IdempotencyKey
@@ -547,10 +555,16 @@ func fmtError(prefix string, err error) error {
 	return errors.New(prefix + ": " + err.Error())
 }
 
-// restorePreflightRetryable classifies Hub restore-preflight failures. Only
-// transport/server-side failures are retryable; deterministic state/epoch/
+// restorePreflightRetryable classifies Hub restore-preflight failures.
+// Active-epoch rejections are retryable because the guidance tells the user to
+// reconnect/start the node so it holds a matching lease, then retry through the
+// same action; after that retry a missing/stale epoch is still fail-closed.
+// Transport/server-side failures are retryable; other deterministic state or
 // checkpoint rejections require the user to change the situation first.
 func restorePreflightRetryable(err error) bool {
+	if restoreActiveEpochError(err) {
+		return true
+	}
 	switch connect.CodeOf(err) {
 	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeResourceExhausted,
 		connect.CodeInternal, connect.CodeUnknown:

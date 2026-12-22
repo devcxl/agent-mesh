@@ -143,8 +143,8 @@ func TestCheckpointRestoreDefaultActiveEpochShowsActionableErrorWithoutMutation(
 	})
 	st := a.State()
 	rs := st.Session.RestoreStatus
-	if rs.Complete || rs.DiskRestored || rs.Partial || rs.Retryable {
-		t.Fatalf("active epoch rejection status = %+v", rs)
+	if rs.Complete || rs.DiskRestored || rs.Partial || !rs.Retryable {
+		t.Fatalf("active epoch rejection status = %+v (retry must match actionable guidance)", rs)
 	}
 	if !strings.Contains(rs.Error, "live execution epoch") || !strings.Contains(rs.Error, "matching fencing token") {
 		t.Fatalf("active epoch error is not actionable: %q", rs.Error)
@@ -167,6 +167,34 @@ func TestCheckpointRestoreDefaultActiveEpochShowsActionableErrorWithoutMutation(
 	}
 	if nodeCalls, _ := nodeRestore.snapshot(); len(nodeCalls) != 0 {
 		t.Fatalf("default build called node restore: %+v", nodeCalls)
+	}
+
+	// After the node reconnects with a live lease, pressing Retry uses the new
+	// fencing token and completes the conversation-only restore.
+	checkpoints.mu.Lock()
+	checkpoints.preflightErr = nil
+	checkpoints.req = hubclient.RestoreCheckpointResult{NewHeadMessageID: "m-restored"}
+	checkpoints.mu.Unlock()
+	a.update(func(s *State) { s.Node.FencingToken = 9 })
+	a.RetryRestoreCheckpoint()
+	waitFor(t, "active epoch retry succeeds after reconnect", func() bool {
+		st := a.State().Session.RestoreStatus
+		return st != nil && st.Complete && !st.InProgress
+	})
+	st = a.State()
+	assertConversationOnlyStatus(t, st)
+	if st.Session.HeadMessageID != "m-restored" {
+		t.Fatalf("restored head after retry = %q, want m-restored", st.Session.HeadMessageID)
+	}
+	checkpoints.mu.Lock()
+	preflightCalls = checkpoints.preflightCalls
+	preflightFencing = checkpoints.preflightArgs.fencing
+	checkpoints.mu.Unlock()
+	if preflightCalls != 2 || preflightFencing != 9 {
+		t.Fatalf("retry preflight calls=%d fencing=%d, want 2/9", preflightCalls, preflightFencing)
+	}
+	if calls, fencing, _ := checkpoints.snapshot(); calls != 1 || fencing != 9 {
+		t.Fatalf("retry RestoreCheckpoint calls=%d fencing=%d, want 1/9", calls, fencing)
 	}
 }
 

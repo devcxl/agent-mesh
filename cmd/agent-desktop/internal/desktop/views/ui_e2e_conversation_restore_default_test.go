@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -471,8 +472,8 @@ func TestUIE2EConversationOnlyRestoreActiveEpochShowsActionableError(t *testing.
 	f.tt.Frame()
 	st := f.app.State()
 	rs := st.Session.RestoreStatus
-	if rs.Complete || rs.DiskRestored || rs.Partial || rs.Retryable {
-		t.Fatalf("active epoch rejection status = %+v", rs)
+	if rs.Complete || rs.DiskRestored || rs.Partial || !rs.Retryable {
+		t.Fatalf("active epoch rejection status = %+v (retry must match actionable guidance)", rs)
 	}
 	if !strings.Contains(rs.Error, "live execution epoch") || !strings.Contains(rs.Error, "matching fencing token") {
 		t.Fatalf("active epoch status error is not actionable: %q", rs.Error)
@@ -480,6 +481,9 @@ func TestUIE2EConversationOnlyRestoreActiveEpochShowsActionableError(t *testing.
 	texts := strings.Join(f.tt.Texts(), " | ")
 	if !strings.Contains(texts, "live execution epoch") || !strings.Contains(texts, "matching fencing token") {
 		t.Fatalf("active epoch actionable text not rendered: %s", texts)
+	}
+	if _, ok := f.tt.AccessByRole(ui.RoleButton, "Retry restore"); !ok {
+		t.Fatalf("retry button missing for retryable active epoch rejection; accessible=%v", accessibleNames(f.tt))
 	}
 	if strings.Contains(st.Banner, "Restored") {
 		t.Fatalf("active epoch rejection showed success banner: %q", st.Banner)
