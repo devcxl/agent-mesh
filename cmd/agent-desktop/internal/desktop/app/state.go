@@ -356,10 +356,13 @@ type State struct {
 	LastError            string
 	PendingApprovals     int
 	Node                 NodeState
-	Board                BoardState
-	Session              SessionState
-	Sessions             SessionsState
-	Files                FilesState
+	// Handoffs is the recent single-session handoff log (newest last), keyed
+	// by session id. The shell renders every phase and failure reason.
+	Handoffs []HandoffState
+	Board    BoardState
+	Session  SessionState
+	Sessions SessionsState
+	Files    FilesState
 	// Preview is the shared attachment preview modal, opened from Files or a
 	// session attachment block.
 	Preview   *AttachmentPreview
@@ -406,6 +409,7 @@ func cloneState(s State) State {
 	out.Workspaces = append([]Workspace(nil), s.Workspaces...)
 	out.Account.Memberships = append([]Membership(nil), s.Account.Memberships...)
 	out.Node.Sessions = append([]NodeSession(nil), s.Node.Sessions...)
+	out.Handoffs = append([]HandoffState(nil), s.Handoffs...)
 	out.Passkeys.Items = append([]Passkey(nil), s.Passkeys.Items...)
 	out.Sessions.Items = append([]hubclient.SessionSummary(nil), s.Sessions.Items...)
 	out.Files.Items = append([]hubclient.Attachment(nil), s.Files.Items...)

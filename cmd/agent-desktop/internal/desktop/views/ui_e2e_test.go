@@ -198,7 +198,8 @@ func (a *liveActions) PreviewAttachment(id string) {
 }
 func (a *liveActions) ClosePreview() { a.app.ClosePreview() }
 
-func (a *liveActions) RestartNode() { a.app.RestartNode() }
+func (a *liveActions) RestartNode()                  { a.app.RestartNode() }
+func (a *liveActions) RetryHandoff(sessionID string) { a.app.RetryHandoff(sessionID) }
 func (a *liveActions) SetNodeSettings(settings app.NodeSettings) error {
 	return a.app.SetNodeSettings(settings)
 }

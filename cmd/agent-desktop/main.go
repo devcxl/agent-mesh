@@ -213,6 +213,7 @@ func withHub(opts *app.Options, hub *hubclient.Client) {
 	opts.Files = hub
 	opts.SessionHistory = hub
 	opts.Composer = hub
+	opts.Worktrees = hub
 }
 
 func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntime, error) {
@@ -257,8 +258,11 @@ func build(cfg config, logger *slog.Logger, ctx context.Context) (*desktopRuntim
 		NodeRunner:          app.NewExecNodeRunner(),
 		NodeLaunch:          nodeLaunch,
 		NodeEndpointForMode: func(mode string) (string, string) { return desktopNodeEndpoints(cfg, mode) },
-		NodeConfigPath:      cfg.NodeConfigPath,
-		NodeConfigSource:    cfg.NodeConfigSource,
+		NodeEndpointForWorktree: func(worktreeID string) (string, string) {
+			return desktopNodeEndpointsForWorktree(cfg, worktreeID)
+		},
+		NodeConfigPath:   cfg.NodeConfigPath,
+		NodeConfigSource: cfg.NodeConfigSource,
 		SaveNodeSettings: func(settings app.NodeSettings) error {
 			return app.WriteNodeSettingsFile(nodeSettingsPath(cfg.DataDir), settings)
 		},
@@ -559,7 +563,8 @@ func (s *shellActions) PreviewAttachment(id string) {
 }
 func (s *shellActions) ClosePreview() { s.app.ClosePreview() }
 
-func (s *shellActions) RestartNode() { s.app.RestartNode() }
+func (s *shellActions) RestartNode()                  { s.app.RestartNode() }
+func (s *shellActions) RetryHandoff(sessionID string) { s.app.RetryHandoff(sessionID) }
 func (s *shellActions) SetNodeSettings(settings app.NodeSettings) error {
 	return s.app.SetNodeSettings(settings)
 }
@@ -874,6 +879,22 @@ func desktopNodeEndpoints(cfg config, mode string) (string, string) {
 			tokenFile = defaultDesktopNodeTokenFile(mode, effectiveDeviceID)
 		}
 	}
+	return socket, tokenFile
+}
+
+// desktopNodeEndpointsForWorktree mirrors the single-session node's derived
+// worktree-scoped socket and local-service token paths so handoff phases can
+// be observed through the same node client.
+func desktopNodeEndpointsForWorktree(cfg config, worktreeID string) (string, string) {
+	stateDir := strings.TrimSpace(cfg.NodeConfigStateDir)
+	if stateDir == "" {
+		stateDir = nodeStateDir()
+	}
+	socket := strings.TrimSpace(cfg.NodeConfigSocket)
+	if socket == "" {
+		socket = nodelocal.ScopedSocketPath(nodeclient.DefaultSocketPath(), worktreeID)
+	}
+	tokenFile := filepath.Join(stateDir, nodelocal.TokenFileName(worktreeID))
 	return socket, tokenFile
 }
 

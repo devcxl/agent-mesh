@@ -62,6 +62,7 @@ type fakeActions struct {
 	resubmitted    []string
 	startOverrides [][2]string
 	nodeRestarts   int
+	handoffRetries []string
 	nodeSettings   []app.NodeSettings
 
 	updatedTasks    []taskEdit
@@ -301,6 +302,9 @@ func (f *fakeActions) PreviewAttachment(id string) {
 func (f *fakeActions) ClosePreview() { f.filesClosed++ }
 
 func (f *fakeActions) RestartNode() { f.nodeRestarts++ }
+func (f *fakeActions) RetryHandoff(sessionID string) {
+	f.handoffRetries = append(f.handoffRetries, sessionID)
+}
 func (f *fakeActions) SetNodeSettings(settings app.NodeSettings) error {
 	f.nodeSettings = append(f.nodeSettings, settings)
 	return nil
@@ -1376,5 +1380,36 @@ func TestAdminHistorySectionsRender(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Errorf("audit source surface missing %q; texts=%v", want, tt.Texts())
 		}
+	}
+}
+
+func TestRailShowsHandoffPhasesAndRetry(t *testing.T) {
+	st := readyState()
+	st.Handoffs = []app.HandoffState{
+		{SessionID: "s-q", Phase: app.HandoffPhaseQueued, Reason: "device_offline"},
+		{SessionID: "s-run", Phase: app.HandoffPhaseRunning},
+		{SessionID: "s-fail", Phase: app.HandoffPhaseFailed, Reason: "process_start_failed", Message: "permission denied", Retryable: true},
+	}
+	actions := &fakeActions{}
+	shell := &Shell{State: func() app.State { return st }, Actions: actions}
+	tt := ui.NewTester(shell.View, 1600, 1200)
+	tt.Frame()
+	for _, want := range []string{
+		"Handoff s-q · Queued",
+		"Device offline, waiting to reconnect",
+		"Handoff s-run · Running",
+		"Handoff s-fail · Failed",
+		"Could not start agent-node: permission denied",
+		"Retry handoff",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("rail missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("Retry handoff"); err != nil {
+		t.Fatalf("click retry handoff: %v", err)
+	}
+	if len(actions.handoffRetries) != 1 || actions.handoffRetries[0] != "s-fail" {
+		t.Fatalf("handoff retries = %v", actions.handoffRetries)
 	}
 }

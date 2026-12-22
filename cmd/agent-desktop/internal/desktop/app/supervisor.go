@@ -86,6 +86,7 @@ func (a *App) pollNode(ctx context.Context) {
 		return
 	}
 	a.nodeHealthy(status)
+	a.advanceHandoffsFromNodeStatus(status)
 }
 
 // nodeHealthy maps /v1/status into NodeState and resets supervisor failure
@@ -211,7 +212,7 @@ func (a *App) maybeStartNode(ctx context.Context) {
 	launch := a.nodeLaunch
 	runner := a.nodeRunner
 	if !launch.Enabled || runner == nil || a.nodeRun.proc != nil || a.nodeRun.starting ||
-		a.nodeRun.gaveUp || a.nodeRun.authFailed {
+		a.nodeRun.gaveUp || a.nodeRun.authFailed || handoffBlocksSupervisor(a.state) {
 		a.mu.Unlock()
 		return
 	}

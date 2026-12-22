@@ -144,6 +144,21 @@ func (s *Shell) liveMesh(c *ui.Context, st app.State) {
 				ui.Text(c, localNodeDetail(st.Node)).FontSize(9).TextColor(t.TextMuted).SingleLine()
 			})
 		})
+		for _, h := range st.Handoffs {
+			h := h
+			ui.Column(c).Key("handoff-"+h.SessionID).FillWidth().Padding(5, 7).Gap(2).Children(func() {
+				ui.Text(c, i18n.T("handoff.row", shortID(h.SessionID), handoffPhaseLabel(h.Phase))).
+					FontSize(10).TextColor(handoffPhaseColor(h.Phase, t)).SingleLine()
+				if detail := handoffDetail(h); detail != "" {
+					ui.Text(c, detail).FontSize(9).TextColor(t.TextMuted).Wrap()
+				}
+				if h.Phase == app.HandoffPhaseFailed && s.Actions != nil {
+					ui.Button(c, i18n.T("handoff.retry")).OnClick(func() {
+						s.Actions.RetryHandoff(h.SessionID)
+					})
+				}
+			})
+		}
 		if len(sessions) == 0 {
 			ui.Text(c, i18n.T("rail.noLive")).FontSize(10).TextColor(t.TextMuted).PaddingX(6).PaddingY(3)
 			return
@@ -293,6 +308,58 @@ func nodeStateColor(node app.NodeState, t *ui.Theme) ui.Color {
 		return t.Warning
 	}
 	return t.Danger
+}
+
+func handoffPhaseLabel(phase string) string {
+	switch phase {
+	case app.HandoffPhaseQueued:
+		return i18n.T("handoff.phase.queued")
+	case app.HandoffPhaseClaimed:
+		return i18n.T("handoff.phase.claimed")
+	case app.HandoffPhaseNodeStarted:
+		return i18n.T("handoff.phase.nodeStarted")
+	case app.HandoffPhaseRunning:
+		return i18n.T("handoff.phase.running")
+	case app.HandoffPhaseCompleted:
+		return i18n.T("handoff.phase.completed")
+	case app.HandoffPhaseFailed:
+		return i18n.T("handoff.phase.failed")
+	default:
+		return phase
+	}
+}
+
+func handoffPhaseColor(phase string, t *ui.Theme) ui.Color {
+	switch phase {
+	case app.HandoffPhaseFailed:
+		return t.Danger
+	case app.HandoffPhaseQueued:
+		return t.Warning
+	case app.HandoffPhaseRunning, app.HandoffPhaseCompleted:
+		return t.Success
+	default:
+		return t.TextMuted
+	}
+}
+
+func handoffDetail(h app.HandoffState) string {
+	if h.Phase == app.HandoffPhaseFailed {
+		label := h.Reason
+		if key := "handoff.reason." + h.Reason; i18n.HasKey(key) {
+			label = i18n.T(key)
+		}
+		if h.Message != "" {
+			return i18n.T("handoff.failedDetail", label, h.Message)
+		}
+		return label
+	}
+	if h.Phase == app.HandoffPhaseQueued && h.Reason != "" {
+		if key := "handoff.queue." + h.Reason; i18n.HasKey(key) {
+			return i18n.T(key)
+		}
+		return i18n.T("handoff.queuedReason", h.Reason)
+	}
+	return ""
 }
 
 func localNodeDetail(node app.NodeState) string {

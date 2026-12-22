@@ -73,6 +73,8 @@ func (b *boardStub) StartTaskSession(_ context.Context, req *connect.Request[tas
 	return connect.NewResponse(&taskv1.StartTaskSessionResponse{
 		SessionId:           "s-9",
 		SessionStatus:       "running",
+		WorktreeId:          "wt-1",
+		DeviceId:            "dev-1",
 		Task:                &taskv1.Task{Id: req.Msg.GetTaskId(), ActiveSessionId: "s-9"},
 		ExecutionDeadlineAt: timestamppb.New(timestamppb.Now().AsTime()),
 	}), nil
@@ -226,7 +228,8 @@ func TestStartArchiveEventsAndCreateMapping(t *testing.T) {
 		stub.startReq.GetMaxBudgetUsd() != "5.000000" || stub.startReq.GetIdempotencyKey() != "idem-start" {
 		t.Fatalf("start request = %+v", stub.startReq)
 	}
-	if start.SessionID != "s-9" || start.SessionStatus != "running" || start.Task.ActiveSessionID != "s-9" || start.ExecutionDeadlineAt.IsZero() {
+	if start.SessionID != "s-9" || start.SessionStatus != "running" || start.Task.ActiveSessionID != "s-9" || start.ExecutionDeadlineAt.IsZero() ||
+		start.WorktreeID != "wt-1" || start.DeviceID != "dev-1" {
 		t.Fatalf("start result = %+v", start)
 	}
 

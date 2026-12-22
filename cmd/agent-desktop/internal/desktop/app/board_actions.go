@@ -147,6 +147,23 @@ func (a *App) moveTask(taskID, targetColumnID, beforeTaskID string, wipOverride 
 				s.Banner = i18n.T("board.notice.sessionStarted", res.StartedSessionID)
 			}
 		})
+		if res.AutoStarted && res.StartedSessionID != "" {
+			req := handoffRequest{
+				WorkspaceID: workspaceID,
+				TaskID:      taskID,
+				SessionID:   res.StartedSessionID,
+				WorktreeID:  res.WorktreeID,
+				DeviceID:    res.DeviceID,
+			}
+			if req.WorktreeID == "" {
+				req.WorktreeID = res.Task.WorktreeID
+			}
+			if res.Queued {
+				a.recordQueuedHandoff(req, res.QueueReason)
+			} else {
+				a.startHandoff(req, false)
+			}
+		}
 		a.persistBoard(snap)
 	}()
 }
@@ -283,6 +300,21 @@ func (a *App) startTaskSession(dialog BoardDialog) {
 			})
 		}
 		a.persistBoard(snap)
+		handoff := handoffRequest{
+			WorkspaceID: workspaceID,
+			TaskID:      dialog.TaskID,
+			SessionID:   sessionID,
+			WorktreeID:  res.WorktreeID,
+			DeviceID:    res.DeviceID,
+		}
+		if handoff.WorktreeID == "" {
+			handoff.WorktreeID = res.Task.WorktreeID
+		}
+		if res.Queued {
+			a.recordQueuedHandoff(handoff, res.QueueReason)
+		} else {
+			a.startHandoff(handoff, false)
+		}
 		a.RefreshTaskGraphAsync(dialog.TaskID)
 		// A brand-new queued run has no live transcript yet; a reused session
 		// (including a reused queued one) exists and should be opened.

@@ -29,6 +29,10 @@ type MoveTaskResult struct {
 	Rebalanced       bool
 	AutoStarted      bool
 	StartedSessionID string
+	WorktreeID       string
+	DeviceID         string
+	Queued           bool
+	QueueReason      string
 }
 
 // StartTaskSessionResult is the outcome of StartTaskSession. A start that the
@@ -45,6 +49,10 @@ type StartTaskSessionResult struct {
 	QueueReason         string
 	Reused              bool
 	ExistingSessionID   string
+	// WorktreeID/DeviceID are the Hub-resolved session binding, used by the
+	// same-machine single-session handoff. They may be empty for legacy hubs.
+	WorktreeID string
+	DeviceID   string
 }
 
 // TaskEvent is one row of a task's audit timeline.
@@ -119,6 +127,10 @@ func (c *Client) MoveTask(ctx context.Context, workspaceID, taskID, targetColumn
 		Rebalanced:       resp.GetRebalanced(),
 		AutoStarted:      resp.GetAutoStarted(),
 		StartedSessionID: resp.GetStartedSessionId(),
+		WorktreeID:       resp.GetWorktreeId(),
+		DeviceID:         resp.GetDeviceId(),
+		Queued:           resp.GetQueued(),
+		QueueReason:      resp.GetQueueReason(),
 	}, nil
 }
 
@@ -193,6 +205,8 @@ func (c *Client) StartTaskSession(ctx context.Context, workspaceID, taskID, agen
 		QueueReason:       resp.GetQueueReason(),
 		Reused:            resp.GetReused(),
 		ExistingSessionID: resp.GetExistingSessionId(),
+		WorktreeID:        resp.GetWorktreeId(),
+		DeviceID:          resp.GetDeviceId(),
 	}
 	if ts := resp.GetExecutionDeadlineAt(); ts != nil {
 		out.ExecutionDeadlineAt = ts.AsTime()

@@ -171,6 +171,13 @@ type NodeAPI interface {
 	Status(ctx context.Context) (nodeclient.Status, error)
 }
 
+// WorktreeLister resolves worktrees registered for the local device so the
+// single-session handoff can launch agent-node with the registered local_path.
+type WorktreeLister interface {
+	ListWorktrees(ctx context.Context, workspaceID, deviceID string) ([]hubclient.Worktree, error)
+	DeviceID() string
+}
+
 // NodeRestoreAPI is the node-local worktree restore surface. It is separate
 // from NodeAPI so test/offline apps that only supervise status keep compiling;
 // production passes the same *nodeclient.Client for both.
@@ -269,6 +276,11 @@ type Options struct {
 	// active launch mode. It lets a live single<->daemon switch follow the
 	// node's mode-scoped default socket/token paths.
 	NodeEndpointForMode func(mode string) (socketPath, tokenFile string)
+	// NodeEndpointForWorktree resolves the worktree-scoped local socket/token
+	// a single-session handoff process derives from its node config.
+	NodeEndpointForWorktree func(worktreeID string) (socketPath, tokenFile string)
+	// Worktrees reads Hub-registered worktrees and the local device UUID.
+	Worktrees WorktreeLister
 	// NodeConfigPath and NodeConfigSource record any discovered node.json
 	// (empty when the node has not been enrolled yet).
 	NodeConfigPath   string
@@ -296,43 +308,47 @@ type Options struct {
 // App owns the window-independent application state and the background
 // supervisor/stream goroutines.
 type App struct {
-	auth                AuthAPI
-	board               BoardAPI
-	boardActions        BoardActionsAPI
-	approvals           ApprovalsAPI
-	approvalActions     ApprovalActionsAPI
-	checkpoints         CheckpointAPI
-	tagging             TaggingAPI
-	taskGraph           TaskGraphAPI
-	streams             StreamAPI
-	node                NodeAPI
-	nodeRestore         NodeRestoreAPI
-	nodeRunner          NodeRunner
-	nodeLaunch          NodeLaunchConfig
-	nodeDesired         NodeSettings
-	nodeEndpointForMode func(mode string) (socketPath, tokenFile string)
-	saveNodeSettings    func(NodeSettings) error
-	nodeWakeCh          chan struct{}
-	nodeSettingsMu      sync.Mutex
-	nodeExitCh          chan nodeExit
-	nodeExitWait        chan struct{}
-	nodeRun             nodeRunState
-	cache               CacheAPI
-	sessionLister       SessionsAPI
-	account             AccountAPI
-	passkeys            *hubclient.Client
-	admin               AdminAPI
-	delegations         DelegationAPI
-	files               FilesAPI
-	sessionHistory      SessionHistoryAPI
-	composer            SessionComposerAPI
-	dialogs             FileDialogs
-	notify              func()
-	notifier            func(title, body string)
-	onPendingApprovals  func(n int)
-	now                 func() time.Time
-	pollInterval        time.Duration
-	logger              *slog.Logger
+	auth                    AuthAPI
+	board                   BoardAPI
+	boardActions            BoardActionsAPI
+	approvals               ApprovalsAPI
+	approvalActions         ApprovalActionsAPI
+	checkpoints             CheckpointAPI
+	tagging                 TaggingAPI
+	taskGraph               TaskGraphAPI
+	streams                 StreamAPI
+	node                    NodeAPI
+	nodeRestore             NodeRestoreAPI
+	nodeRunner              NodeRunner
+	nodeLaunch              NodeLaunchConfig
+	nodeDesired             NodeSettings
+	nodeEndpointForMode     func(mode string) (socketPath, tokenFile string)
+	nodeEndpointForWorktree func(worktreeID string) (socketPath, tokenFile string)
+	worktrees               WorktreeLister
+	handoffMu               sync.Mutex
+	handoffs                map[string]*handoffRecord
+	saveNodeSettings        func(NodeSettings) error
+	nodeWakeCh              chan struct{}
+	nodeSettingsMu          sync.Mutex
+	nodeExitCh              chan nodeExit
+	nodeExitWait            chan struct{}
+	nodeRun                 nodeRunState
+	cache                   CacheAPI
+	sessionLister           SessionsAPI
+	account                 AccountAPI
+	passkeys                *hubclient.Client
+	admin                   AdminAPI
+	delegations             DelegationAPI
+	files                   FilesAPI
+	sessionHistory          SessionHistoryAPI
+	composer                SessionComposerAPI
+	dialogs                 FileDialogs
+	notify                  func()
+	notifier                func(title, body string)
+	onPendingApprovals      func(n int)
+	now                     func() time.Time
+	pollInterval            time.Duration
+	logger                  *slog.Logger
 
 	mu              sync.Mutex
 	state           State
@@ -449,42 +465,45 @@ func New(opts Options) *App {
 	launch := opts.NodeLaunch.normalized()
 	desired := NodeSettingsFromLaunch(launch)
 	app := &App{
-		auth:                opts.Auth,
-		board:               opts.Board,
-		boardActions:        opts.BoardActions,
-		approvals:           opts.Approvals,
-		approvalActions:     opts.ApprovalActions,
-		checkpoints:         opts.Checkpoints,
-		tagging:             opts.Tagging,
-		taskGraph:           opts.TaskGraph,
-		streams:             opts.Streams,
-		sessionLister:       opts.Sessions,
-		account:             opts.Account,
-		passkeys:            opts.Passkeys,
-		admin:               opts.Admin,
-		delegations:         opts.Delegations,
-		files:               opts.Files,
-		sessionHistory:      opts.SessionHistory,
-		composer:            opts.Composer,
-		dialogs:             opts.Dialogs,
-		node:                opts.Node,
-		nodeRestore:         opts.NodeRestore,
-		nodeRunner:          opts.NodeRunner,
-		nodeLaunch:          launch,
-		nodeDesired:         desired,
-		nodeEndpointForMode: opts.NodeEndpointForMode,
-		saveNodeSettings:    opts.SaveNodeSettings,
-		nodeWakeCh:          make(chan struct{}, 1),
-		nodeExitCh:          make(chan nodeExit, 1),
-		cache:               opts.Cache,
-		notify:              opts.Notify,
-		notifier:            opts.Notifier,
-		onPendingApprovals:  opts.OnPendingApprovals,
-		now:                 now,
-		pollInterval:        interval,
-		logger:              logger,
-		session:             &sessions.Store{},
-		inbox:               &approvals.State{},
+		auth:                    opts.Auth,
+		board:                   opts.Board,
+		boardActions:            opts.BoardActions,
+		approvals:               opts.Approvals,
+		approvalActions:         opts.ApprovalActions,
+		checkpoints:             opts.Checkpoints,
+		tagging:                 opts.Tagging,
+		taskGraph:               opts.TaskGraph,
+		streams:                 opts.Streams,
+		sessionLister:           opts.Sessions,
+		account:                 opts.Account,
+		passkeys:                opts.Passkeys,
+		admin:                   opts.Admin,
+		delegations:             opts.Delegations,
+		files:                   opts.Files,
+		sessionHistory:          opts.SessionHistory,
+		composer:                opts.Composer,
+		dialogs:                 opts.Dialogs,
+		node:                    opts.Node,
+		nodeRestore:             opts.NodeRestore,
+		nodeRunner:              opts.NodeRunner,
+		nodeLaunch:              launch,
+		nodeDesired:             desired,
+		nodeEndpointForMode:     opts.NodeEndpointForMode,
+		nodeEndpointForWorktree: opts.NodeEndpointForWorktree,
+		worktrees:               opts.Worktrees,
+		handoffs:                make(map[string]*handoffRecord),
+		saveNodeSettings:        opts.SaveNodeSettings,
+		nodeWakeCh:              make(chan struct{}, 1),
+		nodeExitCh:              make(chan nodeExit, 1),
+		cache:                   opts.Cache,
+		notify:                  opts.Notify,
+		notifier:                opts.Notifier,
+		onPendingApprovals:      opts.OnPendingApprovals,
+		now:                     now,
+		pollInterval:            interval,
+		logger:                  logger,
+		session:                 &sessions.Store{},
+		inbox:                   &approvals.State{},
 		state: State{
 			Phase:                phase,
 			Locale:               i18n.Current(),
@@ -548,6 +567,10 @@ func (a *App) Configure(hubURL string, opts Options) error {
 	a.files = opts.Files
 	a.sessionHistory = opts.SessionHistory
 	a.composer = opts.Composer
+	a.worktrees = opts.Worktrees
+	if opts.NodeEndpointForWorktree != nil {
+		a.nodeEndpointForWorktree = opts.NodeEndpointForWorktree
+	}
 	if opts.Dialogs != nil {
 		a.dialogs = opts.Dialogs
 	}
@@ -759,6 +782,7 @@ func (a *App) Stop() {
 	if cancel != nil {
 		cancel()
 	}
+	a.stopHandoffProcesses()
 	if proc == nil {
 		return
 	}

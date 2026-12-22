@@ -147,6 +147,7 @@ type Actions interface {
 
 	// Node supervision and persisted local-node settings.
 	RestartNode()
+	RetryHandoff(sessionID string)
 	SetNodeSettings(settings app.NodeSettings) error
 	NodeBin() string
 	SetNodeBin(path string) error
