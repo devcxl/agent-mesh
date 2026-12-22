@@ -170,4 +170,4 @@ Hub 的所有状态都在 PostgreSQL 与对象存储中，进程本身无状态�
 | 权限 | 进程不以完整 root 常驻，systemd 仅授予 **`CAP_NET_ADMIN` + `CAP_NET_BIND_SERVICE`**（绑定 443/TCP 与 443/UDP） |
 | 数据库 | PostgreSQL 16+（`NOBYPASSRLS` 应用角色 + `FORCE RLS`）+ pgvector 0.8+；连续 WAL 归档（`pgBackRest`/`WAL-G`） |
 | 密钥 | Hub WireGuard 私钥 + Vault KEK 离线加密备份，与数据库备份分开保管 |
-| 可观测 | `log/slog` + `internal/obs` 库与 OTel（OpenTelemetry，可观测性标准）Collector 配置。SDK/导出器已接线，`OTEL_EXPORTER_OTLP_ENDPOINT` 可启用；但端到端全链路 Trace 覆盖仍待补齐（[#48](https://github.com/devcxl/agent-mesh/issues/48)），当前不把它当作已交付能力 |
+| 可观测 | `log/slog` + `internal/obs` 库与 OTel（OpenTelemetry，可观测性标准）Collector 配置。SDK/导出器已接线，`OTEL_EXPORTER_OTLP_ENDPOINT` 可启用；但端到端全链路 Trace 覆盖仍待补齐（[#88](https://github.com/devcxl/agent-mesh/issues/88)），当前不把它当作已交付能力 |

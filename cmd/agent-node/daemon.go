@@ -398,6 +398,7 @@ type hubClientFactory struct {
 	httpClient   *http.Client
 	streamClient *http.Client
 	token        string
+	tracing      connect.Interceptor
 }
 
 type hubClients struct {
@@ -409,13 +410,18 @@ type hubClients struct {
 }
 
 func (f *hubClientFactory) For(workspaceID string) hubClients {
-	interceptor := &authInterceptor{token: f.token, workspaceID: workspaceID}
+	interceptors := make([]connect.Interceptor, 0, 2)
+	if f.tracing != nil {
+		interceptors = append(interceptors, f.tracing)
+	}
+	interceptors = append(interceptors, &authInterceptor{token: f.token, workspaceID: workspaceID})
+	opts := connect.WithInterceptors(interceptors...)
 	return hubClients{
-		hub:        hubv1connect.NewHubControlServiceClient(f.httpClient, f.hubURL, connect.WithInterceptors(interceptor)),
-		stream:     hubv1connect.NewHubControlServiceClient(f.streamClient, f.hubURL, connect.WithInterceptors(interceptor)),
-		approval:   hubv1connect.NewApprovalServiceClient(f.httpClient, f.hubURL, connect.WithInterceptors(interceptor)),
-		checkpoint: hubv1connect.NewCheckpointServiceClient(f.httpClient, f.hubURL, connect.WithInterceptors(interceptor)),
-		builtin:    toolv1connect.NewBuiltinToolServiceClient(f.httpClient, f.hubURL, connect.WithInterceptors(interceptor)),
+		hub:        hubv1connect.NewHubControlServiceClient(f.httpClient, f.hubURL, opts),
+		stream:     hubv1connect.NewHubControlServiceClient(f.streamClient, f.hubURL, opts),
+		approval:   hubv1connect.NewApprovalServiceClient(f.httpClient, f.hubURL, opts),
+		checkpoint: hubv1connect.NewCheckpointServiceClient(f.httpClient, f.hubURL, opts),
+		builtin:    toolv1connect.NewBuiltinToolServiceClient(f.httpClient, f.hubURL, opts),
 	}
 }
 
@@ -459,6 +465,7 @@ func runDaemon(
 		httpClient:   httpClient,
 		streamClient: streamClient,
 		token:        cfg.Token,
+		tracing:      obs.NewConnectClientInterceptor(provider.Tracer("agent-mesh/node/connect")),
 	}
 	discoveryClients := factory.For(cfg.Workspace)
 	if err := reportDeviceEndpoints(ctx, discoveryClients.hub, cfg.ProtocolVersion, local.BuiltinToolNames()); err != nil {

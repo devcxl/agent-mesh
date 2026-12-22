@@ -23,6 +23,7 @@ import (
 	"github.com/devcxl/agent-mesh/internal/node/lease"
 	"github.com/devcxl/agent-mesh/internal/node/runtime"
 	"github.com/devcxl/agent-mesh/internal/node/sandbox"
+	"github.com/devcxl/agent-mesh/internal/obs"
 )
 
 // version is injected at build time: -ldflags "-X main.version=<version>".
@@ -240,17 +241,19 @@ func runNodeRuntime(ctx context.Context, args []string, stderr io.Writer) int {
 	defer closeTransport()
 
 	interceptor := &authInterceptor{token: cfg.Token, workspaceID: cfg.Workspace}
-	hubClient := hubv1connect.NewHubControlServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
+	tracingInterceptor := obs.NewConnectClientInterceptor(provider.Tracer("agent-mesh/node/connect"))
+	clientOpts := connect.WithInterceptors(tracingInterceptor, interceptor)
+	hubClient := hubv1connect.NewHubControlServiceClient(httpClient, cfg.HubURL, clientOpts)
 	// Long-lived streams share the transport but not the unary total timeout.
 	streamClient := newStreamingHTTPClient(httpClient)
-	streamHubClient := hubv1connect.NewHubControlServiceClient(streamClient, cfg.HubURL, connect.WithInterceptors(interceptor))
-	approvalClient := hubv1connect.NewApprovalServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
-	checkpointClient := hubv1connect.NewCheckpointServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
-	builtinClient := toolv1connect.NewBuiltinToolServiceClient(httpClient, cfg.HubURL, connect.WithInterceptors(interceptor))
+	streamHubClient := hubv1connect.NewHubControlServiceClient(streamClient, cfg.HubURL, clientOpts)
+	approvalClient := hubv1connect.NewApprovalServiceClient(httpClient, cfg.HubURL, clientOpts)
+	checkpointClient := hubv1connect.NewCheckpointServiceClient(httpClient, cfg.HubURL, clientOpts)
+	builtinClient := toolv1connect.NewBuiltinToolServiceClient(httpClient, cfg.HubURL, clientOpts)
 
 	// Opt-in inbound A2A delegation endpoint. Disabled unless
 	// AGENT_MESH_A2A_LISTEN is set.
-	a2aShutdown, err := startA2AListener(ctx, cfg, httpClient, interceptor, logger)
+	a2aShutdown, err := startA2AListener(ctx, cfg, httpClient, []connect.Interceptor{tracingInterceptor, interceptor}, logger)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1

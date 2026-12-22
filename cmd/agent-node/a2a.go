@@ -38,7 +38,7 @@ func startA2AListener(
 	ctx context.Context,
 	cfg *Config,
 	httpClient *http.Client,
-	interceptor connect.Interceptor,
+	interceptors []connect.Interceptor,
 	logger *slog.Logger,
 ) (func(context.Context) error, error) {
 	noop := func(context.Context) error { return nil }
@@ -71,7 +71,7 @@ func startA2AListener(
 	// Heartbeats travel over the same (WG or fallback) transport as the rest of
 	// the control plane and carry the device token, since the Hub resolves the
 	// caller scope in addition to verifying the ticket.
-	heartbeatClient, err := a2a.NewClient(httpClient, cfg.HubURL, "", connect.WithInterceptors(interceptor))
+	heartbeatClient, err := a2a.NewClient(httpClient, cfg.HubURL, "", connect.WithInterceptors(interceptors...))
 	if err != nil {
 		return noop, fmt.Errorf("agent-node: init a2a heartbeat client: %w", err)
 	}
