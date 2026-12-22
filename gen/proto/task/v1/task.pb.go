@@ -1829,8 +1829,14 @@ type MoveTaskResponse struct {
 	Rebalanced       bool                   `protobuf:"varint,2,opt,name=rebalanced,proto3" json:"rebalanced,omitempty"`
 	AutoStarted      bool                   `protobuf:"varint,3,opt,name=auto_started,json=autoStarted,proto3" json:"auto_started,omitempty"`
 	StartedSessionId string                 `protobuf:"bytes,4,opt,name=started_session_id,json=startedSessionId,proto3" json:"started_session_id,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Effective binding of the auto-started session, mirroring
+	// StartTaskSessionResponse so the desktop can hand it to a local node.
+	WorktreeId    string `protobuf:"bytes,5,opt,name=worktree_id,json=worktreeId,proto3" json:"worktree_id,omitempty"`
+	DeviceId      string `protobuf:"bytes,6,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	Queued        bool   `protobuf:"varint,7,opt,name=queued,proto3" json:"queued,omitempty"`
+	QueueReason   string `protobuf:"bytes,8,opt,name=queue_reason,json=queueReason,proto3" json:"queue_reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MoveTaskResponse) Reset() {
@@ -1887,6 +1893,34 @@ func (x *MoveTaskResponse) GetAutoStarted() bool {
 func (x *MoveTaskResponse) GetStartedSessionId() string {
 	if x != nil {
 		return x.StartedSessionId
+	}
+	return ""
+}
+
+func (x *MoveTaskResponse) GetWorktreeId() string {
+	if x != nil {
+		return x.WorktreeId
+	}
+	return ""
+}
+
+func (x *MoveTaskResponse) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *MoveTaskResponse) GetQueued() bool {
+	if x != nil {
+		return x.Queued
+	}
+	return false
+}
+
+func (x *MoveTaskResponse) GetQueueReason() string {
+	if x != nil {
+		return x.QueueReason
 	}
 	return ""
 }
@@ -2140,8 +2174,14 @@ type StartTaskSessionResponse struct {
 	// leaves two open sessions for one task.
 	Reused            bool   `protobuf:"varint,8,opt,name=reused,proto3" json:"reused,omitempty"`
 	ExistingSessionId string `protobuf:"bytes,9,opt,name=existing_session_id,json=existingSessionId,proto3" json:"existing_session_id,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Effective session binding resolved by the Hub (request/task/default
+	// worktree and routed worker device). A same-machine desktop uses these to
+	// hand the claimed session to a single-session agent-node without reading
+	// the database. Empty when the session has no worktree/device.
+	WorktreeId    string `protobuf:"bytes,10,opt,name=worktree_id,json=worktreeId,proto3" json:"worktree_id,omitempty"`
+	DeviceId      string `protobuf:"bytes,11,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StartTaskSessionResponse) Reset() {
@@ -2233,6 +2273,20 @@ func (x *StartTaskSessionResponse) GetReused() bool {
 func (x *StartTaskSessionResponse) GetExistingSessionId() string {
 	if x != nil {
 		return x.ExistingSessionId
+	}
+	return ""
+}
+
+func (x *StartTaskSessionResponse) GetWorktreeId() string {
+	if x != nil {
+		return x.WorktreeId
+	}
+	return ""
+}
+
+func (x *StartTaskSessionResponse) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
 	}
 	return ""
 }
@@ -3020,14 +3074,19 @@ const file_task_v1_task_proto_rawDesc = "" +
 	"\x10target_column_id\x18\x03 \x01(\tR\x0etargetColumnId\x12\x1a\n" +
 	"\bposition\x18\x04 \x01(\tR\bposition\x124\n" +
 	"\x16wip_override_confirmed\x18\x05 \x01(\bR\x14wipOverrideConfirmed\x12'\n" +
-	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\"\xa6\x01\n" +
+	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\"\x9f\x02\n" +
 	"\x10MoveTaskResponse\x12!\n" +
 	"\x04task\x18\x01 \x01(\v2\r.task.v1.TaskR\x04task\x12\x1e\n" +
 	"\n" +
 	"rebalanced\x18\x02 \x01(\bR\n" +
 	"rebalanced\x12!\n" +
 	"\fauto_started\x18\x03 \x01(\bR\vautoStarted\x12,\n" +
-	"\x12started_session_id\x18\x04 \x01(\tR\x10startedSessionId\"\x97\x01\n" +
+	"\x12started_session_id\x18\x04 \x01(\tR\x10startedSessionId\x12\x1f\n" +
+	"\vworktree_id\x18\x05 \x01(\tR\n" +
+	"worktreeId\x12\x1b\n" +
+	"\tdevice_id\x18\x06 \x01(\tR\bdeviceId\x12\x16\n" +
+	"\x06queued\x18\a \x01(\bR\x06queued\x12!\n" +
+	"\fqueue_reason\x18\b \x01(\tR\vqueueReason\"\x97\x01\n" +
 	"\x12ArchiveTaskRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x1c\n" +
@@ -3046,7 +3105,7 @@ const file_task_v1_task_proto_rawDesc = "" +
 	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKey\x12B\n" +
 	"\x1ddependency_override_confirmed\x18\f \x01(\bR\x1bdependencyOverrideConfirmed\x12:\n" +
 	"\x19dependency_override_token\x18\r \x01(\tR\x17dependencyOverrideToken\x128\n" +
-	"\x18dependency_override_note\x18\x0e \x01(\tR\x16dependencyOverrideNote\"\x82\x03\n" +
+	"\x18dependency_override_note\x18\x0e \x01(\tR\x16dependencyOverrideNote\"\xc0\x03\n" +
 	"\x18StartTaskSessionResponse\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12%\n" +
@@ -3057,7 +3116,11 @@ const file_task_v1_task_proto_rawDesc = "" +
 	"\x11queued_session_id\x18\x06 \x01(\tR\x0fqueuedSessionId\x12!\n" +
 	"\fqueue_reason\x18\a \x01(\tR\vqueueReason\x12\x16\n" +
 	"\x06reused\x18\b \x01(\bR\x06reused\x12.\n" +
-	"\x13existing_session_id\x18\t \x01(\tR\x11existingSessionId\"\x8f\x01\n" +
+	"\x13existing_session_id\x18\t \x01(\tR\x11existingSessionId\x12\x1f\n" +
+	"\vworktree_id\x18\n" +
+	" \x01(\tR\n" +
+	"worktreeId\x12\x1b\n" +
+	"\tdevice_id\x18\v \x01(\tR\bdeviceId\"\x8f\x01\n" +
 	"\x15ListTaskEventsRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x1b\n" +

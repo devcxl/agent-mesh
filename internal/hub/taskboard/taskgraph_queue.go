@@ -560,6 +560,10 @@ func taskGraphResolveRoute(ctx context.Context, q *db.Queries, workspaceID uuid.
 }
 
 func (s *TaskGraphService) queueTaskTx(ctx context.Context, tx pgx.Tx, q *db.Queries, workspaceID uuid.UUID, task taskRow, route DeviceRoute, req StartRequest, actor BoardActor) (StartRoute, []PendingBoardEvent, error) {
+	worktreeID := task.WorktreeID
+	if req.WorktreeID != nil {
+		worktreeID = req.WorktreeID
+	}
 	if existing, err := q.DepsGetQueuedSessionForTask(ctx, db.DepsGetQueuedSessionForTaskParams{WorkspaceID: pgUUID(workspaceID), TaskID: pgUUID(task.ID)}); err == nil {
 		id := uuidFromPG(existing.ID)
 		var events []PendingBoardEvent
@@ -570,17 +574,13 @@ func (s *TaskGraphService) queueTaskTx(ctx context.Context, tx pgx.Tx, q *db.Que
 		} else if inserted {
 			events = append(events, instructionPendingEvent(instr))
 		}
-		return StartRoute{TaskID: task.ID, DeviceID: route.DeviceID, Source: route.Source, Queued: true, SessionID: &id, Reason: route.Reason, Reused: true}, events, nil
+		return StartRoute{TaskID: task.ID, DeviceID: route.DeviceID, WorktreeID: worktreeID, Source: route.Source, Queued: true, SessionID: &id, Reason: route.Reason, Reused: true}, events, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return StartRoute{}, nil, err
 	}
 	agentID, budget, err := s.resolveQueueAgentTx(ctx, q, workspaceID, task, req)
 	if err != nil {
 		return StartRoute{}, nil, err
-	}
-	worktreeID := task.WorktreeID
-	if req.WorktreeID != nil {
-		worktreeID = req.WorktreeID
 	}
 	if req.MaxBudgetUSD != nil {
 		amt, err := protocol.ParseUSD(strings.TrimSpace(*req.MaxBudgetUSD))
@@ -612,7 +612,7 @@ func (s *TaskGraphService) queueTaskTx(ctx context.Context, tx pgx.Tx, q *db.Que
 		return StartRoute{}, nil, err
 	}
 	id := uuidFromPG(row.ID)
-	return StartRoute{TaskID: task.ID, DeviceID: route.DeviceID, Source: route.Source, Queued: true, SessionID: &id, Reason: route.Reason},
+	return StartRoute{TaskID: task.ID, DeviceID: route.DeviceID, WorktreeID: worktreeID, Source: route.Source, Queued: true, SessionID: &id, Reason: route.Reason},
 		[]PendingBoardEvent{taskGraphTaskEventBoardEvent(ev), instructionPendingEvent(&instr)}, nil
 }
 

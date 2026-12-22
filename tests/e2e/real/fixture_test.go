@@ -180,6 +180,10 @@ func (f *e2eFixture) queueTaskSession(t *testing.T, worktreeID, title, descripti
 	if !resp.Msg.GetQueued() {
 		t.Fatalf("expected a queued session with the device offline, got %+v", resp.Msg)
 	}
+	if resp.Msg.GetWorktreeId() != worktreeID || resp.Msg.GetDeviceId() != f.device.DeviceID {
+		t.Fatalf("queued start binding worktree/device = %q/%q, want %s/%s",
+			resp.Msg.GetWorktreeId(), resp.Msg.GetDeviceId(), worktreeID, f.device.DeviceID)
+	}
 	if _, err := f.h.adminPool.Exec(context.Background(),
 		`UPDATE devices SET status = 'online' WHERE id = $1`, deviceID); err != nil {
 		t.Fatalf("mark device online: %v", err)
@@ -222,6 +226,10 @@ func (f *e2eFixture) startSession(t *testing.T, taskID string) string {
 	sessionID := resp.Msg.GetSessionId()
 	if _, err := uuid.Parse(sessionID); err != nil {
 		t.Fatalf("StartTaskSession returned invalid session id %q: %v", sessionID, err)
+	}
+	if resp.Msg.GetWorktreeId() != f.worktree || resp.Msg.GetDeviceId() != f.device.DeviceID {
+		t.Fatalf("start binding worktree/device = %q/%q, want %s/%s",
+			resp.Msg.GetWorktreeId(), resp.Msg.GetDeviceId(), f.worktree, f.device.DeviceID)
 	}
 	return sessionID
 }

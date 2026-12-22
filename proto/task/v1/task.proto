@@ -245,6 +245,12 @@ message MoveTaskResponse {
   bool rebalanced = 2;
   bool auto_started = 3;
   string started_session_id = 4;
+  // Effective binding of the auto-started session, mirroring
+  // StartTaskSessionResponse so the desktop can hand it to a local node.
+  string worktree_id = 5;
+  string device_id = 6;
+  bool queued = 7;
+  string queue_reason = 8;
 }
 
 message ArchiveTaskRequest {
@@ -291,6 +297,12 @@ message StartTaskSessionResponse {
   // leaves two open sessions for one task.
   bool reused = 8;
   string existing_session_id = 9;
+  // Effective session binding resolved by the Hub (request/task/default
+  // worktree and routed worker device). A same-machine desktop uses these to
+  // hand the claimed session to a single-session agent-node without reading
+  // the database. Empty when the session has no worktree/device.
+  string worktree_id = 10;
+  string device_id = 11;
 }
 
 message ListTaskEventsRequest {

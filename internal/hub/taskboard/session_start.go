@@ -481,7 +481,7 @@ func (s *BoardService) reuseOpenTaskSessionTx(
 			if err != nil {
 				return nil, nil, err
 			}
-			resp := buildQueuedSessionResponse(open.ID, promoteReason, pbTask)
+			resp := buildQueuedSessionResponse(open.ID, promoteReason, pbTask, open.WorktreeID, open.DeviceID)
 			resp.Reused = true
 			resp.ExistingSessionId = open.ID.String()
 			if idemKey != "" {
@@ -509,7 +509,7 @@ func (s *BoardService) reuseOpenTaskSessionTx(
 	if err != nil {
 		return nil, nil, err
 	}
-	resp := buildStartSessionResponse(open.ID, status, pbTask, deadlineAt)
+	resp := buildStartSessionResponse(open.ID, status, pbTask, deadlineAt, open.WorktreeID, open.DeviceID)
 	resp.Reused = true
 	resp.ExistingSessionId = open.ID.String()
 	if idemKey != "" {

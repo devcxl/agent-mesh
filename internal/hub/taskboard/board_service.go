@@ -1205,6 +1205,10 @@ func (s *BoardService) moveTaskCoreTx(
 		}
 		resp.AutoStarted = true
 		resp.StartedSessionId = startResp.GetSessionId()
+		resp.WorktreeId = startResp.GetWorktreeId()
+		resp.DeviceId = startResp.GetDeviceId()
+		resp.Queued = startResp.GetQueued()
+		resp.QueueReason = startResp.GetQueueReason()
 		resp.Task = startResp.GetTask()
 		pending = append(pending, startEvents...)
 		return resp, pending, nil
@@ -1515,7 +1519,7 @@ func (s *BoardService) StartTaskSessionTx(
 			if err != nil {
 				return nil, nil, err
 			}
-			resp := buildQueuedSessionResponse(*route.SessionID, route.Reason, pbTask)
+			resp := buildQueuedSessionResponse(*route.SessionID, route.Reason, pbTask, route.WorktreeID, route.DeviceID)
 			if route.Reused {
 				resp.Reused = true
 				resp.ExistingSessionId = route.SessionID.String()
@@ -1637,7 +1641,7 @@ func (s *BoardService) StartTaskSessionTx(
 		},
 	})
 
-	resp := buildStartSessionResponse(sessionID, "active", pbTask, deadlineAt)
+	resp := buildStartSessionResponse(sessionID, "active", pbTask, deadlineAt, worktreeID, preferredDevID)
 	if idemKey != "" {
 		if err := s.completeIdempotencyTx(ctx, tx, workspaceID, idemKey, resp); err != nil {
 			return nil, nil, err
@@ -3082,11 +3086,13 @@ func scanTaskEventRow(row rowScanner) (*taskv1.TaskEvent, error) {
 	}, nil
 }
 
-func buildStartSessionResponse(sessionID uuid.UUID, status string, pbTask *taskv1.Task, deadlineAt *time.Time) *taskv1.StartTaskSessionResponse {
+func buildStartSessionResponse(sessionID uuid.UUID, status string, pbTask *taskv1.Task, deadlineAt *time.Time, worktreeID, deviceID *uuid.UUID) *taskv1.StartTaskSessionResponse {
 	resp := &taskv1.StartTaskSessionResponse{
 		SessionId:     sessionID.String(),
 		SessionStatus: status,
 		Task:          pbTask,
+		WorktreeId:    uuidPtrToString(worktreeID),
+		DeviceId:      uuidPtrToString(deviceID),
 	}
 	if deadlineAt != nil {
 		resp.ExecutionDeadlineAt = timestamppb.New(*deadlineAt)
@@ -3097,7 +3103,7 @@ func buildStartSessionResponse(sessionID uuid.UUID, status string, pbTask *taskv
 // buildQueuedSessionResponse returns the offline-queue variant of the start
 // response. No execution deadline exists until the dispatcher claims the
 // session, so it is intentionally left unset.
-func buildQueuedSessionResponse(sessionID uuid.UUID, reason string, pbTask *taskv1.Task) *taskv1.StartTaskSessionResponse {
+func buildQueuedSessionResponse(sessionID uuid.UUID, reason string, pbTask *taskv1.Task, worktreeID, deviceID *uuid.UUID) *taskv1.StartTaskSessionResponse {
 	return &taskv1.StartTaskSessionResponse{
 		SessionId:       sessionID.String(),
 		SessionStatus:   "queued",
@@ -3105,6 +3111,8 @@ func buildQueuedSessionResponse(sessionID uuid.UUID, reason string, pbTask *task
 		Queued:          true,
 		QueuedSessionId: sessionID.String(),
 		QueueReason:     reason,
+		WorktreeId:      uuidPtrToString(worktreeID),
+		DeviceId:        uuidPtrToString(deviceID),
 	}
 }
 

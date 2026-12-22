@@ -490,3 +490,51 @@ func TestUnifiedStartDeviceCapacityIsEnforced(t *testing.T) {
 		t.Fatalf("failed start left %d open sessions for task B", got)
 	}
 }
+
+// TestStartTaskSessionResponseCarriesResolvedBinding pins that a desktop receives
+// the effective worktree and routed device from the start response instead of
+// having to read Hub tables to build manual agent-node arguments.
+func TestStartTaskSessionResponseCarriesResolvedBinding(t *testing.T) {
+	h := newQueueDispatchHarness(t)
+	wtID := uuid.New()
+	if err := db.WithSystemTx(context.Background(), h.sysPool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO worktrees (id, workspace_id, device_id, name, local_path, branch_name, base_branch, base_commit_sha, is_main)
+			VALUES ($1, $2, $3, 'binding-wt', '/tmp/binding-wt', 'main', 'main', 'abc1234', true)`,
+			wtID, h.f.wsID, h.f.onlineDev)
+		return err
+	}); err != nil {
+		t.Fatalf("insert worktree: %v", err)
+	}
+	task := taskGraphAddTask(t, h.sysPool, h.f, "binding task", "ready", nil, &h.f.onlineDev)
+	resp, err := h.start(t, &taskv1.StartTaskSessionRequest{
+		WorkspaceId:       h.f.wsID.String(),
+		TaskId:            task.String(),
+		PreferredDeviceId: h.f.onlineDev.String(),
+		IdempotencyKey:    "binding-start-" + task.String(),
+	})
+	if err != nil {
+		t.Fatalf("StartTaskSession: %v", err)
+	}
+	if resp.GetQueued() {
+		t.Fatalf("online start queued unexpectedly: %+v", resp)
+	}
+	if resp.GetWorktreeId() != wtID.String() || resp.GetDeviceId() != h.f.onlineDev.String() {
+		t.Fatalf("binding worktree/device = %q/%q, want %s/%s",
+			resp.GetWorktreeId(), resp.GetDeviceId(), wtID, h.f.onlineDev)
+	}
+
+	// A reused start returns the same binding without creating another session.
+	again, err := h.start(t, &taskv1.StartTaskSessionRequest{
+		WorkspaceId:       h.f.wsID.String(),
+		TaskId:            task.String(),
+		PreferredDeviceId: h.f.onlineDev.String(),
+		IdempotencyKey:    "binding-start-reuse-" + task.String(),
+	})
+	if err != nil {
+		t.Fatalf("reused StartTaskSession: %v", err)
+	}
+	if !again.GetReused() || again.GetWorktreeId() != wtID.String() || again.GetDeviceId() != h.f.onlineDev.String() {
+		t.Fatalf("reused binding = %+v", again)
+	}
+}
